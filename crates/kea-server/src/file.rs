@@ -1,6 +1,7 @@
-//! The state on disk: `state.json` in the folder of the profile.
+//! The state on disk: `state.json` in the folder of the profile, and `machine`, which says which
+//! Kea this is. They are apart, so that the workers still belong to it when the state is lost.
 //!
-//! It is swapped, never changed: a crash leaves the old one or the new one, both whole.
+//! A file is swapped, never changed: a crash leaves the old one or the new one, both whole.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -20,9 +21,12 @@ use crate::model::{HIGHEST, Model};
 
 /// Raise it with every change of the form, also a new field: an older Kea would drop a field that
 /// it does not know when it writes the file again.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// The one before had `machine`, and no programs.
+const OLDEST: u32 = 1;
 
 const NAME: &str = "state.json";
+const MACHINE: &str = "machine";
 
 /// The largest state, as JSON. It must fit in one message, with room for what is around it.
 pub const MAX_STATE: usize = MAX_JSON / 2;
@@ -34,7 +38,6 @@ const AGAIN: Duration = Duration::from_secs(5);
 #[derive(Serialize)]
 struct Saving<'a> {
     version: u32,
-    machine: &'a MachineId,
     revision: u64,
     next_id: u64,
     projects: Vec<&'a Project>,
@@ -42,7 +45,6 @@ struct Saving<'a> {
 
 #[derive(Deserialize)]
 struct Loading {
-    machine: MachineId,
     revision: u64,
     next_id: u64,
     projects: Vec<Project>,
@@ -50,13 +52,47 @@ struct Loading {
 
 /// The state of a server that starts.
 pub struct Loaded {
-    pub machine: MachineId,
     pub revision: u64,
     pub model: Model,
 }
 
-/// Reads the file. A server without one starts empty, as a new machine, and writes it. One that is
-/// there stays as it is until something changes, so a full disk does not keep the server away.
+/// Which Kea this is: chosen at the first start, and never changed.
+pub fn machine(folder: &Path) -> io::Result<MachineId> {
+    let path = folder.join(MACHINE);
+    match fs::read_to_string(&path) {
+        Ok(id) => MachineId::try_from(id.trim_end().to_owned()).map_err(|why| {
+            io::Error::other(format!(
+                "cannot use {}: {why}. It says which Kea this is, and programs that still run \
+                 know it by that",
+                path.display()
+            ))
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let id = match of_version_1(folder) {
+                Some(id) => id,
+                None => MachineId::try_from(random()?).map_err(io::Error::other)?,
+            };
+            let line = String::from(id.clone()) + "\n";
+            (swap(folder, MACHINE, line.as_bytes()))
+                .map_err(|e| io::Error::other(cannot_save(&path, &e)))?;
+            Ok(id)
+        }
+        Err(e) => Err(io::Error::other(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// The state of version 1 had it.
+fn of_version_1(folder: &Path) -> Option<MachineId> {
+    #[derive(Deserialize)]
+    struct Old {
+        machine: MachineId,
+    }
+    let old: Old = serde_json::from_slice(&fs::read(folder.join(NAME)).ok()?).ok()?;
+    Some(old.machine)
+}
+
+/// Reads the file. A server without one starts empty. One that is there stays as it is until
+/// something changes, so a full disk does not keep the server away.
 pub fn load(folder: &Path) -> io::Result<Loaded> {
     let path = folder.join(NAME);
     // Also one that leads nowhere.
@@ -71,16 +107,16 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
         Ok(bytes) => parse(&bytes).map_err(|why| cannot_use(&path, &why)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let new = Loaded {
-                machine: MachineId::try_from(random()?).map_err(io::Error::other)?,
                 revision: 0,
                 model: Model {
                     next_id: 1,
                     projects: Vec::new(),
+                    workers: Vec::new(),
                 },
             };
-            // Now, because the machine ID must stay from here on.
-            let bytes = encode(&new.machine, new.revision, &new.model);
-            swap(folder, &bytes).map_err(|e| io::Error::other(cannot_save(&path, &e)))?;
+            // Now, so that a disk that takes nothing is told at once.
+            let bytes = encode(new.revision, &new.model);
+            swap(folder, NAME, &bytes).map_err(|e| io::Error::other(cannot_save(&path, &e)))?;
             Ok(new)
         }
         Err(e) => Err(cannot_use(&path, &e.to_string())),
@@ -99,7 +135,8 @@ fn cannot_use(path: &Path, why: &str) -> io::Error {
     io::Error::other(format!(
         "cannot use the saved state in {}: {why}.\n\
          The file is as it was. To start empty, move it away. Kea then forgets its projects, tabs, \
-         and panes, and is a new machine for programs that still run. Your own files stay.",
+         and panes. Programs that still run go on: 'kea worker list' shows them. Your own files \
+         stay.",
         path.display()
     ))
 }
@@ -111,35 +148,35 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
     }
     let broken = |e: serde_json::Error| format!("it is broken ({e})");
     let Version { version } = serde_json::from_slice(bytes).map_err(broken)?;
-    if version != VERSION {
+    if !(OLDEST..=VERSION).contains(&version) {
         return Err(format!(
-            "it has version {version}, and this Kea knows version {VERSION}"
+            "it has version {version}, and this Kea knows version {OLDEST} to {VERSION}"
         ));
     }
     let file: Loading = serde_json::from_slice(bytes).map_err(broken)?;
     let model = Model {
         next_id: file.next_id,
         projects: file.projects.into_iter().map(Arc::new).collect(),
+        workers: Vec::new(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {
         return Err("it breaks a rule (its revision is too high)".to_owned());
     }
-    // As this server would write it: spaces between the fields do not count.
-    if encode(&file.machine, file.revision, &model).len() > MAX_STATE {
+    // As this server would write it: spaces between the fields do not count. A bit more is fine,
+    // because the states of programs have no limit when they change.
+    if encode(file.revision, &model).len() > MAX_STATE + MAX_STATE / 8 {
         return Err("it breaks a rule (it is larger than 2 MiB)".to_owned());
     }
     Ok(Loaded {
-        machine: file.machine,
         revision: file.revision,
         model,
     })
 }
 
-pub fn encode(machine: &MachineId, revision: u64, model: &Model) -> Vec<u8> {
+pub fn encode(revision: u64, model: &Model) -> Vec<u8> {
     let saving = Saving {
         version: VERSION,
-        machine,
         revision,
         next_id: model.next_id,
         projects: model.projects.iter().map(|project| &**project).collect(),
@@ -233,7 +270,7 @@ fn write_all(
             continue;
         };
         drop(guard);
-        let written = swap(folder, &snapshot.bytes);
+        let written = swap(folder, NAME, &snapshot.bytes);
         if let Err(e) = &written {
             let why = cannot_save(&folder.join(NAME), e);
             let again = "Until then, the changes are only in this server, which keeps trying.";
@@ -252,8 +289,8 @@ fn write_all(
 
 /// Puts a new file in the place of the old one. Adapted from Pi Roam's order: written, synced,
 /// renamed. The folder is synced too, or a power cut could undo the rename.
-fn swap(folder: &Path, bytes: &[u8]) -> io::Result<()> {
-    let new = folder.join("state.json.new");
+fn swap(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let new = folder.join(format!("{name}.new"));
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -262,6 +299,6 @@ fn swap(folder: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&new)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    fs::rename(&new, folder.join(NAME))?;
+    fs::rename(&new, folder.join(name))?;
     File::open(folder)?.sync_all()
 }

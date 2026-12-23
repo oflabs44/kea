@@ -61,6 +61,7 @@ impl Home {
             .env("HOME", &self.path)
             .env("XDG_STATE_HOME", self.path.join("state"))
             .env_remove("KEA_PROFILE")
+            .env_remove("KEA_PANE")
             .current_dir(&self.path)
             .stdin(Stdio::null());
         command
@@ -71,9 +72,24 @@ impl Home {
         kea.args(args).output().unwrap()
     }
 
-    /// Runs a command that works, and gives its result.
+    /// Runs a command that works, and gives its result. A new pane is empty, unless the arguments
+    /// say what it has: most tests are about something else, and each shell would need a worker.
     pub fn call(&self, args: &[&str]) -> Value {
-        let out = self.kea(&[args, &["--json"]].concat());
+        let mut args = args.to_vec();
+        let opens = args.join(" ").replace('.', " ");
+        if (opens.contains("tab new") || opens.contains("pane split")) && !opens.contains("-- ") {
+            args.extend(["--app", "empty"]);
+        }
+        self.run(&args)
+    }
+
+    /// The same, as it is.
+    pub fn run(&self, args: &[&str]) -> Value {
+        let (json, args) = match args.iter().position(|arg| *arg == "--") {
+            Some(at) => ([&args[..at], &["--json"], &args[at..]].concat(), args),
+            None => ([args, &["--json"]].concat(), args),
+        };
+        let out = self.kea(&json);
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(
             out.status.success() && error.is_empty(),
@@ -227,10 +243,14 @@ impl Client {
         }
     }
 
+    /// A new pane is empty, unless the arguments say what it has.
     pub fn call(&mut self, command: &str, args: Value) -> Result<Called, Reason> {
-        let Value::Object(args) = args else {
+        let Value::Object(mut args) = args else {
             panic!("arguments are an object")
         };
+        if matches!(command, "tab.new" | "pane.split") && !args.contains_key("app") {
+            args.insert("app".to_owned(), "empty".into());
+        }
         let command = command.to_owned();
         let called = self.ask(&Ask::CallCommand { command, args })?;
         Ok(read_result(called).unwrap())

@@ -5,11 +5,13 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
-use kea_client::{Connection, Layout, PaneId, Project, StateCopy, TabId, Text};
+use kea_client::{
+    Connection, Content, Layout, Pane, PaneId, Project, StateCopy, TabId, Text, Worker, WorkerState,
+};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
-use crate::cli::{Failure, clean, folder};
+use crate::cli::{Failure, clean, folder, program};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
@@ -30,11 +32,16 @@ pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failur
             let revision = changed.position.revision;
             let is_first = copy.position().is_none();
             let before = copy.projects().to_vec();
+            let workers = copy.workers().to_vec();
             copy.apply(changed)?;
-            match is_first {
+            let mut text = match is_first {
                 true => format!("{revision}  projects now: {}\n", copy.projects().len()),
                 false => lines(revision, &before, copy.projects()),
+            };
+            for worker in copy.workers().iter().filter(|now| !workers.contains(now)) {
+                text += &trouble(revision, worker);
             }
+            text
         };
         match output.write(text.as_bytes()).await {
             Ok(()) => {}
@@ -127,6 +134,20 @@ impl Output {
     }
 }
 
+/// A line for a worker that cannot be used. What the others have is in their projects.
+fn trouble(revision: u64, worker: &Worker) -> String {
+    let what = match worker.state {
+        WorkerState::Connecting | WorkerState::Running { .. } => return String::new(),
+        WorkerState::Orphan { .. } => "runs programs, and belongs to no project",
+        WorkerState::Silent => "does not answer",
+        WorkerState::Foreign => "belongs to another Kea",
+        WorkerState::TooOld { .. } => "is too old for this server",
+        WorkerState::TooNew { .. } => "is too new for this server",
+    };
+    let of = (worker.project).map_or_else(String::new, |id| format!(" of project {}", id.0));
+    format!("{revision}  worker {}{of}: {what}\n", worker.id.as_str())
+}
+
 /// A line for each project that is different.
 fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
     let mut text = String::new();
@@ -153,6 +174,7 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
                     folders: Vec::new(),
                     tabs: Vec::new(),
                     hidden: Vec::new(),
+                    worker: None,
                     ..new.clone()
                 };
                 let mut what = vec![format!("new project {}", new.id.0)];
@@ -200,14 +222,20 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
         }
     }
     let (old_panes, new_panes) = (places(old), places(new));
-    for (id, place) in &new_panes {
-        let what = match (old_panes.get(id), place) {
-            (Some(old), new) if old == new => continue,
-            (_, None) => "hidden".to_owned(),
-            (None, Some(tab)) => format!("opened in tab {}", tab.0),
-            (Some(_), Some(tab)) => format!("shown in tab {}", tab.0),
+    for (id, (place, pane)) in &new_panes {
+        let old = old_panes.get(id);
+        let what = match (old.map(|(place, _)| place), place) {
+            (Some(old), new) if old == new => None,
+            (_, None) => Some("hidden".to_owned()),
+            (None, Some(tab)) => Some(format!("opened in tab {}", tab.0)),
+            (Some(_), Some(tab)) => Some(format!("shown in tab {}", tab.0)),
         };
-        found.push(format!("pane {} {what}", id.0));
+        found.extend(what.map(|what| format!("pane {} {what}", id.0)));
+        if let Content::Terminal(terminal) = &pane.content
+            && old.is_none_or(|(_, old)| old.content != pane.content)
+        {
+            found.push(format!("pane {}: {}", id.0, program(terminal)));
+        }
     }
     for id in old_panes.keys().filter(|id| !new_panes.contains_key(id)) {
         found.push(format!("pane {} ended", id.0));
@@ -218,19 +246,25 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
     found
 }
 
-/// The tab of each pane. `None`: it is hidden.
-fn places(project: &Project) -> BTreeMap<PaneId, Option<TabId>> {
-    fn add(places: &mut BTreeMap<PaneId, Option<TabId>>, tab: TabId, layout: &Layout) {
+/// Each pane, and its tab. `None`: it is hidden.
+fn places(project: &Project) -> BTreeMap<PaneId, (Option<TabId>, &Pane)> {
+    fn add<'a>(
+        places: &mut BTreeMap<PaneId, (Option<TabId>, &'a Pane)>,
+        tab: TabId,
+        layout: &'a Layout,
+    ) {
         match layout {
             Layout::Pane(pane) => {
-                places.insert(pane.id, Some(tab));
+                places.insert(pane.id, (Some(tab), pane));
             }
             Layout::Split { parts, .. } => {
                 (parts.iter()).for_each(|part| add(places, tab, &part.layout));
             }
         }
     }
-    let mut places: BTreeMap<_, _> = project.hidden.iter().map(|p| (p.id, None)).collect();
+    let mut places: BTreeMap<_, _> = (project.hidden.iter())
+        .map(|pane| (pane.id, (None, pane)))
+        .collect();
     for tab in &project.tabs {
         add(&mut places, tab.id, &tab.layout);
     }

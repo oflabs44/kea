@@ -26,10 +26,12 @@ use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
 pub use kea_protocol::state::{
-    Axis, Content, Layout, Pane, PaneId, Position, Project, ProjectId, TabId,
+    Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, TabId, Terminal,
+    Worker, WorkerState,
 };
-pub use kea_protocol::text::Text;
+pub use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::Done;
+pub use kea_protocol::worker::Exit;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 

@@ -74,6 +74,12 @@ pub enum Reason {
     Hidden = 107,
     /// The pane is in a tab, and this needs a hidden one.
     NotHidden = 108,
+    /// The worker of the project lives, and does not answer.
+    NoAnswer = 109,
+    /// The project has no worker that can be used, or it did not start, or it went away.
+    NoWorker = 110,
+    /// The pane belongs to another Kea.
+    OtherKea = 111,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -82,7 +88,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 27] = [
+    const ALL: [Reason; 30] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -110,6 +116,9 @@ impl Reason {
         Reason::NoSuchTab,
         Reason::Hidden,
         Reason::NotHidden,
+        Reason::NoAnswer,
+        Reason::NoWorker,
+        Reason::OtherKea,
     ];
 
     fn from_code(code: i64) -> Reason {

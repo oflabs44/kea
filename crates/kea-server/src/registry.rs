@@ -5,21 +5,32 @@
 //! command is defined in one place.
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Project, ProjectId, TabId};
-use kea_protocol::text::Text;
+use kea_protocol::state::{PaneId, Project, ProjectId, TabId, Worker, WorkerId};
+use kea_protocol::text::{Environment, Text};
+use kea_protocol::worker::Process;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::core::Draft;
-use crate::model::{Percent, ProjectRef, Refusal, refuse};
+use crate::core::{Core, Draft};
+use crate::model::{PaneRef, Percent, ProjectRef, Refusal, refuse};
 
 pub type Object = Map<String, Value>;
 
-type Handler = Box<dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync>;
+type Running = Pin<Box<dyn Future<Output = Result<Object, Refusal>> + Send>>;
+
+/// What a command does.
+pub enum Handler {
+    /// One change of the state, at once.
+    Change(Box<dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync>),
+    /// It waits for a worker. It changes the state as often as it needs, by [`Core::change`].
+    Work(Box<dyn Fn(Arc<Core>, Object) -> Result<Running, Refusal> + Send + Sync>),
+}
 
 #[derive(Default)]
 pub struct Registry {
@@ -34,14 +45,45 @@ impl Registry {
         about: &str,
         run: fn(&mut Draft, A) -> Result<R, Refusal>,
     ) {
+        let handler = Box::new(move |draft: &mut Draft, args| {
+            let done = run(draft, A::read(args)?)?;
+            Ok(done.write())
+        });
+        self.insert::<A, R>(name, about, Handler::Change(handler));
+    }
+
+    /// The same for a command that waits.
+    pub fn add_work<A: Fields + 'static, R: Fields + 'static, F>(
+        &mut self,
+        name: &str,
+        about: &str,
+        run: fn(Arc<Core>, A) -> F,
+    ) where
+        F: Future<Output = Result<R, Refusal>> + Send + 'static,
+    {
+        let handler = Box::new(move |core, args| -> Result<Running, Refusal> {
+            let running = run(core, A::read(args)?);
+            Ok(Box::pin(async move { Ok(running.await?.write()) }))
+        });
+        self.insert::<A, R>(name, about, Handler::Work(handler));
+    }
+
+    fn insert<A: Fields, R: Fields>(&mut self, name: &str, about: &str, handler: Handler) {
         let command = Command {
             name: name.to_owned(),
+            short: None,
             about: about.to_owned(),
             args: A::describe(),
             result: R::describe(),
         };
-        let handler: Handler = Box::new(move |draft, args| Ok(run(draft, A::read(args)?)?.write()));
         self.commands.insert(name.to_owned(), (command, handler));
+    }
+
+    /// Gives a command a second name, for a person who types.
+    pub fn short(&mut self, name: &str, short: &str) {
+        if let Some((command, _)) = self.commands.get_mut(name) {
+            command.short = Some(short.to_owned());
+        }
     }
 
     pub fn list(&self) -> Vec<Command> {
@@ -52,8 +94,8 @@ impl Registry {
         self.find(name).map(|(command, _)| command)
     }
 
-    pub fn run(&self, name: &str, draft: &mut Draft, args: Object) -> Result<Object, Refusal> {
-        self.find(name)?.1(draft, args)
+    pub fn handler(&self, name: &str) -> Result<&Handler, Refusal> {
+        self.find(name).map(|(_, handler)| handler)
     }
 
     fn find(&self, name: &str) -> Result<&(Command, Handler), Refusal> {
@@ -192,6 +234,35 @@ impl Argument for ProjectRef {
     }
 }
 
+impl Argument for PaneRef {
+    const WRONG: &str = "is not the ID of a pane";
+
+    fn kind() -> Kind {
+        Kind::Pane
+    }
+
+    fn read(value: Value) -> Option<PaneRef> {
+        let Value::String(own) = value else {
+            return value.as_u64().map(|id| PaneRef::Id(PaneId(id)));
+        };
+        let (id, worker) = own.split_once('@')?;
+        let worker = WorkerId::try_from(worker.to_owned()).ok()?;
+        Some(PaneRef::Own(PaneId(id.parse().ok()?), worker))
+    }
+
+    fn write(self) -> Value {
+        match self {
+            PaneRef::Id(id) => json(id),
+            PaneRef::Own(id, worker) => json(own_pane(id, &worker)),
+        }
+    }
+}
+
+/// What a program has in `KEA_PANE`.
+pub fn own_pane(pane: PaneId, worker: &WorkerId) -> String {
+    format!("{}@{}", pane.0, worker.as_str())
+}
+
 impl Argument for Percent {
     const WRONG: &str = "is not a number from 0.01 to 100";
 
@@ -248,6 +319,10 @@ arguments! {
     Vec<PaneId> => Kind::List(Box::new(Kind::Pane)),
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
+    Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),
+    Vec<Process> => Kind::List(Box::new(Kind::Process)),
+    Vec<Text> => Kind::Program,
+    Environment => Kind::Environment,
 }
 
 /// Enums whose values are texts.

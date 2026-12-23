@@ -299,6 +299,7 @@ fn changed(revision: u64) -> Changed {
         position: Position { run, revision },
         projects: Vec::new(),
         changed: Vec::new(),
+        workers: Vec::new(),
     }
 }
 

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::hello::MachineId;
 use crate::text::Text;
+use crate::worker::{Exit, Listed, ProgramId};
 
 /// IDs of one server never meet: a project, a tab, and a pane never have the same number, and a
 /// number is never used again.
@@ -21,6 +22,34 @@ pub struct TabId(pub u64);
 #[serde(transparent)]
 pub struct PaneId(pub u64);
 
+/// One worker process: 8 hexadecimal digits, chosen at random, and never used for a second one. Its
+/// folder and its service have this name too.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WorkerId(String);
+
+impl WorkerId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for WorkerId {
+    type Error = &'static str;
+
+    fn try_from(id: String) -> Result<WorkerId, Self::Error> {
+        let fits = id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        fits.then_some(WorkerId(id))
+            .ok_or("a worker is 8 hexadecimal digits in lower case")
+    }
+}
+
+impl From<WorkerId> for String {
+    fn from(id: WorkerId) -> String {
+        id.0
+    }
+}
+
 /// The whole state at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -28,6 +57,9 @@ pub struct State {
     #[serde(flatten)]
     pub position: Position,
     pub projects: Vec<Project>,
+    /// Every worker that the server knows of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<Worker>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose
@@ -48,6 +80,9 @@ pub struct Project {
     pub tabs: Vec<Tab>,
     /// Panes that no tab shows. What runs in them goes on.
     pub hidden: Vec<Pane>,
+    /// The process that holds its programs. `None`: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,10 +131,84 @@ pub struct Pane {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
-    /// Nothing runs in it.
+    /// It has no app.
     Empty,
+    Terminal(Terminal),
     /// From a newer server, as it came. A client shows the pane in its place, without what is in
     /// it. A server never has one.
     #[serde(untagged)]
     Unknown(Value),
+}
+
+/// A pane with a program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    /// The ID that the worker knows it by.
+    pub program: ProgramId,
+    /// Without its arguments: they can hold secrets, and each change would send them again.
+    pub command: Text,
+    pub state: Life,
+}
+
+/// What the server last knew of a program. If its worker can confirm it now is in [`WorkerState`].
+///
+/// ```text
+/// Starting -> Running -> Ended -> Ending -> (the pane goes)
+///     |          |---------------->|
+///     |----------|-> Lost -> (the pane goes)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Life {
+    /// The worker did not say yet that it runs. When it refuses, the pane goes.
+    Starting,
+    Running {
+        pid: u32,
+    },
+    Ended(Exit),
+    /// Somebody ended the pane. It goes when nothing of the program is left.
+    Ending,
+    /// Its worker is gone, or does not have it. Nobody saw how it ended.
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worker {
+    pub id: WorkerId,
+    /// The project that has it.
+    pub project: Option<ProjectId>,
+    pub state: WorkerState,
+    /// Its programs that no pane has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Listed>,
+}
+
+/// What the server knows of a worker. One that is gone is in no list.
+///
+/// `Connecting` becomes any other one. `Running` and `Orphan` become `Silent`, and `Silent` becomes
+/// what the worker then says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerState {
+    /// It starts, or the server looks for it.
+    Connecting,
+    Running {
+        pid: u32,
+    },
+    /// It runs, and no project has it.
+    Orphan {
+        pid: u32,
+    },
+    /// It lives, and does not answer.
+    Silent,
+    /// It lives, and does not talk to this server: it belongs to another one.
+    Foreign,
+    /// The worker must be updated.
+    TooOld {
+        pid: u32,
+    },
+    /// The server must be updated.
+    TooNew {
+        pid: u32,
+    },
 }

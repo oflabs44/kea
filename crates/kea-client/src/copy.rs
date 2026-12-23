@@ -1,7 +1,7 @@
 //! The state of a server as a client keeps it.
 
 use kea_protocol::client::Changed;
-use kea_protocol::state::{Position, Project};
+use kea_protocol::state::{Position, Project, Worker};
 
 use crate::Error;
 
@@ -12,6 +12,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         position,
         projects,
         mut changed,
+        workers,
     } = after;
     for old in before.changed {
         if projects.contains(&old.id) && changed.iter().all(|new| new.id != old.id) {
@@ -22,15 +23,17 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         position,
         projects,
         changed,
+        workers,
     }
 }
 
-/// A copy of the projects of a server, which each [`Changed`] brings up to date. The rule is in
+/// A copy of the projects and workers of a server, which each [`Changed`] brings up to date. The rule is in
 /// `docs/protocol.md`, "Events".
 #[derive(Default)]
 pub struct StateCopy {
     position: Option<Position>,
     projects: Vec<Project>,
+    workers: Vec<Worker>,
 }
 
 impl StateCopy {
@@ -43,12 +46,17 @@ impl StateCopy {
         &self.projects
     }
 
+    pub fn workers(&self) -> &[Worker] {
+        &self.workers
+    }
+
     /// An error leaves the copy as it was. Then only everything again helps.
     pub fn apply(&mut self, changed: Changed) -> Result<(), Error> {
         let Changed {
             position,
             projects,
             changed,
+            workers,
         } = changed;
         // The new ones come first, so they win.
         let find = |id| changed.iter().chain(&self.projects).find(|p| p.id == id);
@@ -59,6 +67,7 @@ impl StateCopy {
         };
         self.position = Some(position);
         self.projects = projects;
+        self.workers = workers;
         Ok(())
     }
 }

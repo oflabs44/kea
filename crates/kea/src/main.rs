@@ -19,6 +19,8 @@ Usage: kea <command> [arguments]
        kea worker <options>
 
 A command is something that the server does, such as 'kea project new shop'.
+In a pane of Kea, one that needs a pane takes the pane that it runs in, when you
+give none. What comes after '--' is a program: 'kea split -- claude'.
 
 Built in:
   events         Prints each change of the server as it comes: see
@@ -38,7 +40,8 @@ Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs.
 ";
 
 const EVENTS_HELP: &str = "\
-Prints each change of the projects, tabs, and panes as it comes, until Ctrl+C.
+Prints each change of the projects, tabs, panes, and programs as it comes, until
+Ctrl+C.
 
 Usage: kea events [--json]
 
@@ -48,9 +51,10 @@ changes come as one.
 
 Options:
   --json            Print one JSON object on each line: 'run' and 'revision',
-                    'projects' (the ID of every project), and 'changed' (each
-                    project that is new or different, whole). The first line has
-                    every project. See 'events.changed' in docs/protocol.md
+                    'projects' (the ID of every project), 'changed' (each project
+                    that is new or different, whole), and 'workers' (all). The
+                    first line has every project. See 'events.changed' in
+                    docs/protocol.md
   --profile <name>  Which Kea: see 'kea --help'
   -h, --help        Show this help
 
@@ -111,9 +115,12 @@ fn main() -> ExitCode {
 }
 
 /// Reads `OsString`s, because an argument can be a path, and a path need not be UTF-8.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+    let mut args = args.peekable();
     let first = args.next().ok_or("an argument is missing")?;
-    if first == "worker" {
+    // The process has only options. With a word it is a command, such as `kea worker list`.
+    let is_word = |next: &OsString| !next.as_encoded_bytes().starts_with(b"-");
+    if first == "worker" && !args.peek().is_some_and(is_word) {
         return worker(args);
     }
     let cli::Arguments { options, words } = cli::split(std::iter::once(first).chain(args))?;
@@ -136,6 +143,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
             Ok(Invocation::Serve(kea_server::Config {
                 folder: profile.folder()?,
                 home: kea_client::home()?,
+                profile: profile.name().to_owned(),
+                binary: std::env::current_exe()
+                    .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
             }))
         }
         Some("-V" | "--version") => {

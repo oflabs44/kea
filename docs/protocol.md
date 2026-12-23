@@ -301,10 +301,9 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 - **`foreground` is a group only while a process of the session is in it.** Linux still names a group whose processes are all gone, and its number can then belong to a stranger. `inspect` gives null for it, and a signal reaches nobody.
 - After the program ended, `foreground` and `program` are refused with `ended`. `session` works until `forget`.
 - A signal to a `foreground` or `session` that has no process counts as done, with the result `{}`.
-- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it [kills what is left](#kill-until-nothing-is-left). Then `forget`.
+- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. Then it waits up to 5 seconds until `ended` came and `inspect` shows nothing in the session, and [kills what is left](#kill-until-nothing-is-left). Then `forget`.
 - Not `term`: an interactive bash ignores it.
-- **A program that handles or ignores `hup` goes on** when its shell ends in time, as with any terminal window: one with `nohup`, or a server that reads its settings again on `hup`. Before `forget`, the server can see it with `inspect`, and [kill it](#kill-until-nothing-is-left). After `forget`, it cannot.
-- What Kea does with such a program by default is a product decision for a later pull request.
+- **A program that handles or ignores `hup`**, such as one with `nohup`, or a server that reads its settings again on `hup`, goes on without its shell, as with any terminal window. `pane.end` kills it too, after the 5 seconds (decided by Oladayo). `pane.close` and `pane.hide` keep it. What left the session, such as a container or a service, is not touched.
 
 #### Kill until nothing is left
 

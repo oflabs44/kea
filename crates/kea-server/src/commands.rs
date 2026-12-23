@@ -1,15 +1,23 @@
 //! The commands of the server itself.
 
 use std::ffi::OsString;
+use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Project, ProjectId, TabId};
-use kea_protocol::text::Text;
+use kea_protocol::state::{Content, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId};
+use kea_protocol::text::{Environment, Text};
+use kea_protocol::worker::{Process, Size, Start};
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
-use crate::core::Draft;
-use crate::model::{Closed, Direction, Percent, ProjectRef, Refusal, refuse};
+use crate::core::{Core, Draft};
+use crate::link::Trouble;
+use crate::model::{Closed, Direction, PaneRef, Percent, ProjectRef, Refusal, refuse};
 use crate::registry::{Registry, choices, fields};
+use crate::{ending, environment, file};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -32,15 +40,16 @@ pub fn all() -> Registry {
         "Take a folder out of a project. It stays on the disk, and panes in it stay open",
         folder_remove,
     );
-    all.add("tab.new", "Open a tab with one pane", tab_new);
+    all.add_work("tab.new", "Open a tab with one pane", tab_new);
     all.add("tab.rename", "Rename a tab", tab_rename);
-    all.add(
+    all.add_work(
         "tab.close",
         "Close a tab. Panes where nothing runs end, and the others are hidden and go on",
         tab_close,
     );
-    all.add("pane.split", "Open a pane beside another one", pane_split);
-    all.add(
+    all.add_work("pane.split", "Open a pane beside another one", pane_split);
+    all.short("pane.split", "split");
+    all.add_work(
         "pane.close",
         "Close a pane. It ends when nothing runs in it, or else it is hidden and goes on. \
          A tab goes with its last pane",
@@ -56,9 +65,10 @@ pub fn all() -> Registry {
         "Bring a hidden pane back, beside another pane or in a new tab",
         pane_show,
     );
-    all.add(
+    all.add_work(
         "pane.end",
-        "End a pane and what runs in it, also a hidden one. A tab goes with its last pane",
+        "End a pane and all that runs in it, also a hidden one. Programs get a hang-up, and after 5 \
+         seconds they are killed, also those with `nohup`. To keep them, close or hide the pane",
         pane_end,
     );
     all.add(
@@ -66,11 +76,17 @@ pub fn all() -> Registry {
         "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
         pane_resize,
     );
+    all.add(
+        "worker.list",
+        "Show the processes that hold the programs of the projects",
+        worker_list,
+    );
     all
 }
 
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
+    App { Terminal = "terminal", Empty = "empty" }
     Closed { Ended = "ended", Hidden = "hidden" }
 }
 
@@ -137,6 +153,12 @@ fields! {
         name: Option<String>,
         /// The folder of its pane. Without it: the first folder of the project, or else the home folder of the server
         folder: Option<Text>,
+        /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
+        app: Option<App>,
+        /// The program and its arguments, after `--`. Without it: the shell of the user
+        program: Option<Vec<Text>>,
+        /// The environment of the program. Without it: the one of the server
+        env: Option<Environment>,
     }
 
     struct NewTab {
@@ -167,11 +189,17 @@ fields! {
 
     struct PaneSplit {
         /// The pane that gives half of its space
-        pane: PaneId,
-        /// Where the new pane goes
-        direction: Direction,
+        pane: PaneRef,
+        /// Where the new pane goes. Without it: right
+        direction: Option<Direction>,
         /// The folder of the new pane. Without it: the one of the pane that is split
         folder: Option<Text>,
+        /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
+        app: Option<App>,
+        /// The program and its arguments, after `--`. Without it: the shell of the user
+        program: Option<Vec<Text>>,
+        /// The environment of the program. Without it: the one of the server
+        env: Option<Environment>,
     }
 
     struct NewPane {
@@ -181,7 +209,7 @@ fields! {
 
     struct PaneClose {
         /// The pane
-        pane: PaneId,
+        pane: PaneRef,
     }
 
     struct ClosedPane {
@@ -191,14 +219,14 @@ fields! {
 
     struct PaneHide {
         /// The pane
-        pane: PaneId,
+        pane: PaneRef,
     }
 
     struct PaneShow {
         /// The hidden pane
-        pane: PaneId,
+        pane: PaneRef,
         /// A pane of the same project, which gives half of its space. Without it: a new tab
-        beside: Option<PaneId>,
+        beside: Option<PaneRef>,
         /// On which side of `beside`. Without it: right
         direction: Option<Direction>,
     }
@@ -210,12 +238,22 @@ fields! {
 
     struct PaneEnd {
         /// The pane
-        pane: PaneId,
+        pane: PaneRef,
+    }
+
+    struct EndedPane {
+        /// Processes of its program that the system could not end
+        left: Vec<Process>,
+    }
+
+    struct Workers {
+        /// Each worker, and those of its programs that no pane has
+        workers: Vec<Worker>,
     }
 
     struct PaneResize {
         /// The pane
-        pane: PaneId,
+        pane: PaneRef,
         /// The side where it grows. The nearest border there moves
         direction: Direction,
         /// How far, in percent of the split that the border is in, such as 5 or 2.5. It stops when 1 percent is left behind the border
@@ -286,16 +324,138 @@ fn folder_remove(draft: &mut Draft, args: FolderRemove) -> Result<Nothing, Refus
     Ok(Nothing {})
 }
 
-fn tab_new(draft: &mut Draft, args: TabNew) -> Result<NewTab, Refusal> {
-    let folder = match args.folder {
-        Some(folder) => folder,
-        None => {
-            let project = draft.model.project(&args.project)?;
-            (project.folders.first().cloned()).unwrap_or_else(|| draft.home.clone())
+/// How large a terminal is until a client shows it. The worker keeps each size with the output that
+/// was for it, so a later one takes nothing away.
+fn first_size() -> Size {
+    let (cols, rows) = (NonZeroU16::MIN, NonZeroU16::MIN);
+    Size {
+        cols: cols.saturating_add(79),
+        rows: rows.saturating_add(23),
+        cell_width: 0,
+        cell_height: 0,
+    }
+}
+
+/// So often a program is given to a worker. A worker can go away just then, because its last
+/// program was forgotten.
+const TRIES: usize = 3;
+
+/// What a new pane has.
+#[derive(Clone, Copy)]
+pub enum App {
+    Terminal,
+    Empty,
+}
+
+/// What runs in a new pane.
+struct Opening {
+    app: Option<App>,
+    program: Option<Vec<Text>>,
+    env: Option<Environment>,
+}
+
+/// Opens a pane where `place` puts it, and starts its program. The pane is on disk before the
+/// program starts, so a crash loses none. When it does not start, there is no pane.
+async fn open<R>(
+    core: Arc<Core>,
+    opening: Opening,
+    place: impl FnOnce(&mut Draft, Option<Text>) -> Result<(PaneId, R), Refusal>,
+) -> Result<R, Refusal> {
+    let Opening { app, program, env } = opening;
+    if let App::Empty = app.unwrap_or(App::Terminal) {
+        if program.is_some() {
+            return refuse(Reason::InvalidParams, "an empty pane has no `program`");
+        }
+        return core.act(|draft| place(draft, None)).map(|(_, new)| new);
+    }
+    let env = environment::base(env);
+    let mut words = program.unwrap_or_default().into_iter();
+    let command = words.next().unwrap_or_else(|| environment::shell(&env));
+    let args: Vec<_> = words.collect();
+    let mut id = new_worker_id()?;
+    let (pane, mut worker, new) = core.act(|draft| {
+        let (pane, new) = place(draft, Some(command.clone()))?;
+        let worker = draft.model.worker_for(pane, id)?;
+        Ok((pane, worker, new))
+    })?;
+    let mut tries = 1;
+    let refusal = loop {
+        core.settled().await;
+        match give(&core, pane, &worker, &command, &args, &env).await {
+            Ok(()) => return Ok(new),
+            // It can still start. Then the pane says so.
+            Err(Trouble::NoAnswer) => return Err(Trouble::NoAnswer.into()),
+            Err(Trouble::Gone) if tries < TRIES => {
+                tries += 1;
+                id = new_worker_id()?;
+                worker = core.act(|draft| draft.model.worker_for(pane, id))?;
+            }
+            Err(trouble) => break trouble.into(),
         }
     };
-    let (tab, pane) = draft.model.new_tab(&args.project, args.name, folder)?;
-    Ok(NewTab { tab, pane })
+    // Somebody else can have ended it.
+    let _ = core.act(|draft| draft.model.remove(pane));
+    Err(refusal)
+}
+
+fn new_worker_id() -> Result<WorkerId, Refusal> {
+    let random = file::random().map(|digits| digits[..8].to_owned());
+    let id = random.map_err(|e| e.to_string());
+    match id.and_then(|id| WorkerId::try_from(id).map_err(str::to_owned)) {
+        Ok(id) => Ok(id),
+        Err(why) => refuse(Reason::System, why),
+    }
+}
+
+/// Asks the worker to start the program of a pane.
+async fn give(
+    core: &Core,
+    pane: PaneId,
+    worker: &WorkerId,
+    command: &Text,
+    args: &[Text],
+    env: &Environment,
+) -> Result<(), Trouble> {
+    let found = core.look(|model| match model.look(pane) {
+        Ok((pane, _)) => match &pane.content {
+            Content::Terminal(terminal) => Some((terminal.program, pane.folder.clone())),
+            Content::Empty | Content::Unknown(_) => None,
+        },
+        Err(_) => None,
+    });
+    let Some((program, folder)) = found else {
+        let why = "the pane was ended before its program started".to_owned();
+        return Err(Trouble::NoWorker(why));
+    };
+    let start = Start {
+        program,
+        command: command.clone(),
+        args: args.to_vec(),
+        folder,
+        env: environment::for_pane(env, &core.starter.profile, pane, worker),
+    };
+    let link = core.link(worker).ok_or(Trouble::Gone)?;
+    link.start(start, first_size()).await
+}
+
+async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<NewTab, Refusal> {
+    let opening = Opening {
+        app: args.app,
+        program: args.program,
+        env: args.env,
+    };
+    open(core, opening, |draft, command| {
+        let folder = match args.folder {
+            Some(folder) => folder,
+            None => {
+                let project = draft.model.project(&args.project)?;
+                (project.folders.first().cloned()).unwrap_or_else(|| draft.home.clone())
+            }
+        };
+        let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, command)?;
+        Ok((pane, NewTab { tab, pane }))
+    })
+    .await
 }
 
 fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
@@ -303,8 +463,9 @@ fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
     Ok(Nothing {})
 }
 
-fn tab_close(draft: &mut Draft, args: TabClose) -> Result<ClosedTab, Refusal> {
-    let closed = draft.model.close_tab(args.tab)?;
+async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<ClosedTab, Refusal> {
+    let panes = core.look(|model| model.panes_of(args.tab))?;
+    let closed = close(&core, panes).await?;
     let (ended, hidden): (Vec<_>, Vec<_>) =
         (closed.into_iter()).partition(|(_, closed)| *closed == Closed::Ended);
     let ids = |panes: Vec<(PaneId, Closed)>| panes.into_iter().map(|(id, _)| id).collect();
@@ -314,39 +475,152 @@ fn tab_close(draft: &mut Draft, args: TabClose) -> Result<ClosedTab, Refusal> {
     })
 }
 
-fn pane_split(draft: &mut Draft, args: PaneSplit) -> Result<NewPane, Refusal> {
-    let pane = (draft.model).split(args.pane, args.direction, args.folder)?;
-    Ok(NewPane { pane })
+async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<NewPane, Refusal> {
+    let opening = Opening {
+        app: args.app,
+        program: args.program,
+        env: args.env,
+    };
+    open(core, opening, |draft, command| {
+        let old = draft.model.resolve(&args.pane)?;
+        let direction = args.direction.unwrap_or(Direction::Right);
+        let pane = (draft.model).split(old, direction, args.folder, command)?;
+        Ok((pane, NewPane { pane }))
+    })
+    .await
 }
 
-fn pane_close(draft: &mut Draft, args: PaneClose) -> Result<ClosedPane, Refusal> {
-    let closed = draft.model.close(args.pane)?;
+async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<ClosedPane, Refusal> {
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let closed = close(&core, vec![pane]).await?;
+    let closed = closed.first().map_or(Closed::Ended, |(_, closed)| *closed);
     Ok(ClosedPane { closed })
 }
 
+/// Closes panes that a tab shows, each by the rule for what is in it: all of them, or none.
+async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Closed)>, Refusal> {
+    let mut leaving = Vec::new();
+    for pane in panes {
+        leaving.push((pane, closing(core, pane).await?));
+    }
+    let ending = core.act(|draft| draft.model.close(&leaving))?;
+    for pane in ending {
+        end(core, pane).await?;
+    }
+    Ok(leaving)
+}
+
+/// The one rule for what closing a pane does: what is in it decides.
+async fn closing(core: &Core, pane: PaneId) -> Result<Closed, Refusal> {
+    let (state, worker) = core.look(|model| {
+        let (pane, worker) = model.look(pane)?;
+        let state = match &pane.content {
+            Content::Empty => None,
+            Content::Terminal(terminal) => Some((terminal.program, terminal.state)),
+            Content::Unknown(_) => return refuse(Reason::System, "it has an unknown content"),
+        };
+        if let (Some((_, Life::Ended(_))), Some(worker)) = (state, worker) {
+            model.usable(worker)?;
+        }
+        Ok((state, worker.cloned()))
+    })?;
+    let link = worker.and_then(|worker| core.link(&worker));
+    match (state, link) {
+        (None | Some((_, Life::Lost | Life::Ending)), _) => Ok(Closed::Ended),
+        (Some((_, Life::Starting | Life::Running { .. })), _) => Ok(Closed::Hidden),
+        (Some((_, Life::Ended(_))), None) => Ok(Closed::Ended),
+        // Something that it started can go on.
+        (Some((program, Life::Ended(_))), Some(link)) => {
+            match ending::running(&link, program).await {
+                Ok(left) if left.is_empty() => Ok(Closed::Ended),
+                Ok(_) => Ok(Closed::Hidden),
+                Err(Trouble::Gone) => Ok(Closed::Ended),
+                Err(trouble) => Err(trouble.into()),
+            }
+        }
+    }
+}
+
+/// Longer than an end takes when the worker answers: 5 s for the programs, and then about 2 s to
+/// kill them.
+const END: Duration = Duration::from_secs(12);
+const START: Duration = Duration::from_secs(5);
+
+async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<EndedPane, Refusal> {
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let is_starting = |found: &Content| matches!(found, Content::Terminal(terminal) if terminal.state == Life::Starting);
+    // Nobody can end what is not there yet.
+    let started = core.until(|model| !model.look(pane).is_ok_and(|(p, _)| is_starting(&p.content)));
+    if timeout(START, started).await.is_err() {
+        return Err(Trouble::NoAnswer.into());
+    }
+    let is_ending = core.act(|draft| draft.model.end(pane))?.is_some();
+    let left = match is_ending {
+        true => end(&core, pane).await?,
+        false => Vec::new(),
+    };
+    Ok(EndedPane { left })
+}
+
+/// Ends the program of a pane that the state has as ending. Gives what the system cannot end.
+async fn end(core: &Arc<Core>, pane: PaneId) -> Result<Vec<Process>, Refusal> {
+    let found = core.look(|model| {
+        let (pane, worker) = model.look(pane).ok()?;
+        match &pane.content {
+            Content::Terminal(terminal) => Some((terminal.program, worker?.clone())),
+            Content::Empty | Content::Unknown(_) => None,
+        }
+    });
+    let Some((program, worker)) = found else {
+        return Ok(Vec::new());
+    };
+    let (tell, told) = oneshot::channel();
+    // It goes on when this gives up.
+    tokio::spawn(ending::end(core.clone(), worker, program, tell));
+    let ended = async {
+        match told.await {
+            Ok(Ok(left)) => Ok(left),
+            Ok(Err(Trouble::NoAnswer)) => Err(Trouble::NoAnswer.into()),
+            // The connection ended, or somebody else ends it too.
+            Ok(Err(_)) | Err(_) => {
+                core.until(|model| model.look(pane).is_err()).await;
+                Ok(Vec::new())
+            }
+        }
+    };
+    let ended = timeout(END, ended).await;
+    ended.unwrap_or_else(|_| Err(Trouble::NoAnswer.into()))
+}
+
+fn worker_list(draft: &mut Draft, _: Nothing) -> Result<Workers, Refusal> {
+    let workers = draft.model.workers.clone();
+    Ok(Workers { workers })
+}
+
 fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
-    draft.model.hide(args.pane)?;
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.hide(pane)?;
     Ok(Nothing {})
 }
 
 fn pane_show(draft: &mut Draft, args: PaneShow) -> Result<ShownPane, Refusal> {
     let beside = match (args.beside, args.direction) {
-        (Some(beside), direction) => Some((beside, direction.unwrap_or(Direction::Right))),
+        (Some(beside), direction) => {
+            let beside = draft.model.resolve(&beside)?;
+            Some((beside, direction.unwrap_or(Direction::Right)))
+        }
         (None, None) => None,
         (None, Some(_)) => {
             return refuse(Reason::InvalidParams, "`direction` needs `beside`");
         }
     };
-    let tab = draft.model.show(args.pane, beside)?;
+    let pane = draft.model.resolve(&args.pane)?;
+    let tab = draft.model.show(pane, beside)?;
     Ok(ShownPane { tab })
 }
 
-fn pane_end(draft: &mut Draft, args: PaneEnd) -> Result<Nothing, Refusal> {
-    draft.model.end(args.pane)?;
-    Ok(Nothing {})
-}
-
 fn pane_resize(draft: &mut Draft, args: PaneResize) -> Result<Resized, Refusal> {
-    let moved = (draft.model).resize(args.pane, args.direction, args.by)?;
+    let pane = draft.model.resolve(&args.pane)?;
+    let moved = (draft.model).resize(pane, args.direction, args.by)?;
     Ok(Resized { moved })
 }

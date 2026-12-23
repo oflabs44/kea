@@ -1,12 +1,14 @@
 //! One client. Its task reads a request, does it, and writes the answer, one after the other. So a
-//! client that does not read stops only itself, and nothing piles up for it. The protocol does not
-//! promise this order, because terminals and slow commands will not keep it.
+//! client that does not read stops only itself, and nothing piles up for it. A command that waits
+//! for a worker runs beside that, and its answer comes when it is done.
 
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_protocol::client::{self, Ask, Commands, Event, FromClient, RequestId, encode_answer};
+use kea_protocol::client::{
+    self, Ask, Called, Commands, Event, FromClient, RequestId, encode_answer,
+};
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
@@ -15,7 +17,7 @@ use kea_protocol::worker::Done;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::core::Core;
 use crate::model::Refusal;
@@ -24,6 +26,9 @@ use crate::model::Refusal;
 const HELLO: Duration = Duration::from_secs(5);
 
 const READ: usize = 64 << 10;
+
+/// So many slow commands of one client run at the same time. Then it is not read.
+const SLOW: usize = 16;
 
 /// What the client gets without asking.
 enum Subscription {
@@ -40,12 +45,28 @@ struct Connection {
     agreement: Agreement,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
+    slow: Slow,
+}
+
+type Finished = (RequestId, Result<Called, Refusal>);
+
+/// The slow commands of this client. They go on when it goes, so that none is half done.
+struct Slow {
+    open: usize,
+    tell: mpsc::Sender<Finished>,
+    done: mpsc::Receiver<Finished>,
 }
 
 /// Serves a client until it goes, or until it says something after which nobody knows where the
 /// next frame starts.
 pub async fn serve(core: Arc<Core>, stream: UnixStream) {
+    let (tell, done) = mpsc::channel(SLOW);
     let mut connection = Connection {
+        slow: Slow {
+            open: 0,
+            tell,
+            done,
+        },
         revisions: core.revisions(),
         core,
         stream,
@@ -75,7 +96,8 @@ pub fn turn_away(stream: UnixStream) {
 
 impl Connection {
     async fn greet(&mut self) -> io::Result<()> {
-        let FromClient::Hello(hello) = self.next().await?.map_err(refused_hello)? else {
+        let hello = next(&mut self.stream, &mut self.buffer).await?;
+        let FromClient::Hello(hello) = hello.map_err(refused_hello)? else {
             return Err(io::ErrorKind::InvalidData.into());
         };
         self.agreement = client::VERSIONS.agree(hello.versions);
@@ -90,19 +112,25 @@ impl Connection {
 
     async fn talk(&mut self) -> io::Result<()> {
         loop {
-            let message = match &self.subscription {
-                Subscription::None => self.next().await?,
-                Subscription::From(_) => {
-                    let mut revisions = self.revisions.clone();
-                    // Both can be dropped at any moment without losing anything.
-                    tokio::select! {
-                        message = self.next() => message?,
-                        _ = revisions.changed() => {
-                            self.tell_changes().await?;
-                            continue;
-                        }
-                    }
+            let mut revisions = self.revisions.clone();
+            let is_subscribed = matches!(self.subscription, Subscription::From(_));
+            let (open, buffer, stream) = (self.slow.open, &mut self.buffer, &mut self.stream);
+            // Each can be dropped at any moment without losing anything.
+            let message = tokio::select! {
+                message = next(stream, buffer), if open < SLOW => message,
+                Some((id, called)) = self.slow.done.recv(), if open > 0 => {
+                    self.slow.open -= 1;
+                    self.done(id, called).await?;
+                    continue;
                 }
+                _ = revisions.changed(), if is_subscribed => {
+                    self.tell_changes().await?;
+                    continue;
+                }
+            };
+            let message = match message {
+                Ok(message) => message,
+                Err(e) => return self.last_answers(e).await,
             };
             match message {
                 Err(refused) => self.write(refused.encode()).await?,
@@ -117,19 +145,15 @@ impl Connection {
         }
     }
 
-    /// The next frame, or the refusal of one that makes no sense. An error ends the connection.
-    async fn next(&mut self) -> io::Result<Result<FromClient, Refused<RequestId>>> {
-        loop {
-            if let Some((frame, len)) = frame::split(&self.buffer).map_err(io::Error::other)? {
-                let message = FromClient::decode(frame).map_err(Refused::from);
-                self.buffer.drain(..len);
-                return Ok(message);
-            }
-            self.buffer.reserve(READ);
-            if self.stream.read_buf(&mut self.buffer).await? == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+    /// A client can say that it asks nothing more, and still wait for answers.
+    async fn last_answers(&mut self, e: io::Error) -> io::Result<()> {
+        while e.kind() == io::ErrorKind::UnexpectedEof && self.slow.open > 0 {
+            if let Some((id, called)) = self.slow.done.recv().await {
+                self.slow.open -= 1;
+                self.done(id, called).await?;
             }
         }
+        Err(e)
     }
 
     async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {
@@ -144,6 +168,16 @@ impl Connection {
                 self.done(id, Ok(Commands { commands })).await
             }
             Ask::DescribeCommand { command } => self.done(id, core.describe(&command)).await,
+            Ask::CallCommand { command, args } if core.is_slow(&command) => {
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let called = core.call(&command, args).await;
+                    // The client can be gone.
+                    let _ = tell.send((id, called)).await;
+                });
+                Ok(())
+            }
             Ask::CallCommand { command, args } => {
                 let called = core.call(&command, args).await;
                 self.done(id, called).await
@@ -196,6 +230,24 @@ impl Connection {
         // The state has a limit that keeps every message below its own.
         let frame = frame.map_err(io::Error::other)?;
         self.stream.write_all(&frame).await
+    }
+}
+
+/// The next frame, or the refusal of one that makes no sense. An error ends the connection.
+async fn next(
+    stream: &mut UnixStream,
+    buffer: &mut Vec<u8>,
+) -> io::Result<Result<FromClient, Refused<RequestId>>> {
+    loop {
+        if let Some((frame, len)) = frame::split(buffer).map_err(io::Error::other)? {
+            let message = FromClient::decode(frame).map_err(Refused::from);
+            buffer.drain(..len);
+            return Ok(message);
+        }
+        buffer.reserve(READ);
+        if stream.read_buf(buffer).await? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
     }
 }
 
