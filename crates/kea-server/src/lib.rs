@@ -10,6 +10,7 @@ mod background;
 mod commands;
 mod connection;
 mod core;
+mod deaths;
 mod ending;
 mod engine;
 mod environment;
@@ -18,6 +19,7 @@ mod launch;
 mod launchd;
 mod link;
 mod login;
+mod mark;
 mod model;
 mod registry;
 mod shell;
@@ -114,7 +116,9 @@ pub fn run(config: Config) -> io::Result<()> {
     take(&lock)?;
     let places = MOST_CLIENTS.min(sys::most_open_files()?.saturating_sub(OWN_FILES));
     let machine = file::machine(&folder)?;
-    let state = file::load(&folder)?;
+    let mut state = file::load(&folder)?;
+    // Before the engine makes a new mark.
+    deaths::count(&folder, &mut state);
     let socket = folder.join("socket");
     let left = launchd::left(&folder, &profile);
     let starter = Starter {

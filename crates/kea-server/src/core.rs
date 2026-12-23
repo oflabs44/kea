@@ -19,6 +19,7 @@ use crate::engine::Engine;
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
+use crate::mark;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
@@ -92,11 +93,11 @@ impl Core {
         Ok(Core {
             saver: Saver::start(&starter.folder, revision)?,
             machine: starter.machine.clone(),
-            starter,
             registry: commands::all(),
             begun,
             login: Login::default(),
-            engine: Engine::start()?,
+            engine: Engine::start(mark::open(&starter.folder)?)?,
+            starter,
             told_lingering: AtomicBool::new(false),
             phase: watch::Sender::new(Phase::Serving),
             home,

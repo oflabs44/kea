@@ -55,6 +55,69 @@ pub fn now() -> Time {
     Time(time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
 }
 
+/// How long one thread has used a processor, for another thread to ask.
+pub struct ThreadClock {
+    #[cfg(target_os = "linux")]
+    clock: libc::clockid_t,
+    #[cfg(target_os = "macos")]
+    port: libc::mach_port_t,
+}
+
+impl ThreadClock {
+    #[cfg(target_os = "linux")]
+    pub fn of_this_thread() -> io::Result<ThreadClock> {
+        let mut clock = 0;
+        // SAFETY: This thread runs, and it writes to a local.
+        match unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut clock) } {
+            0 => Ok(ThreadClock { clock }),
+            code => Err(io::Error::from_raw_os_error(code)),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn of_this_thread() -> io::Result<ThreadClock> {
+        // SAFETY: This thread runs. The port is the one that the thread library has itself, so
+        // nobody gives it back.
+        let port = unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) };
+        Ok(ThreadClock { port })
+    }
+
+    /// Zero when the thread has ended.
+    #[cfg(target_os = "linux")]
+    pub fn busy(&self) -> Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: Writes to a local. The clock of a thread that is gone gives an error.
+        unsafe { libc::clock_gettime(self.clock, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    /// Zero when the thread has ended.
+    #[cfg(target_os = "macos")]
+    pub fn busy(&self) -> Duration {
+        // SAFETY: It is plain data for which zeros are valid.
+        let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
+        let mut count = libc::THREAD_BASIC_INFO_COUNT;
+        // SAFETY: Writes to locals, at most as much as `count` says, which is the size of `info`.
+        // The port of a thread that is gone gives an error.
+        unsafe {
+            libc::thread_info(
+                self.port,
+                libc::THREAD_BASIC_INFO as libc::thread_flavor_t,
+                (&raw mut info).cast(),
+                &mut count,
+            )
+        };
+        let time = |time: libc::time_value_t| {
+            Duration::from_secs(time.seconds as u64)
+                + Duration::from_micros(time.microseconds as u64)
+        };
+        time(info.user_time) + time(info.system_time)
+    }
+}
+
 /// How long this thread has used a processor. A busy machine does not make it longer.
 pub fn busy() -> Duration {
     let mut time = libc::timespec {

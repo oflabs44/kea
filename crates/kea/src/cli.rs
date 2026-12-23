@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use kea_client::{
     Axis, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Pane, Profile,
-    Project, Reason, Role, Terminal, Text, Worker, WorkerState,
+    Project, Reason, Role, ScreenState, Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -787,7 +787,11 @@ pub fn program(terminal: &Terminal) -> String {
     // The same for `/usr/bin/bash` and `bash`.
     let command = OsString::from(terminal.command.clone());
     let name = Path::new(&command).file_name().unwrap_or(&command);
-    format!("{}, {state}", clean(&name.to_string_lossy()))
+    let screen = match terminal.screen {
+        ScreenState::Off => ", screen off (see 'kea pane reset')",
+        _ => "",
+    };
+    format!("{}, {state}{screen}", clean(&name.to_string_lossy()))
 }
 
 /// `share`: how much of the split around it this takes.

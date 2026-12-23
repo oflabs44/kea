@@ -11,14 +11,14 @@ use serde_json::{Value, json};
 use crate::client::{Home, Server, Way, eventually};
 use crate::workers::tab;
 
-fn home() -> (Home, Server) {
+pub fn home() -> (Home, Server) {
     let home = Home::with_workers(Way::Session);
     let server = home.serve();
     home.run(&["project", "new", "shop", "--folder", &home.mark()]);
     (home, server)
 }
 
-fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
+pub fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
     // Not `run`: a notice that output was lost is no error.
     let out = home.kea(&[&["capture", &pane.to_string(), "--json"], more].concat());
     assert!(out.status.success(), "{out:?}");
@@ -26,22 +26,22 @@ fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
 }
 
 /// The rows of the screen that have something.
-fn screen(home: &Home, pane: u64) -> Vec<String> {
+pub fn screen(home: &Home, pane: u64) -> Vec<String> {
     texts(&capture(home, pane, &[])["screen"])
 }
 
-fn texts(rows: &Value) -> Vec<String> {
+pub fn texts(rows: &Value) -> Vec<String> {
     let rows = rows.as_array().unwrap().iter();
     let rows = rows.map(|row| row.as_str().unwrap().to_owned());
     rows.filter(|row| !row.is_empty()).collect()
 }
 
-fn signal(process: &str, name: &str) {
+pub fn signal(process: &str, name: &str) {
     let done = Command::new("kill").args([name, process]).status();
     assert!(done.unwrap().success());
 }
 
-fn shows(home: &Home, pane: u64, text: &str) {
+pub fn shows(home: &Home, pane: u64, text: &str) {
     eventually(text, || screen(home, pane).iter().any(|row| row == text));
 }
 

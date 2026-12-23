@@ -10,16 +10,18 @@ use std::time::Duration;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId, WorkerState,
+    Content, Direction, Life, PaneId, Project, ProjectId, ScreenState, TabId, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
-use kea_protocol::worker::{Process, Size, Start};
+use kea_protocol::worker::{Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
+use crate::deaths::Event;
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -91,6 +93,17 @@ pub fn all() -> Registry {
         pane_capture,
     );
     all.short("pane.capture", "capture");
+    all.add_work(
+        "pane.reset",
+        "Start an empty screen for a terminal, from now on. What runs in it goes on. This also \
+         brings back a screen that the server switched off",
+        pane_reset,
+    );
+    all.add_work(
+        "pane.set-size",
+        "Set the size of a terminal, in columns and rows. Its program is told",
+        pane_set_size,
+    );
     all.add(
         "worker.list",
         "Show the processes that hold the programs of the projects",
@@ -385,6 +398,61 @@ fields! {
     }
 }
 
+fields! {
+    struct PaneReset {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+    }
+
+    struct PaneSetSize {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+        /// The columns, from 1 to 1000
+        cols: u64,
+        /// The rows, from 1 to 500
+        rows: u64,
+    }
+}
+
+/// The largest size of a terminal. A screen full of colours still fits in one frame for the worker,
+/// and no call of the library takes a second. 10,000 of each would need 1 GB.
+const MOST_COLS: u16 = 1000;
+const MOST_ROWS: u16 = 500;
+
+/// The wish is on disk before the screen is new, so that no server reads the old output again.
+async fn pane_reset(core: Arc<Core>, args: PaneReset) -> Result<Answer<Nothing>, Refusal> {
+    let (worker, program) = core.act(|draft| {
+        let (worker, program, _) = program(&draft.model, &args.pane)?;
+        draft.model.screen(&worker, program, Event::Reset);
+        Ok((worker, program))
+    })?;
+    core.settled().await;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.reset(program).await?;
+    Ok(Nothing {}.into())
+}
+
+async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Nothing>, Refusal> {
+    let cells = |wanted: u64, most: u16| {
+        let wanted = u16::try_from(wanted).ok().filter(|n| *n <= most);
+        wanted.and_then(NonZeroU16::new)
+    };
+    let (Some(cols), Some(rows)) = (cells(args.cols, MOST_COLS), cells(args.rows, MOST_ROWS))
+    else {
+        let why = format!("a terminal has 1 to {MOST_COLS} columns and 1 to {MOST_ROWS} rows");
+        return refuse(Reason::InvalidParams, why);
+    };
+    let (worker, program, _) = core.look(|model| program(model, &args.pane))?;
+    let size = Size {
+        cols,
+        rows,
+        ..first_size()
+    };
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.resize(program, size).await?;
+    Ok(Nothing {}.into())
+}
+
 /// The most text in one answer, as JSON. Below the limit of a message.
 const MOST_TEXT: usize = MAX_JSON / 4 * 3;
 
@@ -457,6 +525,20 @@ async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::C
 
 /// The program of a pane, when its screen can be there.
 fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+    let (worker, program, screen) = program(model, pane)?;
+    if screen == ScreenState::Off {
+        let PaneId(pane) = model.resolve(pane)?;
+        let why = format!(
+            "the screen of this pane is off, because the server ended three times while it worked \
+             on it. The program goes on. For an empty screen from now on: kea pane reset {pane}"
+        );
+        return refuse(Reason::NoScreen, why);
+    }
+    Ok((worker, program))
+}
+
+/// The worker and the program of a pane, when both can be there, and what its screen is.
+fn program(model: &Model, pane: &PaneRef) -> Result<(WorkerId, ProgramId, ScreenState), Refusal> {
     let (pane, worker) = model.look(model.resolve(pane)?)?;
     let Content::Terminal(terminal) = &pane.content else {
         return refuse(Reason::NoTerminal, "the pane has no terminal");
@@ -468,7 +550,7 @@ fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> 
         }
         (_, Some(worker)) => {
             model.usable(worker)?;
-            Ok((worker.clone(), terminal.program))
+            Ok((worker.clone(), terminal.program, terminal.screen))
         }
     }
 }
