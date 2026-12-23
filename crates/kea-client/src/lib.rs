@@ -1,23 +1,29 @@
 //! The other end of the server: finds it, connects, and asks. The command line uses it, and the
 //! app will.
 
+mod copy;
 mod profile;
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-pub use kea_protocol::client::{Ask, Called, Command, Commands, Field, Kind, Role};
-use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS, read_result};
+pub use kea_protocol::client::{Ask, Called, Changed, Command, Commands, Field, Kind, Role};
+use kea_protocol::client::{Event, FromServer, Hello, RequestId, VERSIONS, read_result};
 use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
-pub use kea_protocol::state::{Axis, Content, Layout, Pane, Project};
+pub use kea_protocol::state::{
+    Axis, Content, Layout, Pane, PaneId, Position, Project, ProjectId, TabId,
+};
 pub use kea_protocol::text::Text;
+use kea_protocol::worker::Done;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+pub use copy::StateCopy;
 pub use profile::{Profile, home};
 
 /// How long the server has for its hello.
@@ -27,7 +33,10 @@ const HELLO: Duration = Duration::from_secs(5);
 pub struct Connection {
     stream: UnixStream,
     buffer: Vec<u8>,
+    /// The ID of the last request.
     last: u64,
+    /// Changes that came while a request waited for its answer.
+    changes: VecDeque<Changed>,
 }
 
 #[derive(Debug)]
@@ -82,6 +91,7 @@ impl Connection {
             stream,
             buffer: Vec::new(),
             last: 0,
+            changes: VecDeque::new(),
         };
         let build = env!("CARGO_PKG_VERSION").to_owned();
         let hello = Hello {
@@ -120,6 +130,29 @@ impl Connection {
         self.ask(&Ask::CallCommand { command, args }).await
     }
 
+    /// From now on, [`Connection::changed`] gives each change after this position, and first one
+    /// that says what is now. Without a position, the first one has everything.
+    pub async fn subscribe(&mut self, after: Option<Position>) -> Result<(), Error> {
+        let Done {} = self.ask(&Ask::Subscribe { after }).await?;
+        Ok(())
+    }
+
+    /// Waits for the next change. It can be dropped at any moment without losing one.
+    pub async fn changed(&mut self) -> Result<Changed, Error> {
+        loop {
+            if let Some(changed) = self.changes.pop_front() {
+                return Ok(changed);
+            }
+            match self.next().await? {
+                FromServer::Event(Event::Changed(changed)) => return Ok(changed),
+                FromServer::Refused(refused) if refused.id.is_none() => {
+                    return Err(Error::Lost(refused.why));
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn ask<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
         self.last += 1;
         let asked = RequestId::Number(self.last);
@@ -129,9 +162,21 @@ impl Connection {
                 FromServer::Answer { id, result } if id == asked => {
                     return Ok(read_result(result)?);
                 }
-                // Only one request is ever open, so it is about this one, also without an ID.
-                FromServer::Refused(refused) => return Err(Error::Refused(refused)),
-                _ => {}
+                FromServer::Refused(refused) if refused.id.as_ref() == Some(&asked) => {
+                    return Err(Error::Refused(refused));
+                }
+                // The server could not read a message of ours, and does not know which one. It
+                // can be this one, and then no answer comes.
+                FromServer::Refused(refused) if refused.id.is_none() => {
+                    return Err(Error::Lost(refused.why));
+                }
+                FromServer::Event(Event::Changed(changed)) => self.changes.push_back(changed),
+                // For an earlier request that nobody waits for any more, or from a newer server.
+                FromServer::Answer { .. }
+                | FromServer::Refused(_)
+                | FromServer::Hello(_)
+                | FromServer::Event(Event::Unknown)
+                | FromServer::Unknown { .. } => {}
             }
         }
     }

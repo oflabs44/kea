@@ -1,0 +1,44 @@
+//! The state of a server as a client keeps it.
+
+use kea_protocol::client::Changed;
+use kea_protocol::state::{Position, Project};
+
+use crate::Error;
+
+/// A copy of the projects of a server, which each [`Changed`] brings up to date. The rule is in
+/// `docs/protocol.md`, "Events".
+#[derive(Default)]
+pub struct StateCopy {
+    position: Option<Position>,
+    projects: Vec<Project>,
+}
+
+impl StateCopy {
+    /// Give it to [`crate::Connection::subscribe`] to get what is newer. `None`: nothing came yet.
+    pub fn position(&self) -> Option<&Position> {
+        self.position.as_ref()
+    }
+
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    /// An error leaves the copy as it was. Then only everything again helps.
+    pub fn apply(&mut self, changed: Changed) -> Result<(), Error> {
+        let Changed {
+            position,
+            projects,
+            changed,
+        } = changed;
+        // The new ones come first, so they win.
+        let find = |id| changed.iter().chain(&self.projects).find(|p| p.id == id);
+        let projects: Option<Vec<_>> = projects.into_iter().map(|id| find(id).cloned()).collect();
+        let Some(projects) = projects else {
+            let why = "it names a project that it did not send";
+            return Err(Error::Lost(why.to_owned()));
+        };
+        self.position = Some(position);
+        self.projects = projects;
+        Ok(())
+    }
+}

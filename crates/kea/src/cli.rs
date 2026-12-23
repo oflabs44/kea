@@ -50,6 +50,7 @@ enum Wanted {
     /// The text that Kea shows without a server, and then the server's commands.
     Help(&'static str),
     Call(Vec<OsString>),
+    Events,
 }
 
 pub struct Invocation {
@@ -67,6 +68,10 @@ impl Invocation {
         Invocation::new(options, Wanted::Call(words))
     }
 
+    pub fn events(options: Options) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Events)
+    }
+
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
         Ok(Invocation {
             profile: Profile::choose(options.profile)?,
@@ -77,7 +82,7 @@ impl Invocation {
 }
 
 /// Why nothing was done.
-enum Failure {
+pub enum Failure {
     Usage(String),
     NoServer(String),
     Refused(Reason, String),
@@ -141,6 +146,10 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     let words = match wanted {
         Wanted::Call(words) => words,
         Wanted::Help(text) => return help(text, json, connection).await,
+        Wanted::Events => {
+            crate::events::follow(connection?, json).await?;
+            return Ok(String::new());
+        }
     };
     let mut connection = connection?;
     let commands = connection.commands().await?;
@@ -207,7 +216,7 @@ fn find<'a, 'w>(commands: &'a [Command], words: &'w [OsString]) -> Result<Found<
     Err(Failure::Usage(format!("'{first}' needs one of:{near}")))
 }
 
-fn is_help(word: &OsString) -> bool {
+pub fn is_help(word: &OsString) -> bool {
     word == "--help" || word == "-h"
 }
 
@@ -497,12 +506,12 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
     }
 }
 
-fn folder(path: Text) -> String {
+pub fn folder(path: Text) -> String {
     clean(&OsString::from(path).to_string_lossy())
 }
 
 /// A text without the characters that a terminal would obey. A path can have some.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let mut clean = String::new();
     for c in text.chars() {
         match c.is_control() {

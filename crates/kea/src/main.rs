@@ -1,6 +1,7 @@
 //! The `kea` binary.
 
 mod cli;
+mod events;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -13,12 +14,15 @@ const HELP: &str = "\
 Kea, an agentic developer environment.
 
 Usage: kea <command> [arguments]
+       kea events
        kea serve
        kea worker <options>
 
 A command is something that the server does, such as 'kea project new shop'.
 
 Built in:
+  events         Prints each change of the server as it comes: see
+                 'kea events --help'
   serve          Runs the server of a profile, in the foreground
   worker         Holds the programs of one project. The server starts it: see
                  'kea worker --help'
@@ -31,6 +35,27 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs.
+";
+
+const EVENTS_HELP: &str = "\
+Prints each change of the projects, tabs, and panes as it comes, until Ctrl+C.
+
+Usage: kea events [--json]
+
+The first line says what is there now. For a person, each line after it has the
+revision, the project, and what is different. When the reader is slow, several
+changes come as one.
+
+Options:
+  --json            Print one JSON object on each line: 'run' and 'revision',
+                    'projects' (the ID of every project), and 'changed' (each
+                    project that is new or different, whole). The first line has
+                    every project. See 'events.changed' in docs/protocol.md
+  --profile <name>  Which Kea: see 'kea --help'
+  -h, --help        Show this help
+
+It ends with exit code 0 when nobody reads its output any more, 1 when the server
+goes, and 3 when no server runs.
 ";
 
 const WORKER_HELP: &str = "\
@@ -97,13 +122,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         None => Ok(()),
         Some(extra) => Err(unknown(extra)),
     };
+    let wants_help = words.get(1).is_some_and(cli::is_help);
     match first.to_str() {
-        Some("serve")
-            if words
-                .get(1)
-                .is_some_and(|word| word == "--help" || word == "-h") =>
-        {
-            Ok(Invocation::Say(HELP.to_owned()))
+        Some("serve") if wants_help => Ok(Invocation::Say(HELP.to_owned())),
+        Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
+        Some("events") => {
+            alone?;
+            Ok(Invocation::Command(cli::Invocation::events(options)?))
         }
         Some("serve") => {
             alone?;
