@@ -98,6 +98,7 @@ pub fn run(config: Config) -> io::Result<()> {
         project,
         machine,
     } = config;
+    sys::keep_open_files()?;
     let lock = File::open(&state)?;
     lock.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => io::Error::other("this project already has a worker"),

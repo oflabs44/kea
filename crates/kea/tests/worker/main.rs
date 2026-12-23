@@ -960,7 +960,8 @@ fn a_program_gets_its_environment_and_usual_signals_and_nothing_else() {
 
 #[test]
 fn a_program_gets_no_file_of_the_worker() {
-    let worker = Worker::new();
+    // Also none that the worker got from whoever started it.
+    let worker = Worker::with(kea_after("exec 9</dev/null"));
     let (mut server, _) = worker.serve();
     server.start(1, &["cat"]).unwrap();
     server.start_plain(2, &["true"]).unwrap();
