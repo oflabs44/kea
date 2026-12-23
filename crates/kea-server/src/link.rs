@@ -517,10 +517,10 @@ impl Task {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
                 (Pending::Watch(_) | Pending::ResizeAgain, _) => {}
-                (Pending::Sent(_, _, reply), End::Silent) => {
+                (Pending::Sent(_, reply), End::Silent) => {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
-                (Pending::Sent(_, _, reply), End::Over | End::Released) => {
+                (Pending::Sent(_, reply), End::Over | End::Released) => {
                     let _ = reply.send(Err(Trouble::Gone));
                 }
                 (
@@ -574,7 +574,19 @@ enum Pending {
     Watch(ProgramId),
     /// Nothing answers input. But the worker handles what it hears in order, and says at once when
     /// it drops some. So the answer to a question behind it proves that it was taken.
-    Sent(ProgramId, Option<Reason>, Reply<()>),
+    Sent(Sent, Reply<()>),
+}
+
+struct Sent {
+    program: ProgramId,
+    bytes: u64,
+    dropped: Option<Reason>,
+}
+
+impl Sent {
+    fn is(&self, program: ProgramId, bytes: u64) -> bool {
+        self.dropped.is_none() && self.program == program && self.bytes == bytes
+    }
 }
 
 /// A program whose output the worker sends.
@@ -731,10 +743,12 @@ impl Talk<'_> {
                     }
                 };
                 self.write(&frame).await?;
-                (
-                    Ask::Inspect { program },
-                    Pending::Sent(program, None, reply),
-                )
+                let sent = Sent {
+                    program,
+                    bytes: bytes.len() as u64,
+                    dropped: None,
+                };
+                (Ask::Inspect { program }, Pending::Sent(sent, reply))
             }
             Job::Reset(program, reply) => {
                 let _ = reply.send(self.reset(program));
@@ -855,7 +869,7 @@ impl Talk<'_> {
                     Pending::Ask(reply)
                     | Pending::Forget(_, reply)
                     | Pending::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
-                    Pending::Sent(_, _, reply) => drop(reply.send(Err(trouble))),
+                    Pending::Sent(_, reply) => drop(reply.send(Err(trouble))),
                     Pending::Watch(_) | Pending::ResizeAgain => {}
                 }
                 return Ok(());
@@ -916,12 +930,16 @@ impl Talk<'_> {
                 return false;
             }
             Heard::Dropped(program, bytes, reason) => {
-                for open in self.open.values_mut() {
-                    if let Pending::Sent(id, dropped, _) = &mut open.reply
-                        && *id == program
-                    {
-                        *dropped = Some(reason);
-                    }
+                // The oldest of that length, because the worker drops a frame whole, and in order.
+                let sent = self
+                    .open
+                    .values_mut()
+                    .find_map(|open| match &mut open.reply {
+                        Pending::Sent(sent, _) if sent.is(program, bytes) => Some(sent),
+                        _ => None,
+                    });
+                if let Some(sent) = sent {
+                    sent.dropped = Some(reason);
                 }
                 (core.streams).dropped(&self.task.terminal(program), bytes, reason);
                 return false;
@@ -967,8 +985,16 @@ impl Talk<'_> {
                 let _ = reply.send(answer);
             }
             Pending::Ask(reply) => drop(reply.send(answer)),
-            Pending::Sent(_, None, reply) => drop(reply.send(answer.map(drop))),
-            Pending::Sent(_, Some(reason), reply) => {
+            Pending::Sent(Sent { dropped: None, .. }, reply) => {
+                let _ = reply.send(answer.map(drop));
+            }
+            Pending::Sent(
+                Sent {
+                    dropped: Some(reason),
+                    ..
+                },
+                reply,
+            ) => {
                 let why = match reason {
                     Reason::InputFull => "the program does not read its input, and too much waits",
                     Reason::Ended => "the program has ended",

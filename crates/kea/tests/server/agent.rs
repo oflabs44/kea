@@ -130,13 +130,25 @@ fn what_cannot_be_typed_is_refused() {
     let empty = home.call(&["tab", "new", "shop"])["pane"].to_string();
     assert_eq!(home.fails(&["pane", "send", &empty, "x"]).1, "no_terminal");
     // A program that does not read: nothing of what has no room arrives, and that is said.
-    let deaf = tab(&home, "stty raw -echo; exec sleep 1000").to_string();
-    let text = "x".repeat(100_000);
-    let full = (0..20).any(|_| {
-        let out = home.kea(&["pane", "send", &deaf, &text, "--json"]);
-        String::from_utf8_lossy(&out.stderr).contains("input_full")
+    let deaf = tab(&home, "stty raw -echo; echo ready; exec sleep 1000");
+    shows(&home, deaf, "ready");
+    crate::streams::block_on(async {
+        let connection = crate::streams::open(&home).await;
+        let send = |text: &str| {
+            let args = json!({"pane": deaf, "text": text});
+            let args = args.as_object().unwrap().clone();
+            connection.call("pane.send".to_owned(), args)
+        };
+        let text = "x".repeat(100_000);
+        for _ in 0..10 {
+            send(&text).await.unwrap();
+        }
+        // The first one goes over the limit, whole. Only the one behind it is refused.
+        let (last, late) = tokio::join!(send(&text), send("y"));
+        assert!(last.is_ok(), "it arrived");
+        let refused = late.expect_err("there is no room").to_string();
+        assert!(refused.contains("does not read"), "{refused}");
     });
-    assert!(full, "it took everything");
     // One that ended.
     let ended = tab(&home, "exit 3").to_string();
     home.kea(&["wait", &ended]);
