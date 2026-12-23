@@ -44,10 +44,12 @@ both_ways! {
     closing_keeps_what_runs
     ending_a_pane_kills_after_5_seconds
     ending_a_pane_ends_all_that_it_started
+    ending_a_pane_wakes_a_stopped_program
     a_server_that_is_killed_while_it_ends_a_pane_finishes_it
     a_server_that_is_killed_while_it_starts_a_program_loses_none
     a_program_knows_its_pane
     a_program_that_cannot_start_leaves_no_pane
+    a_worker_that_dies_at_once_is_told_at_once
 }
 
 /// Counts in a file, for ever.
@@ -167,6 +169,15 @@ fn programs_outlive_the_server(way: Way) {
             Err(_) => return assert_eq!(way, Way::Session),
         };
         assert_eq!(out.status.success(), way == Way::Systemd);
+        if way == Way::Systemd {
+            let mut ask = Command::new("systemctl");
+            ask.args(["--user", "show", &unit, "-p", "OOMPolicy,ExitType"]);
+            let set = String::from_utf8(ask.output().unwrap().stdout).unwrap();
+            // One program without memory does not end the others, and a daemon outlives the worker.
+            for wanted in ["OOMPolicy=continue", "ExitType=cgroup"] {
+                assert!(set.lines().any(|line| line == wanted), "{set}");
+            }
+        }
     }
     goes_on(&home);
     // A second server does not start, and changes nothing.
@@ -210,21 +221,27 @@ fn a_program_that_ends_without_a_server_is_found_ended(way: Way) {
 fn the_programs_of_a_killed_worker_are_lost(way: Way) {
     let (home, server, pane) = with_program(way, COUNT);
     let mut client = server.client();
-    let ended = tab(&home, "exit 3");
+    let [ended, closed_later] = [(); 2].map(|()| tab(&home, "exit 3"));
     let is_ended = |life| life == Some(Life::Ended(Exit::Code(3)));
-    becomes(&mut client, ended, "ended", is_ended);
+    for pane in [ended, closed_later] {
+        becomes(&mut client, pane, "ended", is_ended);
+    }
     let before = worker(&mut client);
     kill("-KILL", &pid(&mut client).to_string());
     becomes(&mut client, pane, "lost", |life| life == Some(Life::Lost));
     // What was known about the end of a program stays.
     assert!(is_ended(life(&mut client, ended)));
     assert!(client.state().workers.is_empty());
-    // The project goes on with a new worker, and the old pane can be closed.
+    // The project goes on with a new worker, and the old panes can be closed, also the one whose
+    // program the new worker never had.
     let new = tab(&home, "exec sleep 1000");
     assert!(is_running(life(&mut client, new)));
     assert_ne!(worker(&mut client).id, before.id);
-    let closed = home.run(&["pane", "close", &pane.to_string()]);
-    assert_eq!(closed["closed"], "ended");
+    for pane in [pane, closed_later] {
+        let closed = home.run(&["pane", "close", &pane.to_string()]);
+        assert_eq!(closed["closed"], "ended");
+        assert_eq!(life(&mut client, pane), None);
+    }
     drop(server);
     let server = home.serve();
     becomes(&mut server.client(), ended, "still ended", is_ended);
@@ -416,6 +433,61 @@ fn ending_a_pane_ends_all_that_it_started(way: Way) {
     assert_eq!(processes(&home, "sleep 4"), 0);
 }
 
+fn ending_a_pane_wakes_a_stopped_program(way: Way) {
+    let script = r#"trap 'echo > "$0heard"; exit' HUP; echo > "$0up"
+        while :; do sleep 0.05; done"#;
+    let (home, server, pane) = with_program(way, script);
+    exists(&home, "up");
+    let Some(Life::Running { pid }) = life(&mut server.client(), pane) else {
+        panic!("it does not run");
+    };
+    kill("-STOP", &pid.to_string());
+    home.run(&["pane", "end", &pane.to_string()]);
+    // It could end by itself, and was not only killed after the 5 seconds.
+    assert!(home.path.join("heard").exists());
+}
+
+/// A crash can only be repaired when the disk knows what was wanted.
+#[test]
+fn nothing_starts_or_ends_before_it_is_on_disk() {
+    let script = r#"trap 'echo > "$0heard"' HUP; echo > "$0up"; while :; do sleep 0.05; done"#;
+    let (home, server, pane) = with_program(Way::Session, script);
+    exists(&home, "up");
+    // The server writes its state here first, and nobody reads this pipe: the disk stands still.
+    let new = home.folder().join("state.json.new");
+    let made = Command::new("mkfifo").arg(&new).status();
+    assert!(made.unwrap().success());
+    let mut client = server.client();
+    let script = json!(["sh", "-c", r#"echo > "$0started"; sleep 1000"#, home.mark()]);
+    let start = json!({"project": "shop", "app": "terminal", "program": script});
+    send(&server, "pane.end", json!({"pane": pane}));
+    send(&server, "tab.new", start);
+    becomes(&mut client, pane, "ending", |life| {
+        life == Some(Life::Ending)
+    });
+    eventually("the new pane", || all(&client.state()).len() == 2);
+    thread::sleep(Duration::from_secs(1));
+    for file in ["heard", "started"] {
+        assert!(!home.path.join(file).exists(), "{file} before it was saved");
+    }
+    server.kill();
+    fs::remove_file(new).unwrap();
+    // As if nobody had asked for either.
+    let server = home.serve();
+    let mut client = server.client();
+    becomes(&mut client, pane, "it runs", is_running);
+    assert_eq!(all(&client.state()).len(), 1);
+}
+
+/// Asks for a command, and does not wait for its answer.
+fn send(server: &Server, command: &str, args: serde_json::Value) {
+    use kea_protocol::client::{Ask, RequestId};
+    let command = command.to_owned();
+    let args = args.as_object().unwrap().clone();
+    let ask = Ask::CallCommand { command, args };
+    (server.client()).send(&ask.encode(&RequestId::Number(1)).unwrap());
+}
+
 fn a_server_that_is_killed_while_it_ends_a_pane_finishes_it(way: Way) {
     let (home, server, pane) = with_program(way, STUBBORN);
     exists(&home, "stubborn");
@@ -430,6 +502,11 @@ fn a_server_that_is_killed_while_it_ends_a_pane_finishes_it(way: Way) {
         });
         becomes(&mut client, pane, "ending", |life| {
             life == Some(Life::Ending)
+        });
+        // Only what is on disk outlives it.
+        eventually("the wish is on disk", || {
+            let state = fs::read_to_string(home.state_file()).unwrap();
+            state.contains(r#""state":"ending""#)
         });
         kill("-KILL", &server.process.id().to_string());
         assert!(call.join().unwrap());
@@ -446,16 +523,9 @@ fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
     let mut server = home.serve();
     home.run(&["project", "new", "shop"]);
     let args = json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"]});
-    let args = args.as_object().unwrap().clone();
     let mut found = Vec::new();
     for round in 0..12 {
-        use kea_protocol::client::{Ask, RequestId};
-        let command = "tab.new".to_owned();
-        let args = args.clone();
-        let ask = Ask::CallCommand { command, args };
-        server
-            .client()
-            .send(&ask.encode(&RequestId::Number(1)).unwrap());
+        send(&server, "tab.new", args.clone());
         // At another moment of the start each time. The first start takes the longest.
         thread::sleep(Duration::from_millis(round * round));
         server.kill();
@@ -599,6 +669,118 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
         panic!("{state:?}")
     };
     assert_eq!(terminal.command, std::ffi::OsString::from("/bin/sh").into());
+}
+
+fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
+    let home = Home::with_workers(way);
+    // A server whose own program is replaced while it runs, by one that only fails.
+    let kea = home.path.join("kea");
+    let mut copy = Command::new("cp");
+    let copied = copy.arg(env!("CARGO_BIN_EXE_kea")).arg(&kea).status();
+    assert!(copied.unwrap().success());
+    let mut serve = home.command(&kea);
+    serve.arg("serve");
+    let server = Server::start(serve, home.socket());
+    fs::remove_file(&kea).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", &kea).unwrap();
+    home.run(&["project", "new", "shop"]);
+    let mut client = server.client();
+    let begin = Instant::now();
+    let args = json!({"project": "shop", "app": "terminal", "program": ["sh"]});
+    assert_eq!(client.call("tab.new", args).unwrap_err(), Reason::NoWorker);
+    // Far below the time that a worker has until it listens.
+    assert!(begin.elapsed() < Duration::from_secs(4));
+    let state = client.state();
+    assert!(all(&state).is_empty() && state.workers.is_empty());
+}
+
+/// Such as after an older state file came back.
+#[test]
+fn a_project_whose_worker_has_unknown_programs_stays() {
+    let (home, server, _) = with_program(Way::Session, COUNT);
+    server.kill();
+    home.change_state(|state| state["projects"][0]["tabs"] = json!([]));
+    let server = home.serve();
+    let mut client = server.client();
+    eventually("the program is found", || {
+        client.state().workers[0].others.len() == 1
+    });
+    let (_, reason, why) = home.fails(&["project", "remove", "shop"]);
+    assert_eq!(reason, "not_empty");
+    assert!(why.contains("kea worker list"), "{why}");
+    let list = home.kea(&["worker", "list"]).stdout;
+    assert!(String::from_utf8(list).unwrap().contains("command: sh"));
+    goes_on(&home);
+}
+
+#[test]
+fn a_program_gets_nothing_that_belongs_to_the_server() {
+    let home = Home::with_workers(Way::Session);
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    // Of a terminal, an editor, and a service. The last two are the user's own.
+    let foreign = ["VTE_VERSION", "NVIM", "LISTEN_FDS", "STATE_DIRECTORY"];
+    for name in foreign.iter().chain(&["LISTEN_PORT", "MINE"]) {
+        serve.env(name, "1");
+    }
+    serve.arg("serve");
+    let server = Server::start(serve, home.socket());
+    home.run(&["project", "new", "shop"]);
+    let script = r#"env > "$0env_"; mv "$0env_" "$0env"; sleep 1000"#;
+    let program = json!(["sh", "-c", script, home.mark()]);
+    let args = json!({"project": "shop", "app": "terminal", "program": program});
+    server.client().call("tab.new", args).unwrap();
+    exists(&home, "env");
+    let env = fs::read_to_string(home.path.join("env")).unwrap();
+    let has = |name: &str| env.lines().any(|line| line == format!("{name}=1"));
+    for name in foreign {
+        assert!(!has(name), "{name}");
+    }
+    assert!(has("LISTEN_PORT") && has("MINE"));
+}
+
+/// A worker keeps what it gets for its whole life.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_that_is_a_child_gets_nothing_of_the_server() {
+    use std::collections::BTreeMap;
+    let home = Home::with_workers(Way::Session);
+    // The server itself got a file that is open.
+    let mut shell = home.command("sh");
+    let script = r#"exec 7> "$0-open"; exec "$0" serve"#;
+    shell.args(["-c", script, &home.own_kea()]);
+    let server = Server::start(shell, home.socket());
+    home.run(&["project", "new", "shop"]);
+    tab(&home, "exec sleep 1000");
+    let worker = worker(&mut server.client());
+    let WorkerState::Running { pid } = worker.state else {
+        panic!("{worker:?}");
+    };
+    let open = |pid: u32| -> BTreeMap<u32, String> {
+        let entries = fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+        let entries = entries.filter_map(|entry| {
+            let path = entry.unwrap().path();
+            // Sockets have a number of their own in here. One can be closed by now.
+            let what = fs::read_link(&path).ok()?.to_str()?.to_owned();
+            Some((path.file_name()?.to_str()?.parse().ok()?, what))
+        });
+        entries.collect()
+    };
+    let (mut of_worker, of_server) = (open(pid), open(server.process.id()));
+    assert!(of_server.values().any(|what| what.ends_with("kea-open")));
+    let folder = home.folder().join("w").join(worker.id.as_str());
+    let error = folder.join("error").to_str().unwrap().to_owned();
+    let first = [0, 1, 2].map(|fd| of_worker.remove(&fd).unwrap());
+    assert_eq!(
+        first,
+        ["/dev/null".to_owned(), "/dev/null".to_owned(), error]
+    );
+    for what in of_worker.values() {
+        // These have no number that tells one from another.
+        let is_shared = !what.starts_with("anon_inode") && of_server.values().any(|of| of == what);
+        assert!(!is_shared, "{what}");
+    }
+    let environment = fs::read(format!("/proc/{pid}/environ")).unwrap();
+    assert!(environment.is_empty());
 }
 
 /// The service manager ends all of the server's own service, and the workers are not in it.

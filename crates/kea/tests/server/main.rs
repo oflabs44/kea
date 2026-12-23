@@ -5,6 +5,7 @@ mod client;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+mod strange;
 mod workers;
 
 use std::collections::BTreeSet;

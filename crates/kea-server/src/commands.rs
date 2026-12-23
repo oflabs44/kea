@@ -13,7 +13,7 @@ use kea_protocol::state::{
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Process, Size, Start};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::core::{Core, Draft};
 use crate::link::Trouble;
@@ -301,6 +301,14 @@ fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Ref
             "the project still has panes, in tabs or hidden",
         );
     }
+    let mut workers = draft.model.workers.iter();
+    if workers.any(|worker| worker.project == Some(project.id) && worker.has_others()) {
+        return refuse(
+            Reason::NotEmpty,
+            "the project has no panes, but its worker still has programs. To see them: \
+             kea worker list",
+        );
+    }
     draft.model.projects.remove(at);
     Ok(Nothing {})
 }
@@ -506,8 +514,10 @@ async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Clos
         leaving.push((pane, closing(core, pane).await?));
     }
     let ending = core.act(|draft| draft.model.close(&leaving))?;
-    for pane in ending {
-        end(core, pane).await?;
+    // All of them start first, so that trouble with one leaves no other half closed.
+    let ends: Vec<_> = (ending.into_iter()).map(|pane| end(core, pane)).collect();
+    for ended in ends {
+        ended.await?;
     }
     Ok(leaving)
 }
@@ -564,8 +574,12 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<EndedPane, Refusal> 
     Ok(EndedPane { left })
 }
 
-/// Ends the program of a pane that the state has as ending. Gives what the system cannot end.
-async fn end(core: &Arc<Core>, pane: PaneId) -> Result<Vec<Process>, Refusal> {
+/// Starts to end the program of a pane that the state has as ending. What this gives waits for the
+/// end, and has what the system cannot end.
+fn end(
+    core: &Arc<Core>,
+    pane: PaneId,
+) -> impl Future<Output = Result<Vec<Process>, Refusal>> + use<> {
     let found = core.look(|model| {
         let (pane, worker) = model.look(pane).ok()?;
         match &pane.content {
@@ -573,25 +587,32 @@ async fn end(core: &Arc<Core>, pane: PaneId) -> Result<Vec<Process>, Refusal> {
             Content::Empty | Content::Unknown(_) => None,
         }
     });
-    let Some((program, worker)) = found else {
-        return Ok(Vec::new());
-    };
-    let (tell, told) = oneshot::channel();
-    // It goes on when this gives up.
-    tokio::spawn(ending::end(core.clone(), worker, program, tell));
-    let ended = async {
-        match told.await {
-            Ok(Ok(left)) => Ok(left),
-            Ok(Err(Trouble::NoAnswer)) => Err(Trouble::NoAnswer.into()),
-            // The connection ended, or somebody else ends it too.
-            Ok(Err(_)) | Err(_) => {
-                core.until(|model| model.look(pane).is_err()).await;
-                Ok(Vec::new())
+    let told = found.map(|(program, worker)| {
+        let (tell, told) = oneshot::channel();
+        // It goes on when nobody waits any more.
+        tokio::spawn(ending::end(core.clone(), worker, program, tell));
+        told
+    });
+    let until = Instant::now() + END;
+    let core = core.clone();
+    async move {
+        let Some(told) = told else {
+            return Ok(Vec::new());
+        };
+        let ended = async {
+            match told.await {
+                Ok(Ok(left)) => Ok(left),
+                Ok(Err(Trouble::NoAnswer)) => Err(Trouble::NoAnswer.into()),
+                // The connection ended, or somebody else ends it too.
+                Ok(Err(_)) | Err(_) => {
+                    core.until(|model| model.look(pane).is_err()).await;
+                    Ok(Vec::new())
+                }
             }
-        }
-    };
-    let ended = timeout(END, ended).await;
-    ended.unwrap_or_else(|_| Err(Trouble::NoAnswer.into()))
+        };
+        let ended = timeout_at(until, ended).await;
+        ended.unwrap_or_else(|_| Err(Trouble::NoAnswer.into()))
+    }
 }
 
 fn worker_list(draft: &mut Draft, _: Nothing) -> Result<Workers, Refusal> {

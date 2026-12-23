@@ -14,30 +14,59 @@ use crate::sys;
 /// the new program that it runs there. Adapted from Kea v1 (`src/pty.rs`, see `NOTICE.md`), with
 /// what systemd sets (`systemd.exec(5)`).
 fn foreign(name: &str) -> bool {
-    const PREFIXES: [&str; 7] = [
-        "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_",
+    const PREFIXES: [&str; 9] = [
+        "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_", "KONSOLE_", "VSCODE_",
     ];
-    const NAMES: [&str; 20] = [
+    // Whole names where a person can have one that begins the same, such as `LISTEN_PORT`.
+    const NAMES: [&str; 48] = [
         "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
         "TERM_PROGRAM_VERSION",
         "TERM_SESSION_ID",
         "TERMINFO",
+        "TERMINFO_DIRS",
         "ITERM_SESSION_ID",
         "ALACRITTY_WINDOW_ID",
+        "VTE_VERSION",
+        "WINDOWID",
+        "WT_SESSION",
+        "WT_PROFILE_ID",
         "TMUX",
         "TMUX_PANE",
+        "STY",
+        "NVIM",
+        "NVIM_LISTEN_ADDRESS",
+        "VIM_TERMINAL",
         "COLUMNS",
         "LINES",
         "INVOCATION_ID",
+        "DEBUG_INVOCATION",
         "JOURNAL_STREAM",
+        "MAINPID",
+        "MAINPIDFDID",
         "MANAGERPID",
         "MANAGERPIDFDID",
         "NOTIFY_SOCKET",
         "SYSTEMD_EXEC_PID",
+        "LISTEN_FDS",
+        "LISTEN_FDNAMES",
+        "LISTEN_PID",
+        "LISTEN_PIDFDID",
+        "WATCHDOG_PID",
+        "WATCHDOG_USEC",
+        "CREDENTIALS_DIRECTORY",
+        "STATE_DIRECTORY",
+        "RUNTIME_DIRECTORY",
+        "CACHE_DIRECTORY",
+        "LOGS_DIRECTORY",
+        "CONFIGURATION_DIRECTORY",
         "MEMORY_PRESSURE_WATCH",
         "MEMORY_PRESSURE_WRITE",
+        "CPU_PRESSURE_WATCH",
+        "CPU_PRESSURE_WRITE",
+        "IO_PRESSURE_WATCH",
+        "IO_PRESSURE_WRITE",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }

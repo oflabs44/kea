@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, Part, Project, ProjectId,
@@ -33,6 +34,15 @@ const LONGEST_PATH: usize = 4096;
 /// The highest number for an ID or a revision: above it, not every language can read them. No use
 /// of Kea gets there, only a state file that somebody changed.
 pub const HIGHEST: u64 = 1 << 53;
+
+/// The highest ID that a worker is believed. A real one was given by a server, so it is far below.
+/// Half of all numbers are left, whatever a broken worker says.
+const HIGHEST_LISTED: u64 = HIGHEST / 2;
+
+/// The most room for the programs of one worker that no pane has, and for those of all workers, as
+/// JSON. With the largest state, they fit in one message.
+const OTHERS_OF_ONE: usize = MAX_JSON / 16;
+const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 
 /// Why a command is not done.
 #[derive(Debug)]
@@ -364,6 +374,7 @@ impl Model {
             project: Some(project.id),
             state: WorkerState::Connecting,
             others: Vec::new(),
+            left_out: 0,
         });
         Ok(new)
     }
@@ -381,6 +392,7 @@ impl Model {
             project,
             state: WorkerState::Connecting,
             others: Vec::new(),
+            left_out: 0,
         };
         self.workers = (self.projects.iter())
             .filter_map(|project| Some(connecting(project.worker.clone()?, Some(project.id))))
@@ -426,13 +438,25 @@ impl Model {
         if let Some(ProgramId(highest)) = others.iter().filter_map(id_of).max()
             && project.is_some()
         {
-            self.next_id = self.next_id.max(highest.saturating_add(1).min(HIGHEST));
+            self.next_id = self.next_id.max(highest + 1);
         }
+        let of_the_rest: usize = (self.workers.iter())
+            .filter(|worker| worker.id != *id)
+            .map(|worker| room_of(&worker.others))
+            .sum();
+        let mut room = OTHERS_OF_ONE.min(OTHERS_OF_ALL.saturating_sub(of_the_rest));
+        let all = others.len();
+        others.retain(|other| {
+            let left = room.checked_sub(room_of(other));
+            room = left.unwrap_or(room);
+            left.is_some()
+        });
         if let Some(worker) = self.workers.iter_mut().find(|worker| worker.id == *id) {
             worker.state = match project {
                 Some(_) => WorkerState::Running { pid },
                 None => WorkerState::Orphan { pid },
             };
+            worker.left_out = all - others.len();
             worker.others = others;
         }
         ending
@@ -472,6 +496,12 @@ impl Model {
     /// The worker has no programs, so it ends. The next program gets a new one.
     pub fn worker_released(&mut self, id: &WorkerId) {
         if let Some(at) = self.project_of(id) {
+            // Of a worker before this one: nothing of them is left to end.
+            for (pane, _, state) in self.terminals(at) {
+                if state == Life::Ending {
+                    self.lose_one(pane, state);
+                }
+            }
             Arc::make_mut(&mut self.projects[at]).worker = None;
         }
         self.workers.retain(|worker| worker.id != *id);
@@ -750,6 +780,20 @@ fn pane_mut(layout: &mut Layout, id: PaneId) -> Option<&mut Pane> {
             (parts.iter_mut()).find_map(|part| pane_mut(&mut part.layout, id))
         }
     }
+}
+
+/// An entry as the server takes it over. One with an ID that no server gave makes no sense.
+pub fn readable(listed: Listed) -> Listed {
+    match id_of(&listed) {
+        Some(ProgramId(id)) if id > HIGHEST_LISTED => Listed::Unreadable { program: None },
+        _ => listed,
+    }
+}
+
+/// How much of a message this takes.
+fn room_of(value: &impl serde::Serialize) -> usize {
+    // One more for the comma.
+    serde_json::to_vec(value).map_or(0, |json| json.len() + 1)
 }
 
 fn id_of(listed: &Listed) -> Option<ProgramId> {

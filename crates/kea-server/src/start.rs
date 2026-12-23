@@ -23,6 +23,8 @@ const WORKERS: &str = "w";
 const ERRORS: &str = "error";
 /// How long the user manager has. It answers in some ms.
 const MANAGER: Duration = Duration::from_secs(5);
+/// The pause between two questions about a unit that does not listen yet.
+const LOOK: Duration = Duration::from_millis(200);
 /// The first systemd with `ExitType=cgroup`.
 const OLDEST: u32 = 250;
 
@@ -45,6 +47,42 @@ enum How {
     Session,
 }
 
+/// A worker that was just started, to know at once when it ends before it listens.
+pub enum Starting {
+    Unit(String),
+    Session(tokio::process::Child),
+}
+
+impl Starting {
+    /// Waits for its end. Dropped when the worker listens: tokio collects a child all the same.
+    pub async fn over(self) {
+        match self {
+            Starting::Unit(unit) => {
+                // Nothing tells, and a worker that works listens before the first question.
+                loop {
+                    tokio::time::sleep(LOOK).await;
+                    if is_over(&unit).await {
+                        return;
+                    }
+                }
+            }
+            Starting::Session(mut child) => {
+                if child.wait().await.is_err() {
+                    std::future::pending().await
+                }
+            }
+        }
+    }
+}
+
+/// Whether systemd is sure that nothing of the unit runs.
+async fn is_over(unit: &str) -> bool {
+    let mut ask = Command::new("systemctl");
+    ask.args(["--user", "show", "-P", "ActiveState", unit]);
+    let state = output(ask).await.map(|out| out.stdout);
+    state.is_ok_and(|state| matches!(state.trim_ascii(), b"inactive" | b"failed"))
+}
+
 impl Starter {
     pub fn worker_folder(&self, id: &WorkerId) -> PathBuf {
         self.folder.join(WORKERS).join(id.as_str())
@@ -63,7 +101,7 @@ impl Starter {
     }
 
     /// Starts one. It does not listen yet when this is done. An error is for a person.
-    pub async fn start(&self, id: &WorkerId, project: ProjectId) -> Result<(), String> {
+    pub async fn start(&self, id: &WorkerId, project: ProjectId) -> Result<Starting, String> {
         let folder = self.worker_folder(id);
         SocketAddr::from_pathname(folder.join("socket")).map_err(|_| {
             format!(
@@ -84,7 +122,10 @@ impl Starter {
             &OsString::from(String::from(self.machine.clone())),
         ];
         match self.how(id).await? {
-            How::Unit(unit) => self.start_unit(&unit, &args).await,
+            How::Unit(unit) => {
+                self.start_unit(&unit, &args).await?;
+                Ok(Starting::Unit(unit))
+            }
             How::Session => self.start_child(&folder, &args),
         }
     }
@@ -137,17 +178,18 @@ impl Starter {
         }
     }
 
-    fn start_child(&self, folder: &Path, args: &[&OsStr]) -> Result<(), String> {
+    fn start_child(&self, folder: &Path, args: &[&OsStr]) -> Result<Starting, String> {
         let start = || {
             let errors = File::create(folder.join(ERRORS))?;
             let mut worker = Command::new(&self.binary);
-            // Nothing of the server's: whoever reads its output would wait for the worker too.
-            worker.args(args).current_dir("/");
+            // Nothing of the server's: whoever reads its output would wait for the worker too. And
+            // no environment, as it can hold secrets: the worker reads none, and each program comes
+            // with its own.
+            worker.args(args).current_dir("/").env_clear();
             worker.stdin(Stdio::null()).stdout(Stdio::null());
             worker.stderr(errors);
             sys::lead_a_session(&mut worker);
-            // Dropped, and tokio collects it when it ends.
-            tokio::process::Command::from(worker).spawn().map(drop)
+            (tokio::process::Command::from(worker).spawn()).map(Starting::Session)
         };
         start().map_err(|e| format!("cannot start a worker: {e}"))
     }

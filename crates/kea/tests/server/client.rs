@@ -135,6 +135,13 @@ impl Home {
         kea.to_str().unwrap().to_owned()
     }
 
+    /// Changes the state on disk, while no server runs.
+    pub fn change_state(&self, change: impl FnOnce(&mut Value)) {
+        let mut state = serde_json::from_slice(&fs::read(self.state_file()).unwrap()).unwrap();
+        change(&mut state);
+        fs::write(self.state_file(), state.to_string()).unwrap();
+    }
+
     /// Any program, which sees this home and no profile.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(&program);

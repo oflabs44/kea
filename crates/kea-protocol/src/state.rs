@@ -212,6 +212,20 @@ pub struct Worker {
     /// Its programs that no pane has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<Listed>,
+    /// How many more of them there are, that had no place in a message.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: usize,
+}
+
+impl Worker {
+    /// Whether it has programs that no pane has.
+    pub fn has_others(&self) -> bool {
+        !self.others.is_empty() || self.left_out > 0
+    }
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// What the server knows of a worker. One that is gone is in no list.

@@ -36,6 +36,9 @@ pub async fn end(
         let _ = tell.send(Ok(Vec::new()));
         return;
     };
+    // On disk first, or a server that dies now would leave the end half done: the next one would not
+    // know that somebody wanted it.
+    core.settled().await;
     let left = match hang_up_and_kill(&link, program).await {
         Ok(left) => left,
         Err(trouble) => return drop(tell.send(Err(trouble))),

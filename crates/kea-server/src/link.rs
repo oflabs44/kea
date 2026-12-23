@@ -26,13 +26,19 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::core::Core;
 use crate::ending;
-use crate::model::Refusal;
+use crate::model::{Refusal, readable};
+use crate::start::Starting;
 
 /// A worker that says nothing for so long, when it should, is silent.
 const SILENT: Duration = Duration::from_secs(5);
 /// How long a new worker has until it listens. Below [`SILENT`], so that one that never came is
 /// gone and not silent.
 const LISTENS: Duration = Duration::from_millis(4500);
+/// The longest pause before the next connection, when the last one was shorter than this. A worker
+/// that greets and closes must not keep the server busy.
+const PAUSE: Duration = Duration::from_secs(1);
+/// The first pause. Each next one is twice as long.
+const FIRST_PAUSE: Duration = Duration::from_millis(10);
 /// How often the task looks at a worker that belongs to another server.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
@@ -163,17 +169,22 @@ enum End {
 impl Task {
     async fn run(mut self, origin: Origin) {
         let core = self.core.clone();
-        let mut is_new = false;
+        let mut starting = None;
         if let Origin::New(project, revision) = origin {
-            is_new = true;
             core.tried(revision).await;
-            if let Err(why) = core.starter.start(&self.id, project).await {
-                return self.gone(|| Trouble::NoWorker(why.clone()));
+            match core.starter.start(&self.id, project).await {
+                Ok(process) => starting = Some(process),
+                Err(why) => return self.gone(|| Trouble::NoWorker(why.clone())),
             }
         }
+        // Its first program is still to come.
+        let mut is_new = starting.is_some();
         let mut patience = SILENT;
+        let mut pause = Duration::ZERO;
         loop {
-            match self.greet(is_new, patience).await {
+            let greeting = self.greet(starting.take(), patience).await;
+            let begin = Instant::now();
+            match greeting {
                 Greeting::Talks(conversation, pid, programs) => {
                     let end = self.talk(conversation, pid, programs, is_new).await;
                     patience = match end {
@@ -197,14 +208,30 @@ impl Task {
                 Greeting::Gone => return self.gone(|| Trouble::Gone),
             }
             is_new = false;
+            pause = match begin.elapsed() < PAUSE {
+                true => (pause * 2).clamp(FIRST_PAUSE, PAUSE),
+                false => Duration::ZERO,
+            };
+            // Jobs wait for the next connection meanwhile.
+            sleep(pause).await;
         }
     }
 
     /// Says that the worker is silent when it takes longer than `patience`, and goes on waiting.
-    async fn greet(&mut self, is_new: bool, patience: Duration) -> Greeting {
+    /// `starting`: the process of a worker that this server just started.
+    async fn greet(&mut self, starting: Option<Starting>, patience: Duration) -> Greeting {
         let core = self.core.clone();
         let id = self.id.clone();
-        let mut greeting = std::pin::pin!(greet(&core, &id, is_new));
+        let mut greeting = std::pin::pin!(async {
+            let greeting = greet(&core, &id, starting.is_some());
+            match starting {
+                Some(process) => tokio::select! {
+                    greeting = greeting => greeting,
+                    () = process.over() => Greeting::NotStarted,
+                },
+                None => greeting.await,
+            }
+        });
         if let Ok(greeting) = timeout(patience, &mut greeting).await {
             return greeting;
         }
@@ -485,7 +512,12 @@ impl Talk<'_> {
                 let _ = reply.send(started);
             }
             Pending::Forget(program, reply) => {
-                if answer.is_ok() {
+                // It has nothing of this one: it is the program of a worker that is gone.
+                let is_unknown = matches!(
+                    &answer,
+                    Err(Trouble::Refused(refusal)) if refusal.reason == Reason::NoSuchProgram
+                );
+                if answer.is_ok() || is_unknown {
                     self.programs.remove(&program);
                     core.learn(|model| model.program_forgotten(worker, program));
                 }
@@ -631,6 +663,7 @@ async fn hello(socket: &Path, machine: &MachineId) -> Result<Greeting, Failed> {
             _ => None,
         });
         if let Some(programs) = programs.await.map_err(closed)? {
+            let programs = programs.into_iter().map(readable).collect();
             return Ok(Greeting::Talks(conversation, pid, programs));
         }
     }
