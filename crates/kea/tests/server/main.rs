@@ -3,6 +3,7 @@
 mod arrange;
 mod client;
 mod events;
+mod workers;
 
 use std::collections::BTreeSet;
 use std::fs;

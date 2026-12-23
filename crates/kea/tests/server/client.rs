@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,27 +24,81 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 /// Everything that belongs to one test: a home folder with the state of its profiles.
 pub struct Home {
     pub path: PathBuf,
+    profile: String,
+    way: Way,
+}
+
+/// How the server of a home starts workers.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// As services of the user's systemd.
+    Systemd,
+    /// As children, as on macOS. The server gets no way to reach a systemd.
+    Session,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Way {
+    /// Whether this can be tested here. A Linux without a user manager fails, unless somebody says
+    /// that there is none, so that nobody thinks that it was tested.
+    pub fn works(self) -> bool {
+        if self == Way::Session {
+            return true;
+        }
+        if std::env::var_os("KEA_TEST_NO_SYSTEMD").is_some_and(|no| no == "1") {
+            // Not `eprintln!`, which the test harness keeps to itself.
+            let said = b"NOT TESTED with systemd, because of KEA_TEST_NO_SYSTEMD\n";
+            std::io::stderr().write_all(said).unwrap();
+            return false;
+        }
+        let mut ask = Command::new("systemctl");
+        let out = ask.args(["--user", "show", "-P", "Version"]).output();
+        assert!(
+            out.is_ok_and(|out| out.status.success()),
+            "there is no systemd for this user. Set KEA_TEST_NO_SYSTEMD=1 to test without it"
+        );
+        true
+    }
 }
 
 impl Home {
+    /// The server has the profile `dev`.
     pub fn new() -> Home {
+        Home::with(Way::Session, |_| "dev".to_owned())
+    }
+
+    /// For real workers. They have a profile of their own, because their services share one place.
+    pub fn with_workers(way: Way) -> Home {
+        Home::with(way, |count| format!("test-{}-{count}", std::process::id()))
+    }
+
+    fn with(way: Way, profile: impl Fn(u32) -> String) -> Home {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // Short, because the path of a socket has at most 103 bytes on macOS. A run that was
-        // stopped can have left a folder with the same process ID.
+        // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
+        // machine whose `/tmp` is full, and must be as short.
+        let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let path = PathBuf::from(format!("/tmp/kea-s{}-{count}", std::process::id()));
+            let path = PathBuf::from(format!("{root}/kea-s{}-{count}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => return Home { path },
+                Ok(()) => {
+                    let profile = profile(count);
+                    return Home { path, profile, way };
+                }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("{}: {e}", path.display()),
             }
         }
     }
 
-    /// The folder of the profile `dev`.
     pub fn folder(&self) -> PathBuf {
-        self.path.join("state/kea-dev")
+        self.path.join(format!("state/kea-{}", self.profile))
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -64,7 +119,19 @@ impl Home {
             .env_remove("KEA_PANE")
             .current_dir(&self.path)
             .stdin(Stdio::null());
+        if self.profile != "dev" {
+            command.env("KEA_PROFILE", &self.profile);
+        }
+        if self.way == Way::Session {
+            command.env_remove("XDG_RUNTIME_DIR");
+            command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+        }
         command
+    }
+
+    /// What only the processes of this test have in their arguments.
+    pub fn mark(&self) -> String {
+        format!("{}/", self.path.display())
     }
 
     pub fn kea(&self, args: &[&str]) -> Output {
@@ -132,7 +199,23 @@ impl Home {
 }
 
 impl Drop for Home {
+    /// Ends all that the test started, also when it failed. The worker of a test, and each program
+    /// that outlives its terminal, has the path of this home in its arguments.
     fn drop(&mut self) {
+        if self.way == Way::Systemd {
+            let units = format!("kea-{}-*", self.profile);
+            let mut end = Command::new("systemctl");
+            let end = end.args(["--user", "kill", "--signal=KILL", &units]);
+            let _ = end.output();
+        }
+        // Again until it finds none: a program that starts others all the time can win a round.
+        for _ in 0..50 {
+            let mut end = Command::new("pkill");
+            match end.args(["-KILL", "-f", &self.mark()]).output() {
+                Ok(out) if out.status.success() => {}
+                _ => break,
+            }
+        }
         let _ = fs::remove_dir_all(&self.path);
     }
 }
@@ -146,7 +229,9 @@ pub struct Server {
 impl Server {
     /// Waits until it says that it listens.
     pub fn start(mut command: Command, socket: PathBuf) -> Server {
-        let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
+        // A group of its own, so that a test can end it as a terminal does.
+        let command = command.stdout(Stdio::piped()).process_group(0);
+        let mut process = command.spawn().unwrap();
         let mut line = String::new();
         let out = process.stdout.take().unwrap();
         BufReader::new(out).read_line(&mut line).unwrap();

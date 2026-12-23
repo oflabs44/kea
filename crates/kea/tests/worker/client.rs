@@ -60,7 +60,8 @@ impl Worker {
         // A run that was stopped can have left a folder with the same process ID.
         let folder = loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let folder = PathBuf::from(format!("/tmp/kea-w{}-{count}", std::process::id()));
+            let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
+            let folder = PathBuf::from(format!("{root}/kea-w{}-{count}", std::process::id()));
             match fs::create_dir(&folder) {
                 Ok(()) => break folder,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
