@@ -4,6 +4,7 @@
 //! that it can see. Those that need real time need it for a rule of the protocol, in seconds.
 
 mod client;
+mod update;
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -195,13 +196,15 @@ fn versions_that_do_not_fit_leave_only_become() {
     };
     server.type_in(1, "x");
     assert_eq!(refused(&mut server), (None, Reason::Version));
-    // Until the worker can do it. Nothing changed, and the connection goes on.
-    let binary = Text::Utf8("/bin/true".into());
-    for _ in 0..2 {
-        let binary = binary.clone();
-        let answer = server.ask(Ask::Become { binary });
-        assert_eq!(answer, Err(Reason::Rehearsal));
-    }
+    // One that does not work changes nothing, and the connection goes on.
+    let binary = |path: &str| Text::Utf8(path.into());
+    let bad = binary("/no/such/kea");
+    let answer = server.ask(Ask::Become { binary: bad });
+    assert_eq!(answer, Err(Reason::Rehearsal));
+    let good = binary(env!("CARGO_BIN_EXE_kea"));
+    server.request(Ask::Become { binary: good });
+    assert!(matches!(server.next(), Got::Over));
+    worker.serve().0.start(1, &["cat"]).unwrap();
 }
 
 #[test]
@@ -974,13 +977,18 @@ def is_open(fd):
 print([fd for fd in range(1024) if is_open(fd)])
 ";
     let list = ["python3", "-c", list];
-    server.start(3, &list).unwrap();
-    server.start_plain(4, &list).unwrap();
-    for id in [3, 4] {
-        server.watch(id, 0).unwrap();
-        let files = server.read_until(id, "]");
-        assert_eq!(files.trim_end(), "[0, 1, 2]");
-    }
+    let gets_none = |server: &mut Server, terminal, plain| {
+        server.start(terminal, &list).unwrap();
+        server.start_plain(plain, &list).unwrap();
+        for id in [terminal, plain] {
+            server.watch(id, 0).unwrap();
+            let files = server.read_until(id, "]");
+            assert_eq!(files.trim_end(), "[0, 1, 2]");
+        }
+    };
+    gets_none(&mut server, 3, 4);
+    update::good(server);
+    gets_none(&mut worker.serve().0, 5, 6);
 }
 
 #[test]
@@ -990,9 +998,14 @@ fn a_worker_uses_what_the_system_allows_and_its_programs_get_what_is_usual() {
     for id in 1..=50 {
         server.start(id, &["cat"]).unwrap();
     }
-    server.start_plain(51, &["sh", "-c", "ulimit -n"]).unwrap();
-    server.watch(51, 0).unwrap();
-    assert_eq!(server.read_until(51, "\n"), "40\n");
+    let limit = |server: &mut Server, id| {
+        server.start_plain(id, &["sh", "-c", "ulimit -n"]).unwrap();
+        server.watch(id, 0).unwrap();
+        server.read_until(id, "\n")
+    };
+    assert_eq!(limit(&mut server, 51), "40\n");
+    update::good(server);
+    assert_eq!(limit(&mut worker.serve().0, 52), "40\n");
 }
 
 #[test]

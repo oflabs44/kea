@@ -108,6 +108,34 @@ impl Worker {
         (server, programs)
     }
 
+    /// The process that is the worker now, if there is one.
+    fn listens(&self) -> Option<u32> {
+        let mut stream = UnixStream::connect(self.socket()).ok()?;
+        let second = Some(Duration::from_secs(1));
+        stream.set_read_timeout(second).ok()?;
+        let hello = hello(VERSIONS, Role::Server, MACHINE).encode().ok()?;
+        stream.write_all(&hello).ok()?;
+        let mut buffer = Vec::new();
+        let frame = frame::read(&mut stream, &mut buffer).ok()??;
+        match FromWorker::decode(frame) {
+            Ok(FromWorker::Hello(hello)) => match hello.role {
+                Role::Worker { pid } => Some(pid),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// As `serve`, after a way back: the worker is another process now, which this gives too.
+    pub fn serve_copy(&self) -> (Server, Vec<Program>, u32) {
+        let copy = self.listens().expect("a copy goes on as the worker");
+        assert_ne!(copy, self.process.id());
+        let mut server = self.connect();
+        server.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
+        let programs = server.greeted(copy);
+        (server, programs, copy)
+    }
+
     /// Waits until the worker did everything that it was sent before this. It lets connections in
     /// first in each turn, so the second one is let in after the whole turn of the first.
     pub fn takes_a_turn(&self) {
@@ -135,6 +163,10 @@ impl Drop for Worker {
         // Its programs lose their terminals, and end.
         let _ = self.process.kill();
         let _ = self.process.wait();
+        // After a way back, or in the middle of one, a copy of it is the worker.
+        while let Some(copy) = self.listens() {
+            kill("-KILL", copy);
+        }
         let _ = fs::remove_dir_all(&self.folder);
     }
 }

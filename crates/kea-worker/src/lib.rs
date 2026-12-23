@@ -20,7 +20,7 @@ mod worker;
 use std::path::PathBuf;
 
 pub use kea_protocol::hello::MachineId;
-pub use worker::run;
+pub use worker::{run, take_over};
 
 /// What the server says when it starts a worker.
 pub struct Config {

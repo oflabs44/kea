@@ -14,6 +14,7 @@
 //! without Rust, so that a client in another language stays possible.
 
 pub mod frame;
+pub mod handover;
 pub mod hello;
 pub mod rpc;
 pub mod text;

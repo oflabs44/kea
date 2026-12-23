@@ -36,6 +36,11 @@ Options:
   --machine <id>    The server it belongs to: 32 hexadecimal digits, lower case
   -h, --help        Show this help
 
+       kea worker --hand-over <number>
+
+Only a running worker that becomes this binary uses this. The number is an open
+descriptor, where it gives its programs.
+
 It speaks the protocol in docs/protocol.md. It ends when its last program is
 forgotten, or when its server goes before it had one.
 ";
@@ -44,21 +49,23 @@ forgotten, or when its server goes before it had one.
 enum Invocation {
     Say(String),
     Worker(Config),
+    /// Takes the place of the worker that hands over on this descriptor.
+    TakeOver(i32),
 }
 
 fn main() -> ExitCode {
+    let worked = |done: std::io::Result<()>| match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // Not `eprintln!`: it panics when nobody reads it any more.
+            let _ = writeln!(std::io::stderr(), "kea worker: {e}");
+            ExitCode::FAILURE
+        }
+    };
     let text = match parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Say(text)) => text,
-        Ok(Invocation::Worker(config)) => {
-            return match kea_worker::run(config) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    // Not `eprintln!`: it panics when nobody reads it any more.
-                    let _ = writeln!(std::io::stderr(), "kea worker: {e}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
+        Ok(Invocation::Worker(config)) => return worked(kea_worker::run(config)),
+        Ok(Invocation::TakeOver(from)) => return worked(kea_worker::take_over(from)),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
             return ExitCode::from(2);
@@ -86,7 +93,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
     }
 }
 
-fn worker(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn worker(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--hand-over").is_some() {
+        return match (args.next(), args.next()) {
+            (Some(number), None) => (number.to_str().and_then(|n| n.parse().ok()))
+                .map(Invocation::TakeOver)
+                .ok_or("the value of '--hand-over' is not a number".to_owned()),
+            (None, _) => Err("'--hand-over' needs a value".to_owned()),
+            (_, Some(extra)) => Err(unknown(&extra)),
+        };
+    }
     let (mut state, mut project, mut machine) = (None, None, None);
     while let Some(option) = args.next() {
         let place = match option.to_str() {

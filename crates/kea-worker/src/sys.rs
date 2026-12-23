@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -108,6 +108,12 @@ impl Waiter {
 }
 
 impl Ready {
+    pub fn nothing() -> Ready {
+        // SAFETY: A zeroed set is an empty one.
+        let read = unsafe { std::mem::zeroed() };
+        Ready { read }
+    }
+
     pub fn readable(&self, fd: RawFd) -> bool {
         // SAFETY: The set was made by `wait`, and the number fits into it.
         fits(fd) && unsafe { libc::FD_ISSET(fd, &self.read) }
@@ -165,6 +171,15 @@ impl OpenFiles {
             }
             Ok(OpenFiles(before))
         }
+    }
+
+    /// The soft and the hard limit, to hand them over.
+    pub fn numbers(self) -> (u64, u64) {
+        (self.0.rlim_cur, self.0.rlim_max)
+    }
+
+    pub fn from_numbers((rlim_cur, rlim_max): (u64, u64)) -> OpenFiles {
+        OpenFiles(libc::rlimit { rlim_cur, rlim_max })
     }
 }
 
@@ -270,6 +285,94 @@ pub fn foreground(terminal: &File) -> Option<u32> {
     u32::try_from(group).ok().filter(|group| *group > 1)
 }
 
+// ---- Becoming another binary ----
+
+/// Which of the two processes this is after [`fork`].
+pub enum Fork {
+    Parent { child: u32 },
+    Child,
+}
+
+/// Makes a copy of this process, with everything that it has open.
+pub fn fork() -> io::Result<Fork> {
+    // SAFETY: This process has one thread, so the copy is whole, and may do anything.
+    match check(unsafe { libc::fork() })? {
+        0 => Ok(Fork::Child),
+        child => Ok(Fork::Parent {
+            child: child as u32,
+        }),
+    }
+}
+
+/// Ends this copy at once. Nothing of the process that it is a copy of is cleaned up.
+pub fn leave() -> ! {
+    // SAFETY: Only ends this process.
+    unsafe { libc::_exit(0) }
+}
+
+/// Runs a binary in this process, which gets only what [`keep_on_exec`] kept. Comes back only when
+/// that is not possible, and then nothing has changed. Not `Command::exec`, which changes how this
+/// process takes signals also when it fails.
+pub fn exec(binary: &Path, args: &[&str]) -> io::Error {
+    let all = [binary.as_os_str()]
+        .into_iter()
+        .chain(args.iter().map(OsStr::new));
+    let all: Result<Vec<_>, _> = all.map(|arg| CString::new(arg.as_bytes())).collect();
+    let Ok(all) = all else {
+        return io::ErrorKind::InvalidInput.into();
+    };
+    let mut args: Vec<_> = all.iter().map(|arg| arg.as_ptr()).collect();
+    args.push(ptr::null());
+    // SAFETY: Each is a C string that lives until the call is over, and the last one is null.
+    unsafe { libc::execv(args[0], args.as_ptr()) };
+    io::Error::last_os_error()
+}
+
+/// Whether a binary that this process becomes gets this descriptor.
+pub fn keep_on_exec(fd: RawFd, keep: bool) {
+    let flag = if keep { 0 } else { libc::FD_CLOEXEC };
+    // SAFETY: Changes only a flag of a descriptor.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, flag) };
+}
+
+/// Takes a descriptor that the binary before this one kept open for it. Each only once, and never
+/// one that this binary opened itself: those are not kept on `exec`.
+pub fn take(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: Only asks about a number. Nothing here has this descriptor, see above.
+    unsafe {
+        let flags = check(libc::fcntl(fd, libc::F_GETFD))?;
+        if fd <= libc::STDERR_FILENO || flags & libc::FD_CLOEXEC != 0 {
+            return Err(io::Error::other("a descriptor was not handed over"));
+        }
+        keep_on_exec(fd, false);
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+/// Ends a child that is not a program, and collects it.
+pub fn end_child(pid: u32) {
+    // SAFETY: It is not collected yet, so the ID is its own.
+    unsafe { libc::kill(pid as pid_t, libc::SIGKILL) };
+    wait_for(pid);
+}
+
+/// Waits until this child ended, and collects it.
+pub fn wait_for(pid: u32) {
+    // SAFETY: Only waits for one child.
+    let wait = || check(unsafe { libc::waitpid(pid as pid_t, ptr::null_mut(), 0) });
+    while wait().is_err_and(|e| e.kind() == io::ErrorKind::Interrupted) {}
+}
+
+/// Ends the parent of this process, and comes back when it is gone.
+pub fn end_parent(pid: u32) {
+    // SAFETY: While it is the parent, the ID is its own.
+    while unsafe { libc::getppid() } == pid as pid_t {
+        // SAFETY: As above.
+        unsafe { libc::kill(pid as pid_t, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // ---- Processes ----
 
 /// What the new process gets before it runs the command.
@@ -337,6 +440,40 @@ pub fn collect(pid: u32) {
     unsafe { libc::waitpid(pid as pid_t, ptr::null_mut(), libc::WNOHANG) };
 }
 
+/// When this process started, as a number of the system. `None`: it ended, or there is none.
+/// With the process ID it names one process for ever: an ID comes back only after all others, and
+/// never within one step of this clock (10 ms on Linux, 1 µs on macOS). It stays the same through
+/// `exec`.
+#[cfg(target_os = "linux")]
+pub fn started(pid: u32) -> io::Result<Option<u64>> {
+    match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => Ok(Stat::read(&stat).filter(|s| !s.ended).map(|s| s.started)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn started(pid: u32) -> io::Result<Option<u64>> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as c_int;
+    // SAFETY: Writes at most `size` bytes to a local, for which every value is valid.
+    let (len, info) = unsafe {
+        let to = info.as_mut_ptr().cast();
+        let len = libc::proc_pidinfo(pid as c_int, libc::PROC_PIDTBSDINFO, 0, to, size);
+        (len, info.assume_init())
+    };
+    if len == size {
+        let started = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+        return Ok((info.pbi_status != libc::SZOMB).then_some(started));
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        e => Err(e),
+    }
+}
+
 /// Who gets a signal.
 #[derive(Clone, Copy)]
 pub enum Receiver {
@@ -366,6 +503,37 @@ pub fn signal(to: Receiver, signal: Signal) -> io::Result<()> {
     }
 }
 
+/// What Linux says about a process.
+#[cfg(target_os = "linux")]
+struct Stat<'a> {
+    name: &'a [u8],
+    /// It is only there until its parent collects it.
+    ended: bool,
+    group: u32,
+    session: u32,
+    started: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Stat<'_> {
+    /// `pid (name) state parent group session …`, and the start is number 22. The name can have
+    /// spaces and brackets.
+    fn read(stat: &[u8]) -> Option<Stat<'_>> {
+        let open = stat.iter().position(|b| *b == b'(')?;
+        let close = stat.iter().rposition(|b| *b == b')')?;
+        let after = std::str::from_utf8(&stat[close + 1..]).ok()?;
+        let fields: Vec<_> = after.split_whitespace().collect();
+        let number = |index: usize| fields.get(index)?.parse::<u64>().ok();
+        Some(Stat {
+            name: stat.get(open + 1..close)?,
+            ended: matches!(*fields.first()?, "Z" | "X"),
+            group: number(2)?.try_into().ok()?,
+            session: number(3)?.try_into().ok()?,
+            started: number(19)?,
+        })
+    }
+}
+
 /// Every process in the session, without those that ended and were not collected yet.
 #[cfg(target_os = "linux")]
 pub fn session(session: u32) -> io::Result<Vec<Process>> {
@@ -387,22 +555,12 @@ pub fn session(session: u32) -> io::Result<Vec<Process>> {
         let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
             continue;
         };
-        // `pid (name) state parent group session …`. The name can have spaces and brackets.
-        let (Some(open), Some(close)) = (
-            stat.iter().position(|b| *b == b'('),
-            stat.iter().rposition(|b| *b == b')'),
-        ) else {
+        let Some(stat) = Stat::read(&stat) else {
             continue;
         };
-        let after = String::from_utf8_lossy(&stat[close + 1..]);
-        let mut fields = after.split_whitespace();
-        let (state, _parent) = (fields.next(), fields.next());
-        let mut number = || fields.next().and_then(|field| field.parse::<u32>().ok());
-        let (Some(group), Some(its_session)) = (number(), number()) else {
-            continue;
-        };
-        if its_session == session && !matches!(state, Some("Z" | "X")) {
-            let name = Text::from(OsString::from_vec(stat[open + 1..close].to_vec()));
+        if stat.session == session && !stat.ended {
+            let (group, name) = (stat.group, OsString::from_vec(stat.name.to_vec()));
+            let name = Text::from(name);
             found.push(Process { pid, group, name });
         }
     }

@@ -1,0 +1,651 @@
+//! A worker that becomes another binary, and keeps its programs.
+//!
+//! `KEA_OLD_WORKER` is the path of an older `kea`: then each worker here starts as that one, and
+//! becomes the one that was just built. Without it, both are the same.
+
+use std::fs::{self, File};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kea_protocol::frame;
+use kea_protocol::handover::{self, Handed, Tie};
+use kea_protocol::hello::{MachineId, Role, Versions};
+use kea_protocol::rpc::Reason;
+use kea_protocol::text::Text;
+use kea_protocol::worker::{
+    self as wire, Ask, Exit, Place, ProgramId, ProgramState, Signal, Target, Time, VERSIONS,
+};
+
+use crate::client::{Got, MACHINE, Server, Worker, eventually, hello, kill, size};
+use crate::{SHELL, answered};
+
+const NEW: &str = env!("CARGO_BIN_EXE_kea");
+
+fn old() -> Worker {
+    Worker::with(Command::new(
+        std::env::var_os("KEA_OLD_WORKER").unwrap_or(NEW.into()),
+    ))
+}
+
+fn become_(binary: &Path) -> Ask {
+    let binary = Text::from(binary.as_os_str().to_owned());
+    Ask::Become { binary }
+}
+
+/// An update that works: there is no answer, only the end of the connection.
+pub fn good(mut server: Server) {
+    server.request(become_(Path::new(NEW)));
+    over(&mut server);
+}
+
+fn over(server: &mut Server) {
+    loop {
+        match server.next() {
+            Got::Over => return,
+            Got::Refused(refused) => panic!("{refused:?}"),
+            _ => {}
+        }
+    }
+}
+
+/// A binary that is a script around the good one, and does something else first: in the rehearsal,
+/// which is its first run, and in the take-over. In both, `$from` is the descriptor.
+fn script(worker: &Worker, name: &str, rehearsal: &str, take_over: &str) -> std::path::PathBuf {
+    let path = worker.folder.join(name);
+    let text = format!(
+        "#!/usr/bin/env bash
+from=$3
+if [ ! -e '{0}.ran' ]; then : > '{0}.ran'; {rehearsal}
+else :; {take_over}
+fi
+exec '{NEW}' \"$@\"
+",
+        path.display()
+    );
+    program(&path, &text);
+    path
+}
+
+/// Written by another process. If this one had it open, a program that another test starts at this
+/// moment would have it open too, and the system runs no file that somebody writes.
+fn program(path: &Path, text: &str) {
+    let mut write = Command::new("sh");
+    write.args(["-c", "printf %s \"$1\" >\"$0\" && chmod +x \"$0\""]);
+    assert!(write.arg(path).arg(text).status().unwrap().success());
+}
+
+/// Types into a shell, and waits for what only the shell can make of it.
+fn answers(server: &mut Server, shell: u64, from: u64) {
+    server.watch(shell, from).unwrap();
+    server.type_in(shell, "echo $((40+2))$kept\n");
+    server.read_until(shell, "42yes");
+}
+
+/// A shell with a variable.
+fn shell(server: &mut Server, id: u64) -> u32 {
+    let pid = server.start(id, SHELL).unwrap();
+    server.watch(id, 0).unwrap();
+    server.read_until(id, "ready> ");
+    server.type_in(id, "kept=yes\n");
+    server.read_until(id, "ready> ");
+    pid
+}
+
+// ---- A good update ----
+
+#[test]
+fn programs_go_on_through_an_update() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    let pid = shell(&mut server, 1);
+    // One with a stopped job.
+    server.start(2, SHELL).unwrap();
+    server.watch(2, 0).unwrap();
+    server.read_until(2, "ready> ");
+    server.type_in(2, "cat\n");
+    eventually("cat is in front", || {
+        let (front, all) = server.inspect(2);
+        (all.iter()).any(|(pid, name)| Some(*pid) == front && name == "cat")
+    });
+    server.type_in(2, "\x1a");
+    server.read_until(2, "Stopped");
+    // Without a terminal.
+    let go = worker.folder.join("go");
+    let wait = format!("until [ -e '{}' ]; do sleep 0.02; done", go.display());
+    let plain = format!("echo before; {wait}; echo after; exit 7");
+    server.start_plain(3, &["sh", "-c", &plain]).unwrap();
+    server.watch(3, 0).unwrap();
+    server.read_until(3, "before\n");
+    // Ended, and not forgotten.
+    server.sh(4, "printf last; exit 3");
+    assert_eq!(server.ended(4), (Exit::Code(3), 4));
+    // With a state, a size, and an answer.
+    server.sh(5, "stty raw -echo; printf 0123456789; cat");
+    server.watch(5, 0).unwrap();
+    server.read_until(5, "789");
+    server.save(5, 4, "picture");
+    server.resize(5, size(100, 30)).unwrap();
+    server.answer(5, 7, "abc");
+    server.read_until(5, "abc");
+    server.watch(5, 4).unwrap();
+    let time = server.output().time;
+
+    good(server);
+    // The same process, by the hello.
+    let (mut server, programs) = worker.serve();
+    let states: Vec<_> = programs.iter().map(|p| (p.program.0, p.state)).collect();
+    let running = ProgramState::Running;
+    let ended = ProgramState::Ended(Exit::Code(3));
+    let all = [
+        (1, running),
+        (2, running),
+        (3, running),
+        (4, ended),
+        (5, running),
+    ];
+    assert_eq!(states, all);
+    assert_eq!(programs[0].pid, pid);
+    assert_eq!((answered(&programs[4]), programs[4].end.0), (7, 13));
+
+    answers(&mut server, 1, programs[0].end.0);
+    server.watch(2, programs[1].end.0).unwrap();
+    server.type_in(2, "jobs\n");
+    server.read_until(2, "Stopped");
+    server.watch(3, 7).unwrap();
+    fs::write(go, "").unwrap();
+    assert_eq!(server.read_until(3, "\n"), "after\n");
+    assert_eq!(server.ended(3), (Exit::Code(7), 13));
+    server.watch(4, 0).unwrap();
+    assert_eq!(server.output().bytes, b"last");
+    server.forget(4).unwrap();
+    // The state, then each size at its place, and the old time.
+    server.watch(5, 0).unwrap();
+    let mut got = Vec::new();
+    while got.last().is_none_or(|last: &String| last != "10 abc") {
+        got.push(match server.next() {
+            Got::State { at, bytes } => format!("{at} {}", String::from_utf8(bytes).unwrap()),
+            Got::Tell(wire::Tell::Size { at, size, .. }) => format!("{} {}", at.0, size.cols),
+            Got::Output(output) => {
+                if output.at == 4 {
+                    assert_eq!(output.time, time);
+                }
+                format!("{} {}", output.at, String::from_utf8(output.bytes).unwrap())
+            }
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(got, ["4 picture", "4 80", "4 456789", "10 100", "10 abc"]);
+    server.start(6, &["cat"]).unwrap();
+}
+
+#[test]
+fn no_byte_is_lost_or_doubled_by_an_update_in_a_flood() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "stty -opost; seq 1 600000");
+    server.watch(1, 0).unwrap();
+    let mut all = Vec::new();
+    for round in 0..3 {
+        // The rest is still to come: more than the worker reads ahead.
+        while all.len() < 500_000 * (round + 1) {
+            let output = server.output();
+            assert_eq!(output.at, all.len() as u64);
+            all.extend(output.bytes);
+        }
+        good(server);
+        server = worker.serve().0;
+        server.watch(1, all.len() as u64).unwrap();
+    }
+    let wanted: String = (1..=600_000).map(|n| format!("{n}\n")).collect();
+    while all.len() < wanted.len() {
+        let output = server.output();
+        assert_eq!(output.at, all.len() as u64);
+        all.extend(output.bytes);
+    }
+    assert!(all == wanted.as_bytes(), "other bytes");
+    assert_eq!(server.ended(1), (Exit::Code(0), wanted.len() as u64));
+}
+
+#[test]
+fn input_that_waits_in_the_worker_goes_through_an_update() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    let go = worker.folder.join("go");
+    let script = format!(
+        "stty raw -echo; printf up; until [ -e '{}' ]; do sleep 0.02; done; head -c 300000 | cksum",
+        go.display()
+    );
+    server.sh(1, &script);
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "up");
+    let typed: String = (0..50_000).map(|n| format!("{n:06}")).collect();
+    server.type_in(1, &typed);
+    // Handled before the `become`.
+    good(server);
+    let (mut server, _) = worker.serve();
+    server.watch(1, 2).unwrap();
+    fs::write(go, "").unwrap();
+    let file = worker.folder.join("typed");
+    fs::write(&file, &typed).unwrap();
+    let sum = Command::new("cksum")
+        .stdin(File::open(file).unwrap())
+        .output();
+    let sum = String::from_utf8(sum.unwrap().stdout).unwrap();
+    assert_eq!(server.read_until(1, "\n").trim(), sum.trim());
+}
+
+/// The new one must not keep what only the old one needed, also after many updates.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_leaves_no_descriptor_open() {
+    let worker = old();
+    let open = || {
+        let mut all: Vec<_> = fs::read_dir(format!("/proc/{}/fd", worker.process.id()))
+            .unwrap()
+            .filter_map(|fd| fs::read_link(fd.unwrap().path()).ok())
+            .map(|to| to.display().to_string().replace(char::is_numeric, ""))
+            .collect();
+        all.sort();
+        all
+    };
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    server.start_plain(2, &["sleep", "1000"]).unwrap();
+    let _guest = worker.connect();
+    worker.takes_a_turn();
+    drop(_guest);
+    worker.takes_a_turn();
+    let before = open();
+    for _ in 0..3 {
+        good(server);
+        server = worker.serve().0;
+    }
+    assert_eq!(open(), before);
+}
+
+#[test]
+fn a_worker_without_a_program_waits_for_its_server_after_an_update() {
+    let worker = old();
+    let (server, _) = worker.serve();
+    good(server);
+    let (mut server, programs) = worker.serve();
+    assert!(programs.is_empty());
+    server.start(1, &["cat"]).unwrap();
+}
+
+// ---- What the server does meanwhile ----
+
+#[test]
+fn a_second_become_is_refused_after_a_first_that_failed_and_lost_after_one_that_worked() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    let none = Path::new("/no/such/kea");
+    let wanted = [none, none].map(|binary| server.request(become_(binary)));
+    for wanted in wanted {
+        match server.next() {
+            Got::Refused(refused) => {
+                assert_eq!(
+                    (refused.id, refused.reason),
+                    (Some(wanted), Reason::Rehearsal)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let relative = Path::new("kea");
+    assert_eq!(server.ask(become_(relative)), Err(Reason::InvalidParams));
+    server.request(become_(Path::new(NEW)));
+    server.request(become_(none));
+    over(&mut server);
+    assert_eq!(worker.serve().1.len(), 1);
+}
+
+#[test]
+fn an_update_goes_on_when_its_server_dies_and_the_next_one_gets_the_new_binary() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    shell(&mut server, 1);
+    let go = worker.folder.join("go");
+    let wait = format!("until [ -e '{}' ]; do sleep 0.02; done", go.display());
+    let slow = script(&worker, "slow", &wait, ":");
+    server.request(become_(&slow));
+    eventually("the rehearsal", || worker.folder.join("slow.ran").exists());
+    drop(server);
+    // It connects while nobody can answer.
+    let mut next = worker.connect();
+    next.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
+    fs::write(go, "").unwrap();
+    let programs = next.greeted(worker.process.id());
+    answers(&mut next, 1, programs[0].end.0);
+}
+
+// ---- Binaries that are bad ----
+
+/// The message that a new binary says when it has everything, with a wrong place.
+fn wrong_ready(worker: &Worker) -> String {
+    let programs = vec![(ProgramId(1), Place(1))];
+    let path = worker.folder.join("ready");
+    fs::write(&path, handover::Tell::Ready { programs }.encode().unwrap()).unwrap();
+    format!("cat '{}' >&\"$from\"; sleep 0.1; exit 0", path.display())
+}
+
+const NONSENSE: &str = "head -c 100000 /dev/urandom >&\"$from\"; exit 0";
+
+/// Each one also with 5 seconds of a binary that hangs.
+#[test]
+fn a_binary_that_fails_its_rehearsal_changes_nothing() {
+    std::thread::scope(|all| {
+        for what in [
+            "no program",
+            "ends",
+            "hangs",
+            "nonsense",
+            "wrong place",
+            "ends late",
+        ] {
+            all.spawn(move || {
+                let worker = old();
+                let (mut server, _) = worker.serve();
+                shell(&mut server, 1);
+                let bad = match what {
+                    "no program" => {
+                        let path = worker.folder.join("bad");
+                        program(&path, "\x7fELF, but not really");
+                        path
+                    }
+                    "ends" => script(&worker, "bad", "exit 1", ""),
+                    "hangs" => script(&worker, "bad", "exec sleep 20", ""),
+                    "nonsense" => script(&worker, "bad", NONSENSE, ""),
+                    "wrong place" => script(&worker, "bad", &wrong_ready(&worker), ""),
+                    _ => script(
+                        &worker,
+                        "bad",
+                        "head -c 50 <&\"$from\" >/dev/null; exit 0",
+                        "",
+                    ),
+                };
+                let begin = Instant::now();
+                assert_eq!(server.ask(become_(&bad)), Err(Reason::Rehearsal), "{what}");
+                let took = begin.elapsed().as_secs();
+                assert_eq!(took >= 5, what == "hangs", "{what} took {took} s");
+                // The same connection, the same process, and the watch goes on.
+                server.type_in(1, "echo $((40+2))$kept\n");
+                server.read_until(1, "42yes");
+                drop(server);
+                let (mut server, _) = worker.serve();
+                // It is still the parent.
+                server.type_in(1, "exit 9\n");
+                assert_eq!(server.ended(1).0, Exit::Code(9), "{what}");
+            });
+        }
+    });
+}
+
+/// Runs a binary that rehearses well and then fails, and gives the copy that went on. Program 1 is
+/// a shell.
+fn way_back(worker: &Worker, mut server: Server, take_over: &str) -> (Server, u32) {
+    let bad = script(worker, "bad", ":", take_over);
+    let end = server
+        .watch(1, 0)
+        .map(|()| server.read_until(1, "kept").len());
+    assert!(end.is_ok());
+    assert_eq!(
+        server.ask(become_(&bad)),
+        Err(Reason::WayBack),
+        "{take_over}"
+    );
+    // After this answer, the copy closes the connection.
+    over(&mut server);
+    let (server, _, copy) = worker.serve_copy();
+    (server, copy)
+}
+
+/// `kill -KILL` stands for a crash, because it never leaves a core dump.
+#[test]
+fn a_binary_that_fails_the_take_over_costs_only_the_exit_codes() {
+    std::thread::scope(|all| {
+        for take_over in ["kill -KILL $$", "exec sleep 20", NONSENSE, "wrong place"] {
+            all.spawn(move || {
+                let worker = old();
+                let (mut server, _) = worker.serve();
+                let pid = shell(&mut server, 1);
+                server.sh(2, "exit 3");
+                server.ended(2);
+                server.start(3, &["sleep", "1000"]).unwrap();
+                server.start_plain(4, &["sleep", "1000"]).unwrap();
+                let wrong = wrong_ready(&worker);
+                let take_over = match take_over {
+                    "wrong place" => &wrong,
+                    other => other,
+                };
+                let (mut server, copy) = way_back(&worker, server, take_over);
+                answers(&mut server, 1, 0);
+
+                // The ID is proven while the program runs, and not after.
+                assert_eq!(server.inspect(1), (Some(pid), vec![(pid, "bash".into())]));
+                server.signal(3, Target::Program, Signal::Kill).unwrap();
+                server.signal(4, Target::Session, Signal::Kill).unwrap();
+                for id in [3, 4] {
+                    assert_eq!(server.ended(id).0, Exit::Unknown);
+                }
+                for id in [2, 3, 4] {
+                    let kill = server.signal(id, Target::Session, Signal::Kill);
+                    assert_eq!(kill, Err(Reason::Unproven));
+                    let kill = server.signal(id, Target::Program, Signal::Kill);
+                    assert_eq!(kill, Err(Reason::Ended));
+                    let program = ProgramId(id);
+                    let inspect = server.ask(Ask::Inspect { program });
+                    assert_eq!(inspect, Err(Reason::Unproven));
+                    server.forget(id).unwrap();
+                }
+                // A new program is a child of the copy.
+                server.sh(5, "exit 6");
+                assert_eq!(server.ended(5).0, Exit::Code(6));
+
+                // A good update works again, and still knows whose child is whose.
+                server.sh(6, "read x; exit 7");
+                good(server);
+                let mut server = worker.connect();
+                server.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
+                let programs = server.greeted(copy);
+                answers(&mut server, 1, programs[0].end.0);
+                assert_eq!(server.inspect(1).0, Some(pid));
+                server.type_in(6, "\n");
+                assert_eq!(server.ended(6).0, Exit::Code(7));
+                server.type_in(1, "exec sleep 1000\n");
+                eventually("sleep runs", || server.inspect(1).1[0].1 == "sleep");
+                server.signal(1, Target::Foreground, Signal::Int).unwrap();
+                assert_eq!(server.ended(1).0, Exit::Unknown);
+            });
+        }
+    });
+}
+
+/// The server did not read for a while, so the answer has to wait behind the output.
+#[test]
+fn a_server_that_is_behind_still_gets_the_answer_of_a_way_back() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "stty -opost; echo kept; seq 1 300000; exec cat");
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "kept");
+    eventually("much waits", || server.unread() > 100_000);
+    let bad = script(&worker, "bad", ":", "kill -KILL $$");
+    server.request(become_(&bad));
+    // Not to wait for something: the copy has gone on by then, and nobody read.
+    std::thread::sleep(Duration::from_secs(1));
+    let reason = server.until(|got| match got {
+        Got::Refused(refused) => Some(refused.reason),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::WayBack);
+    over(&mut server);
+    worker.serve_copy();
+}
+
+#[test]
+fn nobody_sees_the_worker_die_when_the_copy_takes_over() {
+    let mut worker = old();
+    let (mut server, _) = worker.serve();
+    shell(&mut server, 1);
+    let (mut server, copy) = way_back(&worker, server, "exec sleep 20");
+    // The process that hung is gone, so nobody else reads the terminals.
+    eventually("it is gone", || {
+        worker.process.try_wait().unwrap().is_some()
+    });
+    server.signal(1, Target::Session, Signal::Kill).unwrap();
+    server.ended(1);
+    server.forget(1).unwrap();
+    over(&mut server);
+    eventually("the copy ends", || !kill("-0", copy));
+    assert!(!worker.socket().exists(), "it leaves no socket");
+}
+
+// ---- The hand-over, from the side of an old binary ----
+
+/// Runs the new binary, gives it this, and says what it answers. It must leave everything alone.
+fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover::Tell> {
+    let worker = old();
+    let folder = worker.folder.join("other");
+    fs::create_dir(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("socket")).unwrap();
+    let lock = File::open(&folder).unwrap();
+    let (output, _program) = std::io::pipe().unwrap();
+    let output = OwnedFd::from(output);
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+
+    let kept = [
+        listener.as_raw_fd(),
+        lock.as_raw_fd(),
+        output.as_raw_fd(),
+        theirs.as_raw_fd(),
+    ];
+    let mut kea = Command::new(NEW);
+    kea.args(["worker", "--hand-over", &kept[3].to_string()]);
+    kea.stderr(Stdio::null());
+    #[expect(unsafe_code, reason = "a child gets a descriptor only in this way")]
+    // SAFETY: Between `fork` and `exec` it only changes flags.
+    unsafe {
+        kea.pre_exec(move || {
+            kept.iter().for_each(|fd| {
+                libc::fcntl(*fd, libc::F_SETFD, 0);
+            });
+            Ok(())
+        });
+    }
+    let mut kea = kea.spawn().unwrap();
+    drop(theirs);
+
+    let mut about = handover::Worker {
+        versions: handover::VERSIONS,
+        state: folder.clone().into_os_string().into(),
+        project: "shop".into(),
+        machine: MachineId::try_from(MACHINE.to_owned()).unwrap(),
+        listener: kept[0],
+        lock: kept[1],
+        files: (1024, 1024),
+    };
+    change(&mut about);
+    let text = |text: &str| Text::Utf8(text.into());
+    let program = ProgramId(7);
+    let handed = handover::Program {
+        listed: wire::Program {
+            program,
+            pid: kea.id(),
+            command: text("true"),
+            folder: text("/"),
+            kind: wire::Kind::Plain,
+            state: ProgramState::Running,
+            end: Place(103),
+        },
+        output: kept[2],
+        start: Place(100),
+        since: Time(1),
+        tie: Tie::Adopted { started: Some(1) },
+    };
+    let output = wire::Output {
+        program,
+        at: Place(100),
+        time: Time(1),
+        bytes: b"abc",
+    };
+    let all = [
+        &handover::Tell::Worker(about).encode().unwrap(),
+        more,
+        &handover::Tell::Program(handed).encode().unwrap(),
+        &output.encode().unwrap(),
+        &handover::Tell::Whole {}.encode().unwrap(),
+    ];
+    // It can end before it took everything.
+    let _ = std::io::Write::write_all(&mut ours, &all.concat());
+    let mut buffer = Vec::new();
+    let answer = match frame::read(&mut ours, &mut buffer) {
+        Ok(Some(frame)) => match Handed::decode(frame).unwrap() {
+            Handed::Tell(tell) => Some(tell),
+            other => panic!("{other:?}"),
+        },
+        _ => None,
+    };
+    // Nobody says that it is the worker now.
+    drop(ours);
+    assert_eq!(kea.wait().unwrap().success(), answer.is_some());
+    assert!(folder.join("socket").exists());
+    answer
+}
+
+#[test]
+fn a_new_binary_skips_what_it_does_not_know_and_refuses_what_it_cannot_read() {
+    let programs = vec![(ProgramId(7), Place(103))];
+    let ready = Some(handover::Tell::Ready { programs });
+    let json = br#"{"jsonrpc":"2.0","method":"later","params":{"a":1}}"#;
+    let len = (json.len() as u32 + 1).to_be_bytes();
+    let new = [&len[..], &[2], json, &[0, 0, 0, 3, 99, 1, 2]].concat();
+    assert_eq!(offer(|_| {}, &new), ready);
+
+    assert_eq!(
+        offer(|about| about.versions = Versions::new(9, 9), &[]),
+        None
+    );
+    // A descriptor that is not one, and one that is there twice.
+    assert_eq!(offer(|about| about.lock = 900, &[]), None);
+    assert_eq!(offer(|about| about.lock = about.listener, &[]), None);
+    // Output with a hole before it.
+    let hole = wire::Output {
+        program: ProgramId(7),
+        at: Place(5),
+        time: Time(1),
+        bytes: b"x",
+    };
+    assert_eq!(offer(|_| {}, &hole.encode().unwrap()), None);
+}
+
+// ---- How long it takes ----
+
+/// Not a check. `cargo test --release -p kea --test worker -- --ignored --nocapture how_long`
+#[test]
+#[ignore = "it measures"]
+fn how_long_an_update_takes() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    for id in 1..=20 {
+        server.sh(id, "stty -opost; seq 1 1300000; exec cat");
+    }
+    eventually("the logs are full", || {
+        let (new, programs) = worker.serve();
+        server = new;
+        programs.iter().all(|program| program.end.0 == 9_288_896)
+    });
+    for _ in 0..5 {
+        let begin = Instant::now();
+        good(server);
+        server = worker.serve().0;
+        eprintln!("an update with 20 full logs: {:?}", begin.elapsed());
+    }
+}
