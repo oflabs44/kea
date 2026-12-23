@@ -236,17 +236,20 @@ fn a_wait_hears_of_an_end_that_takes_the_pane_with_it() {
         let kea = kea.stdout(Stdio::piped()).stderr(Stdio::piped());
         let waiting = kea.spawn().unwrap();
         // Until the server has it. Too early would only make the test easier.
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(100));
         waiting
     };
     let pane = tab(&home, "exec sleep 1000");
-    let waiting = wait(pane);
+    // Each hears two things at the same moment, in any order: the end, and that the pane is gone.
+    let waiting: Vec<_> = (0..10).map(|_| wait(pane)).collect();
     home.run(&["pane", "end", &pane.to_string()]);
-    let out = waiting.wait_with_output().unwrap();
-    assert_eq!(
-        (code(&out), &out.stdout[..]),
-        (129, &b"{\"exit\":{\"signal\":1}}\n"[..])
-    );
+    for waiting in waiting {
+        let out = waiting.wait_with_output().unwrap();
+        assert_eq!(
+            (code(&out), &out.stdout[..]),
+            (129, &b"{\"exit\":{\"signal\":1}}\n"[..])
+        );
+    }
     assert_eq!(home.fails(&["wait", &pane.to_string()]).0, 125);
 
     // Nobody sees how these end.
