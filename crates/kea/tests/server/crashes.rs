@@ -100,7 +100,7 @@ fn output_that_crashes_the_server_costs_only_its_own_screen() {
     let others_are_right = || {
         goes_on(&home);
         // A new server may not have read them yet.
-        shows(&home, quiet, "quiet");
+        shows(&home, quiet, "quiet 漢字");
         shows(&home, far, "far");
         assert_eq!(screen(&home, quiet), ["quiet 漢字"]);
         assert_eq!(screen(&home, far), ["far"]);
