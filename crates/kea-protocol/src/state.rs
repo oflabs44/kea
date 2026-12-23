@@ -191,6 +191,9 @@ pub struct Terminal {
 ///     |          |---------------->|
 ///     |----------|-> Lost -> (the pane goes)
 /// ```
+///
+/// One way leads back, from `Ending` to `Running`: the pane of an idle shell was closed, and the
+/// shell got something to do before it was hung up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Life {

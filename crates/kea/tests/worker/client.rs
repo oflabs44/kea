@@ -477,6 +477,7 @@ impl Server {
         let Processes {
             foreground,
             processes,
+            ..
         } = answer.read().unwrap().result;
         let mut processes: Vec<_> = (processes.into_iter())
             .map(|process| match process.name {

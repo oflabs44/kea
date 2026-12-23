@@ -2,7 +2,7 @@
 2 {"jsonrpc":"2.0","method":"programs","params":{"project":"new checkout","programs":[{"program":7,"pid":4242,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":"running","end":5000},{"program":8,"pid":4243,"command":"/usr/bin/nvim","folder":[47,255],"kind":"plain","state":"running","end":0},{"program":9,"pid":4244,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"code":3}},"end":12},{"program":10,"pid":4245,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"signal":9}},"end":12},{"program":11,"pid":4246,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":"unknown"},"end":12}]}}
 2 {"jsonrpc":"2.0","id":1,"result":{"pid":4242}}
 2 {"jsonrpc":"2.0","id":3,"result":{}}
-2 {"jsonrpc":"2.0","id":11,"result":{"foreground":4250,"processes":[{"pid":4242,"group":4242,"name":"fish"},{"pid":4250,"group":4250,"name":[255,97]}]}}
+2 {"jsonrpc":"2.0","id":11,"result":{"foreground":4250,"line_mode":true,"processes":[{"pid":4242,"group":4242,"name":"fish"},{"pid":4250,"group":4250,"name":[255,97]}]}}
 2 {"jsonrpc":"2.0","id":11,"result":{"foreground":null,"processes":[{"pid":4243,"group":4243,"name":"nvim"}]}}
 2 {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"for a person","data":{"reason":"parse_error"}}}
 2 {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"for a person","data":{"reason":"invalid_request"}}}

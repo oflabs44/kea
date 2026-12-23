@@ -490,9 +490,11 @@ impl Program {
 
     pub fn inspect(&self) -> Result<Processes, No> {
         let mut processes = self.session()?;
-        let foreground = match (&self.kind, self.life) {
-            (Kind::Terminal { .. }, Life::Running) => self.foreground(&processes),
-            _ => None,
+        let (foreground, line_mode) = match (&self.kind, self.life) {
+            (Kind::Terminal { .. }, Life::Running) => {
+                (self.foreground(&processes), sys::line_mode(&self.output))
+            }
+            _ => (None, None),
         };
         if !matches!(self.life, Life::Running) {
             // Not collected, so a system may still list it.
@@ -500,6 +502,7 @@ impl Program {
         }
         Ok(Processes {
             foreground,
+            line_mode,
             processes,
         })
     }
