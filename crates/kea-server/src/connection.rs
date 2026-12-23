@@ -1,0 +1,190 @@
+//! One client. Its task reads a request, does it, and writes the answer, one after the other. So a
+//! client that does not read stops only itself, and nothing piles up for it.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kea_protocol::client::{self, Ask, Commands, Event, FromClient, RequestId, encode_answer};
+use kea_protocol::frame::{self, TooLong};
+use kea_protocol::hello::{Agreement, Hello, Role};
+use kea_protocol::rpc::{Reason, Refused};
+use kea_protocol::state::Position;
+use kea_protocol::worker::Done;
+use serde::Serialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+
+use crate::core::Core;
+use crate::model::Refusal;
+
+/// How long a client has for its hello.
+const HELLO: Duration = Duration::from_secs(5);
+
+const READ: usize = 64 << 10;
+
+/// What the client gets without asking.
+enum Subscription {
+    None,
+    /// It has everything up to here.
+    From(Position),
+}
+
+struct Connection {
+    core: Arc<Core>,
+    stream: UnixStream,
+    /// What came and is not read yet.
+    buffer: Vec<u8>,
+    agreement: Agreement,
+    subscription: Subscription,
+    revisions: watch::Receiver<u64>,
+}
+
+/// Serves a client until it goes, or until it says something after which nobody knows where the
+/// next frame starts.
+pub async fn serve(core: Arc<Core>, stream: UnixStream) {
+    let mut connection = Connection {
+        revisions: core.revisions(),
+        core,
+        stream,
+        buffer: Vec::new(),
+        agreement: Agreement::TooOld,
+        subscription: Subscription::None,
+    };
+    let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
+    if matches!(greeted, Ok(Ok(()))) {
+        // An error says only that the client is gone or makes no sense. Both end here.
+        let _ = connection.talk().await;
+    }
+}
+
+impl Connection {
+    async fn greet(&mut self) -> io::Result<()> {
+        let FromClient::Hello(hello) = self.next().await?.map_err(refused_hello)? else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        self.agreement = client::VERSIONS.agree(hello.versions);
+        let hello = Hello {
+            versions: client::VERSIONS,
+            role: Role::Server,
+            machine: self.core.machine.clone(),
+            build: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        self.write(hello.encode()).await
+    }
+
+    async fn talk(&mut self) -> io::Result<()> {
+        loop {
+            let message = match &self.subscription {
+                Subscription::None => self.next().await?,
+                Subscription::From(_) => {
+                    let mut revisions = self.revisions.clone();
+                    // Both can be dropped at any moment without losing anything.
+                    tokio::select! {
+                        message = self.next() => message?,
+                        _ = revisions.changed() => {
+                            self.tell_changes().await?;
+                            continue;
+                        }
+                    }
+                }
+            };
+            match message {
+                Err(refused) => self.write(refused.encode()).await?,
+                Ok(FromClient::Hello(_)) => return Err(io::ErrorKind::InvalidData.into()),
+                Ok(FromClient::Notification) => {}
+                Ok(FromClient::Unknown { .. }) => {
+                    let why = "this server does not know this kind of frame";
+                    self.refuse(None, Reason::UnknownMessage, why).await?;
+                }
+                Ok(FromClient::Request { id, ask }) => self.answer(id, ask).await?,
+            }
+        }
+    }
+
+    /// The next frame, or the refusal of one that makes no sense. An error ends the connection.
+    async fn next(&mut self) -> io::Result<Result<FromClient, Refused<RequestId>>> {
+        loop {
+            if let Some((frame, len)) = frame::split(&self.buffer).map_err(io::Error::other)? {
+                let message = FromClient::decode(frame).map_err(Refused::from);
+                self.buffer.drain(..len);
+                return Ok(message);
+            }
+            self.buffer.reserve(READ);
+            if self.stream.read_buf(&mut self.buffer).await? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+    }
+
+    async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {
+        if !matches!(self.agreement, Agreement::Agreed { .. }) {
+            let why = "the versions of the client and the server do not fit";
+            return self.refuse(Some(id), Reason::Version, why).await;
+        }
+        let core = self.core.clone();
+        match ask {
+            Ask::ListCommands {} => {
+                let commands = core.commands();
+                self.done(id, Ok(Commands { commands })).await
+            }
+            Ask::DescribeCommand { command } => self.done(id, core.describe(&command)).await,
+            Ask::CallCommand { command, args } => {
+                let called = core.call(&command, args).await;
+                self.done(id, called).await
+            }
+            Ask::GetState {} => self.done(id, Ok(core.state())).await,
+            Ask::Subscribe { after } => {
+                self.done(id, Ok(Done {})).await?;
+                self.revisions.borrow_and_update();
+                self.tell(after).await
+            }
+            Ask::Unknown => {
+                let why = "this server does not know this method";
+                self.refuse(Some(id), Reason::UnknownMessage, why).await
+            }
+        }
+    }
+
+    async fn done(
+        &mut self,
+        id: RequestId,
+        result: Result<impl Serialize, Refusal>,
+    ) -> io::Result<()> {
+        match result {
+            Ok(result) => self.write(encode_answer(&id, &result)).await,
+            Err(Refusal { reason, why }) => self.refuse(Some(id), reason, &why).await,
+        }
+    }
+
+    async fn refuse(&mut self, id: Option<RequestId>, reason: Reason, why: &str) -> io::Result<()> {
+        let why = why.to_owned();
+        self.write(Refused { id, reason, why }.encode()).await
+    }
+
+    /// Several changes while a client was slow come as one.
+    async fn tell_changes(&mut self) -> io::Result<()> {
+        self.revisions.borrow_and_update();
+        match std::mem::replace(&mut self.subscription, Subscription::None) {
+            Subscription::From(after) => self.tell(Some(after)).await,
+            Subscription::None => Ok(()),
+        }
+    }
+
+    async fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
+        let changed = self.core.since(after.as_ref());
+        self.subscription = Subscription::From(changed.position.clone());
+        self.write(Event::Changed(changed).encode()).await
+    }
+
+    async fn write(&mut self, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
+        // The state has a limit that keeps every message below its own.
+        let frame = frame.map_err(io::Error::other)?;
+        self.stream.write_all(&frame).await
+    }
+}
+
+fn refused_hello(refused: Refused<RequestId>) -> io::Error {
+    io::Error::other(refused.why)
+}

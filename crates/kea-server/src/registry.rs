@@ -1,0 +1,251 @@
+//! What a command is, and all of them by name.
+//!
+//! The arguments and the result of a command are structs, made with [`fields!`]. The same lines
+//! give the description that `commands.list` sends, and the command line is made from that. So a
+//! command is defined in one place.
+
+use std::collections::BTreeMap;
+
+use kea_protocol::client::{Command, Field, Kind};
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::{PaneId, Project, ProjectId, TabId};
+use kea_protocol::text::Text;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::core::Draft;
+use crate::model::{ProjectRef, Refusal, refuse};
+
+pub type Object = Map<String, Value>;
+
+type Handler = Box<dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync>;
+
+#[derive(Default)]
+pub struct Registry {
+    commands: BTreeMap<String, (Command, Handler)>,
+}
+
+impl Registry {
+    /// `run` says with its types what the command takes and gives.
+    pub fn add<A: Fields + 'static, R: Fields + 'static>(
+        &mut self,
+        name: &str,
+        about: &str,
+        run: fn(&mut Draft, A) -> Result<R, Refusal>,
+    ) {
+        let command = Command {
+            name: name.to_owned(),
+            about: about.to_owned(),
+            args: A::describe(),
+            result: R::describe(),
+        };
+        let handler: Handler = Box::new(move |draft, args| Ok(run(draft, A::read(args)?)?.write()));
+        self.commands.insert(name.to_owned(), (command, handler));
+    }
+
+    pub fn list(&self) -> Vec<Command> {
+        (self.commands.values()).map(|(c, _)| c.clone()).collect()
+    }
+
+    pub fn describe(&self, name: &str) -> Result<&Command, Refusal> {
+        self.find(name).map(|(command, _)| command)
+    }
+
+    pub fn run(&self, name: &str, draft: &mut Draft, args: Object) -> Result<Object, Refusal> {
+        self.find(name)?.1(draft, args)
+    }
+
+    fn find(&self, name: &str) -> Result<&(Command, Handler), Refusal> {
+        match self.commands.get(name) {
+            Some(found) => Ok(found),
+            None => refuse(Reason::UnknownCommand, "no command has this name"),
+        }
+    }
+}
+
+/// The arguments or the result of a command.
+pub trait Fields: Sized {
+    fn describe() -> Vec<Field>;
+    fn read(from: Object) -> Result<Self, Refusal>;
+    fn write(self) -> Object;
+}
+
+/// Makes structs that are [`Fields`]. The comment on a field is its description.
+macro_rules! fields {
+    ($(struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
+        struct $Name { $($field: $Type),* }
+
+        impl $crate::registry::Fields for $Name {
+            fn describe() -> Vec<kea_protocol::client::Field> {
+                vec![$($crate::registry::describe::<$Type>(stringify!($field), $about)),*]
+            }
+
+            #[allow(unused_mut, reason = "a struct can have no fields")]
+            fn read(mut from: $crate::registry::Object) -> Result<Self, $crate::model::Refusal> {
+                let read = $Name { $($field: $crate::registry::take(&mut from, stringify!($field))?),* };
+                $crate::registry::nothing_left(&from, &Self::describe())?;
+                Ok(read)
+            }
+
+            fn write(self) -> $crate::registry::Object {
+                [$((stringify!($field).to_owned(), $crate::registry::Argument::write(self.$field))),*]
+                    .into_iter()
+                    .collect()
+            }
+        }
+    )*};
+}
+pub(crate) use fields;
+
+/// A type that a field can have.
+pub trait Argument: Sized {
+    const OPTIONAL: bool = false;
+
+    fn kind() -> Kind;
+    /// `None`: it is not one.
+    fn read(value: Value) -> Option<Self>;
+    fn write(self) -> Value;
+    /// The value of a field that is not there.
+    fn missing() -> Option<Self> {
+        None
+    }
+}
+
+pub fn describe<T: Argument>(name: &str, about: &str) -> Field {
+    Field {
+        name: name.to_owned(),
+        about: about.trim().to_owned(),
+        kind: T::kind(),
+        optional: T::OPTIONAL,
+    }
+}
+
+pub fn take<T: Argument>(from: &mut Object, name: &str) -> Result<T, Refusal> {
+    let (read, why) = match from.remove(name) {
+        None => (T::missing(), "is missing"),
+        Some(value) => (T::read(value), "has a wrong value"),
+    };
+    match read {
+        Some(value) => Ok(value),
+        None => refuse(Reason::InvalidParams, format!("`{name}` {why}")),
+    }
+}
+
+/// An argument that a command does not know is an error, unlike a field of a message: a command
+/// that skips it does something else than it was asked.
+pub fn nothing_left(left: &Object, known: &[Field]) -> Result<(), Refusal> {
+    if left.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<_> = known.iter().map(|f| format!("`{}`", f.name)).collect();
+    let why = match known.is_empty() {
+        true => "the command has no arguments".to_owned(),
+        false => format!("the command has only the arguments {}", known.join(", ")),
+    };
+    refuse(Reason::InvalidParams, why)
+}
+
+impl<T: Argument> Argument for Option<T> {
+    const OPTIONAL: bool = true;
+
+    fn kind() -> Kind {
+        T::kind()
+    }
+
+    fn read(value: Value) -> Option<Option<T>> {
+        match value {
+            Value::Null => Some(None),
+            value => T::read(value).map(Some),
+        }
+    }
+
+    fn write(self) -> Value {
+        self.map_or(Value::Null, T::write)
+    }
+
+    fn missing() -> Option<Option<T>> {
+        Some(None)
+    }
+}
+
+impl Argument for ProjectRef {
+    fn kind() -> Kind {
+        Kind::Project
+    }
+
+    fn read(value: Value) -> Option<ProjectRef> {
+        match value {
+            Value::String(name) => Some(ProjectRef::Name(name)),
+            id => id.as_u64().map(|id| ProjectRef::Id(ProjectId(id))),
+        }
+    }
+
+    fn write(self) -> Value {
+        match self {
+            ProjectRef::Id(id) => json(id),
+            ProjectRef::Name(name) => json(name),
+        }
+    }
+}
+
+fn json(value: impl Serialize) -> Value {
+    serde_json::to_value(value).expect("the state has only string keys")
+}
+
+fn from_json<T: DeserializeOwned>(value: Value) -> Option<T> {
+    serde_json::from_value(value).ok()
+}
+
+/// Types whose JSON is what serde makes of them.
+macro_rules! arguments {
+    ($($Type:ty => $kind:expr,)*) => {$(
+        impl Argument for $Type {
+            fn kind() -> Kind {
+                $kind
+            }
+
+            fn read(value: Value) -> Option<$Type> {
+                from_json(value)
+            }
+
+            fn write(self) -> Value {
+                json(self)
+            }
+        }
+    )*};
+}
+
+arguments! {
+    String => Kind::Text,
+    Text => Kind::Path,
+    ProjectId => Kind::Project,
+    TabId => Kind::Tab,
+    PaneId => Kind::Pane,
+    Vec<Project> => Kind::List(Box::new(Kind::Object)),
+}
+
+/// Enums whose values are texts.
+macro_rules! choices {
+    ($($Type:ident { $($Value:ident = $text:literal),* $(,)? })*) => {$(
+        impl $crate::registry::Argument for $Type {
+            fn kind() -> kea_protocol::client::Kind {
+                kea_protocol::client::Kind::Choice(vec![$($text.to_owned()),*])
+            }
+
+            fn read(value: serde_json::Value) -> Option<$Type> {
+                match value.as_str()? {
+                    $($text => Some($Type::$Value),)*
+                    _ => None,
+                }
+            }
+
+            fn write(self) -> serde_json::Value {
+                match self {
+                    $($Type::$Value => $text.into(),)*
+                }
+            }
+        }
+    )*};
+}
+pub(crate) use choices;
