@@ -47,7 +47,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Life {
     /// No server came yet.
-    Unclaimed { until: Instant },
+    Unclaimed {
+        until: Instant,
+    },
     /// A server came, and started no program yet.
     Empty,
     Working,

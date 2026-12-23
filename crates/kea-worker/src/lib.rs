@@ -10,7 +10,10 @@
 mod connection;
 mod log;
 mod program;
-#[expect(unsafe_code, reason = "the system's calls: all of them are in this file")]
+#[expect(
+    unsafe_code,
+    reason = "the system's calls: all of them are in this file"
+)]
 mod sys;
 mod worker;
 

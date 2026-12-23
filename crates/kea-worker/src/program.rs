@@ -129,7 +129,8 @@ impl Program {
                 None => {
                     let (ours, theirs) = io::pipe()?;
                     sys::set_nonblocking(&ours)?;
-                    let [ours, theirs] = [ours.into(), theirs.into()].map(<File as From<OwnedFd>>::from);
+                    let [ours, theirs] =
+                        [ours.into(), theirs.into()].map(<File as From<OwnedFd>>::from);
                     (ours, theirs, Stdio::null())
                 }
             })
@@ -440,11 +441,16 @@ fn not_started(e: &io::Error, folder: &Path) -> No {
         libc::ENFILE,
         libc::E2BIG,
     ];
-    if e.raw_os_error().is_some_and(|e| NOT_THE_COMMAND.contains(&e)) {
+    if e.raw_os_error()
+        .is_some_and(|e| NOT_THE_COMMAND.contains(&e))
+    {
         system(e)
     } else if !sys::can_enter(folder) {
         no(Reason::Folder, format!("the folder cannot be entered: {e}"))
     } else {
-        no(Reason::Command, format!("the command cannot be started: {e}"))
+        no(
+            Reason::Command,
+            format!("the command cannot be started: {e}"),
+        )
     }
 }
