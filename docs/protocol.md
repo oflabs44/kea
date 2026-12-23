@@ -112,7 +112,7 @@ When the connection ends before the answer, the next list of programs says if a 
 | --- | --- | --- | --- |
 | `start` | `program`, `command`, `args`, `folder`, `env`, `size` | `pid` | Starts a program in a new terminal |
 | `start_plain` | the same without `size` | `pid` | Starts one without a terminal, such as Neovim. Its stdin is empty. |
-| `watch` | `program`, `from`: a place | `{}` | Sends the output from there, and then all that comes, on this connection |
+| `watch` | `program`, `from`: a place, `window`: a number above 0, optional | `{}` | Sends the output from there, and then all that comes, on this connection. See [The window](#the-window) |
 | `resize` | `program`, `size` | `{}` | Gives the terminal a new size |
 | `signal` | `program`, `to`, `signal` | `{}` | See [Ending a program](#ending-a-program) |
 | `inspect` | `program` | `foreground` (a process group, or null when there is none), `line_mode` (true or false, left out when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
@@ -127,7 +127,7 @@ When the connection ends before the answer, the next list of programs says if a 
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
 
-The worker knows no notifications from the server, and skips each one.
+**One notification: `taken`**, with `program` and `at`: the server is done with everything of the program before this place. It opens [the window](#the-window) again. The worker skips every other notification.
 
 **Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program ends while input still waits for it, one `input_dropped` has the bytes of all that waited. Input for a program that closed its terminal waits there, until a process opens it again. Input has no number and no other answer, because each key is one.
 
@@ -179,6 +179,19 @@ A second `watch` for a program replaces the first. The worker does this, in this
 **A program waits while its watcher is slow.** The worker then stops reading, and the terminal fills. A full log drops its oldest output, but never what a connected watcher did not get yet. So output is lost only when nobody watches the program, also after the worker closed a connection that took nothing for 5 seconds.
 
 **What a program wrote last is not lost when it ends while it waits.** Linux keeps it. macOS drops it 0.6 seconds after the last process closed the terminal, so the worker keeps the program's side open too, on both systems. On macOS, such a program then ends only when the worker has read everything. If `Ctrl+S` holds its output, `kill` lets the output go on, so that it can end.
+
+#### The window
+
+**With `window`, at most so many bytes of the program are on their way.** They count from the last `taken`, or from `from` before the first one. So a program whose output costs the server a lot does not fill the connection, and the others go past it. Without this, a key next to three such programs in the same project took 0.7 seconds.
+
+- Counted are places. A state and a `cut` move the place too, so the server says `taken` for them as for output. A place that the worker did not send yet, or that is before the last one, is ignored.
+- **While the window is closed, nothing of this program goes out:** no output, state, `size`, `cut`, or `ended`, because their order counts. Everything else goes on: other programs, input, and the answers to all requests, also those about this program.
+- **The program waits then**, as with any slow server. Nothing is cut, and the worker keeps at most 256 KiB that the server did not get.
+- **But not for ever.** When the server takes nothing for 5 seconds, the program goes on. The log then drops its oldest output above 8 MiB, and the server gets a `cut` when it says `taken` again. It is the same limit as for a connection that takes nothing. So a server with a bug, or one that is far too busy, stops no program.
+- **A window belongs to its `watch`.** It ends with the connection, and it is not in [the hand-over](#the-hand-over). After an update, the server asks for a new one, from the last place that it has. So no byte is lost or doubled.
+- **Without `window`, all goes out that the connection takes**, as it was before. An older worker skips the field and `taken`, and does the same. The server then stops reading the connection while it has 64 KiB of one program to do, and all programs of that worker wait.
+
+Kea's server asks for 64 KiB, and says `taken` after each 16 KiB that its screen has. When somebody ends a program, it says so at once, and that screen gets nothing more: `ended` comes after the output, and among costly floods it would come seconds later.
 
 ### The time of output
 
@@ -358,7 +371,7 @@ One `kill` to the `session` can miss a process. So the server repeats two reques
 ### Smaller ones
 
 - **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again. An ID above 2^52 in the list of a worker is none that a server gave: the server does not follow it, and shows the entry as unreadable, or one broken worker could use up all numbers.
-- **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
+- **The limit for output that is on its way** came later, as a field that is safe to skip and a notification: [the window](#the-window).
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
 - **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
 - **Many requests at once** do not stop the programs: after about 10 ms of requests, or 64 KiB of answers, the programs get their turn. Then one frame of output goes behind the answers, also when a lot waits for the server already. In the same way, the worker listens again after it sent for 10 ms. Only what an old connection still holds when it closes is done in one go.

@@ -567,7 +567,11 @@ impl Talk<'_> {
         let mut can_go = !is_new;
         loop {
             while let Some((program, from)) = self.watch.pop() {
-                let watch = Ask::Watch { program, from };
+                let watch = Ask::Watch {
+                    program,
+                    from,
+                    window: None,
+                };
                 if let Err(end) = self.ask(watch, Pending::Watch(program)).await {
                     return end;
                 }

@@ -53,7 +53,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ask(1, Ask::Start { start, size })?;
                 }
                 let (program, from) = (SHELL, Place(0));
-                ask(2, Ask::Watch { program, from })?;
+                ask(
+                    2,
+                    Ask::Watch {
+                        program,
+                        from,
+                        window: None,
+                    },
+                )?;
             }
             FromWorker::Output(output) => {
                 stdout().write_all(output.bytes)?;

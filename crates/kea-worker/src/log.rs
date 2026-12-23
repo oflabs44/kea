@@ -4,8 +4,12 @@
 //! The idea of a bounded log with absolute places is from OpenCode (`packages/process-daemon`).
 
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
+use std::time::Instant;
 
 use kea_protocol::worker::{Place, Size, Time};
+
+use crate::connection::PATIENCE;
 
 /// The most output that is kept, in bytes. In trial 4, 8 MB were the last 9500 lines of a flood,
 /// and the terminal engine reads them in about 10 ms. A program only gets there when no server
@@ -40,11 +44,57 @@ pub struct Watch {
     pub at: Place,
     /// The size that it knows for the output from `at` on.
     size: Option<Size>,
+    window: Option<Window>,
+}
+
+/// It is closed while `at` is `bytes` or more after `taken`. Then nothing goes to the server.
+struct Window {
+    bytes: u64,
+    /// The server is done with everything before this place.
+    taken: Place,
+    /// When the server last got or took something.
+    since: Instant,
 }
 
 impl Watch {
-    pub fn new(at: Place) -> Watch {
-        Watch { at, size: None }
+    pub fn new(at: Place, window: Option<NonZeroU64>) -> Watch {
+        let window = window.map(|bytes| Window {
+            bytes: bytes.get(),
+            taken: at,
+            since: Instant::now(),
+        });
+        let size = None;
+        Watch { at, size, window }
+    }
+
+    /// The server took everything before this place. One that it did not get yet makes no sense.
+    pub fn taken(&mut self, place: Place) {
+        if let Some(window) = &mut self.window
+            && place > window.taken
+            && place <= self.at
+        {
+            window.taken = place;
+            window.since = Instant::now();
+        }
+    }
+
+    pub fn sent(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.since = Instant::now();
+        }
+    }
+
+    /// How much may go to the server now.
+    fn room(&self) -> u64 {
+        let on_way = |window: &Window| self.at.0 - window.taken.0;
+        (self.window.as_ref()).map_or(u64::MAX, |w| w.bytes.saturating_sub(on_way(w)))
+    }
+
+    /// When the program no longer waits for a server that takes nothing. `None`: the window is
+    /// open, and the connection has its own limit.
+    pub fn gives_up(&self) -> Option<Instant> {
+        let window = self.window.as_ref().filter(|_| self.room() == 0)?;
+        Some(window.since + PATIENCE)
     }
 }
 
@@ -173,8 +223,12 @@ impl Log {
     }
 
     /// What comes next for a server, by the ordered rule of `docs/protocol.md` ("What `watch`
-    /// sends"), and moves it on. `None`: it has everything.
+    /// sends"), and moves it on. `None`: it has everything, or its window is closed.
     pub fn next(&self, watch: &mut Watch) -> Option<Next<'_>> {
+        let room = watch.room();
+        if room == 0 {
+            return None;
+        }
         let at = watch.at;
         if at < self.start {
             watch.size = None;
@@ -203,7 +257,8 @@ impl Log {
             None => &front[skip..],
             Some(skip) => &back[skip..],
         };
-        let bytes = &rest[..len.min(rest.len()).min(FRAME)];
+        let most = usize::try_from(room).map_or(FRAME, |room| room.min(FRAME));
+        let bytes = &rest[..len.min(rest.len()).min(most)];
         watch.at = Place(at.0 + bytes.len() as u64);
         (!bytes.is_empty()).then_some(Next::Output { at, time, bytes })
     }

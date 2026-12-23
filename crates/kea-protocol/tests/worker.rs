@@ -10,7 +10,8 @@ use kea_protocol::handover::Handed;
 use kea_protocol::hello::{Agreement, Hello, Role, Versions};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::worker::{
-    Answer, Ask, Done, FromServer, FromWorker, Listed, Processes, ProgramId, Request, Started, Tell,
+    Answer, Ask, Done, FromServer, FromWorker, Listed, Processes, ProgramId, Request, Started,
+    Tell, Told,
 };
 
 fn saved(file: &str) -> impl Iterator<Item = (&str, Vec<u8>)> {
@@ -37,6 +38,7 @@ fn server_again(message: &FromServer) -> Result<Vec<u8>, TooLong> {
     match message {
         FromServer::Hello(hello) => hello.encode(),
         FromServer::Request(request) => request.encode(),
+        FromServer::Told(told) => told.encode(),
         FromServer::Input(input) => input.encode(),
         FromServer::State(state) => state.encode(),
         other => panic!("{other:?}"),
@@ -269,12 +271,13 @@ fn a_notification_never_gets_an_answer() {
     for rest in [
         r#""method":"forget","params":{"program":7}"#,
         r#""method":"forget","params":{"program":-1}"#,
+        r#""method":"taken","params":{"program":7}"#,
         r#""method":"paint","params":"red""#,
         r#""method":"paint""#,
     ] {
         let json = format!(r#"{{"jsonrpc":"2.0",{rest}}}"#);
         let got = from_server(2, json.as_bytes());
-        assert_eq!(got, Ok(FromServer::Notification), "{json}");
+        assert_eq!(got, Ok(FromServer::Told(Told::Unknown)), "{json}");
     }
 }
 

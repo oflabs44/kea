@@ -4,7 +4,7 @@
 //! each one means and why it is so.
 
 use std::fmt;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -50,13 +50,25 @@ pub struct Size {
 
 // ---- From the server ----
 
+/// What a server says without an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Told {
+    /// The server is done with everything of a program before this place. It opens the window of
+    /// [`Ask::Watch`] again.
+    Taken { program: ProgramId, at: Place },
+    /// From a newer server, or it makes no sense. Skip it.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A frame from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromServer<'a> {
     Hello(Hello),
     Request(Request),
-    /// A message without a number. This version knows none: skip it, and never answer.
-    Notification,
+    /// A message without a number. It never gets an answer.
+    Told(Told),
     Input(Input<'a>),
     /// Keep this picture, and drop the output before it.
     State(State<'a>),
@@ -90,7 +102,14 @@ pub enum Ask {
         start: Start,
     },
     /// Sends the output from this place on, and then all that comes. Answer: [`Done`].
-    Watch { program: ProgramId, from: Place },
+    Watch {
+        program: ProgramId,
+        from: Place,
+        /// So many bytes at most are on their way, counted from the last [`Told::Taken`]. An older
+        /// worker skips it, and sends all that the connection takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<NonZeroU64>,
+    },
     /// Answer: [`Done`].
     Resize { program: ProgramId, size: Size },
     /// Answer: [`Done`].
@@ -460,6 +479,12 @@ impl Output<'_> {
     }
 }
 
+impl Told {
+    pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
+        rpc::encode_call(None::<u64>, self)
+    }
+}
+
 impl<'a> FromServer<'a> {
     pub fn decode(frame: Frame<'a>) -> Result<FromServer<'a>, Malformed> {
         let Frame { kind, content } = frame;
@@ -470,7 +495,9 @@ impl<'a> FromServer<'a> {
                     id,
                     ask: call.read(Some(id))?,
                 }),
-                Message::Notification(_) => FromServer::Notification,
+                Message::Notification(call) => {
+                    FromServer::Told(call.read(None::<u64>).unwrap_or(Told::Unknown))
+                }
                 // Without its number, which is not one of a request of the server.
                 Message::Result { .. } | Message::Refused(_) => {
                     return Err(Malformed::new(
