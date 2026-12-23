@@ -706,14 +706,20 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 | | Passes |
 | --- | --- |
 | Text | Valid UTF-8. A byte that is none becomes `U+FFFD`. Of the control characters, only the bell, those that move, and those that choose a character set. |
-| OSC | 0, 1, 2 (title), 8 (links), 4, 10 to 19, 104, 110 to 119 (colours, without a `?`), and 133 (prompts, without options, because one makes a click type) |
+| OSC | 0, 1, 2 (title), 8 (links), 4, 10 to 19, 104, 110 to 119 (colours, without a `?`), 133 (prompts, without options, because one makes a click type), and 52 when it only sets the clipboard |
 | CSI | What moves, erases, inserts, scrolls, or colours, tab stops, margins, the form of the cursor, and how keys are sent |
 | Modes | Those that leaving can put back: it is one list for both |
 | ESC | What moves or saves the cursor, tab stops, the number pad, and the character sets `B` and `0`. A full reset (`ESC c`) becomes an empty screen, so that the shell keeps its settings, and the person the rows from before. |
 
+**A program in the pane can set the clipboard of the person (OSC 52).** So a copy in Neovim or tmux arrives. But any text that a program prints can do it too, also a file that `cat` shows, so look before you paste into a shell. What the person's own terminal allows still counts: it can refuse or ask.
+
+- It passes only with known clipboards (`c`, `p`, `q`, `s`, `0` to `7`, or none) and whole base64 with its `=`. Empty base64 clears the clipboard. All else is dropped whole.
+- The whole sequence can have 1 MiB, which is about 780 KB of text. That is what tmux takes by default. A longer one is dropped, and the clipboard stays as it was.
+- A copy is output, not a part of the screen. A client that is too slow gets a new picture in the place of the output that it missed, and a copy in there is lost. The same is true for one from before the attach.
+
 **What a person loses in `kea attach`:**
 
-- **The clipboard (OSC 52), in both directions: not yet.** A program in the pane cannot set it. What the terminal itself selects and copies works.
+- **Reading the clipboard.** A program in the pane never gets what is in it, in no spelling of the question.
 - Images (Sixel, Kitty, and iTerm2). The server has none on its screen either.
 - Notifications, the progress bar, and the folder of the program, which a terminal uses for a new tab.
 - A program cannot change the size of the window, the blinking of the cursor by its mode 12, or how emoji are joined (mode 2027). The terminal does what it does by itself.
