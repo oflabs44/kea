@@ -460,6 +460,47 @@ fn a_reset_and_a_stopped_worker_leave_a_right_screen() {
 
 // ---- Slow clients ----
 
+/// Or an echo would wait for a frame of each flood that the client shows.
+#[test]
+fn the_pane_that_somebody_types_into_gets_every_second_turn() {
+    const PANES: u64 = 10;
+    let (home, server) = home_alone();
+    let mut client = server.client();
+    for stream in 1..=PANES {
+        let pane = PaneName::Id(PaneId(tab(&home, "exec yes")));
+        let (stream, size, from) = (StreamId(stream), None, None);
+        let attach = Ask::Attach {
+            stream,
+            pane,
+            size,
+            from,
+        };
+        client.ask(&attach).unwrap();
+    }
+    let typed = 7;
+    client.send(&encode_input(StreamId(typed), b"x").unwrap());
+    let mut taken = [0; PANES as usize + 1];
+    let (mut all, mut of_typed) = (0, 0);
+    while all < 600 {
+        let Some(FromServer::Output(output)) = client.next() else {
+            continue;
+        };
+        let (stream, bytes) = (output.stream, output.bytes.len() as u64);
+        let sum = &mut taken[stream.0 as usize];
+        *sum += bytes;
+        let bytes = *sum;
+        client.send(&Tell::Taken { stream, bytes }.encode().unwrap());
+        // Slow enough that all of them always have something.
+        std::thread::sleep(Duration::from_millis(1));
+        // The first ones were on their way before the key.
+        all += 1;
+        of_typed += u32::from(all > 100 && stream.0 == typed);
+    }
+    // With the same turns for all, it would be 50.
+    println!("{of_typed} of 500");
+    assert!(of_typed > 100, "{of_typed} of 500");
+}
+
 /// The memory of a process that is its own, in KiB.
 #[cfg(target_os = "linux")]
 fn memory(server: &Server) -> u64 {

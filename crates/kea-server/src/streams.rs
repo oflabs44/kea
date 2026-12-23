@@ -676,3 +676,47 @@ impl Shown {
         (self.asked.replace(size) != Some(size)).then_some(size)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine can have more output than there was when the picture was asked for. That is in the
+    /// picture, and must not come again.
+    #[test]
+    fn output_that_is_in_a_picture_does_not_come_again() {
+        let worker = "00000001".to_owned().try_into().unwrap();
+        let terminal = (worker, kea_protocol::worker::ProgramId(1));
+        let stream = Stream::new(StreamId(1), terminal, None, Arc::default());
+        let output = |at, bytes: &[u8]| Item::Output {
+            at: Place(at),
+            bytes: bytes.to_vec(),
+        };
+        stream.inner().view = View::Waits {
+            seen: Place(2),
+            kept: Kept::default(),
+        };
+        stream.hear(output(2, b"abc"));
+        stream.hear(output(5, b"def"));
+        let size = crate::commands::first_size();
+        // One from before what the client must see does not count.
+        stream.pictured(Place(1), size, false, b"old");
+        stream.pictured(Place(6), size, false, b"picture");
+        let mut inner = stream.inner();
+        let View::Follows(kept) = &mut inner.view else {
+            panic!("the picture is not taken");
+        };
+        let mut shown = Vec::new();
+        while let Some(item) = kept.pop() {
+            match item {
+                Item::Picture(bytes) => shown.extend(bytes),
+                Item::Output { at, bytes } => {
+                    assert_eq!(at, Place(6));
+                    shown.extend(bytes);
+                }
+                Item::Screen { .. } | Item::Size(_) | Item::Ended(_) => {}
+            }
+        }
+        assert_eq!(shown, b"pictureef");
+    }
+}

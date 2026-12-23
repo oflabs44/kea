@@ -696,7 +696,9 @@ fn a_closed_window_holds_only_its_own_program() {
     server.watch_with_window(1, 0);
     let end = fill_window(&mut server, 1, 0);
 
-    // Nothing more of it comes, and everything else goes on.
+    // Nothing more of it comes, also when the server says that it took what it never got. And
+    // everything else goes on.
+    server.taken(1, end + 100);
     server.type_in(2, "quiet\n");
     let echo = server.output();
     assert_eq!((echo.program.0, &echo.bytes[..]), (2, &b"quiet\r\n"[..]));
