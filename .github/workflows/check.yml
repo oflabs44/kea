@@ -20,4 +20,4 @@ jobs:
         with:
           # It would not hold the Rust toolchain, which rustup keeps in a folder of its own.
           cache: false
-      - run: mise run check
+      - run: just check

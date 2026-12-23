@@ -10,12 +10,12 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 
 ## Build and run
 
-You need [mise](https://mise.jdx.dev). It installs the Rust version that `mise.toml` pins.
+You need [mise](https://mise.jdx.dev). It installs the Rust and `just` versions that `mise.toml` pins.
 
 ```sh
 mise trust && mise install
 mise exec -- cargo run -p kea -- --help
-mise run check   # every check that CI runs
+just check   # every check that CI runs
 ```
 
 To try a worker, the process that keeps programs running, start one and connect to it from a second terminal. It shows a shell, and you type whole lines. End the second command with `Ctrl+C` and run it again: the shell goes on.
