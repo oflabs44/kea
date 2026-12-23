@@ -63,6 +63,8 @@ const SELDOM: Duration = Duration::from_secs(1);
 const RESTS: u32 = 20;
 /// The largest picture that fits in a frame, with room for what is around it.
 const MOST_PICTURE: usize = MAX_FRAME - 256;
+/// How long the buffer for pictures stays when no picture needs much of it.
+const UNUSED: Duration = Duration::from_secs(30);
 /// The library reads so much of a picture in one call.
 const PIECE: usize = 64 << 10;
 
@@ -156,8 +158,15 @@ enum Job {
     Close,
 }
 
+/// What the thread gets.
+enum Message {
+    Job(Terminal, Job),
+    /// The memory of a picture that is written.
+    Buffer(Vec<u8>),
+}
+
 /// Gives jobs to the thread. Nothing here waits.
-pub struct Engine(mpsc::Sender<(Terminal, Job)>);
+pub struct Engine(mpsc::Sender<Message>);
 
 impl Engine {
     /// `mark` is for the terminal that it works on, see [`Guard`].
@@ -178,7 +187,12 @@ impl Engine {
 
     fn give(&self, terminal: Terminal, job: Job) {
         // The thread is there as long as this.
-        let _ = self.0.send((terminal, job));
+        let _ = self.0.send(Message::Job(terminal, job));
+    }
+
+    /// Gives back what [`Kept::bytes`] had, for the next picture.
+    pub fn give_back(&self, picture: Vec<u8>) {
+        let _ = self.0.send(Message::Buffer(picture));
     }
 
     /// Makes a screen, or goes on with the one that is there, after a new connection.
@@ -313,8 +327,46 @@ struct State {
     link: Link,
 }
 
+/// The memory for pictures. One can have 16 MiB, and a new block of that size for each would stay in
+/// the process for a while on macOS. So one block goes to the link and comes back. While it is away,
+/// or when a connection ended with it, the next picture gets a new one.
+struct Buffer {
+    here: Option<Vec<u8>>,
+    /// When a picture last needed more than a quarter of it.
+    needed: Instant,
+}
+
+impl Buffer {
+    fn take(&mut self) -> Vec<u8> {
+        self.here.take().unwrap_or_default()
+    }
+
+    /// The larger one stays when there are two.
+    fn put(&mut self, picture: Vec<u8>) {
+        if picture.len() >= picture.capacity() / 4 {
+            self.needed = Instant::now();
+        }
+        let here = self.here.as_ref().map_or(0, Vec::capacity);
+        if picture.capacity() > here {
+            self.here = Some(picture);
+        }
+    }
+
+    /// When it must go.
+    fn ends(&self) -> Option<Instant> {
+        self.here.as_ref().map(|_| self.needed + UNUSED)
+    }
+
+    fn drop_unused(&mut self) {
+        if self.ends().is_some_and(|ends| ends <= Instant::now()) {
+            self.here = None;
+        }
+    }
+}
+
 struct Screens {
     guard: Guard,
+    buffer: Buffer,
     states: BTreeMap<Terminal, State>,
     rows: BTreeMap<Terminal, Row>,
     /// Whose row has something, the next one first.
@@ -327,6 +379,10 @@ impl Screens {
     fn new(guard: Guard) -> Screens {
         Screens {
             guard,
+            buffer: Buffer {
+                here: None,
+                needed: Instant::now(),
+            },
             states: BTreeMap::new(),
             rows: BTreeMap::new(),
             turns: VecDeque::new(),
@@ -334,27 +390,36 @@ impl Screens {
         }
     }
 
-    fn run(mut self, jobs: &mpsc::Receiver<(Terminal, Job)>) {
+    fn run(mut self, messages: &mpsc::Receiver<Message>) {
         loop {
             if self.turns.is_empty() {
-                let job = match self.pictures.values().min() {
-                    None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                    Some(next) => jobs.recv_timeout(next.duration_since(Instant::now())),
+                let next = self.pictures.values().copied().chain(self.buffer.ends());
+                let message = match next.min() {
+                    None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    Some(next) => messages.recv_timeout(next.duration_since(Instant::now())),
                 };
-                match job {
-                    Ok((terminal, job)) => self.put(terminal, job),
+                match message {
+                    Ok(message) => self.take(message),
                     Err(RecvTimeoutError::Timeout) => {}
                     // The server ends.
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
-            while let Ok((terminal, job)) = jobs.try_recv() {
-                self.put(terminal, job);
+            while let Ok(message) = messages.try_recv() {
+                self.take(message);
             }
             self.give_pictures();
+            self.buffer.drop_unused();
             if let Some(terminal) = self.turns.pop_front() {
                 self.turn(terminal);
             }
+        }
+    }
+
+    fn take(&mut self, message: Message) {
+        match message {
+            Message::Job(terminal, job) => self.put(terminal, job),
+            Message::Buffer(picture) => self.buffer.put(picture),
         }
     }
 
@@ -362,7 +427,7 @@ impl Screens {
         let now = Instant::now();
         for (terminal, _) in self.pictures.extract_if(.., |_, when| *when <= now) {
             if let Some(state) = self.states.get_mut(&terminal) {
-                state.give_picture(&self.guard, &terminal);
+                state.give_picture(&self.guard, &terminal, &mut self.buffer);
             }
         }
     }
@@ -400,7 +465,8 @@ impl Screens {
                 Job::Tell(News::Output { at, time, bytes }, room) => {
                     if let Some(state) = self.states.get_mut(&terminal) {
                         let output = (at, time, &bytes[..]);
-                        let done = state.follow(&self.guard, &terminal, row, output, until);
+                        let (guard, buffer) = (&self.guard, &mut self.buffer);
+                        let done = state.follow(guard, &terminal, row, output, until, buffer);
                         if state.wants_picture() {
                             let when = self.pictures.entry(terminal.clone());
                             when.or_insert(state.rests);
@@ -417,7 +483,7 @@ impl Screens {
                 Job::Show(from, stream) => match self.states.get_mut(&terminal) {
                     Some(state) => {
                         state.viewers.push((from, stream));
-                        state.go_on(&self.guard, &terminal);
+                        state.go_on(&self.guard, &terminal, &mut self.buffer);
                     }
                     None => stream.has_no_screen(),
                 },
@@ -455,7 +521,7 @@ impl Screens {
             Phase::CatchesUp(_, readers) => Phase::CatchesUp(known.end, readers),
             Phase::Live => Phase::CatchesUp(known.end, Vec::new()),
         };
-        state.go_on(&self.guard, terminal);
+        state.go_on(&self.guard, terminal, &mut self.buffer);
     }
 
     fn make(&mut self, terminal: &Terminal, size: Size, takes: Takes, link: Link) {
@@ -552,7 +618,7 @@ impl Screens {
             News::Cut { .. } => state.lose(&self.guard, terminal),
         }
         state.at = after;
-        state.go_on(&self.guard, terminal);
+        state.go_on(&self.guard, terminal, &mut self.buffer);
     }
 
     fn read(&mut self, terminal: &Terminal, reader: Reader) {
@@ -579,16 +645,17 @@ impl State {
         row: &mut Row,
         (at, time, bytes): (Place, Time, &[u8]),
         until: Instant,
+        buffer: &mut Buffer,
     ) -> usize {
         let to_skip = |row: &Row| (row.skip.0.saturating_sub(at.0) as usize).min(bytes.len());
         if let Past::LeftOut { until, .. } = self.past {
             if time <= until {
                 self.lose(guard, terminal);
                 self.at = Place(at.0 + bytes.len() as u64);
-                self.go_on(guard, terminal);
+                self.go_on(guard, terminal, buffer);
                 return bytes.len();
             }
-            self.leave_behind(guard, terminal);
+            self.leave_behind(guard, terminal, buffer);
         }
         let first = to_skip(row);
         let mut done = first;
@@ -617,7 +684,7 @@ impl State {
             done = done.max(to_skip(row));
         }
         self.at = Place(at.0 + done as u64);
-        self.go_on(guard, terminal);
+        self.go_on(guard, terminal, buffer);
         done
     }
 
@@ -639,9 +706,9 @@ impl State {
 
     /// All that was to be left out is behind this screen. With a picture, that is so for the next
     /// server too.
-    fn leave_behind(&mut self, guard: &Guard, terminal: &Terminal) {
+    fn leave_behind(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) {
         if let Past::LeftOut { .. } = self.past
-            && self.give_picture(guard, terminal)
+            && self.give_picture(guard, terminal, buffer)
         {
             self.past = Past::Has;
         }
@@ -649,19 +716,20 @@ impl State {
 
     /// Gives the worker the whole screen as it is now. When that is too large, it has no rows from
     /// before the screen. `false`: the worker keeps the picture before, if it has one.
-    fn give_picture(&mut self, guard: &Guard, terminal: &Terminal) -> bool {
+    fn give_picture(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) -> bool {
         let begin = sys::busy();
-        let mut wanted = [Has::All, Has::ScreenOnly].into_iter();
-        let fits = wanted.find_map(|has| {
-            let picture = guard.with(terminal, |_| self.screen.picture(has));
-            let picture = picture.ok().flatten()?;
-            (picture.len() <= MOST_PICTURE).then_some(picture)
+        let mut bytes = buffer.take();
+        let fits = [Has::All, Has::ScreenOnly].into_iter().any(|has| {
+            let picture = |_: &_| self.screen.picture(has, MOST_PICTURE, &mut bytes);
+            let made = guard.with(terminal, picture);
+            made == Ok(true) && bytes.len() <= MOST_PICTURE
         });
         let took = sys::busy().saturating_sub(begin);
         self.rests = Instant::now() + SELDOM.max(took * RESTS);
-        let Some(bytes) = fits else {
+        if !fits {
+            buffer.put(bytes);
             return false;
-        };
+        }
         self.kept = self.at;
         self.link.keep(Kept {
             program: terminal.1,
@@ -698,12 +766,12 @@ impl State {
     }
 
     /// Lets the readers read when it has caught up, and gives the clients their pictures.
-    fn go_on(&mut self, guard: &Guard, terminal: &Terminal) {
+    fn go_on(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) {
         if let Phase::CatchesUp(until, _) = self.phase
             && self.at >= until
             && let Phase::CatchesUp(_, readers) = std::mem::replace(&mut self.phase, Phase::Live)
         {
-            self.leave_behind(guard, terminal);
+            self.leave_behind(guard, terminal, buffer);
             for reader in readers {
                 self.show(guard, terminal, reader);
             }
@@ -711,16 +779,17 @@ impl State {
         if let Phase::Live = self.phase
             && self.viewers.iter().any(|(from, _)| self.at >= *from)
         {
-            let picture = guard.with(terminal, |_| self.screen.picture(Has::ScreenOnly));
+            let mut bytes = buffer.take();
+            let picture = |_: &_| (self.screen).picture(Has::ScreenOnly, usize::MAX, &mut bytes);
+            let made = guard.with(terminal, picture);
             for (_, stream) in self.viewers.extract_if(.., |(from, _)| self.at >= *from) {
-                match &picture {
-                    Ok(Some(bytes)) => {
-                        stream.pictured(self.at, self.size, self.lost, bytes.clone());
-                    }
-                    Ok(None) => stream.not_pictured(self.at),
+                match made {
+                    Ok(true) => stream.pictured(self.at, self.size, self.lost, &bytes),
+                    Ok(false) => stream.not_pictured(self.at),
                     Err(_) => stream.has_no_screen(),
                 }
             }
+            buffer.put(bytes);
         }
     }
 
@@ -846,6 +915,44 @@ mod tests {
         engine.tell(terminal(), output(100, b"b"), None);
         let Capture { shown, lost } = read(&engine);
         assert_eq!((shown.screen[0].as_str(), lost), ("ab", true));
+    }
+
+    #[test]
+    fn a_picture_uses_the_memory_that_came_back() {
+        let engine = engine();
+        let (link, mut said) = Link::to_nobody();
+        engine.open(terminal(), None, Takes::Everything, link);
+        // More than the picture needs by itself.
+        let room = 3 << 20;
+        engine.give_back(Vec::with_capacity(room));
+        let text = b"some text\r\n".repeat(MUCH as usize / 11 + 1);
+        engine.tell(terminal(), output(0, &text), None);
+        let until = Instant::now() + Duration::from_secs(60);
+        let picture = loop {
+            if let Some(picture) = said() {
+                break picture;
+            }
+            assert!(Instant::now() < until, "no picture came");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(picture.capacity(), room);
+    }
+
+    /// Also when small pictures go on using it.
+    #[test]
+    fn a_large_buffer_for_pictures_goes_when_only_small_ones_come() {
+        let mut buffer = Buffer {
+            here: None,
+            needed: Instant::now() - UNUSED,
+        };
+        let mut picture = Vec::with_capacity(1 << 20);
+        picture.push(b'x');
+        buffer.put(picture);
+        buffer.drop_unused();
+        assert_eq!(buffer.here, None);
+        buffer.put(vec![b'x'; 1 << 20]);
+        buffer.drop_unused();
+        assert!(buffer.here.is_some());
     }
 
     /// Runs itself again, because the process ends.

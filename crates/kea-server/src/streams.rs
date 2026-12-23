@@ -36,7 +36,7 @@ enum Item {
         lost: bool,
         bytes: u64,
     },
-    /// What is left of the picture of that screen.
+    /// A piece of the picture of that screen.
     Picture(Vec<u8>),
     Output {
         at: Place,
@@ -55,7 +55,7 @@ impl Item {
         }
     }
 
-    /// About how much memory it takes. A picture does not count, because there is only one.
+    /// About how much memory it takes. A picture does not count: there is only one.
     fn room(&self) -> usize {
         const ITSELF: usize = 64;
         ITSELF
@@ -311,7 +311,6 @@ impl Stream {
         let frame = (len > 0).then(|| encode_output(stream, &bytes[..len]));
         if len < bytes.len() {
             let mut bytes = bytes;
-            // From the end, which is cheap also for a large picture.
             let rest = bytes.split_off(len);
             kept.push_front(match at {
                 Some(at) => Item::Output {
@@ -410,7 +409,7 @@ impl Stream {
     // ---- From the engine ----
 
     /// The picture that this waits for, with all output until `at`.
-    pub fn pictured(&self, at: Place, size: Size, lost: bool, picture: Vec<u8>) {
+    pub fn pictured(&self, at: Place, size: Size, lost: bool, picture: &[u8]) {
         let mut inner = self.inner();
         // One that it asked for before it fell behind again can be too old.
         if let View::Waits { seen, kept } = &mut inner.view
@@ -421,8 +420,9 @@ impl Stream {
                 kept.pop();
             }
             let bytes = picture.len() as u64;
-            if bytes > 0 {
-                kept.push_front(Item::Picture(picture));
+            // In pieces, so that nothing copies the rest of a large one again for each frame.
+            for piece in picture.chunks(PIECE).rev() {
+                kept.push_front(Item::Picture(piece.to_vec()));
             }
             kept.push_front(Item::Screen { size, lost, bytes });
             let last = kept.items.iter().rev().find_map(|item| match item {
