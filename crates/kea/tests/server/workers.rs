@@ -743,38 +743,34 @@ fn nothing_starts_or_ends_before_it_is_on_disk() {
     assert_eq!(all(&client.state()).len(), 1);
 }
 
-/// Asks for a command, and does not wait for its answer.
-fn send(server: &Server, command: &str, args: serde_json::Value) {
+/// Asks for a command, and does not wait for its answer. It can still come on the connection.
+fn send(server: &Server, command: &str, args: serde_json::Value) -> Client {
     use kea_protocol::client::{Ask, RequestId};
     let command = command.to_owned();
     let args = args.as_object().unwrap().clone();
     let ask = Ask::CallCommand { command, args };
-    (server.client()).send(&ask.encode(&RequestId::Number(1)).unwrap());
+    let mut client = server.client();
+    client.send(&ask.encode(&RequestId::Number(1)).unwrap());
+    client
 }
 
 fn a_server_that_is_killed_while_it_ends_a_pane_finishes_it(way: Way) {
     let (home, server, pane) = with_program(way, STUBBORN);
     exists(&home, "stubborn");
     let mut client = server.client();
-    thread::scope(|scope| {
-        let mut other = server.client();
-        // Its connection ends with the server.
-        let call = scope.spawn(move || {
-            let hook =
-                std::panic::AssertUnwindSafe(|| other.call("pane.end", json!({"pane": pane})));
-            std::panic::catch_unwind(hook).is_err()
-        });
-        becomes(&mut client, pane, "ending", |life| {
-            life == Some(Life::Ending)
-        });
-        // Only what is on disk outlives it.
-        eventually("the wish is on disk", || {
-            let state = fs::read_to_string(home.state_file()).unwrap();
-            state.contains(r#""state":"ending""#)
-        });
-        kill("-KILL", &server.process.id().to_string());
-        assert!(call.join().unwrap());
+    let mut other = send(&server, "pane.end", json!({"pane": pane}));
+    becomes(&mut client, pane, "ending", |life| {
+        life == Some(Life::Ending)
     });
+    // Only what is on disk outlives it.
+    eventually("the wish is on disk", || {
+        let state = fs::read_to_string(home.state_file()).unwrap();
+        state.contains(r#""state":"ending""#)
+    });
+    kill("-KILL", &server.process.id().to_string());
+    // The connection ends with the server, and nobody was told that it is done.
+    let told = other.next();
+    assert!(told.is_none(), "{told:?}");
     assert_eq!(processes(&home, "stubborn"), 1);
     drop(server);
     let server = home.serve();
