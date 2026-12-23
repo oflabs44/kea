@@ -674,6 +674,8 @@ fn a_program_knows_its_pane(way: Way) {
     let kea = env!("CARGO_BIN_EXE_kea");
     let folder = home.path.join("a b");
     fs::create_dir(&folder).unwrap();
+    // The shell prints the real path: on macOS, `/tmp` is a link.
+    let folder = folder.canonicalize().unwrap();
     let server = home.serve();
     home.run(&[
         "project",
