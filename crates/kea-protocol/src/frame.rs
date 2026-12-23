@@ -116,11 +116,17 @@ impl<Id: fmt::Debug> std::error::Error for Malformed<Id> {}
 /// The bytes of one frame, whose content is `parts` in a row. Write them in one go, so that the
 /// reader wakes up once.
 pub(crate) fn encode(kind: u8, parts: &[&[u8]]) -> Result<Vec<u8>, TooLong> {
-    let len = 1 + parts.iter().map(|part| part.len()).sum::<usize>();
+    encode_start(kind, parts, 0)
+}
+
+/// The same without the end of the content, which has `more` bytes.
+pub(crate) fn encode_start(kind: u8, parts: &[&[u8]], more: usize) -> Result<Vec<u8>, TooLong> {
+    let here = 1 + parts.iter().map(|part| part.len()).sum::<usize>();
+    let len = here + more;
     if len > MAX_FRAME {
         return Err(TooLong { len });
     }
-    let mut frame = Vec::with_capacity(HEAD + len);
+    let mut frame = Vec::with_capacity(HEAD + here);
     frame.extend((len as u32).to_be_bytes());
     frame.push(kind);
     parts.iter().for_each(|part| frame.extend(*part));

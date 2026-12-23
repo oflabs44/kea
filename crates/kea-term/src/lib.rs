@@ -178,26 +178,30 @@ impl Screen {
         Ok(self.answers())
     }
 
-    /// The whole terminal as output that makes the same one again from a new one of the same size:
+    /// Writes the whole terminal to `out`, in place of what it has: output that makes the same one again from a new one of the same size:
     /// the rows before the screen, the screen (below it the normal one, when the program uses the
     /// alternate one), the cursor, the modes, the title, and the start of a sequence that is not
-    /// finished. `None`: the library no longer has that start, so there is none until its end.
+    /// finished. `false`: the library no longer has that start, so there is none until its end.
+    ///
+    /// `out` is of the caller, because a picture can have many MB, and the next one can use the same
+    /// memory. An error too: the text alone has more than `most` bytes. The rest is not counted.
     ///
     /// Not in it: images, the marks of shell prompts, a cursor that the program saved itself
     /// (ESC 7), and what the alternate screen had before the program left it.
-    pub fn picture(&self, has: Has) -> Result<Option<Vec<u8>>, Error> {
+    pub fn picture(&self, has: Has, most: usize, out: &mut Vec<u8>) -> Result<bool, Error> {
+        out.clear();
         let terminal = &self.terminal;
         let Some(unfinished) = terminal.unfinished()? else {
-            return Ok(None);
+            return Ok(false);
         };
         let modes = Modes::of(terminal)?;
-        let mut out = terminal.extras(ffi::FORMATTER_EXTRA_TABSTOPS)?;
+        out.extend(terminal.extras(ffi::FORMATTER_EXTRA_TABSTOPS)?);
         out.extend(&modes.before);
         if let Some(enter) = terminal.alternate()? {
             let Some(normal) = terminal.normal()? else {
-                return Ok(None);
+                return Ok(false);
             };
-            out.extend(normal.content(has)?);
+            normal.content(has, most, out)?;
             // What the program gets back when it leaves the alternate screen: 1049 saves it here.
             out.extend(normal.extras(CURSOR)?);
             out.extend(normal.cursor_shape()?);
@@ -207,7 +211,7 @@ impl Screen {
             out.extend(b"\x1b[!p\x1b[H\x1b[2J");
             out.extend(&modes.before);
         }
-        out.extend(terminal.content(has)?);
+        terminal.content(has, most, out)?;
         out.extend(&modes.after);
         out.extend(terminal.colors()?);
         out.extend(terminal.cursor_shape()?);
@@ -226,7 +230,7 @@ impl Screen {
         }
         // Last: the output after this finishes it.
         out.extend(unfinished);
-        Ok(Some(out))
+        Ok(true)
     }
 
     /// What the program set that says how it and its terminal talk: the modes, and how keys are
@@ -481,7 +485,7 @@ impl Handle {
     /// The library writes no line end after a row that went on in the next one. But the characters
     /// on both sides can have been erased since, and then nothing wraps there. So the text is
     /// written in parts, with a line end between them.
-    fn content(&self, has: Has) -> Result<Vec<u8>, Error> {
+    fn content(&self, has: Has, most: usize, out: &mut Vec<u8>) -> Result<(), Error> {
         use ffi::TerminalData as Data;
         // SAFETY: ROWS is a `uint16_t`, and SCROLLBACK_ROWS a `size_t`.
         let (rows, before) = unsafe {
@@ -497,7 +501,7 @@ impl Handle {
         // SAFETY: COLS is a `uint16_t`.
         let cols = unsafe { self.get::<u16>(Data::COLS) }?;
         let format = Format::output(ffi::FORMATTER_EXTRAS_NONE);
-        let (mut out, mut first) = (Vec::new(), 0);
+        let mut first = 0;
         for row in 0..count {
             let is_last = row + 1 == count;
             if !is_last && !self.must_part(tag, row)? {
@@ -511,13 +515,13 @@ impl Handle {
                 end: self.cell(tag, (cols - 1).saturating_sub(gap), row)?,
                 rectangle: false,
             };
-            out.extend(self.format(Some(&part), &format)?);
+            self.format_to(Some(&part), &format, most, out)?;
             if !is_last {
                 out.extend(b"\r\n");
             }
             first = row + 1;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// A flag of this row about lines that were too long.
@@ -725,6 +729,19 @@ impl Handle {
 
     /// Formats these cells, or all of the screen in front with the rows before it.
     fn format(&self, selection: Option<&ffi::Selection>, how: &Format) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        self.format_to(selection, how, usize::MAX, &mut out)?;
+        Ok(out)
+    }
+
+    /// The same at the end of `out`. An error: `out` would have more than `most` bytes.
+    fn format_to(
+        &self,
+        selection: Option<&ffi::Selection>,
+        how: &Format,
+        most: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         let mut formatter = ptr::null_mut();
         // SAFETY: The terminal is valid and lives longer than the formatter, which is freed below.
         check("ghostty_formatter_terminal_new", unsafe {
@@ -746,21 +763,21 @@ impl Handle {
                 ffi::ghostty_formatter_set(formatter, option, value)
             })
         });
-        let (mut data, mut len) = (ptr::null_mut(), 0);
+        let mut to = To { out, most };
+        let writer = ffi::Writer {
+            write: Some(on_text),
+            userdata: (&raw mut to).cast(),
+        };
         let done = set.and_then(|()| {
-            // SAFETY: The formatter is valid, and so are the pointers to write to.
-            check("ghostty_formatter_format_alloc", unsafe {
-                ffi::ghostty_formatter_format_alloc(
-                    formatter,
-                    ptr::null(),
-                    &raw mut data,
-                    &raw mut len,
-                )
+            // SAFETY: The formatter is valid. The library calls `on_text` only during this call, and
+            // `to` lives longer and is not used here meanwhile.
+            check("ghostty_formatter_format", unsafe {
+                ffi::ghostty_formatter_format(formatter, writer)
             })
         });
         // SAFETY: It is freed once.
         unsafe { ffi::ghostty_formatter_free(formatter) };
-        done.map(|()| taken(data, len))
+        done
     }
 
     /// A copy that shows the normal screen, for a terminal that shows the alternate one. The library
@@ -830,9 +847,36 @@ unsafe extern "C" fn on_answer(
     }
 }
 
+/// Where formatted text goes.
+struct To<'a> {
+    out: &'a mut Vec<u8>,
+    most: usize,
+}
+
+/// `false` stops the library.
+unsafe extern "C" fn on_text(to: *mut c_void, data: *const u8, len: usize) -> bool {
+    // SAFETY: `to` is the one of `format_to`, which waits for the library and does not use it.
+    // `data` has `len` bytes during the call.
+    let (To { out, most }, text) = unsafe {
+        let text = std::slice::from_raw_parts(data, len);
+        (&mut *to.cast::<To>(), text)
+    };
+    let fits = out.len() + len <= *most;
+    if fits {
+        out.extend_from_slice(text);
+    }
+    fits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picture(screen: &Screen, has: Has) -> Result<Option<Vec<u8>>, Error> {
+        let mut out = Vec::new();
+        let is_whole = screen.picture(has, usize::MAX, &mut out)?;
+        Ok(is_whole.then_some(out))
+    }
 
     fn after(output: &str) -> Screen {
         let mut screen = Screen::new(10, 3).unwrap();
@@ -885,7 +929,7 @@ mod tests {
     }
 
     fn again(first: &Screen) -> Screen {
-        let picture = first.picture(Has::All).unwrap().unwrap();
+        let picture = picture(first, Has::All).unwrap().unwrap();
         let mut second = Screen::new(20, 5).unwrap();
         assert_eq!(second.write(&picture), b"", "a picture asks for nothing");
         second
@@ -980,7 +1024,7 @@ mod tests {
         for more in ["\x1b[2;3H", "\x1b[?1049hfull\x1b[2;3H"] {
             let mut first = Screen::new(20, 5).unwrap();
             first.write((lines.clone() + more).as_bytes());
-            let picture = first.picture(Has::ScreenOnly).unwrap().unwrap();
+            let picture = picture(&first, Has::ScreenOnly).unwrap().unwrap();
             let mut second = Screen::new(20, 5).unwrap();
             second.write(&picture);
             let [first, second] = [first, second].map(|s| s.shown(99, Wrapped::Rows).unwrap());
@@ -1001,9 +1045,9 @@ mod tests {
         for _ in 0..3 {
             screen.write(&vec![b'x'; MOST_UNFINISHED / 2]);
         }
-        assert_eq!(screen.picture(Has::All), Ok(None));
+        assert_eq!(picture(&screen, Has::All), Ok(None));
         screen.write(b"\x07");
-        assert!(screen.picture(Has::All).unwrap().is_some());
+        assert!(picture(&screen, Has::All).unwrap().is_some());
     }
 
     #[test]
