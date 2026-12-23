@@ -55,7 +55,7 @@ Machine: pc
 - `kea .` opens a project with that one folder. More folders can be added later.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it is the foreground program of its terminal and has no background jobs. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
+- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, is the foreground program of its terminal, and has no background jobs. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
 
@@ -179,11 +179,12 @@ A machine can have more than one address, such as one in the home network and on
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
-| `kea worker list` | The processes that hold the programs |
+| `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
 | `kea events` | Prints each change as it comes |
-| `kea serve` | Runs the server |
+| `kea serve` | Runs the server in the foreground |
+| `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
@@ -191,6 +192,8 @@ A machine can have more than one address, such as one in the home network and on
 **What comes after `--` is a program** and its arguments, word for word. No shell reads them.
 
 Until access levels come, every program of the same user can use every command.
+
+**The server starts by itself** when a command needs it. It outlives the command and its terminal: on Linux it is a transient systemd user service, and without a user manager a child in a session of its own. `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.
 
 A known command wins over a file with that name. `kea ./split` opens the file. Every command has `--json`.
 
