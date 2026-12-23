@@ -17,7 +17,7 @@ fn foreign(name: &str) -> bool {
     const PREFIXES: [&str; 7] = [
         "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_",
     ];
-    const NAMES: [&str; 19] = [
+    const NAMES: [&str; 20] = [
         "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
@@ -37,6 +37,7 @@ fn foreign(name: &str) -> bool {
         "NOTIFY_SOCKET",
         "SYSTEMD_EXEC_PID",
         "MEMORY_PRESSURE_WATCH",
+        "MEMORY_PRESSURE_WRITE",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }

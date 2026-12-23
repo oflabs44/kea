@@ -177,6 +177,13 @@ impl Starter {
     /// Removes what a worker left that lives no more.
     pub fn clean(&self, id: &WorkerId) {
         let folder = self.worker_folder(id);
+        let Ok(lock) = File::open(&folder) else {
+            return;
+        };
+        // One that starts only now cannot take it, and ends.
+        if lock.try_lock().is_err() {
+            return;
+        }
         for file in ["socket", ERRORS] {
             let _ = fs::remove_file(folder.join(file));
         }

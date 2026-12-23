@@ -6,7 +6,7 @@ use std::time::Duration;
 use kea_protocol::state::WorkerId;
 use kea_protocol::worker::{Ask, Process, Processes, ProgramId, Signal, Target};
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::core::Core;
 use crate::link::{Link, Trouble};
@@ -57,6 +57,7 @@ pub async fn end(
 }
 
 async fn hang_up_and_kill(link: &Link, program: ProgramId) -> Result<Vec<Process>, Trouble> {
+    let until = Instant::now() + GRACE;
     signal(link, program, Signal::Hup).await?;
     // A stopped process only acts on a signal when it goes on.
     signal(link, program, Signal::Cont).await?;
@@ -70,7 +71,7 @@ async fn hang_up_and_kill(link: &Link, program: ProgramId) -> Result<Vec<Process
         }
         Ok(())
     };
-    if let Ok(ended) = timeout(GRACE, by_itself).await {
+    if let Ok(ended) = timeout_at(until, by_itself).await {
         return ended.map(|()| Vec::new());
     }
     // Also what ignored the hang-up, such as one with `nohup`: somebody said that the pane must

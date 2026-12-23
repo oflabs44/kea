@@ -24,12 +24,15 @@ pub type Object = Map<String, Value>;
 
 type Running = Pin<Box<dyn Future<Output = Result<Object, Refusal>> + Send>>;
 
+type Change = dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync;
+type Work = dyn Fn(Arc<Core>, Object) -> Result<Running, Refusal> + Send + Sync;
+
 /// What a command does.
 pub enum Handler {
     /// One change of the state, at once.
-    Change(Box<dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync>),
+    Change(Box<Change>),
     /// It waits for a worker. It changes the state as often as it needs, by [`Core::change`].
-    Work(Box<dyn Fn(Arc<Core>, Object) -> Result<Running, Refusal> + Send + Sync>),
+    Work(Box<Work>),
 }
 
 #[derive(Default)]

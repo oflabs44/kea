@@ -27,7 +27,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
@@ -64,10 +64,7 @@ pub fn run(config: Config) -> io::Result<()> {
     sys::keep_descriptors_from_children()?;
     private_folder(&folder)?;
     let lock = File::open(&folder)?;
-    lock.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => io::Error::other("this profile already has a server"),
-        TryLockError::Error(e) => e,
-    })?;
+    take(&lock)?;
     let places = MOST_CLIENTS.min(sys::most_open_files()?.saturating_sub(OWN_FILES));
     let machine = file::machine(&folder)?;
     let state = file::load(&folder)?;
@@ -155,4 +152,22 @@ fn listen(socket: &Path) -> io::Result<UnixListener> {
     fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Takes the lock of the profile. A process that a killed server was just starting shares its lock
+/// for some ms, until it runs its own program. So one that is taken gets a moment.
+fn take(lock: &File) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_millis(500);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::other("this profile already has a server"));
+            }
+        }
+    }
 }
