@@ -18,6 +18,9 @@ pub const LIMIT: usize = 8 << 20;
 
 /// Output in one frame came within this many ms.
 const STEP: u64 = 250;
+/// A server gets on when it takes so many bytes, or all that it got. Less does not count, or one
+/// with a bug could hold a program for ever, byte by byte.
+const PROGRESS: u64 = 16 << 10;
 /// The most output in one frame.
 const FRAME: usize = 64 << 10;
 
@@ -52,16 +55,23 @@ struct Window {
     bytes: u64,
     /// The server is done with everything before this place.
     taken: Place,
-    /// When the server last got or took something.
-    since: Instant,
+    /// How far it was when it last got on, see [`PROGRESS`].
+    progress: Place,
+    /// When the window first closed after that. It can have opened a little since.
+    closed: Option<Instant>,
 }
 
 impl Watch {
-    pub fn new(at: Place, window: Option<NonZeroU64>) -> Watch {
+    /// `before`: the watch that this one replaces. A server cannot make a program wait longer by
+    /// asking again.
+    pub fn new(at: Place, window: Option<NonZeroU64>, before: Option<&Watch>) -> Watch {
+        let before = before.and_then(|watch| watch.window.as_ref());
+        let before = before.filter(|window| window.closed.is_some());
         let window = window.map(|bytes| Window {
             bytes: bytes.get(),
             taken: at,
-            since: Instant::now(),
+            progress: before.map_or(at, |window| window.progress),
+            closed: before.and_then(|window| window.closed),
         });
         let size = None;
         Watch { at, size, window }
@@ -74,13 +84,19 @@ impl Watch {
             && place <= self.at
         {
             window.taken = place;
-            window.since = Instant::now();
+            let all = place == self.at && place > window.progress;
+            if all || place.0 >= window.progress.0 + PROGRESS {
+                (window.progress, window.closed) = (place, None);
+            }
         }
+        self.moved();
     }
 
-    pub fn sent(&mut self) {
-        if let Some(window) = &mut self.window {
-            window.since = Instant::now();
+    /// Something went to the server, or it took something.
+    pub fn moved(&mut self) {
+        let is_closed = self.room() == 0;
+        if let Some(window) = self.window.as_mut().filter(|_| is_closed) {
+            window.closed.get_or_insert_with(Instant::now);
         }
     }
 
@@ -94,7 +110,7 @@ impl Watch {
     /// open, and the connection has its own limit.
     pub fn gives_up(&self) -> Option<Instant> {
         let window = self.window.as_ref().filter(|_| self.room() == 0)?;
-        Some(window.since + PATIENCE)
+        window.closed.map(|closed| closed + PATIENCE)
     }
 }
 

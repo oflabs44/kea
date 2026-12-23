@@ -12,7 +12,7 @@ use std::collections::btree_map::Entry;
 use std::io;
 use std::num::NonZeroU64;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::frame;
@@ -100,6 +100,8 @@ enum Job {
     /// What the terminal of a program says to it.
     Say(Said),
     Resize(ProgramId, Size, Reply<Answer<Unread>>),
+    /// A client has another size. The last one that it had is in here.
+    TakeSize(ProgramId, Sizes),
     /// An empty screen from now on.
     Reset(ProgramId, Reply<()>),
     /// A picture of a terminal, for the next server.
@@ -134,6 +136,26 @@ pub struct Said {
     pub bytes: Vec<u8>,
 }
 
+/// The last size that a client wants for each program, until the task takes it. So a client that
+/// changes its size faster than the worker answers fills no queue.
+#[derive(Clone, Default)]
+struct Sizes(Arc<Mutex<BTreeMap<ProgramId, Size>>>);
+
+impl Sizes {
+    fn with<T>(&self, act: impl FnOnce(&mut BTreeMap<ProgramId, Size>) -> T) -> T {
+        act(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Gives the size that was there and not taken yet.
+    fn put(&self, program: ProgramId, size: Size) -> Option<Size> {
+        self.with(|sizes| sizes.insert(program, size))
+    }
+
+    fn take(&self, program: ProgramId) -> Option<Size> {
+        self.with(|sizes| sizes.remove(&program))
+    }
+}
+
 impl Job {
     fn fail(self, trouble: Trouble) {
         // Whoever asked can be gone.
@@ -146,6 +168,8 @@ impl Job {
                 let Refusal { reason, .. } = trouble.into();
                 stream.passed(bytes.len(), Some(reason));
             }
+            // The next one sends a job again.
+            Job::TakeSize(program, sizes) => drop(sizes.take(program)),
             Job::End(..) | Job::Say(_) | Job::Keep(_) | Job::Took(..) | Job::LeaveScreen(_) => {}
         }
     }
@@ -153,18 +177,26 @@ impl Job {
 
 /// Gives jobs to the task.
 #[derive(Clone)]
-pub struct Link(mpsc::UnboundedSender<Job>);
+pub struct Link {
+    jobs: mpsc::UnboundedSender<Job>,
+    sizes: Sizes,
+}
 
 impl Link {
+    fn new(jobs: mpsc::UnboundedSender<Job>) -> Link {
+        let sizes = Sizes::default();
+        Link { jobs, sizes }
+    }
+
     /// One without a worker, and what the engine says over it.
     #[cfg(test)]
     pub fn to_nobody() -> (Link, impl FnMut() -> Option<Vec<u8>>) {
         let (give, mut jobs) = mpsc::unbounded_channel();
         let said = move || match jobs.try_recv() {
-            Ok(Job::Say(said)) => Some(said.bytes),
+            Ok(Job::Say(Said { bytes, .. }) | Job::Keep(Kept { bytes, .. })) => Some(bytes),
             _ => None,
         };
-        (Link(give), said)
+        (Link::new(give), said)
     }
 
     pub async fn start(&self, start: Start, size: Size) -> Result<(), Trouble> {
@@ -184,33 +216,36 @@ impl Link {
     /// Somebody ends the program. Its end comes only after its output, and among costly floods the
     /// engine needs seconds for that. Clients still get all of it.
     pub fn leave_screen(&self, program: ProgramId) {
-        let _ = self.0.send(Job::LeaveScreen(program));
+        let _ = self.jobs.send(Job::LeaveScreen(program));
     }
 
     pub fn took(&self, program: ProgramId, at: Place) {
         // Without the task, there is no worker to tell.
-        let _ = self.0.send(Job::Took(program, at));
+        let _ = self.jobs.send(Job::Took(program, at));
     }
 
     async fn give<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, Trouble> {
         let (reply, answer) = oneshot::channel();
         // One that is not taken is dropped, and its reply too.
-        let _ = self.0.send(job(reply));
+        let _ = self.jobs.send(job(reply));
         answer.await.unwrap_or(Err(Trouble::Gone))
     }
 
     pub async fn resize(&self, program: ProgramId, size: Size) -> Result<Answer<Unread>, Trouble> {
+        // One that a client wanted before is old now. One that it wants after this comes after it.
+        self.sizes.take(program);
         self.give(|reply| Job::Resize(program, size, reply)).await
     }
 
-    /// The same, with nobody who waits for it.
+    /// The same, with nobody who waits for it. Only the last size counts.
     pub fn wants_size(&self, program: ProgramId, size: Size) {
-        let (reply, _) = oneshot::channel();
-        let _ = self.0.send(Job::Resize(program, size, reply));
+        if self.sizes.put(program, size).is_none() {
+            let _ = self.jobs.send(Job::TakeSize(program, self.sizes.clone()));
+        }
     }
 
     pub fn types(&self, bytes: Vec<u8>, stream: Arc<Stream>) {
-        if let Err(mpsc::error::SendError(job)) = self.0.send(Job::Type(bytes, stream)) {
+        if let Err(mpsc::error::SendError(job)) = self.jobs.send(Job::Type(bytes, stream)) {
             job.fail(Trouble::Gone);
         }
     }
@@ -225,18 +260,18 @@ impl Link {
     }
 
     pub fn keep(&self, kept: Kept) {
-        let _ = self.0.send(Job::Keep(kept));
+        let _ = self.jobs.send(Job::Keep(kept));
     }
 
     pub fn say(&self, said: Said) {
         // Without a worker, nobody asks any more.
-        let _ = self.0.send(Job::Say(said));
+        let _ = self.jobs.send(Job::Say(said));
     }
 
     /// `false`: the connection ended first.
     pub async fn ended(&self, program: ProgramId) -> bool {
         let (reply, ended) = oneshot::channel();
-        let _ = self.0.send(Job::End(program, reply));
+        let _ = self.jobs.send(Job::End(program, reply));
         ended.await.is_ok()
     }
 }
@@ -251,7 +286,7 @@ pub enum Origin {
 
 pub fn connect(core: Arc<Core>, id: WorkerId, origin: Origin) -> Link {
     let (give, jobs) = mpsc::unbounded_channel();
-    let link = Link(give);
+    let link = Link::new(give);
     let task = Task {
         core,
         id,
@@ -398,14 +433,15 @@ impl Task {
 
     fn gone(mut self, trouble: impl Fn() -> Trouble) {
         self.core.learn(|model| model.worker_gone(&self.id));
-        self.close_screens();
+        self.close_screens(&trouble);
         self.core.starter.clean(&self.id);
         self.fail_all(trouble);
     }
 
-    fn close_screens(&mut self) {
+    fn close_screens(&mut self, trouble: impl Fn() -> Trouble) {
         for program in std::mem::take(&mut self.given).into_keys() {
-            self.core.streams.close(&self.terminal(program));
+            let streams = &self.core.streams;
+            streams.close(&self.terminal(program), &trouble().into());
             self.core.engine.close(self.terminal(program));
         }
     }
@@ -428,7 +464,7 @@ impl Task {
     /// The worker ends by itself, because it has no program and no server.
     async fn released(mut self) {
         self.core.learn(|model| model.worker_released(&self.id));
-        self.close_screens();
+        self.close_screens(|| Trouble::Gone);
         self.fail_all(|| Trouble::Gone);
         let until = Instant::now() + SILENT;
         while self.core.starter.lives(&self.id) {
@@ -553,7 +589,11 @@ impl Task {
 
     fn close_screen(&mut self, program: ProgramId) {
         if self.given.remove(&program).is_some() {
-            self.core.streams.close(&self.terminal(program));
+            let refusal = Refusal {
+                reason: Reason::NoSuchPane,
+                why: "the terminal is gone".to_owned(),
+            };
+            (self.core.streams).close(&self.terminal(program), &refusal);
             self.core.engine.close(self.terminal(program));
         }
     }
@@ -754,10 +794,13 @@ impl Talk<'_> {
                 let _ = reply.send(self.reset(program));
                 return Ok(());
             }
-            Job::Resize(program, size, reply) => {
-                self.again.retain(|(_, id, _)| *id != program);
-                let resize = Ask::Resize { program, size };
-                (resize, Pending::Resize(program, size, reply))
+            Job::Resize(program, size, reply) => self.resize(program, size, reply),
+            Job::TakeSize(program, sizes) => {
+                let Some(size) = sizes.take(program) else {
+                    return Ok(());
+                };
+                let (reply, _) = oneshot::channel();
+                self.resize(program, size, reply)
             }
             Job::Start(start, size, reply) => {
                 let program = start.program;
@@ -770,6 +813,17 @@ impl Talk<'_> {
             Job::Ask(ask, reply) => (ask, Pending::Ask(reply)),
         };
         self.ask(ask, reply).await
+    }
+
+    fn resize(
+        &mut self,
+        program: ProgramId,
+        size: Size,
+        reply: Reply<Answer<Unread>>,
+    ) -> (Ask, Pending) {
+        self.again.retain(|(_, id, _)| *id != program);
+        let resize = Ask::Resize { program, size };
+        (resize, Pending::Resize(program, size, reply))
     }
 
     async fn took(&mut self, program: ProgramId, at: Place) -> Result<(), End> {
@@ -796,10 +850,12 @@ impl Talk<'_> {
             bytes: &kept.bytes,
         };
         // The engine makes none that is too long.
-        let Ok(frame) = state.encode() else {
+        let Ok(start) = state.encode_start() else {
             return Ok(());
         };
-        self.write(&frame).await?;
+        self.write(&start).await?;
+        self.write(&kept.bytes).await?;
+        self.task.core.engine.give_back(kept.bytes);
         if kept.passes {
             let (core, id) = (&self.task.core, &self.task.id);
             core.learn(|model| model.screen(id, kept.program, Event::Passed));

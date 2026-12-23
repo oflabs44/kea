@@ -461,7 +461,8 @@ impl Worker {
                     let why = "the output does not go that far";
                     return Err(no(Reason::NoSuchPlace, why));
                 }
-                server.watches.insert(program, Watch::new(from, window));
+                let watch = Watch::new(from, window, server.watches.get(&program));
+                server.watches.insert(program, watch);
             }
             Ask::Resize { program: id, size } => {
                 let held = Worker::is_held(Some(server), id, self.program(id)?);
@@ -628,7 +629,7 @@ impl Worker {
         let Some(next) = program.log().next(watch) else {
             return false;
         };
-        watch.sent();
+        watch.moved();
         let program = id;
         server.say(match next {
             Next::State(Saved { at, size, bytes }) => State {

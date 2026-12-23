@@ -187,7 +187,7 @@ A second `watch` for a program replaces the first. The worker does this, in this
 - Counted are places. A state and a `cut` move the place too, so the server says `taken` for them as for output. A place that the worker did not send yet, or that is before the last one, is ignored.
 - **While the window is closed, nothing of this program goes out:** no output, state, `size`, `cut`, or `ended`, because their order counts. Everything else goes on: other programs, input, and the answers to all requests, also those about this program.
 - **The program waits then**, as with any slow server. Nothing is cut, and the worker keeps at most 256 KiB that the server did not get.
-- **But not for ever.** When the server takes nothing for 5 seconds, the program goes on. The log then drops its oldest output above 8 MiB, and the server gets a `cut` when it says `taken` again. It is the same limit as for a connection that takes nothing. So a server with a bug, or one that is far too busy, stops no program.
+- **But not for ever.** When the window is closed for 5 seconds and the server does not get on, the program goes on. It gets on when it takes 16 KiB more, or all that it got. One byte now and then does not count, and neither does a new `watch`. The log then drops its oldest output above 8 MiB, and the server gets a `cut` when it says `taken` again. It is the same limit as for a connection that takes nothing. So a server with a bug, or one that is far too busy, stops no program.
 - **A window belongs to its `watch`.** It ends with the connection, and it is not in [the hand-over](#the-hand-over). After an update, the server asks for a new one, from the last place that it has. So no byte is lost or doubled.
 - **Without `window`, all goes out that the connection takes**, as it was before. An older worker skips the field and `taken`, and does the same. The server then stops reading the connection while it has 64 KiB of one program to do, and all programs of that worker wait.
 
@@ -682,7 +682,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 | `stream.ended` | `stream`, `exit` | The program ended, and this was all its output. The stream goes on: a process that is left can still write. |
 | `stream.taken` | `stream`, `bytes` | All input that the worker has, from the start of the stream |
 | `stream.input_dropped` | `stream`, `bytes`, `reason` | So many bytes did not reach the program |
-| `stream.over` | `stream`, `reason`, `why` | Nothing more comes: `no_such_pane`, `no_screen`, `stopped`, or `invalid_request` when the client broke a limit |
+| `stream.over` | `stream`, `reason`, `why` | Nothing more comes: `no_such_pane`, `no_worker` when the worker is gone, `no_screen`, `stopped`, or `invalid_request` when the client broke a limit |
 
 **The first `stream.screen` can take a moment**, when the server still reads what the worker kept.
 
@@ -707,7 +707,7 @@ A client that takes nothing at all from its connection gets no answers either: t
 
 #### Questions
 
-The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. `kea attach` does so.
+The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. [`kea attach`](#what-passes-in-kea-attach) does so.
 
 #### Input
 
@@ -720,8 +720,29 @@ The output has the questions that a program asks its terminal, such as the place
 Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`) and small enough to read as an example.
 
 - `Ctrl+Q` twice within half a second detaches, and does not reach the program. A single one reaches it after that time.
-- While another client has another size, it shows a line that says so. A key takes the pane back, and only does that.
+- While another client has another size, it shows a line that says so. A key takes the pane back, and only does that. A single `Ctrl+Q` does nothing there, because it can be the first of two.
 - At every end that it can see (detach, end of the program, a signal, a lost server) it puts the terminal back. Its exit code is 0 after a detach, that of the program (or 128 and the number of the signal), or 125 when Kea could not go on. `kill -9` ends it without that: `reset` helps then.
+- Then it drops input until none came for 50 ms, for 200 ms at most. An answer of the terminal that was still on its way would look typed to the shell. The slowest that we measured in foot, Alacritty, and Ghostty took 23 ms. Over a slow network it can take longer, so the list below is what counts.
+- `SIGTSTP` does nothing, because the shell would get a terminal in raw mode. `Ctrl+Z` is a key for the program.
+
+##### What passes in `kea attach`
+
+**Only what is known to draw passes, and all else is dropped.** Terminals keep getting new questions, so a list of what is bad is never complete. A program can put anything into its output, and an answer of the terminal would be typed into the program, or into the shell after a detach. The lists are in `crates/kea/src/attach/filter.rs`, and the modes in `tty.rs`.
+
+| | Passes |
+| --- | --- |
+| Text | Valid UTF-8. A byte that is none becomes `U+FFFD`. Of the control characters, only the bell, those that move, and those that choose a character set. |
+| OSC | 0, 1, 2 (title), 8 (links), 4, 10 to 19, 104, 110 to 119 (colours, without a `?`), and 133 (prompts, without options, because one makes a click type) |
+| CSI | What moves, erases, inserts, scrolls, or colours, tab stops, margins, the form of the cursor, and how keys are sent |
+| Modes | Those that leaving can put back: it is one list for both |
+| ESC | What moves or saves the cursor, tab stops, the number pad, and the character sets `B` and `0`. A full reset (`ESC c`) becomes an empty screen, so that the shell keeps its settings, and the person the rows from before. |
+
+**What a person loses in `kea attach`:**
+
+- **The clipboard (OSC 52), in both directions: not yet.** A program in the pane cannot set it. What the terminal itself selects and copies works.
+- Images (Sixel, Kitty, and iTerm2). The server has none on its screen either.
+- Notifications, the progress bar, and the folder of the program, which a terminal uses for a new tab.
+- A program cannot change the size of the window, the blinking of the cursor by its mode 12, or how emoji are joined (mode 2027). The terminal does what it does by itself.
 
 ### Events
 
