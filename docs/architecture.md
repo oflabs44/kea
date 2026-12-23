@@ -121,6 +121,7 @@ Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, 
 ## 5. The protocol
 
 One protocol for the app, the command line, agents, and other servers. There is no private route for the app.
+The reference, with every message, is [`docs/protocol.md`](protocol.md).
 
 **Connection.** Local: a Unix socket that only the user's account can open. Remote: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
 
