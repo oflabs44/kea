@@ -481,7 +481,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 - **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. What it began goes on: the next server ends a pane that was `ending`.
-- **`server.show`** says how the server was started (`begun`), how workers start, and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
+- **`server.show`** says how the server was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`.
 
 ### Commands that arrange panes

@@ -197,7 +197,7 @@ Version 2 of the protocol has a new optional field (how old the output is) and a
 ## Decision
 
 1. **Linux:** a transient user service for each worker, with `Type=exec`, `OOMPolicy=continue`, `ExitType=cgroup`. Without a systemd user manager: a child with `setsid`.
-2. **macOS:** a child with `setsid`, because launchd ends a job by its process group.
+2. **macOS:** a child with `setsid`, because launchd ends a job by its process group. *Changed on 2026-12-23: a launchd job starts it, [see below](#macos-the-group-of-an-app).*
 3. **A thin worker.** The server has the engine, answers the programs, and leaves questions older than 1 s without an answer.
 4. **One worker per project**, because of the shared Neovim, and because a thin worker seldom crashes.
 5. **The saved state is plain terminal output**, not Ghostty's snapshot. Ghostty says that its format "isn't covered by the ABI promise". Ours is as small (493 KB against 506 KB), and any engine can read it.
@@ -279,3 +279,56 @@ Section 5, new, after "Versions differ in daily use":
 - It is most likely when memory runs out, because an update needs room for a second copy of the logs and states: with 20 full logs and 75 MB of states, a worker went from 209 MB to 430 MB. So the server checks the free memory first, and updates one worker at a time.
 
 The details are in [the protocol, "What can still go wrong"](../protocol.md#what-can-still-go-wrong).
+
+## macOS: the group of an app
+
+2026-12-23. Oladayo decided: on macOS, a launchd job that runs once starts the server that starts by itself, and one job for each worker. This replaces point 2 of the decision.
+
+**What was wrong.** The table above looked only at a server that launchd runs. There, `setsid` is enough. It is not enough when an app started the server. The kernel keeps a group for each app, the "coalition". A child inherits it, also after `setsid` and a double `fork`. When the app is quit, macOS can end the whole group.
+
+**What the Mac measured** (macOS 27.2, Ghostty 1.3.1):
+
+| Process | Group |
+| --- | --- |
+| Ghostty | 66649 |
+| `kea serve` by hand, its worker, a program | 66649 |
+| A server after `fork`, `setsid`, `fork`, its worker, a program | 66649 |
+| A server that a launchd job started, its worker, a program | 66651 |
+
+After the ended job was removed (`bootout`), its server, worker, and program went on.
+
+**What others report.** herdr issues [4920](https://github.com/herdrdev/herdr/issues/4920) (a normal quit) and [5205](https://github.com/herdrdev/herdr/issues/5205) (Force Quit): the server and all its programs ended with the terminal app. The system log there names the group.
+
+**What we could not reproduce.** On our Mac, everything went on after a normal quit, a `Cmd+Q` event, `forceTerminate`, and the removal of the app's job. A real Force Quit is not tested yet.
+
+**Why the job ends at once.** The same log shows that macOS also removes the *jobs* that belong to the app, and ends their processes. When our job has ended, there is nothing to end.
+
+**Apple advises against it.** `launchd.plist(5)`, dated 30 July 2019, says that a job "MUST NOT" do "the moral equivalent of `daemon(3)` by calling `fork(2)` and have the parent process `exit(3)`". We read this as a rule for a daemon that launchd shall manage. The same manual has `AbandonProcessGroup`, so that launchd does not kill the rest of the job's process group. **But Apple promises nothing here, and a new macOS can break it.**
+
+**How you see that it broke.** The test `the_server_and_each_worker_have_a_group_of_their_own` fails. By hand, this prints the group of each process. The terminal app, the server (`kea server show`), and each worker (`kea worker list`) must have different numbers:
+
+```sh
+python3 -c 'import ctypes,sys
+l=ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+for p in sys.argv[1:]:
+  b=(ctypes.c_uint64*5)(); n=l.proc_pidinfo(int(p),20,ctypes.c_uint64(0),b,40); print(p, b[0] if n>0 else "failed")' <process> <process>
+```
+
+The way around: run `kea serve` by hand in a terminal app that you never quit.
+
+**One job for each worker**, because a graphical program that is started in a pane joins the group of its worker. Its Force Quit can then end that project, and not all of them.
+
+**When the user is not logged in at the screen**, as over SSH to a Mac that only started, launchd has no `gui/<uid>` domain. Then the server and the workers start with `setsid`, because no app owns the group. There is also a `user/<uid>` domain without a login (`launchctl(1)`). We do not use it: programs there run in the "Background" context, where herdr issue [966](https://github.com/herdrdev/herdr/issues/966) reports that the Keychain fails. When the domain is there and launchd refuses the job, Kea says so, and does not take the other way in silence.
+
+**What can stay after a crash**
+
+| The one that starts is killed | What stays | Who cleans |
+| --- | --- | --- |
+| before launchd has the job | the job file | the next start of the server, or the next server for a worker |
+| before the job is removed | an ended job in launchd's list. The server or worker runs | the logout. It blocks nothing, because each label is new |
+
+**Open**
+
+- **A logout at the screen** while programs run. herdr issue [4100](https://github.com/herdrdev/herdr/issues/4100) reports a server that lived on without user names and DNS in its panes, until it was started again.
+- **The speed of programs.** The job is `Interactive`, because launchd limits a job without a type. The manual does not say what holds for a process that outlives its job.
+- **Permissions.** macOS probably asks for `kea` and no longer for the terminal app, such as for Documents or the local network.
