@@ -297,20 +297,20 @@ fn a_server_has_5_seconds_from_when_something_waits_for_it() {
 
 #[test]
 fn a_program_is_not_kept_waiting_by_many_requests() {
-    const COUNT: u64 = 500;
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    // Asks everything at once, and counts the pieces of output between the answers.
-    let ask_all = |server: &mut Server| {
+    // Asks everything at once. Gives the pieces of output between the answers, and the time.
+    let ask_all = |server: &mut Server, count: u64| {
         let program = ProgramId(1);
         let ask = |id| Request {
             id,
             ask: Ask::Inspect { program },
         };
-        let all = (1000..1000 + COUNT).flat_map(|id| ask(id).encode().unwrap());
+        let all = (1000..1000 + count).flat_map(|id| ask(id).encode().unwrap());
         server.send(all.collect());
         let (mut answers, mut between) = (0, 0);
-        while answers < COUNT {
+        let began = Instant::now();
+        while answers < count {
             match server.next() {
                 Got::Answer(answer) if answer.id >= 1000 => answers += 1,
                 Got::Output(_) if answers > 0 => between += 1,
@@ -318,15 +318,22 @@ fn a_program_is_not_kept_waiting_by_many_requests() {
                 _ => {}
             }
         }
-        between
+        (between, began.elapsed())
     };
     // While the program is quiet, nothing else wakes the worker for the rest of them.
-    server.sh(1, "read x; while :; do echo tick; sleep 0.005; done");
+    server.sh(1, "read x; while :; do echo tick; done");
     server.watch(1, 0).unwrap();
-    ask_all(&mut server);
+    ask_all(&mut server, 500);
     server.type_in(1, "\n");
     server.read_until(1, "tick");
-    let between = ask_all(&mut server);
+    // So many that they take many turns of the worker, on a fast machine too.
+    let mut count = 500;
+    let between = loop {
+        match ask_all(&mut server, count) {
+            (between, took) if took > Duration::from_millis(200) => break between,
+            _ => count *= 2,
+        }
+    };
     assert!(
         between >= 5,
         "{between} pieces of output between the answers"
@@ -565,11 +572,19 @@ fn a_slow_server_gets_every_byte_before_the_end() {
 fn a_server_that_takes_nothing_is_closed_and_the_program_goes_on() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let done = worker.folder.join("done");
-    let script = format!("{}; : > {}; cat", letters(4 << 20, 'x'), done.display());
+    let path = |name: &str| worker.folder.join(name);
+    let (go, done) = (path("go"), path("done"));
+    let script = format!(
+        "until [ -e {} ]; do sleep 0.01; done; {}; : > {}; cat",
+        go.display(),
+        letters(4 << 20, 'x'),
+        done.display()
+    );
     server.sh(1, &script);
-    let began = Instant::now();
+    // First the watch: what nobody watches does not wait.
     server.watch(1, 0).unwrap();
+    let began = Instant::now();
+    std::fs::write(go, "").unwrap();
     eventually("the program goes on", || done.exists());
     let took = began.elapsed();
     assert!(took > Duration::from_secs(4), "it waited only {took:?}");
@@ -594,16 +609,25 @@ fn programs_take_turns() {
     for id in 0..3 {
         server.ended(id);
     }
-    for id in 0..3 {
-        server.watch(id, 0).unwrap();
-    }
+    // All at once. One that is watched before the others can still get ahead of them.
+    let watch = |id| {
+        let (program, from) = (ProgramId(id), Place(0));
+        let ask = Ask::Watch { program, from };
+        Request { id: 1000 + id, ask }.encode().unwrap()
+    };
+    server.send((0..3).flat_map(watch).collect());
     // Each has more to say than there is room for. When the first is done, the others are not far.
-    let mut ends = [0; 3];
+    let (mut ends, mut ahead) = ([0; 3], 0);
     while ends.iter().all(|end| *end < LONG) {
-        let output = server.output();
-        ends[output.program.0 as usize] = output.end();
+        match server.next() {
+            Got::Output(output) => ends[output.program.0 as usize] = output.end(),
+            Got::Answer(answer) if answer.id == 1002 => ahead = ends.into_iter().max().unwrap(),
+            Got::Over => panic!("the connection ended"),
+            _ => {}
+        }
     }
-    assert!(ends.iter().all(|end| *end > LONG / 2), "{ends:?}");
+    let share = (LONG - ahead) / 2;
+    assert!(ends.iter().all(|end| *end >= share), "{ends:?}, {ahead}");
 }
 
 // ---- The time of output ----
@@ -612,7 +636,17 @@ fn programs_take_turns() {
 fn output_of_different_times_is_not_in_one_frame() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    server.sh(1, "printf a; sleep 0.4; printf b; sleep 0.4; printf c");
+    let path = |name: &str| worker.folder.join(name);
+    let wait = |name| format!("until [ -e {} ]; do sleep 0.01; done", path(name).display());
+    let script = format!("printf a; {}; printf b; {}; printf c", wait("b"), wait("c"));
+    server.sh(1, &script);
+    server.watch(1, 0).unwrap();
+    for (before, next) in [("a", "b"), ("b", "c")] {
+        server.read_until(1, before);
+        // Not to wait for something: the worker has it, and the next one comes this much later.
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(path(next), "").unwrap();
+    }
     server.ended(1);
     server.watch(1, 0).unwrap();
     let frames = [(); 3].map(|()| server.output());
@@ -1199,36 +1233,30 @@ time.sleep(1000)
 }
 
 #[test]
-fn a_signal_to_the_session_also_reaches_what_starts_because_of_it() {
-    // The new process is there a moment after the first look. The worker can be faster, but not
-    // each time. If it looks only once, it never finds it.
+fn a_signal_to_the_session_also_reaches_what_starts_meanwhile() {
+    // Starts one process after the other, until the signal ends it. Some of them start while the
+    // worker lists the processes, so they are not in its first list. After its last one, none can
+    // start: nobody is left who does it. They end by themselves too, for a test that fails.
     let script = "
-import os, signal, time
-def term(*_):
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    if os.fork() == 0: time.sleep(1000)
-    print('born', flush=True)
-signal.signal(signal.SIGTERM, term)
-print('up', flush=True)
-time.sleep(1000)
+import os, time
+for count in range(300):
+    if os.fork() == 0:
+        time.sleep(60)
+        os._exit(0)
+    if count == 0: print('up', flush=True)
+time.sleep(60)
 ";
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let reached = (1..=20).any(|id| {
-        server.start(id, &["python3", "-c", script]).unwrap();
+    // One look is enough when nothing starts during it, so not only once. Without a terminal:
+    // when that closes, the system itself ends what is left.
+    for id in 1..=20 {
+        server.start_plain(id, &["python3", "-c", script]).unwrap();
         server.watch(id, 0).unwrap();
         server.read_until(id, "up");
-        server.signal(id, Target::Session, Signal::Term).unwrap();
-        server.read_until(id, "born");
-        let until = Instant::now() + Duration::from_millis(300);
-        let mut alone = false;
-        while !alone && Instant::now() < until {
-            alone = server.inspect(id).1.len() == 1;
-        }
         server.signal(id, Target::Session, Signal::Kill).unwrap();
-        alone
-    });
-    assert!(reached);
+        eventually("nothing is left", || server.inspect(id).1.is_empty());
+    }
 }
 
 #[test]
@@ -1261,12 +1289,12 @@ fn what_an_ended_program_left_can_be_seen_and_ended() {
     assert_eq!(server.ended(2).0, Exit::Code(0));
 
     server.signal(2, Target::Session, Signal::Hup).unwrap();
-    let (foreground, left) = server.inspect(2);
-    assert_eq!(foreground, None);
-    let [(_, name)] = &left[..] else {
-        panic!("{left:?}");
-    };
-    assert_eq!(name, "sleep");
+    // Before its `exec`, it still has the name of the shell.
+    eventually("only sleep is left", || {
+        let (foreground, left) = server.inspect(2);
+        assert_eq!((foreground, left.len()), (None, 1), "{left:?}");
+        left[0].1 == "sleep"
+    });
     for to in [Target::Foreground, Target::Program] {
         assert_eq!(server.signal(2, to, Signal::Kill), Err(Reason::Ended));
     }
