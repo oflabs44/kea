@@ -5,9 +5,12 @@
 /// The longest sequence that this keeps to look at it. A clipboard can be long.
 const LONGEST: usize = 1 << 20;
 
-/// Modes that make a terminal send something by itself, or that let a program change its size:
-/// 132 columns, the wheel as keys (on in some terminals, and off in others), the colour scheme, the size, the clipboard, and the keys of Windows.
-const MODES: [&str; 6] = ["40", "1007", "2031", "2048", "5522", "9001"];
+/// Modes that make a terminal send something by itself, or that let a program change its size: 132
+/// columns, the wheel as keys (on in some terminals, and off in others), the colour scheme, the
+/// size, the clipboard, and the keys of Windows.
+const MODES: [u32; 6] = [40, 1007, 2031, 2048, 5522, 9001];
+/// The alternate screen.
+const ALTERNATE: [u32; 3] = [47, 1047, 1049];
 
 #[derive(Default)]
 pub struct Filter {
@@ -79,6 +82,19 @@ impl Filter {
             }
             return self.to(State::Text);
         }
+        // An ESC that is not the start of the end begins another sequence, for a real terminal too. So
+        // nothing may be hidden behind it.
+        if let State::Osc(Text::AfterEscape)
+        | State::Through(Text::AfterEscape)
+        | State::Dropped(Text::AfterEscape) = self.state
+            && byte != b'\\'
+        {
+            if let State::Through(_) = self.state {
+                out.extend(b"\x1b\\");
+            }
+            self.begin(ESC, State::Escape);
+            return self.byte(byte, out);
+        }
         match self.state {
             State::Text => match byte {
                 ESC => self.begin(byte, State::Escape),
@@ -97,6 +113,12 @@ impl Filter {
             }
             State::Escape | State::Csi | State::Dcs if byte == ESC => {
                 self.begin(byte, State::Escape);
+            }
+            // Control characters count at once, and the sequence goes on after them.
+            State::Escape | State::Csi | State::Dcs if matches!(byte, 0x00..=0x1f | 0x7f) => {
+                if !matches!(byte, 0x05 | 0x7f) && self.state != State::Dcs {
+                    out.push(byte);
+                }
             }
             State::Escape => {
                 self.held.push(byte);
@@ -121,12 +143,6 @@ impl Filter {
                         self.csi(&sequence, out);
                     }
                     _ if self.held.len() > 256 => self.to(State::Text),
-                    // A control character counts also in the middle.
-                    0x05 => drop(self.held.pop()),
-                    0x00..=0x1f => {
-                        self.held.pop();
-                        out.push(byte);
-                    }
                     _ => {}
                 }
             }
@@ -145,6 +161,8 @@ impl Filter {
                     _ => {}
                 }
             }
+            // Terminals do not agree what these do in a text, and no program needs them.
+            State::Osc(_) if matches!(byte, 0x00..=0x06 | 0x08..=0x1a | 0x1c..=0x1f) => {}
             State::Osc(text) => {
                 self.held.push(byte);
                 match (text, byte) {
@@ -156,12 +174,17 @@ impl Filter {
                     _ => self.state = State::Osc(after(byte)),
                 }
             }
-            State::Through(text) => {
-                out.push(byte);
-                self.state = match (text, byte) {
-                    (Text::AfterEscape, b'\\') => State::Text,
-                    _ => State::Through(after(byte)),
-                };
+            State::Through(Text::AfterEscape) => {
+                out.extend(b"\x1b\\");
+                self.state = State::Text;
+            }
+            State::Through(Text::Inside) => {
+                // An ESC waits until it is clear what it begins. What is not ASCII makes no sense
+                // here, and could be a control character of 2 bytes.
+                if byte != ESC && byte.is_ascii() {
+                    out.push(byte);
+                }
+                self.state = State::Through(after(byte));
             }
             State::Dropped(text) => match (text, byte) {
                 (Text::AfterEscape, b'\\') => self.to(State::Text),
@@ -216,11 +239,12 @@ impl Filter {
         let numbers = String::from_utf8_lossy(numbers);
         match (mark, last[0]) {
             (Some(b'?'), b'h' | b'l') if between.is_empty() => {
-                let modes: Vec<_> = numbers.split(';').filter(|m| !MODES.contains(m)).collect();
-                if modes
-                    .iter()
-                    .any(|mode| ["47", "1047", "1049"].contains(mode))
-                {
+                // As numbers: a terminal takes `02048` for 2048 too. What is no number does nothing.
+                let modes: Vec<u32> = (numbers.split(';'))
+                    .filter_map(|mode| mode.parse().ok())
+                    .filter(|mode| !MODES.contains(mode))
+                    .collect();
+                if modes.iter().any(|mode| ALTERNATE.contains(mode)) {
                     self.screen = match last[0] {
                         b'h' => Screen::Alternate,
                         _ => Screen::Normal,
@@ -228,6 +252,7 @@ impl Filter {
                 }
                 if !modes.is_empty() {
                     let last = char::from(last[0]);
+                    let modes: Vec<_> = modes.iter().map(u32::to_string).collect();
                     out.extend(format!("\x1b[?{}{last}", modes.join(";")).bytes());
                 }
             }
@@ -257,6 +282,13 @@ fn after(byte: u8) -> Text {
 /// Whether an OSC asks nothing. The questions have a `?` in the place of a value.
 fn is_fine(sequence: &[u8]) -> bool {
     let text = &sequence[2..];
+    // Control characters of 2 bytes, which can end it for some terminals.
+    if text
+        .windows(2)
+        .any(|two| matches!(two, [0xc2, 0x80..=0x9f]))
+    {
+        return false;
+    }
     let mut fields = text.split(|b| matches!(b, b';' | b'='));
     match fields.next() {
         // The title, and links: these can have any text.
@@ -338,6 +370,17 @@ mod tests {
         assert_eq!(passed("a\u{9b}6nb"), "a6nb");
         assert_eq!(passed("\x1b[?25;2048;7h"), "\x1b[?25;7h");
         assert_eq!(passed("\x1b[>1u\x1b[<9u"), "\x1b[>1u\x1b[<1u");
+        assert_eq!(passed("\x1b[?02048;025h"), "\x1b[?25h");
+        // A question behind the start of something harmless.
+        assert_eq!(passed("\x1b]0;x\x1b[6n\x07y"), "\x07y");
+        assert_eq!(passed("\x1b]0;a\x05b\nc\x07"), "\x1b]0;abc\x07");
+        assert_eq!(passed("\x1bPq#0\x1b[6nx"), "\x1bPq#0\x1b\\x");
+        assert_eq!(passed("\x1b]0;a\u{9c}\u{9b}6n\x07y"), "y");
+        assert_eq!(passed("\x1bPq\u{9c}\u{9b}6n\x1b\\y"), "\x1bPq6n\x1b\\y");
+        assert_eq!(passed("\x1b_G\x1b[6nx"), "x");
+        assert_eq!(passed("\x1b\r[6nx"), "\rx");
+        assert_eq!(passed("\x1b\x7f[6nx"), "x");
+        assert_eq!(passed("\x1b\x05[6\x05nx"), "x");
         // A sequence in a sequence, and one that is broken off.
         assert_eq!(passed("\x1b[3\x1b[c\x1b[1\x18x"), "x");
     }
