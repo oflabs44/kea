@@ -6,6 +6,8 @@
 mod client;
 #[path = "../common/guard.rs"]
 mod guard;
+#[path = "../common/room.rs"]
+mod room;
 mod update;
 
 use std::io::{ErrorKind, Read, Write};
@@ -684,7 +686,7 @@ fn fill_window(server: &mut Server, program: u64, from: u64) -> u64 {
 
 #[test]
 fn a_closed_window_holds_only_its_own_program() {
-    let worker = Worker::new();
+    let worker = Worker::alone();
     let (mut server, _) = worker.serve();
     server.sh(2, "stty -echo; echo ready; exec cat");
     server.watch(2, 0).unwrap();
@@ -729,7 +731,7 @@ fn a_closed_window_holds_only_its_own_program() {
 /// 5 seconds. A server that has a bug must not stop a program for ever.
 #[test]
 fn a_window_that_nobody_opens_ends_in_a_cut() {
-    let worker = Worker::new();
+    let worker = Worker::alone();
     let (mut server, _) = worker.serve();
     let done = worker.folder.join("done");
     let script = format!("{}; : > {}; cat", letters(12 << 20, 'x'), done.display());
@@ -878,7 +880,7 @@ while True:
         time.sleep(0.001)
         if len(rest) == 64: rest = stamp()
 ";
-    let worker = Worker::new();
+    let worker = Worker::alone();
     let (mut server, _) = worker.serve();
     server.sh(1, "read x; printf '?'; cat");
     let stamps = [CLOCK, STAMPS].concat();

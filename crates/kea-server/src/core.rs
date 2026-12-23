@@ -47,7 +47,7 @@ pub struct Core {
     pub machine: MachineId,
     pub starter: Starter,
     pub begun: Begun,
-    pub login: Login,
+    pub login: Arc<Login>,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -121,7 +121,7 @@ impl Core {
             machine: starter.machine.clone(),
             registry: commands::all(),
             begun,
-            login: Login::default(),
+            login: Arc::new(Login::new(home.clone(), begun)),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
             starter,

@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::client::{Home, LIMIT, Server, eventually};
-use crate::screens::{home, shows, signal, texts};
+use crate::screens::{home, home_alone, shows, signal, texts};
 use crate::workers::tab;
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -452,7 +452,7 @@ fn memory(server: &Server) -> u64 {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_slow_client_costs_little_and_gets_the_present_screen() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     // Numbers, so that an old screen is seen.
     let flood = tab(
         &home,

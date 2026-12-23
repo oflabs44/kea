@@ -6,18 +6,31 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::text::{Environment, Text};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::{Begun, environment, sys};
 
-/// Startup files can take their time, or wait for an answer that never comes.
+/// So long may the first read take, because programs wait for it: startup files can take their time,
+/// or wait for an answer that never comes.
 const LIMIT: Duration = Duration::from_secs(5);
+/// For tests: a shorter [`LIMIT`], in milliseconds, and all that is counted in it is shorter too. It
+/// can never make it longer.
+const SHORTER: &str = "KEA_LOGIN_LIMIT";
+/// How many times the [`LIMIT`] a later read may take: 30 seconds. Nobody waits for it, and a busy
+/// machine is why the first one can fail.
+const AGAIN: u32 = 6;
+/// The pause after each failure, in the same unit: 5 seconds, because most trouble is short, then 30
+/// seconds, and then always 5 minutes. So a shell that always hangs runs for a tenth of the time at
+/// most.
+const PAUSES: [u32; 3] = [1, 6, 60];
 /// Far more than the system lets a program have.
 const MOST: usize = 8 << 20;
 /// Around the variables in the shell's output, so that what the startup files print does not mix
@@ -31,43 +44,145 @@ const PRINT: &str = "/bin/sh -c 'printf %s%s __KEA_LOGIN_ BEGIN__; /usr/bin/env 
                      printf %s%s __KEA_LOGIN_ END__'";
 /// Becomes the login shell, and leaves a process beside it that kills all of its group when the
 /// input ends: when the server gives up, and also when somebody kills the server. A line says that
-/// all is well.
+/// all is well. An interactive shell ignores some signals that would end this process, so it must
+/// too, or a signal to the group would leave the shell alone.
 const WATCHED: &str = "exec 3<&0 </dev/null
-{ read -r said || kill -s KILL 0; } <&3 3<&- >/dev/null &
+{ trap '' HUP INT QUIT TERM; read -r said || kill -s KILL 0; } <&3 3<&- >/dev/null &
 exec \"$0\" \"$@\" 3<&-";
 /// They describe the shell itself, and not the user's environment.
 const SKIP: [&[u8]; 4] = [b"PWD", b"OLDPWD", b"SHLVL", b"_"];
 /// What a login starts with. The server can have the one of a project that somebody was in.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin";
 
-/// It is read once, when the server starts. Also a failure is kept, or each new pane could wait for
-/// the limit.
-#[derive(Default)]
-pub struct Login(OnceCell<Found>);
+/// It is read when the server starts, and a good one is kept. After a failure, a program that starts
+/// lets it be read again, and does not wait for that.
+pub struct Login {
+    home: PathBuf,
+    begun: Begun,
+    limit: Duration,
+    state: watch::Sender<State>,
+}
 
-pub enum Found {
-    Login(Environment),
-    /// The server's own, and why.
-    Own(Environment, String),
+/// Changes only in [`State::begin`] and [`State::end`].
+#[derive(Default)]
+pub enum State {
+    #[default]
+    NotRead,
+    /// For the first time. Programs wait for it.
+    Reading,
+    Good(Arc<Environment>),
+    Failed(Failure),
+    /// A later read runs, or waits for the end of the pause.
+    Again(Failure),
+}
+
+pub struct Failure {
+    pub why: String,
+    /// How many reads failed until now.
+    count: usize,
+    /// The next read does not begin before this.
+    next: Instant,
+}
+
+/// When a read begins, and how long it may take.
+struct Plan {
+    begin: Instant,
+    limit: Duration,
+}
+
+impl State {
+    /// Gives what to do when there is a read to begin.
+    fn begin(&mut self, limit: Duration) -> Option<Plan> {
+        let (state, plan) = match std::mem::take(self) {
+            State::NotRead => {
+                let begin = Instant::now();
+                (State::Reading, Some(Plan { begin, limit }))
+            }
+            State::Failed(failure) => {
+                let (begin, limit) = (failure.next, limit * AGAIN);
+                (State::Again(failure), Some(Plan { begin, limit }))
+            }
+            state @ (State::Reading | State::Good(_) | State::Again(_)) => (state, None),
+        };
+        *self = state;
+        plan
+    }
+
+    /// Takes the result of the read that runs.
+    fn end(&mut self, result: Result<Environment, String>, limit: Duration) {
+        let before = match self {
+            State::Again(failure) => failure.count,
+            State::NotRead | State::Reading | State::Good(_) | State::Failed(_) => 0,
+        };
+        *self = match result {
+            Ok(login) => State::Good(Arc::new(login)),
+            Err(why) => State::Failed(Failure {
+                why,
+                count: before + 1,
+                next: Instant::now() + limit * PAUSES[before.min(PAUSES.len() - 1)],
+            }),
+        };
+    }
 }
 
 impl Login {
-    pub async fn get(&self, home: &Path, begun: Begun) -> &Environment {
-        let read = async || {
-            let own = environment::own(begun);
-            match tokio::time::timeout(LIMIT, read(&own, home)).await {
-                Ok(Ok(login)) => Found::Login(login),
-                Ok(Err(why)) => Found::Own(own, why),
-                Err(_) => Found::Own(own, "the login shell took more than 5 seconds".to_owned()),
-            }
-        };
-        match self.0.get_or_init(read).await {
-            Found::Login(env) | Found::Own(env, _) => env,
+    pub fn new(home: PathBuf, begun: Begun) -> Login {
+        let shorter = std::env::var(SHORTER).ok().and_then(|ms| ms.parse().ok());
+        Login {
+            home,
+            begun,
+            limit: shorter.map_or(LIMIT, |ms| LIMIT.min(Duration::from_millis(ms))),
+            state: watch::Sender::default(),
         }
     }
 
-    pub fn found(&self) -> Option<&Found> {
-        self.0.get()
+    /// Begins a read when it is time for one, and does not wait for it. The end of the server ends
+    /// it.
+    pub fn refresh(self: &Arc<Self>) {
+        let mut plan = None;
+        self.state.send_if_modified(|state| {
+            plan = state.begin(self.limit);
+            plan.is_some()
+        });
+        let Some(Plan { begin, limit }) = plan else {
+            return;
+        };
+        let login = self.clone();
+        tokio::spawn(async move {
+            sleep_until(begin).await;
+            let own = environment::own(login.begun);
+            let result = match timeout(limit, read(&own, &login.home)).await {
+                Ok(result) => result,
+                Err(_) => Err(format!(
+                    "the login shell took more than {} seconds",
+                    limit.as_secs_f32()
+                )),
+            };
+            (login.state).send_modify(|state| state.end(result, login.limit));
+        });
+    }
+
+    /// For a program that starts. When it could not be read, this is what the login shell would have
+    /// started with, and why.
+    pub async fn get(self: &Arc<Self>) -> (Arc<Environment>, Option<String>) {
+        let mut states = self.state.subscribe();
+        loop {
+            self.refresh();
+            match &*states.borrow_and_update() {
+                State::Good(login) => return (login.clone(), None),
+                State::Failed(failure) | State::Again(failure) => {
+                    let own = Arc::new(environment::own(self.begun));
+                    return (own, Some(failure.why.clone()));
+                }
+                State::NotRead | State::Reading => {}
+            }
+            // The sender is in `self`.
+            let _ = states.changed().await;
+        }
+    }
+
+    pub fn state(&self) -> watch::Ref<'_, State> {
+        self.state.borrow()
     }
 }
 

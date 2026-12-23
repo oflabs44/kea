@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep as pause;
 
 use crate::client::{Home, LIMIT, Server, eventually};
-use crate::screens::{capture, home, screen, shows, signal, texts};
+use crate::screens::{capture, home, home_alone, screen, shows, signal, texts};
 use crate::streams::{open, size};
 use crate::workers::{goes_on, tab};
 
@@ -190,7 +190,7 @@ fn a_server_that_stands_still_does_not_end() {
 /// Nobody can tell such a kill from a crash, so it counts. Then a person must find the way back.
 #[test]
 fn a_healthy_screen_comes_back_after_three_kills_in_a_flood() {
-    let (home, mut server) = home();
+    let (home, mut server) = home_alone();
     let flood = tab(&home, "exec cat /dev/urandom");
     let quiet = tab(&home, "echo quiet; sleep 1000");
     shows(&home, quiet, "quiet");
@@ -212,7 +212,7 @@ fn a_healthy_screen_comes_back_after_three_kills_in_a_flood() {
 /// The library is nearly always at work here, also when somebody stops the server.
 #[test]
 fn a_server_that_somebody_stops_did_not_crash() {
-    let (home, mut server) = home();
+    let (home, mut server) = home_alone();
     let flood = tab(&home, "exec cat /dev/urandom");
     for _ in 0..4 {
         sleep(Duration::from_millis(300));
@@ -228,7 +228,7 @@ const MUCH: &str = "seq 3000000";
 
 #[test]
 fn a_screen_from_a_picture_is_the_same_as_before() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     // Colours, wide characters, a scroll region, and then the same on the alternate screen.
     let draw = r"\033]2;a title\007\033[H\033[2J\033[31mtop 漢字\033[0m\033[2;1Ha\033[3;1Hb\033[4;1Hc\033[5;1Hbelow\033[2;4r\033[4;2H";
     let wait = r#"until [ -e "$0go" ]; do sleep 0.02; done; printf '\nnew'; sleep 1000"#;
@@ -422,7 +422,7 @@ fn a_program_that_hears_sizes_by_a_mode_still_does_after_a_reset() {
 /// Each cell has colours of its own, so all rows need more than a frame has.
 #[test]
 fn a_picture_that_is_too_large_has_only_the_screen() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     let script = r#"perl -e '$x = join("", map { "\e[38;5;${_};48;2;$_;2;3mx" } 1..80); print $x for 1..10100'
         printf '\033[0m\r\nend'; sleep 1000"#;
     let pane = tab(&home, script);
@@ -534,7 +534,7 @@ async fn is_old(tty: &str, cols: u16) -> usize {
 fn how_often_bash_puts_the_old_size_back() {
     const PANES: usize = 16;
     const ROUNDS: u16 = 190;
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     let ttys: Vec<_> = (0..PANES)
         .map(|n| {
             let script = r#"tty > "$0tty$1"; exec /bin/bash --norc --noprofile -i"#;

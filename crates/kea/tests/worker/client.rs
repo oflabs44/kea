@@ -23,6 +23,7 @@ use kea_protocol::worker::{
 };
 
 use crate::guard::{self, Guard};
+use crate::room::Room;
 
 /// The most of a program that is on its way, when [`Server::watch_with_window`] watches it.
 pub const WINDOW: u64 = 64 << 10;
@@ -64,6 +65,8 @@ pub struct Worker {
     /// Its state folder. Short, because the path of a socket has at most 104 bytes on macOS.
     pub folder: PathBuf,
     guard: Guard,
+    /// Given back when all of this test has ended.
+    _room: Room,
 }
 
 impl Worker {
@@ -71,8 +74,17 @@ impl Worker {
         Worker::with(Command::new(env!("CARGO_BIN_EXE_kea")))
     }
 
+    /// For a test that floods or has a limit: no other test runs meanwhile.
+    pub fn alone() -> Worker {
+        Worker::start(Room::alone(), Command::new(env!("CARGO_BIN_EXE_kea")))
+    }
+
     /// `kea` is the binary, or something that becomes it with the arguments that it gets.
     pub fn with(kea: Command) -> Worker {
+        Worker::start(Room::beside_others(), kea)
+    }
+
+    fn start(room: Room, kea: Command) -> Worker {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // A run that was stopped can have left a folder with the same process ID.
         let folder = loop {
@@ -86,11 +98,11 @@ impl Worker {
             }
         };
         let process = Worker::command(kea, &folder).spawn().unwrap();
-        Worker::of(process, folder)
+        Worker::of(room, process, folder)
     }
 
     /// A process that is a worker already, or becomes one.
-    pub fn of(process: Child, folder: PathBuf) -> Worker {
+    pub fn of(room: Room, process: Child, folder: PathBuf) -> Worker {
         // Not the folder whose name only begins the same.
         let guard = Guard::new(
             &format!("{}[ /]", folder.display()),
@@ -102,6 +114,7 @@ impl Worker {
             process,
             folder,
             guard,
+            _room: room,
         }
     }
 

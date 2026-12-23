@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use crate::{launchd, sys};
 
-/// How long the user manager or launchd has. It answers in some ms.
-const MANAGER: Duration = Duration::from_secs(5);
+/// How long the user manager or launchd has. It answers in some ms, but on a Mac with far too much to
+/// do, 5 seconds were not enough. Nothing is asked twice: a second try would wait in the same queue,
+/// and launchd refuses a job that it took at the first one.
+pub const MANAGER: Duration = Duration::from_secs(15);
 /// The pause between two questions about a unit that does not listen yet.
 const LOOK: Duration = Duration::from_millis(200);
 /// The first systemd with `ExitType=cgroup`.
