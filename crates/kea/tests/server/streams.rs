@@ -460,45 +460,51 @@ fn a_reset_and_a_stopped_worker_leave_a_right_screen() {
 
 // ---- Slow clients ----
 
-/// Or an echo would wait for a frame of each flood that the client shows.
+/// Or an echo would wait for a frame of each other stream.
 #[test]
-fn the_pane_that_somebody_types_into_gets_every_second_turn() {
-    const PANES: u64 = 10;
-    let (home, server) = home_alone();
+fn the_stream_that_somebody_types_into_gets_every_second_turn() {
+    const STREAMS: u64 = 10;
+    let (home, server) = home();
+    // A picture of many frames, and then nothing more.
+    let script = r#"stty -echo; until [ "$(stty size)" = "60 300" ]; do sleep 0.02; done
+        perl -e 'for $r (1..60) { print "\e[$r;1H"; for $c (1..300) {
+            printf "\e[38;2;%d;%d;%d;48;2;%d;%d;%dmx", $r, $c % 256, 9, $c % 256, 9, $r } }'
+        : > "$0drawn"; exec sleep 1000"#;
+    let pane = tab(&home, script);
+    home.run(&["pane", "set-size", &pane.to_string(), "300", "60"]);
+    eventually("it is drawn", || home.path.join("drawn").exists());
+    // This waits for all of the output.
+    home.run(&["capture", &pane.to_string()]);
     let mut client = server.client();
-    for stream in 1..=PANES {
-        let pane = PaneName::Id(PaneId(tab(&home, "exec yes")));
-        let (stream, size, from) = (StreamId(stream), None, None);
+    for stream in 1..=STREAMS {
         let attach = Ask::Attach {
-            stream,
-            pane,
-            size,
-            from,
+            stream: StreamId(stream),
+            pane: PaneName::Id(PaneId(pane)),
+            size: None,
+            from: None,
         };
-        client.ask(&attach).unwrap();
+        // Not `ask`: the output of the others comes before the answer.
+        let id = RequestId::Number(stream);
+        client.send(&attach.encode(&id).unwrap());
     }
-    let typed = 7;
-    client.send(&encode_input(StreamId(typed), b"x").unwrap());
-    let mut taken = [0; PANES as usize + 1];
-    let (mut all, mut of_typed) = (0, 0);
-    while all < 600 {
-        let Some(FromServer::Output(output)) = client.next() else {
-            continue;
-        };
-        let (stream, bytes) = (output.stream, output.bytes.len() as u64);
-        let sum = &mut taken[stream.0 as usize];
-        *sum += bytes;
-        let bytes = *sum;
-        client.send(&Tell::Taken { stream, bytes }.encode().unwrap());
-        // Slow enough that all of them always have something.
-        std::thread::sleep(Duration::from_millis(1));
-        // The first ones were on their way before the key.
-        all += 1;
-        of_typed += u32::from(all > 100 && stream.0 == typed);
+    // Nothing is read, so the connection is full, and each stream has more than its window.
+    std::thread::sleep(Duration::from_millis(500));
+    let typed = StreamId(STREAMS);
+    client.send(&encode_input(typed, b"x").unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    // The streams in the order of their output, until the windows are full.
+    let mut order = Vec::new();
+    let mut left = STREAMS * WINDOW;
+    while left > 0 {
+        if let FromServer::Output(output) = client.next().expect("the server is there") {
+            left -= output.bytes.len() as u64;
+            order.push(output.stream);
+        }
     }
-    // With the same turns for all, it would be 50.
-    println!("{of_typed} of 500");
-    assert!(of_typed > 100, "{of_typed} of 500");
+    let last = order.iter().rposition(|stream| *stream == typed).unwrap();
+    println!("the last one is number {last} of {}", order.len());
+    // With the same turns for all, it would be at the very end.
+    assert!(last < order.len() * 3 / 4, "{last} of {}", order.len());
 }
 
 /// The memory of a process that is its own, in KiB.
