@@ -5,9 +5,13 @@
 //! All that talks to launchd is here. The steps:
 //!
 //! 1. The one that starts writes a job file, and gives it to launchd (`bootstrap`).
-//! 2. launchd runs [`start_job`], in a group of its own. It starts the real process, removes the
+//! 2. launchd runs [`start_job`], in a group of its own. It starts the real process, empties the
 //!    job file, and ends. So nothing of the job runs when macOS ends the jobs of an app.
-//! 3. The one that starts sees that, and takes the job off launchd's list (`bootout`).
+//! 3. The one that starts sees that, takes the job off launchd's list (`bootout`), and removes the
+//!    job file.
+//!
+//! So each job that launchd can still have is a file in [`JOBS`], with the label as its name. When
+//! the one that starts was killed, the next server does its last step ([`tidy`]).
 //!
 //! Two locks say what runs, because launchd's output is no interface (`launchctl(1)`), and only its
 //! exit status counts here. [`start_job`] locks the job file until it has ended. The real process
@@ -15,11 +19,11 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -28,8 +32,10 @@ use tokio::time::{sleep, timeout};
 use crate::launch::{self, Launch, Started};
 use crate::sys;
 
-/// The name of a job file. It is next to the error file, in a folder that only the user can open.
-pub const JOB: &str = "job.plist";
+/// The folder of the job files, in the folder of the profile. Only the user can open it.
+const JOBS: &str = "jobs";
+/// After the label, in the name of a job file.
+const PLIST: &str = ".plist";
 /// The command of `kea` that is [`start_job`].
 pub const START_JOB: &str = "start-job";
 /// Before the names of the variables for the real process. launchd adds some of its own, and these
@@ -63,12 +69,16 @@ fn launchctl(args: &[&str]) -> Command {
 
 /// It does not listen yet when this is done.
 pub async fn start(launch: Launch<'_>) -> Result<Started, String> {
-    let path = launch.errors.with_file_name(JOB);
     let label = launch.label();
+    let jobs = launch.folder.join(JOBS);
+    let path = jobs.join(format!("{label}{PLIST}"));
     let text = job(&label, &path, &launch)?;
     let cannot = |e| format!("cannot make {}: {e}", path.display());
     // So that an old one says nothing about this start.
     let _ = fs::remove_file(&launch.errors);
+    (DirBuilder::new().recursive(true).mode(0o700))
+        .create(&jobs)
+        .map_err(cannot)?;
     let mut file = new_file(&path).map_err(cannot)?;
     file.write_all(text.as_bytes()).map_err(cannot)?;
 
@@ -82,15 +92,12 @@ pub async fn start(launch: Launch<'_>) -> Result<Started, String> {
         }
         Err(e) => Err(format!("cannot run launchctl: {e}")),
     };
-    let ran = match taken {
-        Ok(()) => timeout(RUNS, has_ended(&path, &file)).await.is_ok(),
-        Err(_) => false,
+    let patience = match taken {
+        Ok(()) => RUNS,
+        // launchd can have it all the same.
+        Err(_) => Duration::ZERO,
     };
-    // Also after an error: launchd can have it all the same.
-    forget(&format!("{}/{label}", domain())).await;
-    if !ran {
-        let _ = fs::remove_file(&path);
-    }
+    let ran = take_off(&label, &path, &file, patience).await;
     taken?;
     match (File::open(&launch.errors), ran) {
         (Ok(errors), _) => Ok(Started::Job(errors)),
@@ -102,20 +109,62 @@ pub async fn start(launch: Launch<'_>) -> Result<Started, String> {
     }
 }
 
-/// Waits until [`start_job`] is done and its process is gone.
-async fn has_ended(path: &Path, file: &File) {
-    while !matches!(path.try_exists(), Ok(false)) || file.try_lock().is_err() {
+/// Waits until [`start_job`] is done and its process is gone. Then this has the lock.
+async fn has_ended(file: &File) {
+    while !file.metadata().is_ok_and(|file| file.len() == 0) || file.try_lock().is_err() {
         sleep(PAUSE).await;
     }
 }
 
-/// Takes a job off launchd's list. When that fails, an ended job stays there until the logout. It
-/// is in nobody's way, because each start has a label of its own.
-async fn forget(service: &str) {
+/// The jobs whose start was not finished, by their label. For a server that has the lock of the
+/// profile, and before it starts a worker.
+pub fn left(folder: &Path, profile: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(folder.join(JOBS)) else {
+        return Vec::new();
+    };
+    let ours = launch::labels(profile);
+    let job = |entry: io::Result<fs::DirEntry>| {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        let label = name.strip_suffix(PLIST)?;
+        let is_ours = label.starts_with(&ours);
+        is_ours.then(|| (label.to_owned(), entry.path()))
+    };
+    entries.filter_map(job).collect()
+}
+
+/// Takes them off launchd's list. One can be the job of this server, which is just ending.
+pub async fn tidy(left: Vec<(String, PathBuf)>) {
+    for (label, path) in left {
+        if let Ok(file) = File::open(&path) {
+            take_off(&label, &path, &file, RUNS).await;
+        }
+    }
+}
+
+/// Takes a job off launchd's list when it has ended, and says if it ran. One that did not run in
+/// this time goes too: while we have the lock, it cannot start anything. One that still runs stays
+/// for the next server.
+async fn take_off(label: &str, path: &Path, file: &File, patience: Duration) -> bool {
+    let ran = timeout(patience, has_ended(file)).await.is_ok();
+    if ran || file.try_lock().is_ok() {
+        forget(label, path).await;
+    }
+    ran
+}
+
+/// When it fails, the file stays, and the next server tries again. Until then, an ended job is in
+/// nobody's way: each start has its own label.
+///
+/// `bootout` of a job that is not there is only an error. So its exit status does not count, and
+/// the one of `print` says if the job is gone.
+async fn forget(label: &str, path: &Path) {
+    let service = format!("{}/{label}", domain());
     for _ in 0..TRIES {
-        let _ = launch::output(launchctl(&["bootout", service])).await;
-        let asked = launch::output(launchctl(&["print", service])).await;
+        let _ = launch::output(launchctl(&["bootout", &service])).await;
+        let asked = launch::output(launchctl(&["print", &service])).await;
         if asked.is_ok_and(|out| !out.status.success()) {
+            let _ = fs::remove_file(path);
             return;
         }
         sleep(FORGETS).await;
@@ -207,11 +256,11 @@ pub fn start_job(args: &[OsString]) -> io::Result<()> {
         return Err(io::Error::other("only Kea itself uses this"));
     };
     // Until the end of this process.
-    let held = File::open(job)?;
+    let held = OpenOptions::new().write(true).open(job)?;
     held.lock()?;
     let started = start_program(errors.as_ref(), program, args);
     // From now on, the one that waits looks at the lock.
-    fs::remove_file(job)?;
+    held.set_len(0)?;
     started
 }
 

@@ -11,7 +11,6 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::state::{ProjectId, WorkerId};
 
 use crate::launch::{self, Launch, Started, What};
-use crate::launchd;
 
 /// Where the folders of the workers are, in the folder of the profile. Short, for the path of the
 /// socket.
@@ -72,6 +71,7 @@ impl Starter {
             binary: self.binary.as_os_str(),
             args: &args,
             profile: &self.profile,
+            folder: &self.folder,
             what: What::Worker,
             id: id.as_str(),
             // The worker needs none, and each program comes with its own.
@@ -109,7 +109,7 @@ impl Starter {
         if lock.try_lock().is_err() {
             return;
         }
-        for file in ["socket", ERRORS, launchd::JOB] {
+        for file in ["socket", ERRORS] {
             let _ = fs::remove_file(folder.join(file));
         }
         // Only when nothing else is in it.

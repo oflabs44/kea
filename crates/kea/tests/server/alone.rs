@@ -223,7 +223,7 @@ fn a_job_starts_its_program_and_ends() {
     let home = Home::with_workers(Way::Session);
     let (job, errors) = (home.path.join("job.plist"), home.path.join("error"));
     let start = |program: &str, args: &[&str]| {
-        fs::write(&job, "").unwrap();
+        fs::write(&job, "a job").unwrap();
         // One that an older process can still have open.
         fs::write(&errors, "old").unwrap();
         let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
@@ -231,7 +231,8 @@ fn a_job_starts_its_program_and_ends() {
         let out = kea.arg(program).args(args).env("KEA_JOB_MINE", "a b");
         // This would wait for a program that has the output too.
         let out = out.output().unwrap();
-        assert!(!job.exists(), "this tells that it is done");
+        let left = fs::read(&job).unwrap();
+        assert!(left.is_empty(), "this tells that it is done");
         out.status.success()
     };
     let locked = || fs::File::open(&errors).unwrap().try_lock().is_err();
@@ -268,6 +269,8 @@ fn a_job_starts_its_program_and_ends() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_server_and_each_worker_have_a_group_of_their_own() {
+    use std::io::Write;
+
     use kea_protocol::state::WorkerState;
 
     fn group(pid: u32) -> u64 {
@@ -316,28 +319,29 @@ fn the_server_and_each_worker_have_a_group_of_their_own() {
         WorkerState::Running { pid } => pid,
         _ => panic!("{worker:?}"),
     });
-    let mut groups: Vec<_> = workers.map(group).collect();
+    let of_workers: Vec<_> = workers.map(group).collect();
+    let (of_test, of_server) = (group(std::process::id()), group(server));
+    let said = format!("groups: this test {of_test}, server {of_server}, workers {of_workers:?}");
+    // Not `println!`, which the test harness keeps to itself. On a line of its own.
+    let line = format!("\n{said}\n");
+    std::io::stderr().write_all(line.as_bytes()).unwrap();
     for name in ["one", "two"] {
         let pid = fs::read_to_string(home.path.join(format!("{name}pid"))).unwrap();
         let of_program = group(pid.trim().parse().unwrap());
-        assert!(groups.contains(&of_program), "a program is with its worker");
+        assert!(
+            of_workers.contains(&of_program),
+            "a program is with its worker, and not in {of_program}. {said}"
+        );
     }
-    groups.extend([group(server), group(std::process::id())]);
-    println!("two workers, the server, and this test: {groups:?}");
+    let mut groups = [&of_workers[..], &[of_test, of_server]].concat();
     groups.sort_unstable();
     groups.dedup();
-    assert_eq!(groups.len(), 4, "{groups:?}");
+    assert_eq!(groups.len(), 4, "two are equal. {said}");
 
     let nothing_is_left = || {
-        let list = Command::new("launchctl").arg("list").output().unwrap();
-        let list = String::from_utf8_lossy(&list.stdout).into_owned();
-        assert!(
-            !list.contains(&format!("kea.{}.", home.profile())),
-            "{list}"
-        );
-        let mut find = Command::new("find");
-        find.arg(home.folder()).args(["-name", "job.plist"]);
-        assert!(find.output().unwrap().stdout.is_empty());
+        assert_eq!(home.jobs(), [""; 0]);
+        let files = fs::read_dir(home.folder().join("jobs")).unwrap();
+        assert_eq!(files.count(), 0);
     };
     nothing_is_left();
     for pane in panes {

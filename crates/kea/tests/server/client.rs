@@ -115,7 +115,8 @@ impl Home {
                         Way::Systemd => format!("kea-{profile}-*"),
                         Way::Launchd | Way::Session => String::new(),
                     };
-                    let guard = Guard::new(&format!("{}/", path.display()), &units);
+                    let jobs = path.join(state).join(format!("kea-{profile}/jobs"));
+                    let guard = Guard::new(&format!("{}/", path.display()), &units, &jobs);
                     if cfg!(target_os = "macos") && way == Way::Session {
                         // One that knows no user at the screen.
                         let launchctl = path.join("no-launchd/launchctl");
@@ -143,6 +144,17 @@ impl Home {
 
     pub fn profile(&self) -> &str {
         &self.profile
+    }
+
+    /// The jobs of this profile that launchd has. Only for tests: its output is no interface.
+    #[cfg(target_os = "macos")]
+    pub fn jobs(&self) -> Vec<String> {
+        let out = Command::new("launchctl").arg("list").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let list = String::from_utf8_lossy(&out.stdout);
+        let ours = format!("kea.{}.", self.profile);
+        let jobs = list.lines().filter(|line| line.contains(&ours));
+        jobs.map(str::to_owned).collect()
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -274,6 +286,11 @@ impl Drop for Home {
     /// Ends all that the test started, also when it failed.
     fn drop(&mut self) {
         self.guard.end();
+        #[cfg(target_os = "macos")]
+        if self.way == Way::Launchd && !std::thread::panicking() {
+            // The guard knows the job files, so a job that is left has none.
+            eventually("launchd has no job of this test", || self.jobs().is_empty());
+        }
         let _ = fs::remove_dir_all(&self.path);
     }
 }

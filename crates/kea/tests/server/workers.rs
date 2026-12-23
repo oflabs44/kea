@@ -677,6 +677,11 @@ fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
         processes(&home, "worker --state") == server.client().state().workers.len()
     });
     assert!(tab(&home, "exec sleep 1000") > 0);
+    // Also not those of the killed servers.
+    #[cfg(target_os = "macos")]
+    eventually("launchd has no job of this profile", || {
+        home.jobs().is_empty()
+    });
 }
 
 fn a_program_knows_its_pane(way: Way) {

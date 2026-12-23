@@ -77,6 +77,7 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
             begun.name().as_ref(),
         ],
         profile: &config.profile,
+        folder,
         what: What::Server,
         // Not the same each time: systemd can still be ending the one before.
         id: &random[..8],

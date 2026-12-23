@@ -114,6 +114,7 @@ pub fn run(config: Config) -> io::Result<()> {
     let machine = file::machine(&folder)?;
     let state = file::load(&folder)?;
     let socket = folder.join("socket");
+    let left = launchd::left(&folder, &profile);
     let starter = Starter {
         folder,
         profile,
@@ -130,6 +131,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        tokio::spawn(launchd::tidy(left));
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));
         loop {

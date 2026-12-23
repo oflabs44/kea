@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -61,6 +61,8 @@ pub struct Launch<'a> {
     pub binary: &'a OsStr,
     pub args: &'a [&'a OsStr],
     pub profile: &'a str,
+    /// The folder of the profile.
+    pub folder: &'a Path,
     pub what: What,
     /// It makes the name of the service. No other start may have it, also none that ended.
     pub id: &'a str,
@@ -150,7 +152,7 @@ impl Launch<'_> {
             What::Server => "server",
             What::Worker => "worker",
         };
-        format!("kea.{}.{what}.{}", self.profile, self.id)
+        format!("{}{what}.{}", labels(self.profile), self.id)
     }
 
     /// The variables that it gets, with their values.
@@ -197,6 +199,11 @@ impl Launch<'_> {
         let child = tokio::process::Command::from(command).spawn()?;
         Ok(Started::Child(child))
     }
+}
+
+/// How the label of each job of a profile begins.
+pub fn labels(profile: &str) -> String {
+    format!("kea.{profile}.")
 }
 
 /// A process in a session of its own, with only these variables. It gets nothing of this process:
