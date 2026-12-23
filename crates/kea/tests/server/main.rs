@@ -8,6 +8,8 @@ mod crashes;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+#[path = "../common/room.rs"]
+mod room;
 mod screens;
 mod strange;
 mod streams;

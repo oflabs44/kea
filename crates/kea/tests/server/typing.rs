@@ -9,7 +9,7 @@ use kea_client::{Connection, News, PaneId, PaneName, Stream};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::client::Home;
-use crate::screens::home;
+use crate::screens::home_alone;
 use crate::streams::{block_on, open};
 
 /// Cheap for the terminal library, dear, and each 1,000 times dearer than text.
@@ -81,7 +81,7 @@ fn say(what: &str, times: &[Duration]) {
 fn a_key_is_fast_beside_every_flood() {
     let part = std::env::var("KEA_TEST_LONG").ok();
     let long = part.is_some();
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     home.run(&["project", "new", "other", "--folder", &home.mark()]);
     let quiet = pane(&home, "shop", "exec cat");
     let keys = if long { 200 } else { 40 };

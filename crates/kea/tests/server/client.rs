@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
 use crate::guard::Guard;
+use crate::room::Room;
 
 /// Far more than anything here takes. A test that needs it has failed.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -32,6 +33,8 @@ pub struct Home {
     state: &'static str,
     way: Way,
     guard: Guard,
+    /// Given back when all of this test has ended.
+    _room: Room,
 }
 
 /// How the server of a home starts workers.
@@ -83,12 +86,19 @@ impl Way {
 impl Home {
     /// The server has the profile `dev`.
     pub fn new() -> Home {
-        Home::with(Way::Session, "state", |_| "dev".to_owned())
+        Home::with(Room::beside_others(), Way::Session, "state", |_| {
+            "dev".to_owned()
+        })
     }
 
     /// For real workers. They have a profile of their own, because their services share one place.
     pub fn with_workers(way: Way) -> Home {
-        Home::with(way, "state", Home::own_profile)
+        Home::with(Room::beside_others(), way, "state", Home::own_profile)
+    }
+
+    /// The same, for a test that floods or has a limit: no other test runs meanwhile.
+    pub fn alone(way: Way) -> Home {
+        Home::with(Room::alone(), way, "state", Home::own_profile)
     }
 
     /// The folder of the workers has a name that systemd must not replace. In a longer word, it
@@ -101,14 +111,14 @@ impl Home {
             Way::Launchd => "${A}&<é>",
             Way::Systemd | Way::Session => "${A}",
         };
-        Home::with(way, state, Home::own_profile)
+        Home::with(Room::beside_others(), way, state, Home::own_profile)
     }
 
     fn own_profile(count: u32) -> String {
         format!("test-{}-{count}", std::process::id())
     }
 
-    fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
+    fn with(room: Room, way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // Short, because the path of a socket has at most 103 bytes on macOS. A run that was
         // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
@@ -133,8 +143,8 @@ impl Home {
                         // One that knows no user at the screen.
                         let launchctl = path.join("no-launchd/launchctl");
                         fs::create_dir(launchctl.parent().unwrap()).unwrap();
-                        fs::write(&launchctl, "#!/bin/sh\nexit 1\n").unwrap();
-                        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o700)).unwrap();
+                        // Not a script: macOS can look at each new program before it runs it.
+                        std::os::unix::fs::symlink("/usr/bin/false", &launchctl).unwrap();
                     }
                     return Home {
                         path,
@@ -142,6 +152,7 @@ impl Home {
                         state,
                         way,
                         guard,
+                        _room: room,
                     };
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}

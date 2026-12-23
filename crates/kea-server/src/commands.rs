@@ -26,7 +26,7 @@ use crate::deaths::Event;
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
-use crate::login::Found;
+use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
 use crate::registry::{Answer, Argument, Registry, Rows, choices, fields};
 use crate::{ending, engine, environment, file, shell};
@@ -342,7 +342,7 @@ fields! {
         workers_why: Option<String>,
         /// Whether programs go on after you log out. When it is off: `loginctl enable-linger`
         lingering: Lingering,
-        /// What programs get: the environment of the login shell, which is read when the server starts, or the server's own
+        /// What programs get: the environment of the login shell, which is read when the server starts, or the server's own until that works
         environment: EnvironmentIs,
         /// Why it is the server's own
         why: Option<String>,
@@ -775,8 +775,8 @@ async fn open<R>(
         );
         return refuse(Reason::InvalidParams, why);
     }
-    let login = core.login.get(&core.home, core.begun).await;
-    let env = environment::with(login, env);
+    let (login, failed) = core.login.get().await;
+    let env = environment::with(&login, env);
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
@@ -795,7 +795,14 @@ async fn open<R>(
         core.settled().await;
         match give(&core, pane, &worker, &command, &args, &env).await {
             Ok(()) => {
-                let notices = lingering_notice(&core).await;
+                let short = failed.map(|why| {
+                    format!(
+                        "the login environment could not be read ({why}), so this program has a \
+                         short one. Kea tries again, for programs that start later"
+                    )
+                });
+                let lingering = lingering_notice(&core).await;
+                let notices = short.into_iter().chain(lingering).collect();
                 return Ok(Answer {
                     result: new,
                     notices,
@@ -1145,12 +1152,22 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
         }
         Err(why) => (WorkersAre::Unknown, Some(why), Lingering::Unknown),
     };
-    let (environment, why) = match core.login.found() {
-        None => (EnvironmentIs::NotRead, None),
-        Some(Found::Login(_)) => (EnvironmentIs::Login, None),
-        Some(Found::Own(_, why)) => {
-            let again = "To read it again: kea server stop. The programs go on";
-            (EnvironmentIs::Own, Some(format!("{why}. {again}")))
+    let (environment, why) = match &*core.login.state() {
+        State::NotRead | State::Reading => (EnvironmentIs::NotRead, None),
+        State::Good(_) => (EnvironmentIs::Login, None),
+        State::Failed(failure) => {
+            let again = "Kea tries again when the next program starts";
+            (
+                EnvironmentIs::Own,
+                Some(format!("{}. {again}", failure.why)),
+            )
+        }
+        State::Again(failure) => {
+            let again = "Kea tries again, for programs that start later";
+            (
+                EnvironmentIs::Own,
+                Some(format!("{}. {again}", failure.why)),
+            )
         }
     };
     let shown = ShownServer {

@@ -513,14 +513,23 @@ fn the_server_and_each_worker_have_a_group_of_their_own() {
 
 /// A home whose login shell reads this file.
 fn home_with_login(startup: &str) -> Home {
-    let home = Home::with_workers(Way::Session);
+    with_login(Home::with_workers(Way::Session), startup)
+}
+
+fn with_login(home: Home, startup: &str) -> Home {
     fs::write(home.path.join(".bash_profile"), startup).unwrap();
     home
 }
 
 /// By hand, in a shell that has a variable of its own.
 fn serve(home: &Home) -> crate::client::Server {
+    serve_within(home, 5000)
+}
+
+/// The first read has so many milliseconds, a later one 6 times that. The pauses are 1 and 6 times.
+fn serve_within(home: &Home, limit: u32) -> crate::client::Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.env("KEA_LOGIN_LIMIT", limit.to_string());
     serve.arg("serve").env("SHELL", "/bin/bash").env("OWN", "1");
     crate::client::Server::start(serve, home.socket())
 }
@@ -554,12 +563,12 @@ fn a_program_gets_the_environment_of_the_login_shell() {
     // It prints, it asks a question that nobody answers, and it leaves a daemon with its output.
     let home = home_with_login(
         "echo A=1; read -r x; read -r y < /dev/tty; echo >> ~/reads; sleep 30 &\n\
-         export SECRET='two\nlines-7261' PATH=\"/mine:$PATH\"\n",
+         export SECRET='two\nlines-xyzzy' PATH=\"/mine:$PATH\"\n",
     );
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
-        assert!(env.contains("SECRET=two\nlines-7261\n"), "{env}");
+        assert!(env.contains("SECRET=two\nlines-xyzzy\n"), "{env}");
         assert!(env.contains("PATH=/mine:"), "{env}");
         assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.lines().any(|line| line == "A=1"), "{env}");
@@ -570,9 +579,9 @@ fn a_program_gets_the_environment_of_the_login_shell() {
     assert!(
         !fs::read_to_string(home.state_file())
             .unwrap()
-            .contains("7261")
+            .contains("xyzzy")
     );
-    assert!(!home.run(&["project", "list"]).to_string().contains("7261"));
+    assert!(!home.run(&["project", "list"]).to_string().contains("xyzzy"));
 }
 
 /// Of the one who asks, a program gets only what is given on purpose.
@@ -584,7 +593,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
     let asks = |file: &str, args: &[&str]| {
         let script = format!(r#"env > "$0{file}_"; mv "$0{file}_" "$0{file}"; sleep 1000"#);
         let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
-        kea.env("GIVEN", "7261").env("OTHER", "7262");
+        kea.env("GIVEN", "xyzzy").env("OTHER", "7262");
         kea.args(args)
             .args(["--", "sh", "-c", &script, &home.mark()]);
         kea.output().unwrap()
@@ -605,14 +614,14 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         for (theirs, name) in [
             ("KEA_PANE=9@00000000", "KEA_PANE"),
             ("TERM=dumb", "TERM"),
-            ("TMUX=7261", "TMUX"),
+            ("TMUX=xyzzy", "TMUX"),
             ("KEA_ONE=1", "KEA_ONE"),
         ] {
             let out = home.kea(&[command, &["--env", theirs][..]].concat());
             let error = String::from_utf8(out.stderr).unwrap();
             assert_eq!(out.status.code(), Some(1), "{error}");
             assert!(
-                error.contains(&format!("`{name}`")) && !error.contains("7261"),
+                error.contains(&format!("`{name}`")) && !error.contains("xyzzy"),
                 "{error}"
             );
         }
@@ -629,7 +638,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         };
         assert_eq!(all("FROM"), ["login"]);
         assert_eq!(all("SET"), ["a=b"]);
-        assert_eq!(all("GIVEN"), ["7261"]);
+        assert_eq!(all("GIVEN"), ["xyzzy"]);
         assert_eq!(all("BOTH"), ["last"]);
         assert_eq!(all("TERM"), ["xterm-256color"]);
         assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
@@ -645,20 +654,20 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
     let before = home.run(&["project", "list"]).to_string();
     for (wrong, why) in [
         ("--env=NOT_THERE", "'NOT_THERE', which is not set here"),
-        ("--env==7261", "needs a name"),
+        ("--env==xyzzy", "needs a name"),
     ] {
         let out = asks("wrong", &[&new[..], &[wrong]].concat());
         let error = String::from_utf8(out.stderr).unwrap();
         assert_eq!(out.status.code(), Some(2), "{error}");
-        assert!(error.contains(why) && !error.contains("7261"), "{error}");
+        assert!(error.contains(why) && !error.contains("xyzzy"), "{error}");
     }
-    let empty = ["--app", "empty", "--env", "A=7261", "--json"];
+    let empty = ["--app", "empty", "--env", "A=xyzzy", "--json"];
     let out = home.kea(&[&new[..], &empty].concat());
     let error = String::from_utf8(out.stderr).unwrap();
-    assert!(error.contains("no `env`") && !error.contains("7261"));
+    assert!(error.contains("no `env`") && !error.contains("xyzzy"));
     assert_eq!(home.run(&["project", "list"]).to_string(), before);
     let saved = fs::read_to_string(home.state_file()).unwrap();
-    assert!(!before.contains("7261") && !saved.contains("7261"));
+    assert!(!before.contains("xyzzy") && !saved.contains("xyzzy"));
 }
 
 #[test]
@@ -697,15 +706,15 @@ fn is_gone(home: &Home) -> bool {
 }
 
 #[test]
-fn a_login_shell_that_hangs_costs_5_seconds_once() {
-    let hangs = "export SECRET=7261; while :; do sleep 0.1; done";
+fn a_login_shell_that_hangs_costs_a_program_5_seconds_once() {
+    let hangs = "export SECRET=xyzzy; while :; do sleep 0.1; done";
     let home = home_with_login(&format!("{SAY}{hangs}"));
     let begin = Instant::now();
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
         assert!(begins_with_the_few(&home, &env), "{env}");
-        assert!(!env.contains("7261"), "{env}");
+        assert!(!env.contains("xyzzy"), "{env}");
     }
     assert!(begin.elapsed() >= Duration::from_secs(4), "it was read");
     eventually("the shell is gone", || is_gone(&home));
@@ -713,16 +722,122 @@ fn a_login_shell_that_hangs_costs_5_seconds_once() {
     assert_eq!(shown["environment"], "own");
     let why = shown["why"].as_str().unwrap();
     assert!(
-        why.contains("5 seconds") && why.contains("kea server stop"),
+        why.contains("5 seconds") && why.contains("Kea tries again"),
         "{why}"
     );
-    assert!(!shown.to_string().contains("7261"));
+    assert!(!shown.to_string().contains("xyzzy"));
     let begin = Instant::now();
     environments(&home, &server);
     assert!(
         begin.elapsed() < Duration::from_secs(4),
-        "it was not read again"
+        "nobody waits for a later read"
     );
+}
+
+/// Starts a program that writes its environment, and gives that and the notices of the answer.
+fn opens(home: &Home, server: &crate::client::Server, file: &str) -> (String, Vec<String>) {
+    let script = format!(r#"env > "$0{file}_"; mv "$0{file}_" "$0{file}"; sleep 1000"#);
+    let program = json!(["sh", "-c", script, home.mark()]);
+    let args = json!({"project": "shop", "app": "terminal", "program": program});
+    let called = server.client().call("tab.new", args).unwrap();
+    exists(home, file);
+    let env = fs::read_to_string(home.path.join(file)).unwrap();
+    let about_login = |notice: &String| notice.contains("login environment");
+    (
+        env,
+        called.notices.into_iter().filter(about_login).collect(),
+    )
+}
+
+#[test]
+fn a_login_environment_that_could_not_be_read_is_read_again() {
+    let hangs = "while :; do sleep 0.1; done";
+    let waits = "until [ -e ~/go ]; do sleep 0.02; done";
+    let home = home_with_login(&format!(
+        "export SECRET=xyzzy; mkdir ~/first 2>/dev/null && {hangs}; {SAY}{waits}; export MINE=1\n"
+    ));
+    let server = serve_within(&home, 2000);
+    home.run(&["project", "new", "shop"]);
+    let is_short = |(env, notices): (String, Vec<String>)| {
+        assert!(begins_with_the_few(&home, &env), "{env}");
+        assert!(!env.contains("MINE=1") && !env.contains("xyzzy"), "{env}");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let told = &notices[0];
+        assert!(told.contains("2 seconds") && told.contains("Kea tries again"));
+        assert!(!told.contains("xyzzy"));
+    };
+    is_short(opens(&home, &server, "one"));
+    // The second read runs now, until this test lets it go on.
+    exists(&home, "shell");
+    is_short(opens(&home, &server, "two"));
+    assert!(!is_gone(&home), "the program did not wait for the read");
+    assert_eq!(shown(&home)["environment"], "own");
+    fs::write(home.path.join("go"), "").unwrap();
+    eventually("it is read", || shown(&home)["environment"] == "login");
+    let (env, notices) = opens(&home, &server, "three");
+    assert!(env.lines().any(|line| line == "MINE=1"), "{env}");
+    assert_eq!(notices, [""; 0]);
+    eventually("the shell is gone", || is_gone(&home));
+}
+
+#[test]
+fn a_login_shell_that_always_hangs_is_tried_seldom() {
+    let home = home_with_login("trap '' HUP TERM; : > ~/read.$$; while :; do sleep 0.1; done");
+    let server = serve_within(&home, 500);
+    home.run(&["project", "new", "shop"]);
+    let reads = || {
+        let files = fs::read_dir(&home.path).unwrap().map(Result::unwrap);
+        let mut reads: Vec<_> = files
+            .filter_map(|file| {
+                let shell = file.file_name().to_str()?.strip_prefix("read.")?.to_owned();
+                Some((file.metadata().unwrap().modified().unwrap(), shell))
+            })
+            .collect();
+        reads.sort();
+        reads
+    };
+    let mut client = server.client();
+    let args = json!({"project": "shop", "app": "terminal", "program": ["true"]});
+    eventually("the third read", || {
+        client.call("tab.new", args.clone()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        reads().len() == 3
+    });
+    let reads = reads();
+    // Its limit of 3 seconds and the pause of 3. A shell can take a moment to say that it runs.
+    let between = reads[2].0.duration_since(reads[1].0).unwrap();
+    assert!(between > Duration::from_secs(5), "{between:?}");
+    let runs = |shell: &str| {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", shell])
+            .output();
+        let state = String::from_utf8(out.unwrap().stdout).unwrap();
+        !state.trim().is_empty() && !state.starts_with('Z')
+    };
+    assert!(!runs(&reads[0].1) && !runs(&reads[1].1) && runs(&reads[2].1));
+}
+
+#[test]
+fn a_later_login_shell_dies_with_its_server() {
+    let stubborn = "trap '' HUP TERM; while :; do :; done";
+    thread::scope(|scope| {
+        for killed in [true, false] {
+            scope.spawn(move || {
+                let first = "mkdir ~/first 2>/dev/null && exit";
+                let home = home_with_login(&format!("{first}; {SAY}{stubborn}"));
+                let server = serve_within(&home, 2000);
+                home.run(&["project", "new", "shop"]);
+                environments(&home, &server);
+                exists(&home, "shell");
+                assert!(!is_gone(&home));
+                match killed {
+                    true => server.kill(),
+                    false => drop(home.run(&["server", "stop"])),
+                }
+                eventually("the shell is gone", || is_gone(&home));
+            });
+        }
+    });
 }
 
 #[test]
@@ -730,6 +845,11 @@ fn a_login_shell_dies_with_its_server() {
     let home = home_with_login(&format!("{SAY}trap '' HUP TERM; while :; do :; done"));
     let server = serve(&home);
     exists(&home, "shell");
+    // It ignores this, and what watches it must too.
+    let shell = fs::read_to_string(home.path.join("shell")).unwrap();
+    let mut kill = Command::new("sh");
+    kill.args(["-c", &format!("kill -s TERM -- -{}", shell.trim())]);
+    assert!(kill.status().unwrap().success());
     assert!(!is_gone(&home));
     server.kill();
     eventually("the shell is gone", || is_gone(&home));
@@ -792,7 +912,7 @@ fn an_environment_is_whole_or_not_taken() {
 fn a_startup_file_that_prints_much_stops_nobody() {
     let waits = "until [ -e ~/go ]; do sleep 0.02; done";
     let much = "head -c 7500000 /dev/zero | tr '\\0' x";
-    let home = home_with_login(&format!("{waits}; {much}\n"));
+    let home = with_login(Home::alone(Way::Session), &format!("{waits}; {much}\n"));
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     fs::write(home.path.join("go"), "").unwrap();

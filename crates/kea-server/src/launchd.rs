@@ -148,7 +148,8 @@ pub async fn tidy(left: Vec<(String, PathBuf)>) {
 async fn take_off(label: &str, path: &Path, file: &File, patience: Duration) -> bool {
     let ran = timeout(patience, has_ended(file)).await.is_ok();
     if ran || file.try_lock().is_ok() {
-        forget(label, path).await;
+        // Whoever starts something waits for this too.
+        let _ = timeout(launch::MANAGER, forget(label, path)).await;
     }
     ran
 }
