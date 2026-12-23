@@ -310,6 +310,16 @@ pub fn foreground(terminal: &File) -> Option<u32> {
     u32::try_from(group).ok().filter(|group| *group > 1)
 }
 
+/// Whether the terminal gives a program whole lines (`ICANON`). `None`: the system does not say.
+pub fn line_mode(terminal: &File) -> Option<bool> {
+    let mut modes = MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: Only asks about an open descriptor, and writes to a local.
+    check(unsafe { libc::tcgetattr(terminal.as_raw_fd(), modes.as_mut_ptr()) }).ok()?;
+    // SAFETY: The call worked, so it wrote all of it.
+    let modes = unsafe { modes.assume_init() };
+    Some(modes.c_lflag & libc::ICANON != 0)
+}
+
 // ---- Becoming another binary ----
 
 /// Which of the two processes this is after [`fork`].

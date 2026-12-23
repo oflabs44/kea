@@ -15,7 +15,9 @@ use kea_protocol::state::{
     Tab, TabId, Terminal, Was, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
-use kea_protocol::worker::{Exit, Listed, ProgramId, ProgramState};
+use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
+
+use crate::file;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -54,6 +56,13 @@ pub struct Refusal {
 pub fn refuse<T>(reason: Reason, why: impl Into<String>) -> Result<T, Refusal> {
     let why = why.into();
     Err(Refusal { reason, why })
+}
+
+/// What a new pane will run.
+#[derive(Clone)]
+pub struct Runs {
+    pub command: Text,
+    pub interactive: bool,
 }
 
 /// Which project a command means.
@@ -149,14 +158,17 @@ impl Model {
         id
     }
 
-    /// `command`: what the pane will run. `None`: nothing.
-    fn new_pane(&mut self, folder: Text, command: Option<Text>) -> Pane {
+    fn new_pane(&mut self, folder: Text, runs: Option<Runs>) -> Pane {
         let id = PaneId(self.id());
-        let content = match command {
+        let content = match runs {
             None => Content::Empty,
-            Some(command) => Content::Terminal(Terminal {
+            Some(Runs {
+                command,
+                interactive,
+            }) => Content::Terminal(Terminal {
                 program: ProgramId(self.id()),
                 command,
+                interactive,
                 state: Life::Starting,
             }),
         };
@@ -172,11 +184,11 @@ impl Model {
         project: &ProjectRef,
         name: Option<String>,
         folder: Text,
-        command: Option<Text>,
+        runs: Option<Runs>,
     ) -> Result<(TabId, PaneId), Refusal> {
         let at = self.position(project)?;
         let id = TabId(self.id());
-        let pane = self.new_pane(folder, command);
+        let pane = self.new_pane(folder, runs);
         let pane_id = pane.id;
         let layout = Layout::Pane(pane);
         Arc::make_mut(&mut self.projects[at])
@@ -229,11 +241,11 @@ impl Model {
         pane: PaneId,
         direction: Direction,
         folder: Option<Text>,
-        command: Option<Text>,
+        runs: Option<Runs>,
     ) -> Result<PaneId, Refusal> {
         let (at, tab_at, old) = self.find_shown(pane)?;
         let folder = folder.unwrap_or_else(|| old.folder.clone());
-        let new = self.new_pane(folder, command);
+        let new = self.new_pane(folder, runs);
         let id = new.id;
         let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
         split(layout, pane, direction, new)?;
@@ -422,13 +434,7 @@ impl Model {
                 .position(|other| id_of(other) == Some(program));
             match (place.map(|place| others.remove(place)), state) {
                 (Some(_), Life::Ending) => ending.push(program),
-                (Some(Listed::Program(found)), _) => self.set(
-                    pane,
-                    match found.state {
-                        ProgramState::Running => Life::Running { pid: found.pid },
-                        ProgramState::Ended(exit) => Life::Ended(exit),
-                    },
-                ),
+                (Some(Listed::Program(found)), _) => self.set(pane, life_of(&found)),
                 // It is there, and this server cannot read more about it.
                 (Some(Listed::Unreadable { .. }), _) => {}
                 (None, state) => self.lose_one(pane, state),
@@ -439,6 +445,9 @@ impl Model {
             && project.is_some()
         {
             self.next_id = self.next_id.max(highest + 1);
+        }
+        if let Some(at) = project {
+            others = self.adopt(at, others);
         }
         let of_the_rest: usize = (self.workers.iter())
             .filter(|worker| worker.id != *id)
@@ -460,6 +469,66 @@ impl Model {
             worker.others = others;
         }
         ending
+    }
+
+    /// Gives each program in a terminal that no pane has a hidden one, so that it can be shown and
+    /// ended like any other. It is there after a crash with a disk that took nothing. Gives back
+    /// those that cannot have one.
+    fn adopt(&mut self, at: usize, unknown: Vec<Listed>) -> Vec<Listed> {
+        if unknown.is_empty() {
+            return unknown;
+        }
+        let mut ids = self.ids();
+        // The state must still fit in a message.
+        let mut room = file::MAX_STATE.saturating_sub(file::encode(0, self).len());
+        let mut rest = Vec::new();
+        for entry in unknown {
+            let Listed::Program(found) = &entry else {
+                rest.push(entry);
+                continue;
+            };
+            let pane = Pane {
+                id: PaneId(self.next_id),
+                folder: found.folder.clone(),
+                content: Content::Terminal(Terminal {
+                    program: found.program,
+                    command: found.command.clone(),
+                    interactive: false,
+                    state: life_of(found),
+                }),
+            };
+            let left = room.checked_sub(size_of_json(&pane));
+            let has_terminal = matches!(found.kind, Kind::Terminal { .. });
+            let (true, Some(left), Ok(()), true) = (
+                has_terminal,
+                left,
+                check_folder(&pane.folder),
+                ids.insert(found.program.0),
+            ) else {
+                rest.push(entry);
+                continue;
+            };
+            room = left;
+            self.id();
+            let hidden = &mut Arc::make_mut(&mut self.projects[at]).hidden;
+            hidden.push(HiddenPane { pane, was: None });
+        }
+        rest
+    }
+
+    /// Every ID that is in use.
+    fn ids(&self) -> HashSet<u64> {
+        let mut ids = HashSet::new();
+        for (at, project) in self.projects.iter().enumerate() {
+            ids.insert(project.id.0);
+            ids.extend(project.tabs.iter().map(|tab| tab.id.0));
+            let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
+            let all = shown.chain(project.hidden.iter().map(|hidden| &hidden.pane));
+            ids.extend(all.map(|pane| pane.id.0));
+            let programs = self.terminals(at).into_iter();
+            ids.extend(programs.map(|(_, program, _)| program.0));
+        }
+        ids
     }
 
     pub fn program_started(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
@@ -485,11 +554,35 @@ impl Model {
         }
     }
 
+    /// The idle shell that was to end with its pane got something to do. So it goes on, hidden.
+    pub fn keep(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
+        if let Some((pane, Life::Ending)) = self.terminal(worker, program) {
+            self.set(pane, Life::Running { pid });
+            // It can be hidden by now.
+            let _ = self.hide(pane);
+        }
+    }
+
+    /// The program ended while its pane was [`Life::Ending`], which was taken back only then.
+    pub fn missed_end(&mut self, worker: &WorkerId, program: ProgramId) {
+        if let Some((_, Life::Running { .. })) = self.terminal(worker, program) {
+            self.program_ended(worker, program, Exit::Unknown);
+        }
+    }
+
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
         if let Some((pane, _)) = self.terminal(worker, program) {
             // It was just found.
             let _ = self.remove(pane);
+            return;
+        }
+        if let Some(worker) = self.workers.iter_mut().find(|known| known.id == *worker) {
+            let before = worker.others.len();
+            (worker.others).retain(|other| id_of(other) != Some(program));
+            if worker.others.len() == before {
+                worker.left_out = worker.left_out.saturating_sub(1);
+            }
         }
     }
 
@@ -719,6 +812,18 @@ pub enum Closed {
     Ended,
     /// The pane is in no tab any more, and what runs in it goes on.
     Hidden,
+}
+
+fn life_of(found: &Program) -> Life {
+    match found.state {
+        ProgramState::Running => Life::Running { pid: found.pid },
+        ProgramState::Ended(exit) => Life::Ended(exit),
+    }
+}
+
+fn size_of_json(pane: &Pane) -> usize {
+    // With room for what is around it.
+    serde_json::to_vec(pane).map_or(usize::MAX, |json| json.len() + 32)
 }
 
 fn unknown_content<T>() -> Result<T, Refusal> {

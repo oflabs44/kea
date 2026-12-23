@@ -221,6 +221,11 @@ pub struct Processes {
     /// The process group in the foreground of the terminal. `None`: it has none, or the program
     /// has no terminal.
     pub foreground: Option<u32>,
+    /// Whether the terminal collects a line before anybody can read it (`ICANON`). A shell that
+    /// edits its line turns that off at its prompt, and on again for what it runs. `None`: the
+    /// program ended or has no terminal, or the worker is from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_mode: Option<bool>,
     /// Every process in the session of the program, also the program itself.
     pub processes: Vec<Process>,
 }

@@ -178,6 +178,9 @@ pub struct Terminal {
     pub program: ProgramId,
     /// Without its arguments: they can hold secrets, and each change would send them again.
     pub command: Text,
+    /// Whether it is a shell that somebody types into, and no script. Only such a one can be idle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
     pub state: Life,
 }
 
@@ -188,6 +191,9 @@ pub struct Terminal {
 ///     |          |---------------->|
 ///     |----------|-> Lost -> (the pane goes)
 /// ```
+///
+/// One way leads back, from `Ending` to `Running`: the pane of an idle shell was closed, and the
+/// shell got something to do before it was hung up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Life {

@@ -55,7 +55,7 @@ Machine: pc
 - `kea .` opens a project with that one folder. More folders can be added later.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it is the foreground program of its terminal and has no background jobs. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
+- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
 
@@ -179,18 +179,23 @@ A machine can have more than one address, such as one in the home network and on
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
-| `kea worker list` | The processes that hold the programs |
+| `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
 | `kea events` | Prints each change as it comes |
-| `kea serve` | Runs the server |
+| `kea serve` | Runs the server in the foreground |
+| `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
 
 **What comes after `--` is a program** and its arguments, word for word. No shell reads them.
 
+**A program gets the environment of your login shell,** whoever starts it, and not the one of the caller: an agent's keys and settings must not spread to what it starts. `--env NAME` passes one variable of the caller, and `--env NAME=VALUE` sets one. The price: a virtual environment or direnv of the calling shell does not reach the new pane.
+
 Until access levels come, every program of the same user can use every command.
+
+**The server starts by itself** when a command needs it. It outlives the command and its terminal: on Linux it is a transient systemd user service, and without a user manager a child in a session of its own. `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.
 
 A known command wins over a file with that name. `kea ./split` opens the file. Every command has `--json`.
 
@@ -255,6 +260,12 @@ See section 8. A view can be in one of three places. The plugin can suggest one,
 
 The core stays small because everything else is a plugin. You describe what you want, an agent writes it, and it is there without a restart.
 
+**The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
+
+- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea skill`, and the documentation are written for an agent that has never seen Kea.
+- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
+- **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
+
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 | Part | Runs | For |
@@ -284,7 +295,9 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
-The Claude Code integration of `kea-v1` (its IDE server and its hooks) becomes a plugin. Without it, Claude still runs, with fewer extras.
+**Claude Code, Pi, and Codex always run as they are, in a terminal pane. Kea never replaces them.** What every agent gets is part of Kea and not of a plugin: the pane, the commands, `kea skill`, and the status.
+
+**The editor link for Claude Code** is a plugin, and comes from the IDE server and the hooks of `kea-v1`. With it, Claude sees the file and the selected lines in the editor, and can open a file there.
 
 ## 9. Several machines
 

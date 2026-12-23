@@ -4,22 +4,27 @@ use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId,
+    Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Process, Size, Start};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::core::{Core, Draft};
+use crate::Begun;
+use crate::core::{Core, Draft, Phase};
+use crate::ending::{Outcome, Wish};
+use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
-use crate::model::{Closed, PaneRef, Percent, ProjectRef, Refusal, refuse};
-use crate::registry::{Registry, choices, fields};
-use crate::{ending, environment, file};
+use crate::login::Found;
+use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
+use crate::registry::{Answer, Registry, choices, fields};
+use crate::{ending, environment, file, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -83,13 +88,47 @@ pub fn all() -> Registry {
         "Show the processes that hold the programs of the projects",
         worker_list,
     );
+    all.add_work(
+        "worker.end",
+        "End a worker that no project has, and all its programs. They get 5 seconds, as with \
+         `pane end`",
+        worker_end,
+    );
+    all.add_work(
+        "server.show",
+        "Show how this server runs, and what keeps the programs",
+        server_show,
+    );
+    all.add_work(
+        "server.stop",
+        "Stop this server. All programs go on, and the next server finds them",
+        server_stop,
+    );
     all
+}
+
+/// How workers start here.
+enum WorkersAre {
+    Systemd,
+    Session,
+    Unknown,
+}
+
+/// The environment that programs get.
+enum EnvironmentIs {
+    NotRead,
+    Login,
+    Own,
 }
 
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     App { Terminal = "terminal", Empty = "empty" }
     Closed { Ended = "ended", Hidden = "hidden" }
+    Begun { ByHand = "by_hand", Systemd = "systemd", Session = "session" }
+    WorkersAre { Systemd = "systemd", Session = "session", Unknown = "unknown" }
+    Lingering { On = "on", Off = "off", NotNeeded = "not_needed", Unknown = "unknown" }
+    EnvironmentIs { NotRead = "not_read", Login = "login", Own = "own" }
 }
 
 fields! {
@@ -159,7 +198,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// The environment of the program. Without it: the one of the server
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
         env: Option<Environment>,
     }
 
@@ -200,7 +239,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// The environment of the program. Without it: the one of the server
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
         env: Option<Environment>,
     }
 
@@ -251,6 +290,37 @@ fields! {
     struct Workers {
         /// Each worker, and those of its programs that no pane has
         workers: Vec<Worker>,
+    }
+
+    struct WorkerEnd {
+        /// The ID of the worker, from `worker list`
+        worker: WorkerId,
+    }
+
+    struct EndedWorker {
+        /// Processes of its programs that the system could not end
+        left: Vec<Process>,
+    }
+
+    struct ShownServer {
+        /// Its version
+        build: String,
+        /// Its process ID
+        process: String,
+        /// Its profile
+        profile: String,
+        /// The folder with its state, and `server.log` when it started by itself
+        folder: Text,
+        /// How it was started: with `kea serve`, or by itself as a service of systemd or as a process in a session of its own
+        begun: Begun,
+        /// How the workers start: as services of systemd, or as processes in sessions of their own
+        workers: WorkersAre,
+        /// Whether programs go on after you log out. When it is off: `loginctl enable-linger`
+        lingering: Lingering,
+        /// What programs get: the environment of the login shell, which is read when the server starts, or the server's own
+        environment: EnvironmentIs,
+        /// Why it is the server's own
+        why: Option<String>,
     }
 
     struct PaneResize {
@@ -369,22 +439,30 @@ struct Opening {
 async fn open<R>(
     core: Arc<Core>,
     opening: Opening,
-    place: impl FnOnce(&mut Draft, Option<Text>) -> Result<(PaneId, R), Refusal>,
-) -> Result<R, Refusal> {
+    place: impl FnOnce(&mut Draft, Option<Runs>) -> Result<(PaneId, R), Refusal>,
+) -> Result<Answer<R>, Refusal> {
     let Opening { app, program, env } = opening;
     if let App::Empty = app.unwrap_or(App::Terminal) {
-        if program.is_some() {
-            return refuse(Reason::InvalidParams, "an empty pane has no `program`");
+        if program.is_some() || env.is_some() {
+            let why = "an empty pane has no `program` and no `env`";
+            return refuse(Reason::InvalidParams, why);
         }
-        return core.act(|draft| place(draft, None)).map(|(_, new)| new);
+        return core
+            .act(|draft| place(draft, None))
+            .map(|(_, new)| new.into());
     }
-    let env = environment::base(env);
+    let login = core.login.get(&core.home).await;
+    let env = environment::with(login, env.unwrap_or_default());
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
+    let runs = Runs {
+        interactive: shell::is_interactive(&command, &args),
+        command: command.clone(),
+    };
     let mut id = new_worker_id()?;
     let (pane, mut worker, new) = core.act(|draft| {
-        let (pane, new) = place(draft, Some(command.clone()))?;
+        let (pane, new) = place(draft, Some(runs))?;
         let worker = draft.model.worker_for(pane, id)?;
         Ok((pane, worker, new))
     })?;
@@ -392,7 +470,13 @@ async fn open<R>(
     let refusal = loop {
         core.settled().await;
         match give(&core, pane, &worker, &command, &args, &env).await {
-            Ok(()) => return Ok(new),
+            Ok(()) => {
+                let notices = lingering_notice(&core).await;
+                return Ok(Answer {
+                    result: new,
+                    notices,
+                });
+            }
             // It can still start. Then the pane says so.
             Err(Trouble::NoAnswer) => return Err(Trouble::NoAnswer.into()),
             Err(Trouble::Gone) if tries < TRIES => {
@@ -406,6 +490,23 @@ async fn open<R>(
     // Somebody else can have ended it.
     let _ = core.act(|draft| draft.model.remove(pane));
     Err(refusal)
+}
+
+/// Tells once in the life of the server, at its first program, that a logout ends them.
+async fn lingering_notice(core: &Core) -> Vec<String> {
+    if core.told_lingering.swap(true, Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let lingering = match launch::way().await {
+        Ok(way) => launch::lingering(way).await,
+        Err(_) => Lingering::Unknown,
+    };
+    match lingering {
+        Lingering::Off => vec![
+            "your programs end when you log out. To keep them: loginctl enable-linger".to_owned(),
+        ],
+        Lingering::On | Lingering::NotNeeded | Lingering::Unknown => Vec::new(),
+    }
 }
 
 fn new_worker_id() -> Result<WorkerId, Refusal> {
@@ -448,13 +549,13 @@ async fn give(
     link.start(start, first_size()).await
 }
 
-async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<NewTab, Refusal> {
+async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusal> {
     let opening = Opening {
         app: args.app,
         program: args.program,
         env: args.env,
     };
-    open(core, opening, |draft, command| {
+    open(core, opening, |draft, runs| {
         let folder = match args.folder {
             Some(folder) => folder,
             None => {
@@ -462,7 +563,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<NewTab, Refusal> {
                 (project.folders.first().cloned()).unwrap_or_else(|| draft.home.clone())
             }
         };
-        let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, command)?;
+        let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, runs)?;
         Ok((pane, NewTab { tab, pane }))
     })
     .await
@@ -473,7 +574,7 @@ fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
     Ok(Nothing {})
 }
 
-async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<ClosedTab, Refusal> {
+async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<Answer<ClosedTab>, Refusal> {
     let panes = core.look(|model| model.panes_of(args.tab))?;
     let closed = close(&core, panes).await?;
     let (ended, hidden): (Vec<_>, Vec<_>) =
@@ -482,83 +583,110 @@ async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<ClosedTab, Refusal
     Ok(ClosedTab {
         ended: ids(ended),
         hidden: ids(hidden),
-    })
+    }
+    .into())
 }
 
-async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<NewPane, Refusal> {
+async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>, Refusal> {
     let opening = Opening {
         app: args.app,
         program: args.program,
         env: args.env,
     };
-    open(core, opening, |draft, command| {
+    open(core, opening, |draft, runs| {
         let old = draft.model.resolve(&args.pane)?;
         let direction = args.direction.unwrap_or(Direction::Right);
-        let pane = (draft.model).split(old, direction, args.folder, command)?;
+        let pane = (draft.model).split(old, direction, args.folder, runs)?;
         Ok((pane, NewPane { pane }))
     })
     .await
 }
 
-async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<ClosedPane, Refusal> {
+async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
     let closed = close(&core, vec![pane]).await?;
     let closed = closed.first().map_or(Closed::Ended, |(_, closed)| *closed);
-    Ok(ClosedPane { closed })
+    Ok(ClosedPane { closed }.into())
 }
 
 /// Closes panes that a tab shows, each by the rule for what is in it: all of them, or none.
 async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Closed)>, Refusal> {
-    let mut leaving = Vec::new();
+    let mut closings = Vec::new();
     for pane in panes {
-        leaving.push((pane, closing(core, pane).await?));
+        closings.push((pane, closing(core, pane).await?));
     }
-    let ending = core.act(|draft| draft.model.close(&leaving))?;
+    let closed = closings.iter().map(|(pane, closing)| match closing {
+        Closing::Hide => (*pane, Closed::Hidden),
+        Closing::End(_) => (*pane, Closed::Ended),
+    });
+    let mut closed: Vec<_> = closed.collect();
+    let ending = core.act(|draft| draft.model.close(&closed))?;
     // All of them start first, so that trouble with one leaves no other half closed.
-    let ends: Vec<_> = (ending.into_iter()).map(|pane| end(core, pane)).collect();
-    for ended in ends {
-        ended.await?;
+    let ends: Vec<_> = (closings.iter().enumerate())
+        .filter_map(|(at, (pane, closing))| match closing {
+            Closing::End(wish) if ending.contains(pane) => Some((at, end(core, *pane, *wish))),
+            Closing::End(_) | Closing::Hide => None,
+        })
+        .collect();
+    for (at, ended) in ends {
+        match ended.await? {
+            Outcome::Ended { .. } => {}
+            Outcome::Kept => closed[at].1 = Closed::Hidden,
+        }
     }
-    Ok(leaving)
+    Ok(closed)
 }
 
-/// The one rule for what closing a pane does: what is in it decides.
-async fn closing(core: &Core, pane: PaneId) -> Result<Closed, Refusal> {
-    let (state, worker) = core.look(|model| {
+/// What closing a pane does with what is in it.
+enum Closing {
+    Hide,
+    End(Wish),
+}
+
+/// The one rule for what closing a pane does: what is in it decides. A worker that does not answer
+/// in time leaves the pane hidden, because something can run in it.
+async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
+    let (terminal, worker) = core.look(|model| {
         let (pane, worker) = model.look(pane)?;
-        let state = match &pane.content {
-            Content::Empty => None,
-            Content::Terminal(terminal) => Some((terminal.program, terminal.state)),
-            Content::Unknown(_) => return refuse(Reason::System, "it has an unknown content"),
-        };
-        if let (Some((_, Life::Ended(_))), Some(worker)) = (state, worker) {
-            model.usable(worker)?;
+        match &pane.content {
+            Content::Empty => Ok((None, None)),
+            Content::Terminal(terminal) => Ok((Some(terminal.clone()), worker.cloned())),
+            Content::Unknown(_) => refuse(Reason::System, "it has an unknown content"),
         }
-        Ok((state, worker.cloned()))
     })?;
+    let Some(terminal) = terminal else {
+        return Ok(Closing::End(Wish::Always));
+    };
     let link = worker.and_then(|worker| core.link(&worker));
-    match (state, link) {
-        (None | Some((_, Life::Lost | Life::Ending)), _) => Ok(Closed::Ended),
-        (Some((_, Life::Starting | Life::Running { .. })), _) => Ok(Closed::Hidden),
-        (Some((_, Life::Ended(_))), None) => Ok(Closed::Ended),
-        // Something that it started can go on.
-        (Some((program, Life::Ended(_))), Some(link)) => {
-            match ending::running(&link, program).await {
-                Ok(left) if left.is_empty() => Ok(Closed::Ended),
-                Ok(_) => Ok(Closed::Hidden),
-                Err(Trouble::Gone) => Ok(Closed::Ended),
-                Err(trouble) => Err(trouble.into()),
+    let ends = |nothing_runs| match nothing_runs {
+        true => Closing::End(Wish::Always),
+        false => Closing::Hide,
+    };
+    Ok(match (terminal.state, link) {
+        (Life::Lost | Life::Ending, _) | (Life::Ended(_), None) => ends(true),
+        (Life::Starting, _) | (Life::Running { .. }, None) => ends(false),
+        (Life::Running { .. }, Some(_)) if !terminal.interactive => ends(false),
+        (Life::Running { pid }, Some(link)) => {
+            match ending::inspect(&link, terminal.program).await {
+                Ok(found) if shell::is_idle(pid, &found) => Closing::End(Wish::IfIdle { pid }),
+                Ok(_) | Err(_) => Closing::Hide,
             }
         }
-    }
+        // Something that it started can go on.
+        (Life::Ended(_), Some(link)) => match ending::running(&link, terminal.program).await {
+            Ok(left) => ends(left.is_empty()),
+            Err(trouble) => ends(matches!(trouble, Trouble::Gone)),
+        },
+    })
 }
 
 /// Longer than an end takes when the worker answers: 5 s for the programs, and then about 2 s to
 /// kill them.
 const END: Duration = Duration::from_secs(12);
 const START: Duration = Duration::from_secs(5);
+const SAVE: Duration = Duration::from_secs(5);
 
-async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<EndedPane, Refusal> {
+async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
     let is_starting = |found: &Content| matches!(found, Content::Terminal(terminal) if terminal.state == Life::Starting);
     // Nobody can end what is not there yet.
@@ -567,11 +695,15 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<EndedPane, Refusal> 
         return Err(Trouble::NoAnswer.into());
     }
     let is_ending = core.act(|draft| draft.model.end(pane))?.is_some();
-    let left = match is_ending {
-        true => end(&core, pane).await?,
-        false => Vec::new(),
+    let ended = match is_ending {
+        true => end(&core, pane, Wish::Always).await?,
+        false => Outcome::Ended { left: Vec::new() },
     };
-    Ok(EndedPane { left })
+    let left = match ended {
+        Outcome::Ended { left } => left,
+        Outcome::Kept => Vec::new(),
+    };
+    Ok(EndedPane { left }.into())
 }
 
 /// Starts to end the program of a pane that the state has as ending. What this gives waits for the
@@ -579,7 +711,8 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<EndedPane, Refusal> 
 fn end(
     core: &Arc<Core>,
     pane: PaneId,
-) -> impl Future<Output = Result<Vec<Process>, Refusal>> + use<> {
+    wish: Wish,
+) -> impl Future<Output = Result<Outcome, Refusal>> + use<> {
     let found = core.look(|model| {
         let (pane, worker) = model.look(pane).ok()?;
         match &pane.content {
@@ -590,23 +723,24 @@ fn end(
     let told = found.map(|(program, worker)| {
         let (tell, told) = oneshot::channel();
         // It goes on when nobody waits any more.
-        tokio::spawn(ending::end(core.clone(), worker, program, tell));
+        tokio::spawn(ending::end(core.clone(), worker, program, wish, tell));
         told
     });
     let until = Instant::now() + END;
     let core = core.clone();
     async move {
+        let nothing_left = Outcome::Ended { left: Vec::new() };
         let Some(told) = told else {
-            return Ok(Vec::new());
+            return Ok(nothing_left);
         };
         let ended = async {
             match told.await {
-                Ok(Ok(left)) => Ok(left),
+                Ok(Ok(ended)) => Ok(ended),
                 Ok(Err(Trouble::NoAnswer)) => Err(Trouble::NoAnswer.into()),
                 // The connection ended, or somebody else ends it too.
                 Ok(Err(_)) | Err(_) => {
                     core.until(|model| model.look(pane).is_err()).await;
-                    Ok(Vec::new())
+                    Ok(nothing_left)
                 }
             }
         };
@@ -618,6 +752,102 @@ fn end(
 fn worker_list(draft: &mut Draft, _: Nothing) -> Result<Workers, Refusal> {
     let workers = draft.model.workers.clone();
     Ok(Workers { workers })
+}
+
+async fn worker_end(core: Arc<Core>, args: WorkerEnd) -> Result<Answer<EndedWorker>, Refusal> {
+    let id = args.worker;
+    let state = |model: &Model| {
+        let found = model.workers.iter().find(|worker| worker.id == id);
+        found.map(|worker| (worker.project, worker.state))
+    };
+    // A server that just started does not know yet whose it is.
+    let known = core.until(|model| {
+        let connecting = Some((None, WorkerState::Connecting));
+        state(model) != connecting
+    });
+    if timeout(START, known).await.is_err() {
+        return Err(Trouble::NoAnswer.into());
+    }
+    match core.look(state) {
+        None => return refuse(Reason::NoSuchWorker, "there is no such worker"),
+        Some((Some(project), _)) => {
+            let why = format!(
+                "the worker belongs to project {}. End its panes with: kea pane end",
+                project.0
+            );
+            return refuse(Reason::InUse, why);
+        }
+        Some((None, _)) => core.look(|model| model.usable(&id))?,
+    }
+    let link = core.link(&id).ok_or(Trouble::Gone)?;
+    let programs = link.programs().await?;
+    let until = Instant::now() + END;
+    // All at the same time, because each can need the 5 seconds.
+    let ends: Vec<_> = (programs.into_iter())
+        .map(|program| {
+            let (tell, told) = oneshot::channel();
+            tokio::spawn(ending::end(
+                core.clone(),
+                id.clone(),
+                program,
+                Wish::Always,
+                tell,
+            ));
+            told
+        })
+        .collect();
+    let mut left = Vec::new();
+    for told in ends {
+        match timeout_at(until, told).await {
+            Ok(Ok(Ok(Outcome::Ended { left: of_this }))) => left.extend(of_this),
+            Ok(Ok(Ok(Outcome::Kept))) => {}
+            Err(_) | Ok(Ok(Err(Trouble::NoAnswer))) => return Err(Trouble::NoAnswer.into()),
+            // The worker went away, and its programs with it.
+            Ok(Ok(Err(_)) | Err(_)) => {}
+        }
+    }
+    Ok(EndedWorker { left }.into())
+}
+
+async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>, Refusal> {
+    let (workers, lingering) = match launch::way().await {
+        Ok(way) => {
+            let workers = match way {
+                Way::Systemd => WorkersAre::Systemd,
+                Way::Session => WorkersAre::Session,
+            };
+            (workers, launch::lingering(way).await)
+        }
+        Err(_) => (WorkersAre::Unknown, Lingering::Unknown),
+    };
+    let (environment, why) = match core.login.found() {
+        None => (EnvironmentIs::NotRead, None),
+        Some(Found::Login(_)) => (EnvironmentIs::Login, None),
+        Some(Found::Own(_, why)) => {
+            let again = "To read it again: kea server stop. The programs go on";
+            (EnvironmentIs::Own, Some(format!("{why}. {again}")))
+        }
+    };
+    let shown = ShownServer {
+        build: env!("CARGO_PKG_VERSION").to_owned(),
+        process: std::process::id().to_string(),
+        profile: core.starter.profile.clone(),
+        folder: core.starter.folder.clone().into_os_string().into(),
+        begun: core.begun,
+        workers,
+        lingering,
+        environment,
+        why,
+    };
+    Ok(shown.into())
+}
+
+async fn server_stop(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    // A disk that stands still must not keep the server for ever.
+    let _ = timeout(SAVE, core.settled()).await;
+    core.enter(Phase::Stopping);
+    core.reaches(Phase::Closed).await;
+    Ok(Nothing {}.into())
 }
 
 fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {

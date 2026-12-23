@@ -8,6 +8,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kea_client::Profile;
+use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
 const HELP: &str = "\
@@ -16,16 +18,21 @@ Kea, an agentic developer environment.
 Usage: kea <command> [arguments]
        kea events
        kea serve
+       kea server start
        kea worker <options>
 
 A command is something that the server does, such as 'kea project new shop'.
 In a pane of Kea, one that needs a pane takes the pane that it runs in, when you
 give none. What comes after '--' is a program: 'kea split -- claude'.
+The server starts by itself when a command needs it. Not for 'kea events', and
+not for 'kea server show' and 'kea server stop'.
 
 Built in:
   events         Prints each change of the server as it comes: see
                  'kea events --help'
   serve          Runs the server of a profile, in the foreground
+  server start   Makes sure that a server runs, in the background. Its output is
+                 in 'server.log' in the folder that 'kea server show' names
   worker         Holds the programs of one project. The server starts it: see
                  'kea worker --help'
 
@@ -36,7 +43,8 @@ Options:
   -h, --help        Show this help. After a command: the help of that command
   -V, --version     Show the version
 
-Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs.
+Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
+start.
 ";
 
 const EVENTS_HELP: &str = "\
@@ -146,15 +154,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             Ok(Invocation::Command(cli::Invocation::events(options)?))
         }
         Some("serve") => {
-            alone?;
-            let profile = kea_client::Profile::choose(options.profile)?;
-            Ok(Invocation::Serve(kea_server::Config {
-                folder: profile.folder()?,
-                home: kea_client::home()?,
-                profile: profile.name().to_owned(),
-                binary: std::env::current_exe()
-                    .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
-            }))
+            let begun = match &words[1..] {
+                // How Kea itself starts one in the background.
+                [option, name] if option == "--begun" => (Begun::ALL.into_iter())
+                    .find(|begun| name == begun.name())
+                    .ok_or_else(|| unknown(name))?,
+                _ => alone.map(|()| Begun::ByHand)?,
+            };
+            let profile = Profile::choose(options.profile)?;
+            Ok(Invocation::Serve(server(&profile, begun)?))
         }
         Some("-V" | "--version") => {
             alone?;
@@ -170,6 +178,18 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         }
         _ => Err(unknown(first)),
     }
+}
+
+/// The server of a profile, run by this same program.
+fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String> {
+    Ok(kea_server::Config {
+        folder: profile.folder()?,
+        home: kea_client::home()?,
+        profile: profile.name().to_owned(),
+        binary: std::env::current_exe()
+            .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
+        begun,
+    })
 }
 
 fn worker(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {

@@ -115,7 +115,7 @@ When the connection ends before the answer, the next list of programs says if a 
 | `watch` | `program`, `from`: a place | `{}` | Sends the output from there, and then all that comes, on this connection |
 | `resize` | `program`, `size` | `{}` | Gives the terminal a new size |
 | `signal` | `program`, `to`, `signal` | `{}` | See [Ending a program](#ending-a-program) |
-| `inspect` | `program` | `foreground` (a process group, or null when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
+| `inspect` | `program` | `foreground` (a process group, or null when there is none), `line_mode` (true or false, left out when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
 | `forget` | `program` | `{}` | Forgets an ended program and its output |
 | `become` | `binary`: an absolute path | none when it works | The worker becomes this binary and keeps its programs. See below. |
 
@@ -252,24 +252,33 @@ A code that you do not know is a refusal like any other.
 
 ### Is the shell idle?
 
-**The worker finds the facts, and the server decides.** `inspect` gives the foreground process group of the terminal and every process in the program's session. A shell is idle when all of these are true:
+**The worker finds the facts, and the server decides.** `inspect` gives the foreground process group of the terminal, if the terminal is in line mode, and every process in the program's session. A shell is idle when all of these are true:
 
 1. The foreground group is the program's own (`foreground` equals its `pid`).
 2. The program is the only process in the list.
 3. Its name is a shell. After `exec vim`, the same process is no shell any more.
+4. It was started to be typed into: a shell with no arguments, or only `-l`, `-i`, or `--login`. The pane keeps this as `interactive`. A script that waits, or that uses only what is in the shell, looks like an idle shell in the other three (tried with `bash -c`), and closing its pane would end it.
+5. The terminal is not in line mode (`line_mode` is false). In line mode (`ICANON`), the terminal collects a whole line before a program can read it. A shell that edits its line turns this off at its prompt, and on again for what it runs. So a loop that somebody typed, or `read`, is not idle, also when only the shell itself runs. An answer without `line_mode` counts as line mode.
+
+The server asks twice: when somebody closes the pane, and again just before the hang-up, because the wish goes to the disk in between. When the shell is not idle any more, it goes on, and the pane is hidden.
+
+The shells: `ash`, `bash`, `csh`, `dash`, `elvish`, `fish`, `ksh`, `ksh93`, `mksh`, `nu`, `pwsh`, `sh`, `tcsh`, `yash`, `zsh`. Another one is never idle. The list and the rule are in `crates/kea-server/src/shell.rs`. When the worker does not answer in 5 seconds, the shell is not idle.
 
 How it is known, without help from the shell:
 
 | | Linux | macOS |
 | --- | --- | --- |
 | Foreground group | `tcgetpgrp` on the worker's side of the terminal | the same |
+| Line mode | `ICANON` of `tcgetattr` on the worker's side of the terminal | the same |
 | Processes of the session | the session in `/proc/<pid>/stat` | `proc_listpids`, and `getsid` for each |
 
-We ran bash, zsh, and fish on Linux. A program in the foreground has a group of its own. A background job, a stopped job (`Ctrl+Z`), a disowned job, and one with `nohup` are all in the session. For macOS we only read Apple's source.
+Line mode was tried on Linux with bash, `sh` (a bash), and fish, and not on macOS or with zsh. We ran bash, zsh, and fish on Linux for the rest. A program in the foreground has a group of its own. A background job, a stopped job (`Ctrl+Z`), a disowned job, and one with `nohup` are all in the session. For macOS we only read Apple's source.
 
 **What cannot be known:**
 
-- A loop inside the shell itself (`while true; do :; done`) looks like an idle shell.
+- A shell that does not edit its line, such as `dash` or a bash with `set +o emacs`, is in line mode at its prompt too. Its pane is always hidden and never ends by a close.
+- A command inside the shell that turns line mode off itself, such as `read -e` or `read -n 1` in bash, looks like an idle shell. So does a shell after `stty -icanon`, for all that it does without another program.
+- What starts in the moment between the second question and the hang-up is lost.
 - A process in the session need not be a job: a helper of the prompt looks the same. The pane is then hidden and not closed, which loses nothing. The names are there so that the server can learn about such helpers.
 - A program that made a session of its own (`setsid`) is not in the list. Closing the terminal does not end it either.
 
@@ -281,16 +290,22 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 ### The environment
 
-**The start message has the whole environment, and the worker adds nothing.** A server that systemd or launchd started does not have the one of your shell. So:
+**The start message has the whole environment, and the worker adds nothing.** It has three layers, and a later one wins:
 
-| Who asks | Environment |
-| --- | --- |
-| `kea split -- claude` in a shell on the same machine | the one of that shell, which the command line sends |
-| The app, also on the same machine | the login environment of the server's machine |
-| Anyone on another machine | the same. An environment never goes from one machine to another: its paths are wrong there, and its secrets do not belong there. |
+1. **The login environment**, for every program, whoever starts it.
+2. **What somebody gives on purpose:** `--env NAME` passes the value that the variable has where the command runs, and `--env NAME=VALUE` sets one. Both can come more than once. The command line sends nothing else of its environment.
+3. **What belongs to the new pane**, such as `TERM` and `KEA_PANE`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these.
 
-- The login environment is what your login shell has. The server asks the shell for it, as Kea v1 does (`src/login_env.rs`).
-- The server then sets what belongs to the new pane, such as `TERM`, and removes what belonged to the pane that asked.
+Why not the environment of the caller: a program that an agent started got all of the agent's variables. One was an API key, and another one makes a new Claude take itself for a child of the first.
+
+**The price:** a virtual environment or direnv of the calling shell does not reach the new pane. A shell in the new pane sets its own up, and `--env` is the way for single values.
+
+**The login environment** is what your login shell has. The server runs that shell once, when it starts (`-l -i -c`), with no terminal and an empty input, and keeps the result until the server ends. A program that comes before the result waits for it.
+
+- The shell is killed after its answer, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed.
+- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get the server's own environment, and `server.show` says why. To read it again, stop the server.
+- The shell starts with the environment of the server. A server that a command started has only a few variables of that command, such as `HOME` and `PATH`, and what systemd has. **A `kea serve` that you run by hand has all of its shell's,** and its programs get them too.
+
 - **Never log an environment, and never put a value from it in an error.** It can hold secrets. The same is true for input, output, and states.
 
 ### Ending a program
@@ -468,11 +483,18 @@ The server closes the connection when the first frame is no good hello, when non
 
 **A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
-**`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
+**`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
 **A command that waits for a worker** runs beside the others of the same client, so answers can come in another order. At most 16 of them run at once for one client, and then the server does not read its next request. A worker that says nothing for 5 seconds makes such a command end with `no_answer`. A command goes on when its client goes.
 
 An argument that the command does not have is refused with `invalid_params`. This differs from a field of a message, which is skipped: a command that skips an argument does something else than it was asked.
+
+### The server itself
+
+- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
+- **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
+- **`server.show`** says how the server was started (`begun`), how workers start, and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
+- **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`.
 
 ### Commands that arrange panes
 
@@ -494,10 +516,10 @@ The words and arguments are in `commands.list`. This is what the commands promis
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
 - **`program` is separate words.** No shell reads them.
-- **`env` is the environment of whoever asks**, and the command line sends its own. Without it, it is the one of the server. The server takes out what belongs to the terminal, editor, or service of the sender (such as `TMUX`, `NVIM`, or `LISTEN_FDS`), and never logs it or repeats it in an error.
+- **`env` has variables on top of the [login environment](#the-environment)**, which every program gets. The command line fills it only from `--env`. The server never saves or logs it, or repeats a value in an error. An empty pane has none.
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
-- **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end.
-- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Two clients can end the same pane, and both get an answer when it is gone.
+- **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end, and so does an [idle shell](#is-the-shell-idle). When the worker does not answer, they hide.
+- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Only when the disk takes nothing, the program ends all the same, and a server that dies then has forgotten the wish. Two clients can end the same pane, and both get an answer when it is gone.
 - **A terminal has 80 columns and 24 rows** until a client can show it. Its output is kept by the worker. A question that the program asks its terminal gets no answer yet.
 
 ### The state
@@ -511,11 +533,11 @@ The words and arguments are in `commands.list`. This is what the commands promis
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, and [others later](#choices-that-can-grow) |
-| Terminal | `program`: its ID on the link to the worker, `command`, `state` |
+| Terminal | `program`: its ID on the link to the worker, `command`, `state`, and `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
-- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
+- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). When a project has the worker, each program in a terminal gets a hidden pane instead, so these are only those without a terminal, those that cannot be read, and those for which the state has no room. `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
 
 | `state` | What |
 | --- | --- |
@@ -571,6 +593,9 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | 109 | `no_answer` | A worker did not answer in time. It can still do it, and the state then shows it. |
 | 110 | `no_worker` | The worker did not start, went away, or cannot be used |
 | 111 | `other_kea` | `KEA_PANE` is from another server, or from one that lost its state |
+| 112 | `in_use` | A project has the worker, so it ends with its panes |
+| 113 | `no_such_worker` | About the ID |
+| 114 | `stopped` | The server was stopped before the command was done |
 
 ### Choices that can grow
 

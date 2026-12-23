@@ -32,6 +32,11 @@ pub fn keep_descriptors_from_children() -> io::Result<()> {
     Ok(())
 }
 
+pub fn user() -> u32 {
+    // SAFETY: It takes nothing, and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 /// The shell in the user's record.
 pub fn login_shell() -> Option<OsString> {
     // SAFETY: `passwd` is plain data for which zeros are valid.

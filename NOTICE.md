@@ -8,6 +8,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-protocol/src/frame.rs`, `Text` in `crates/kea-protocol/src/text.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/protocol.rs`, changed |
 | `private_folder` in `crates/kea-server/src/lib.rs` | Kea v1, branch `kea-serve`: `src/control.rs`, changed |
 | `foreign` in `crates/kea-server/src/environment.rs` | Kea v1, branch `kea-serve`: `src/pty.rs`, changed |
+| `crates/kea-server/src/login.rs` | Kea v1: `src/login_env.rs`, changed |
 
 ## Kea v1
 

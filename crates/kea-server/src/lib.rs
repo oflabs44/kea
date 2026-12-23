@@ -5,15 +5,19 @@
 //! - Each worker has a task of its own too, which is the only one that waits for it.
 //! - One thread writes the state to disk.
 
+mod background;
 mod commands;
 mod connection;
 mod core;
 mod ending;
 mod environment;
 mod file;
+mod launch;
 mod link;
+mod login;
 mod model;
 mod registry;
+mod shell;
 mod start;
 #[expect(
     unsafe_code,
@@ -31,7 +35,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
-use crate::core::Core;
+pub use background::{Outcome, start};
+
+use crate::core::{Core, Phase};
 use crate::start::Starter;
 
 /// The most clients at the same time. Each one needs an open file.
@@ -50,15 +56,44 @@ pub struct Config {
     pub profile: String,
     /// The `kea` that runs the workers.
     pub binary: PathBuf,
+    pub begun: Begun,
 }
 
-/// Is the server of a profile, until the process ends.
+/// How this server was started. Nothing depends on it: it is only shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Begun {
+    /// Somebody ran `kea serve`, and sees its output.
+    ByHand,
+    /// A command needed it: as a service of the user's systemd.
+    Systemd,
+    /// The same, as a process in a session of its own.
+    Session,
+}
+
+impl Begun {
+    pub const ALL: [Begun; 3] = [Begun::ByHand, Begun::Systemd, Begun::Session];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Begun::ByHand => "by_hand",
+            Begun::Systemd => "systemd",
+            Begun::Session => "session",
+        }
+    }
+}
+
+/// How long the clients have to take their last answers. Below the time that the next server waits
+/// for the lock.
+const LAST: Duration = Duration::from_millis(300);
+
+/// Is the server of a profile, until somebody stops it.
 pub fn run(config: Config) -> io::Result<()> {
     let Config {
         folder,
         home,
         profile,
         binary,
+        begun,
     } = config;
     // First, while this process has one thread and no file of its own.
     sys::keep_descriptors_from_children()?;
@@ -75,7 +110,7 @@ pub fn run(config: Config) -> io::Result<()> {
         binary: binary.canonicalize()?,
         machine,
     };
-    let core = Arc::new(Core::new(state, starter, home)?);
+    let core = Arc::new(Core::new(state, starter, home, begun)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());
@@ -85,10 +120,19 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        // Now, so that the first program seldom waits for it.
+        let reads = core.clone();
+        tokio::spawn(async move {
+            reads.login.get(&reads.home).await;
+        });
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        let places = Arc::new(Semaphore::new(places as usize));
+        let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));
         loop {
-            match listener.accept().await {
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = core.reaches(Phase::Stopping) => break,
+            };
+            match accepted {
                 Ok((stream, _)) => match places.clone().try_acquire_owned() {
                     Ok(place) => {
                         let served = connection::serve(core.clone(), stream);
@@ -103,6 +147,12 @@ pub fn run(config: Config) -> io::Result<()> {
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
+        // First, so that whoever comes now sees no server, and not one that ends.
+        drop(listener);
+        let _ = fs::remove_file(&socket);
+        core.enter(Phase::Closed);
+        let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
+        Ok(())
     })
 }
 
@@ -152,6 +202,13 @@ fn listen(socket: &Path) -> io::Result<UnixListener> {
     fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Whether a process has the lock of its folder: a server, or a worker. This takes the lock for a
+/// moment when nobody has it.
+fn is_locked(folder: &Path) -> bool {
+    let folder = File::open(folder);
+    folder.is_ok_and(|folder| matches!(folder.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// Takes the lock of the profile. A process that a killed server was just starting shares its lock

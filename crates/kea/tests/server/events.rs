@@ -304,7 +304,7 @@ fn changed(revision: u64) -> Changed {
 }
 
 /// A frame with the hello of a server.
-fn hello() -> Vec<u8> {
+pub fn hello() -> Vec<u8> {
     let hello = br#"{"versions":{"version":1,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"1"}"#;
     let len = u32::try_from(hello.len() + 1).unwrap().to_be_bytes();
     [&len[..], &[1], hello].concat()

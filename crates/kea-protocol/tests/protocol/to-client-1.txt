@@ -14,3 +14,8 @@
 2 {"jsonrpc":"2.0","id":12,"error":{"code":110,"message":"the worker went away","data":{"reason":"no_worker"}}}
 2 {"jsonrpc":"2.0","id":13,"error":{"code":111,"message":"another Kea","data":{"reason":"other_kea"}}}
 2 {"jsonrpc":"2.0","id":14,"result":{"name":"pane.split","short":"split","about":"Open a pane","args":[{"name":"program","about":"The program","type":"program","optional":true},{"name":"env","about":"Its environment","type":"environment","optional":true}],"result":[{"name":"left","about":"What is left","type":{"list":"process"},"optional":false},{"name":"workers","about":"All","type":{"list":"whole_worker"},"optional":false}]}}
+2 {"jsonrpc":"2.0","id":14,"result":{"revision":17,"saved":true,"result":{"pane":3},"notices":["your programs end when you log out"]}}
+2 {"jsonrpc":"2.0","method":"events.changed","params":{"run":"5f0c","revision":17,"projects":[1],"changed":[{"id":1,"name":"shop","folders":[],"tabs":[{"id":2,"name":null,"layout":{"pane":{"id":3,"folder":"/","content":{"terminal":{"program":4,"command":"bash","interactive":true,"state":{"running":{"pid":71}}}}}}}],"hidden":[]}]}}
+2 {"jsonrpc":"2.0","id":15,"error":{"code":112,"message":"a project has it","data":{"reason":"in_use"}}}
+2 {"jsonrpc":"2.0","id":16,"error":{"code":113,"message":"no such worker","data":{"reason":"no_such_worker"}}}
+2 {"jsonrpc":"2.0","id":17,"error":{"code":114,"message":"stopped","data":{"reason":"stopped"}}}

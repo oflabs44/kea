@@ -1,5 +1,6 @@
 //! Drives a real server from outside: through the command line, and through its socket.
 
+mod alone;
 mod arrange;
 mod client;
 mod events;
@@ -585,9 +586,9 @@ fn a_command_that_is_refused_has_its_own_exit_code_and_reason() {
 #[test]
 fn without_a_server_a_command_says_how_to_start_one() {
     let home = Home::new();
-    let (code, reason, why) = home.fails(&["project", "list", "--profile", "try-2"]);
+    let (code, reason, why) = home.fails(&["server", "show", "--profile", "try-2"]);
     assert_eq!((code, reason.as_str()), (3, "no_server"));
-    assert!(why.contains("kea serve --profile try-2"), "{why}");
+    assert!(why.contains("kea server start --profile try-2"), "{why}");
     assert!(
         !home.path.join("state").exists(),
         "a command makes no folder"
@@ -596,7 +597,7 @@ fn without_a_server_a_command_says_how_to_start_one() {
     // One that was killed leaves its socket.
     home.serve().kill();
     assert!(home.socket().exists());
-    assert_eq!(home.fails(&["project", "list"]).0, 3);
+    assert_eq!(home.fails(&["server", "show"]).0, 3);
     let help = home.kea(&["--help"]);
     assert!(help.status.success() && help.stdout.starts_with(b"Kea"));
 }
@@ -992,10 +993,7 @@ fn a_full_error_output_does_not_stop_the_saving() {
 fn a_command_that_changes_nothing_does_not_wait_for_the_disk() {
     let home = Home::new();
     let server = home.serve();
-    // Opening it waits for a reader, who never comes.
-    let hangs = home.folder().join("state.json.new");
-    let made = home.command("mkfifo").arg(&hangs).status().unwrap();
-    assert!(made.success());
+    let _full = home.stop_disk();
     let mut waits = server.client();
     let command = "project.new".to_owned();
     let args = json!({"name": "shop"}).as_object().unwrap().clone();
