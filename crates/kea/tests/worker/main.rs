@@ -300,47 +300,34 @@ fn a_server_has_5_seconds_from_when_something_waits_for_it() {
 
 #[test]
 fn a_program_is_not_kept_waiting_by_many_requests() {
+    const MOST_BETWEEN: usize = 3 * (64 << 10);
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    // Asks everything at once. Gives the pieces of output between the answers, and the time.
-    let ask_all = |server: &mut Server, count: u64| {
-        let program = ProgramId(1);
-        let ask = |id| Request {
-            id,
-            ask: Ask::Inspect { program },
-        };
-        let all = (1000..1000 + count).flat_map(|id| ask(id).encode().unwrap());
-        server.send(all.collect());
-        let (mut answers, mut between) = (0, 0);
-        let began = Instant::now();
-        while answers < count {
-            match server.next() {
-                Got::Answer(answer) if answer.id >= 1000 => answers += 1,
-                Got::Output(_) if answers > 0 => between += 1,
-                Got::Over => panic!("the connection ended"),
-                _ => {}
-            }
-        }
-        (between, began.elapsed())
-    };
-    // While the program is quiet, nothing else wakes the worker for the rest of them.
-    server.sh(1, "read x; while :; do echo tick; done");
+    // More than goes between the answers, so there is always some.
+    server.sh(1, &letters(8 << 20, 'x'));
+    server.ended(1);
     server.watch(1, 0).unwrap();
-    ask_all(&mut server, 500);
-    server.type_in(1, "\n");
-    server.read_until(1, "tick");
-    // So many that they take many turns of the worker, on a fast machine too.
-    let mut count = 500;
-    let between = loop {
-        match ask_all(&mut server, count) {
-            (between, took) if took > Duration::from_millis(200) => break between,
-            _ => count *= 2,
+    // About 3 MB of answers, far more than waits for a server in the usual case. It reads only
+    // when the worker has done all of it, also the last request.
+    server.send(UNKNOWN.repeat(20_000));
+    let done = worker.folder.join("done");
+    let script = format!(": > {}", done.display());
+    let (start, size) = (start(2, &["sh", "-c", &script]), size(80, 24));
+    let last = server.request(Ask::Start { start, size });
+    eventually("the worker did everything", || done.exists());
+
+    let (mut between, mut most) = (0, 0);
+    loop {
+        match server.next() {
+            Got::Refused(refused) => between += refused.encode().unwrap().len(),
+            Got::Output(_) => between = 0,
+            Got::Answer(answer) if answer.id == last => break,
+            Got::Over => panic!("the connection ended"),
+            _ => {}
         }
-    };
-    assert!(
-        between >= 5,
-        "{between} pieces of output between the answers"
-    );
+        most = between.max(most);
+    }
+    assert!(most <= MOST_BETWEEN, "{most} bytes of answers in a row");
 }
 
 // ---- The life of a worker ----
@@ -1325,11 +1312,12 @@ time.sleep(1000)
     assert_eq!(server.inspect(1).1.len(), 1);
 }
 
+/// Ends a program as a server does, by "Ending a program" in `docs/protocol.md`.
 #[test]
 fn a_signal_to_the_session_also_reaches_what_starts_meanwhile() {
     // Starts one process after the other, until the signal ends it. Some of them start while the
-    // worker lists the processes, so they are not in its first list. After its last one, none can
-    // start: nobody is left who does it. They end by themselves too, for a test that fails.
+    // worker lists the processes, and on macOS one can even come after that. They end by
+    // themselves too, for a test that fails.
     let script = "
 import os, time
 for count in range(300):
@@ -1341,15 +1329,34 @@ time.sleep(60)
 ";
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    // One look is enough when nothing starts during it, so not only once. Without a terminal:
-    // when that closes, the system itself ends what is left.
+    // So that the worker goes on after each `forget`.
+    server.start(0, &["cat"]).unwrap();
+    // Not only once, because often nothing starts at the wrong moment. Without a terminal: when
+    // that closes, the system itself ends what is left.
+    let mut missed = 0;
     for id in 1..=20 {
         server.start_plain(id, &["python3", "-c", script]).unwrap();
         server.watch(id, 0).unwrap();
         server.read_until(id, "up");
         server.signal(id, Target::Session, Signal::Kill).unwrap();
-        eventually("nothing is left", || server.inspect(id).1.is_empty());
+        // Not to wait for something: what got the signal is gone by then.
+        std::thread::sleep(Duration::from_millis(50));
+        missed += u32::from(!server.inspect(id).1.is_empty());
+
+        let nothing_left = (0..40).any(|round| {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            server.signal(id, Target::Session, Signal::Kill).unwrap();
+            server.inspect(id).1.is_empty()
+        });
+        assert!(nothing_left, "{:?}", server.inspect(id));
+        server.ended(id);
+        server.forget(id).unwrap();
     }
+    // One `kill` misses none on Linux, and on macOS about 1 of 20. From a worker that does not look
+    // again, it misses nearly all.
+    assert!(missed < 15, "one signal was not enough for {missed} of 20");
 }
 
 #[test]

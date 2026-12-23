@@ -28,16 +28,20 @@ use crate::log::{Next, Saved, Watch};
 use crate::program::{Dropped, No, Program, no};
 use crate::sys::{self, OpenFiles, Ready, Waiter};
 
-/// So much output may wait for the server in the worker's memory, in bytes. Not more, because what
-/// waits here cannot be overtaken by an answer.
+/// While so much waits for the server in the worker's memory, no output is added, in bytes. Not
+/// more, because what waits here cannot be overtaken by an answer.
 const OUT: usize = 256 << 10;
+
+/// After so many bytes of answers, the programs get their turn, and one piece of output is added
+/// also above [`OUT`]. So answers cannot keep output waiting, and output alone never fills more.
+const ANSWERS: usize = 64 << 10;
 
 /// When so much waits for the server, the worker does not read what it says, in bytes. Answers have
 /// no other limit. Above the largest state, so that a server that takes what it gets never sees it.
 const MOST_OUT: usize = 32 << 20;
 
-/// So long the worker does what the server says before the programs get their turn. A frame that
-/// began is done to its end.
+/// So long the worker does what the server says before the programs get their turn, and so long it
+/// sends before it listens again. A frame that began is done to its end.
 const TURN: Duration = Duration::from_millis(10);
 
 /// A program waits when its watcher is so far behind in its log, in bytes. Far below the limit of
@@ -361,17 +365,18 @@ impl Worker {
         self.server = Some(server);
     }
 
-    /// Handles the whole frames in the inbox, for one [`TURN`]. The rest stays there.
+    /// Handles the whole frames in the inbox, for one [`TURN`] or until the answers are
+    /// [`ANSWERS`]. The rest stays there.
     fn handle(&mut self, server: &mut Server) -> Then {
         let inbox = std::mem::take(&mut server.stream.inbox);
         let (mut used, mut then) = (0, Then::GoOn);
-        let until = Instant::now() + TURN;
+        let (until, before) = (Instant::now() + TURN, server.out.len());
         while then == Then::GoOn && self.hears(server) {
             match frame::split(&inbox[used..]) {
                 Ok(Some((frame, len))) => {
                     used += len;
                     then = self.frame(server, frame);
-                    if Instant::now() >= until {
+                    if server.out.len() - before >= ANSWERS || Instant::now() >= until {
                         break;
                     }
                 }
@@ -537,16 +542,22 @@ impl Worker {
         }
     }
 
-    /// Gives the server what comes next, as far as it takes it.
+    /// Gives the server what comes next, as far as it takes it, for one [`TURN`].
     fn talk(&mut self) {
         let Some(mut server) = self.server.take() else {
             return;
         };
+        let until = Instant::now() + TURN;
         loop {
             if server.link == Link::Agreed {
                 self.fill(&mut server);
             }
             let all = server.out.is_empty();
+            if !all && Instant::now() >= until {
+                // Because something waits, the next turn begins as soon as the server takes it.
+                self.server = Some(server);
+                return;
+            }
             if server.flush() == Line::Over {
                 // It can have said something before it went.
                 return self.finish(server);
@@ -562,7 +573,8 @@ impl Worker {
         }
     }
 
-    /// Takes the next frames of the watched programs, one of each in turn, while there is room.
+    /// Takes the next frames of the watched programs, one of each in turn, while there is room or
+    /// the answers had their share.
     fn fill(&self, server: &mut Server) {
         for id in server.untold.clone() {
             self.tell_end(server, id);
@@ -575,12 +587,13 @@ impl Worker {
         loop {
             let mut nothing = true;
             for id in &ids {
-                if server.out.len() >= OUT {
+                if server.out.len() >= OUT && server.since_output < ANSWERS {
                     return;
                 }
                 if self.fill_one(server, *id) {
                     nothing = false;
                     server.turn = *id;
+                    server.since_output = 0;
                     self.tell_end(server, *id);
                 }
             }

@@ -154,6 +154,8 @@ pub struct Server {
     pub stream: Stream,
     pub link: Link,
     pub out: Out,
+    /// How much was said since the last piece of output, in bytes.
+    pub since_output: usize,
     pub watches: BTreeMap<ProgramId, Watch>,
     /// Programs that ended, and it was not told so yet: it first gets their output.
     pub untold: BTreeSet<ProgramId>,
@@ -170,6 +172,7 @@ impl Server {
                 Agreement::TooOld | Agreement::TooNew => Link::Unfit,
             },
             out: Out::Nothing,
+            since_output: 0,
             watches: BTreeMap::new(),
             untold: BTreeSet::new(),
             turn: ProgramId(0),
@@ -180,6 +183,7 @@ impl Server {
     /// some thousand programs or processes could be.
     pub fn say(&mut self, frame: Result<Vec<u8>, TooLong>) {
         let Ok(frame) = frame else { return };
+        self.since_output += frame.len();
         match &mut self.out {
             Out::Waiting { bytes, .. } => bytes.extend(frame),
             Out::Nothing => {
