@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::frame::{self, TooLong};
 
 /// The kind of its frame.
-pub(crate) const KIND: u8 = 1;
+pub const KIND: u8 = 1;
 
 /// The first thing that each side sends. The side that connected sends it first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

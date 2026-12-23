@@ -1,0 +1,534 @@
+//! The loop, and what each message does.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::ops::Bound::{Excluded, Unbounded};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use kea_protocol::frame::{self, Frame};
+use kea_protocol::hello::{Hello, MachineId, Role};
+use kea_protocol::rpc::{Reason, Refused};
+use kea_protocol::worker::{
+    Answer, Ask, Done, FromServer, Input, Listed, Output, Place, ProgramId, Size, Start, Started,
+    State, Tell, VERSIONS,
+};
+
+use crate::Config;
+use crate::connection::{Greeting, Guest, Line, Link, Server};
+use crate::log::{Next, Saved, Watch};
+use crate::program::{No, Program, no};
+use crate::sys::{self, Ready, Waiter};
+
+/// So much output may wait for the server in the worker's memory, in bytes. Not more, because what
+/// waits here cannot be overtaken by an answer.
+const OUT: usize = 256 << 10;
+
+/// A program waits when its watcher is so far behind in its log, in bytes. Far below the limit of
+/// the log, which must never drop what a watcher did not get.
+const BEHIND: u64 = 256 << 10;
+
+/// So many connections may be open that said no hello yet. More wait in the system.
+const GUESTS: usize = 8;
+
+/// So long a new worker waits for its first server. A server connects at once, and one that comes
+/// too late only starts another worker, because this one has no program.
+const UNCLAIMED: Duration = Duration::from_secs(10);
+
+/// How often to look at a terminal that no process has open.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// `Unclaimed` → `Empty` → `Working` → `Ending`. Without a program, the first two end too: when
+/// the time is over, and when the server is gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// No server came yet.
+    Unclaimed { until: Instant },
+    /// A server came, and started no program yet.
+    Empty,
+    Working,
+    /// The last program is forgotten. Only the answer to that still goes out.
+    Ending,
+}
+
+/// What becomes of a connection after a frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    GoOn,
+    Close,
+}
+
+struct Worker {
+    waiter: Waiter,
+    listener: UnixListener,
+    socket: PathBuf,
+    /// The locked folder. The system frees the lock when the process ends, however that happens.
+    _lock: File,
+    project: String,
+    machine: MachineId,
+    life: Life,
+    guests: Vec<Guest>,
+    server: Option<Server>,
+    programs: BTreeMap<ProgramId, Program>,
+    /// For everything that is read.
+    buffer: Vec<u8>,
+}
+
+/// Is the worker of a project, until its last program is forgotten.
+pub fn run(config: Config) -> io::Result<()> {
+    let Config {
+        socket,
+        state,
+        project,
+        machine,
+    } = config;
+    let lock = File::open(&state)?;
+    lock.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => io::Error::other("this project already has a worker"),
+        TryLockError::Error(e) => e,
+    })?;
+    // The lock says for sure that no worker lives, so its socket can go. Nothing else can.
+    if fs::symlink_metadata(&socket).is_ok_and(|file| file.file_type().is_socket()) {
+        fs::remove_file(&socket)?;
+    }
+    let listener = sys::private(|| UnixListener::bind(&socket))?;
+    listener.set_nonblocking(true)?;
+    let mut worker = Worker {
+        waiter: Waiter::new()?,
+        listener,
+        socket,
+        _lock: lock,
+        project,
+        machine,
+        life: Life::Unclaimed {
+            until: Instant::now() + UNCLAIMED,
+        },
+        guests: Vec::new(),
+        server: None,
+        programs: BTreeMap::new(),
+        buffer: vec![0; 64 << 10],
+    };
+    while !worker.is_over() {
+        let ready = worker.wait()?;
+        worker.greet();
+        worker.listen();
+        worker.run_programs(&ready);
+        worker.talk();
+    }
+    // Before the lock goes, so it is not the socket of the next worker.
+    let _ = fs::remove_file(&worker.socket);
+    Ok(())
+}
+
+impl Worker {
+    fn is_over(&self) -> bool {
+        let alone = self.server.is_none() && self.guests.is_empty();
+        match self.life {
+            Life::Unclaimed { until } => alone && Instant::now() >= until,
+            Life::Empty => alone,
+            Life::Working => false,
+            Life::Ending => (self.server.as_ref()).is_none_or(|server| server.out.is_empty()),
+        }
+    }
+
+    /// Whether the server that watches this program is so far behind that the program must wait.
+    fn is_held(server: Option<&Server>, id: ProgramId, program: &Program) -> bool {
+        (server.and_then(|server| server.watches.get(&id)))
+            .is_some_and(|watch| program.log().end().0 - watch.at.0 >= BEHIND)
+    }
+
+    fn wait(&mut self) -> io::Result<Ready> {
+        let (mut read, mut write) = (Vec::new(), Vec::new());
+        let mut until = Vec::new();
+        if self.guests.len() < GUESTS {
+            read.push(self.listener.as_raw_fd());
+        }
+        for guest in &self.guests {
+            read.push(guest.stream.socket.as_raw_fd());
+            until.push(guest.until);
+        }
+        if let Some(server) = &self.server {
+            let socket = server.stream.socket.as_raw_fd();
+            read.push(socket);
+            if let Some(time) = server.until() {
+                write.push(socket);
+                until.push(time);
+            }
+        }
+        for (id, program) in &mut self.programs {
+            write.extend(program.writable());
+            if Worker::is_held(self.server.as_ref(), *id, program) {
+                program.hold();
+            } else if program.drains() {
+                until.push(Instant::now());
+            } else {
+                read.extend(program.readable());
+                if program.can_be_opened_again() {
+                    until.push(Instant::now() + LOOK_AGAIN);
+                }
+            }
+        }
+        if let Life::Unclaimed { until: time } = self.life {
+            until.push(time);
+        }
+        let until = until.into_iter().min();
+        let time = until.map(|until| until.saturating_duration_since(Instant::now()));
+        self.waiter.wait(&read, &write, time)
+    }
+
+    // ---- Connections ----
+
+    /// Lets new connections in, and makes one with a good hello the server.
+    fn greet(&mut self) {
+        while self.guests.len() < GUESTS
+            && let Ok((socket, _)) = self.listener.accept()
+        {
+            self.guests.extend(Guest::new(socket));
+        }
+        for mut guest in std::mem::take(&mut self.guests) {
+            match guest.greet(&self.machine, &mut self.buffer) {
+                Greeting::Waiting => self.guests.push(guest),
+                Greeting::Good(hello) => self.take_over(Server::new(guest, &hello)),
+                Greeting::Bad => {}
+            }
+        }
+    }
+
+    /// The new server takes the place of the old one, which is finished first. So the list has
+    /// everything that the old one asked for.
+    fn take_over(&mut self, mut server: Server) {
+        if let Some(old) = self.server.take() {
+            self.finish(old);
+        }
+        match self.life {
+            Life::Ending => return,
+            Life::Unclaimed { .. } => self.life = Life::Empty,
+            Life::Empty | Life::Working => {}
+        }
+        let hello = Hello {
+            versions: VERSIONS,
+            role: Role::Worker {
+                pid: std::process::id(),
+            },
+            machine: self.machine.clone(),
+            build: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        server.say(hello.encode());
+        if server.link == Link::Agreed {
+            let programs = (self.programs.iter())
+                .map(|(id, program)| Listed::Program(program.listed(*id)))
+                .collect();
+            let project = self.project.clone();
+            server.say(Tell::Programs { project, programs }.encode());
+        }
+        self.server = Some(server);
+    }
+
+    /// Does what already came on this connection, and closes it.
+    fn finish(&mut self, mut server: Server) {
+        server.stream.receive(&mut self.buffer);
+        self.handle(&mut server);
+    }
+
+    /// Does what the server says.
+    fn listen(&mut self) {
+        let Some(mut server) = self.server.take() else {
+            return;
+        };
+        let line = server.stream.receive(&mut self.buffer);
+        if self.handle(&mut server) == Then::GoOn && line == Line::Open {
+            self.server = Some(server);
+        }
+    }
+
+    /// Handles every whole frame in the inbox.
+    fn handle(&mut self, server: &mut Server) -> Then {
+        let inbox = std::mem::take(&mut server.stream.inbox);
+        let (mut used, mut then) = (0, Then::GoOn);
+        // What comes after the last program is forgotten gets no answer.
+        while then == Then::GoOn && self.life != Life::Ending {
+            match frame::split(&inbox[used..]) {
+                Ok(Some((frame, len))) => {
+                    used += len;
+                    then = self.frame(server, frame);
+                }
+                Ok(None) => break,
+                Err(_) => then = Then::Close,
+            }
+        }
+        server.stream.inbox = inbox;
+        server.stream.done(used);
+        then
+    }
+
+    fn frame(&mut self, server: &mut Server, frame: Frame) -> Then {
+        let unfit = server.link == Link::Unfit;
+        let (id, refused) = match FromServer::decode(frame) {
+            Ok(FromServer::Hello(_)) => return Then::Close,
+            Ok(FromServer::Notification) => return Then::GoOn,
+            Ok(FromServer::Request(request)) => match request.ask {
+                ask @ Ask::Become { .. } => (Some(request.id), self.ask(server, request.id, ask)),
+                _ if unfit => (Some(request.id), Err(version())),
+                ask => (Some(request.id), self.ask(server, request.id, ask)),
+            },
+            Ok(_) if unfit => (None, Err(version())),
+            Ok(FromServer::Input(input)) => {
+                self.input(server, input);
+                return Then::GoOn;
+            }
+            Ok(FromServer::State(State {
+                program,
+                at,
+                size,
+                bytes,
+            })) => {
+                if let Some(program) = self.programs.get_mut(&program) {
+                    let bytes = bytes.to_vec();
+                    program.save(Saved { at, size, bytes });
+                }
+                return Then::GoOn;
+            }
+            Ok(FromServer::Unknown { .. }) => {
+                let why = "this worker does not know this kind of frame";
+                (None, Err(no(Reason::UnknownMessage, why)))
+            }
+            Err(_) if frame.kind == kea_protocol::hello::KIND => return Then::Close,
+            Err(malformed) if unfit => (malformed.id, Err(version())),
+            Err(malformed) => (malformed.id, Err(no(malformed.reason, malformed.why))),
+        };
+        if let Err(No { reason, why }) = refused {
+            server.say(Refused { id, reason, why }.encode());
+        }
+        Then::GoOn
+    }
+
+    // ---- Requests ----
+
+    /// Does what is asked and answers it. An error is not answered yet.
+    fn ask(&mut self, server: &mut Server, id: u64, ask: Ask) -> Result<(), No> {
+        match ask {
+            Ask::Start { start, size } => return self.start(server, id, start, Some(size)),
+            Ask::StartPlain { start } => return self.start(server, id, start, None),
+            Ask::Watch { program, from } => {
+                if from > self.program(program)?.log().end() {
+                    let why = "the output does not go that far";
+                    return Err(no(Reason::NoSuchPlace, why));
+                }
+                server.watches.insert(program, Watch::new(from));
+            }
+            Ask::Resize { program: id, size } => {
+                let held = Worker::is_held(Some(server), id, self.program(id)?);
+                let program = self.programs.get_mut(&id).ok_or_else(no_such_program)?;
+                if !held {
+                    // What it wrote for the old size goes in first.
+                    program.read(&mut self.buffer);
+                    if program.ended().is_some() {
+                        server.untold.insert(id);
+                    }
+                }
+                program.resize(size)?;
+            }
+            Ask::Signal {
+                program,
+                to,
+                signal,
+            } => self.program(program)?.signal(to, signal)?,
+            Ask::Inspect { program } => {
+                let result = self.program(program)?.inspect()?;
+                server.say(Answer { id, result }.encode());
+                return Ok(());
+            }
+            Ask::Forget { program } => {
+                self.program(program)?.forget()?;
+                self.programs.remove(&program);
+                server.watches.remove(&program);
+                server.untold.remove(&program);
+                if self.programs.is_empty() {
+                    self.life = Life::Ending;
+                }
+            }
+            Ask::Become { .. } => {
+                let why = "this worker cannot become another binary yet";
+                return Err(no(Reason::Rehearsal, why));
+            }
+            Ask::Unknown => {
+                let why = "this worker does not know this method";
+                return Err(no(Reason::UnknownMessage, why));
+            }
+        }
+        let result = Done {};
+        server.say(Answer { id, result }.encode());
+        Ok(())
+    }
+
+    fn program(&self, id: ProgramId) -> Result<&Program, No> {
+        self.programs.get(&id).ok_or_else(no_such_program)
+    }
+
+    fn start(
+        &mut self,
+        server: &mut Server,
+        id: u64,
+        start: Start,
+        size: Option<Size>,
+    ) -> Result<(), No> {
+        let program = start.program;
+        if self.programs.contains_key(&program) {
+            return Err(no(Reason::IdInUse, "a program with this ID exists"));
+        }
+        let started = Program::start(start, size)?;
+        let result = Started { pid: started.pid() };
+        self.programs.insert(program, started);
+        self.life = Life::Working;
+        server.say(Answer { id, result }.encode());
+        Ok(())
+    }
+
+    fn input(&mut self, server: &mut Server, input: Input) {
+        let taken = match self.programs.get_mut(&input.program) {
+            Some(program) => program.input(input),
+            None => Err(Reason::NoSuchProgram),
+        };
+        if let Err(reason) = taken {
+            let (program, bytes) = (input.program, input.bytes.len() as u64);
+            server.say(
+                Tell::InputDropped {
+                    program,
+                    bytes,
+                    reason,
+                }
+                .encode(),
+            );
+        }
+    }
+
+    // ---- Programs ----
+
+    fn run_programs(&mut self, ready: &Ready) {
+        for (id, program) in &mut self.programs {
+            program.write();
+            // Before the read, so that the read takes everything that it wrote before its end.
+            program.look_for_exit();
+            let now = program.drains()
+                || program.can_be_opened_again()
+                || program.readable().is_some_and(|fd| ready.readable(fd));
+            if !now || Worker::is_held(self.server.as_ref(), *id, program) {
+                continue;
+            }
+            let before = program.ended().is_some();
+            program.read(&mut self.buffer);
+            if !before
+                && program.ended().is_some()
+                && let Some(server) = &mut self.server
+            {
+                server.untold.insert(*id);
+            }
+        }
+    }
+
+    /// Gives the server what comes next, as far as it takes it.
+    fn talk(&mut self) {
+        let Some(mut server) = self.server.take() else {
+            return;
+        };
+        loop {
+            if server.link == Link::Agreed {
+                self.fill(&mut server);
+            }
+            let all = server.out.is_empty();
+            if server.flush() == Line::Over {
+                // It can have said something before it went.
+                return self.finish(server);
+            }
+            // Either there is nothing more, or it takes no more now.
+            if all || !server.out.is_empty() {
+                self.server = Some(server);
+                return;
+            }
+        }
+    }
+
+    /// Takes the next frames of the watched programs, one of each in turn, while there is room.
+    fn fill(&self, server: &mut Server) {
+        for id in server.untold.clone() {
+            self.tell_end(server, id);
+        }
+        let after = (Excluded(server.turn), Unbounded);
+        let ids: Vec<_> = (server.watches.range(after))
+            .chain(server.watches.range(..=server.turn))
+            .map(|(id, _)| *id)
+            .collect();
+        loop {
+            let mut nothing = true;
+            for id in &ids {
+                if server.out.len() >= OUT {
+                    return;
+                }
+                if self.fill_one(server, *id) {
+                    nothing = false;
+                    server.turn = *id;
+                    self.tell_end(server, *id);
+                }
+            }
+            if nothing {
+                return;
+            }
+        }
+    }
+
+    /// Takes the next frame of one program. `false`: there is none.
+    fn fill_one(&self, server: &mut Server, id: ProgramId) -> bool {
+        let (Some(program), Some(watch)) = (self.programs.get(&id), server.watches.get_mut(&id))
+        else {
+            return false;
+        };
+        let Some(next) = program.log().next(watch) else {
+            return false;
+        };
+        let program = id;
+        server.say(match next {
+            Next::State(Saved { at, size, bytes }) => State {
+                program,
+                at: *at,
+                size: *size,
+                bytes,
+            }
+            .encode(),
+            Next::Cut { from, to } => Tell::Cut { program, from, to }.encode(),
+            Next::Size { at, size } => Tell::Size { program, at, size }.encode(),
+            Next::Output { at, time, bytes } => Output {
+                program,
+                at,
+                time,
+                bytes,
+            }
+            .encode(),
+        });
+        true
+    }
+
+    /// Says that a program ended, once the server has all its output or does not watch it.
+    fn tell_end(&self, server: &mut Server, id: ProgramId) {
+        let ended = self.programs.get(&id).and_then(Program::ended);
+        let has = |end: Place| (server.watches.get(&id)).is_none_or(|watch| watch.at >= end);
+        if let Some((exit, end)) = ended
+            && has(end)
+            && server.untold.remove(&id)
+        {
+            let program = id;
+            server.say(Tell::Ended { program, exit, end }.encode());
+        }
+    }
+}
+
+fn no_such_program() -> No {
+    no(Reason::NoSuchProgram, "there is no program with this ID")
+}
+
+fn version() -> No {
+    no(Reason::Version, "the versions do not fit")
+}
