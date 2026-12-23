@@ -294,7 +294,7 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 1. **The login environment**, for every program, whoever starts it.
 2. **What somebody gives on purpose:** `--env NAME` passes the value that the variable has where the command runs, and `--env NAME=VALUE` sets one. Both can come more than once. The command line sends nothing else of its environment.
-3. **What belongs to the new pane**, such as `TERM` and `KEA_PANE`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these.
+3. **What belongs to the new pane**, such as `TERM` and `KEA_PANE`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these: a command that gives one, such as `TERM` or a name that starts with `KEA_`, is refused with `invalid_params` and the name, and nothing starts.
 
 Why not the environment of the caller: a program that an agent started got all of the agent's variables. One was an API key, and another one makes a new Claude take itself for a child of the first.
 

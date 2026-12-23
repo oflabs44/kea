@@ -45,8 +45,14 @@ pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failur
         };
         match output.write(text.as_bytes()).await {
             Ok(()) => {}
-            // Linux says "reset" when a reader closed its socket with something unread in it.
-            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+            // Linux says "reset" when a reader closed its socket with something unread in it, and
+            // macOS can say "not connected".
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+                ) =>
+            {
                 return Ok(());
             }
             Err(e) => return Err(cannot_write(e)),

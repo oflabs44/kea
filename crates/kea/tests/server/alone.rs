@@ -600,14 +600,22 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
             "BOTH=first",
             "--env",
             "BOTH=last",
-            // These are Kea's.
-            "--env",
-            "KEA_PANE=9@00000000",
-            "--env",
-            "TERM=dumb",
-            "--env",
-            "TMUX=x",
         ];
+        // These belong to the pane, and silence would let the caller believe that they arrived.
+        for (theirs, name) in [
+            ("KEA_PANE=9@00000000", "KEA_PANE"),
+            ("TERM=dumb", "TERM"),
+            ("TMUX=7261", "TMUX"),
+            ("KEA_ONE=1", "KEA_ONE"),
+        ] {
+            let out = home.kea(&[command, &["--env", theirs][..]].concat());
+            let error = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{error}");
+            assert!(
+                error.contains(&format!("`{name}`")) && !error.contains("7261"),
+                "{error}"
+            );
+        }
         let out = asks(file, &[command, &given].concat());
         assert!(out.status.success(), "{out:?}");
         exists(&home, file);
@@ -625,18 +633,14 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         assert_eq!(all("BOTH"), ["last"]);
         assert_eq!(all("TERM"), ["xterm-256color"]);
         assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
-        assert!(all("KEA_PANE").len() == 1 && !env.contains("9@00000000"));
+        assert_eq!(all("KEA_PANE").len(), 1);
     }
     // A name as bytes is the same name.
-    let script = r#"env > "$0bytes_"; mv "$0bytes_" "$0bytes"; sleep 1000"#;
     let args = json!({
         "project": "shop", "app": "terminal", "env": [[b"TMUX", "x"]],
-        "program": ["sh", "-c", script, home.mark()],
+        "program": ["sh", "-c", "sleep 1000", home.mark()],
     });
-    server.client().call("tab.new", args).unwrap();
-    exists(&home, "bytes");
-    let env = fs::read_to_string(home.path.join("bytes")).unwrap();
-    assert!(!env.contains("TMUX"), "{env}");
+    assert!(server.client().call("tab.new", args).is_err());
 
     let before = home.run(&["project", "list"]).to_string();
     for (wrong, why) in [
