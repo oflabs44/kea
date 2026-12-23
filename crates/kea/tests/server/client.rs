@@ -14,11 +14,11 @@ use kea_protocol::client::{
 use kea_protocol::frame;
 use kea_protocol::hello::{MachineId, Versions};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{Position, Project, State};
+use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
 /// Far more than anything here takes. A test that needs it has failed.
-const LIMIT: Duration = Duration::from_secs(60);
+pub const LIMIT: Duration = Duration::from_secs(60);
 
 /// Everything that belongs to one test: a home folder with the state of its profiles.
 pub struct Home {
@@ -258,22 +258,6 @@ impl Client {
             Some(FromServer::Event(Event::Changed(changed))) => changed,
             other => panic!("no change: {other:?}"),
         }
-    }
-}
-
-/// The state that a client keeps, by the rule in `docs/protocol.md`.
-#[derive(Default)]
-pub struct Copy(pub Vec<Project>);
-
-impl Copy {
-    pub fn apply(&mut self, changed: Changed) {
-        let mut have = std::mem::take(&mut self.0);
-        have.retain(|old| changed.changed.iter().all(|new| new.id != old.id));
-        have.extend(changed.changed);
-        let find = |id| have.iter().find(|project| project.id == id).cloned();
-        self.0 = (changed.projects.into_iter())
-            .map(|id| find(id).expect("a project that never came"))
-            .collect();
     }
 }
 

@@ -467,11 +467,27 @@ The server closes the connection when the first frame is no good hello, when non
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 
-**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"whole_project"` (as in the state), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"whole_project"` (as in the state), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
 An argument that the command does not have is refused with `invalid_params`. This differs from a field of a message, which is skipped: a command that skips an argument does something else than it was asked.
+
+### Commands that arrange panes
+
+The words and arguments are in `commands.list`. This is what the commands promise beyond that:
+
+- **`pane.resize` is one saved change, so it is not for each step of a drag.** While a person drags a border, the app only draws it. At the end, it sends one `pane.resize` with the whole distance. Other clients see the border move once.
+- **A resize makes a pane larger.** The nearest border on that side of the pane moves away from it, and `by` is in percent of the split that has the border. So each border can move both ways: enlarge the pane before it, or the one behind it. Only the two parts at the border change. It stops when the part behind the border has 1 percent, and `moved` in the result says how far it got. When it cannot move at all, also at the edge of the tab, it is refused with `no_room`.
+- **A tab goes with its last pane**, also when that pane is hidden. Its name goes too.
+- **`tab.close` closes the whole tab or nothing.** Each pane ends or is hidden, by the rule for [closing a pane](architecture.md#rules), and the result has both lists.
+- **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.
+- **`pane.show` without `beside`** brings the pane back to where it was:
+  - In its old tab, beside the same part, with the same share of their space. Rounding can change the shares a little.
+  - When nothing of that part is in the tab any more, it goes to the edge of the whole tab, on the side where it was.
+  - When the tab is gone, it opens a new tab without a name, after the others.
+  - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
+- **A hidden pane can only be shown or ended.** Other commands refuse it with `hidden`.
 
 ### The state
 
@@ -484,9 +500,11 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"` so far, and [others later](#choices-that-can-grow) |
+| Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
 
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
-- `share` is in 1/10,000 of the split. All shares of a split together are 10,000.
+- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
+- `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
 
@@ -505,6 +523,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
 - **An event says what is, not each step.** Several changes can come as one, when the client was slow. Nothing waits for it, and nothing piles up.
+- `kea-client` has this rule as `StateCopy`, and `kea events` prints the events. While nobody takes them, the client keeps one event, and joins each new one into it.
 - An event can come before the change is on disk. Only the answer to `commands.call` says that it is.
 - A second `events.subscribe` takes the place of the first.
 - **Do not put something into the project only to get it sent.** What changes often, or is a moment (the status of a program, a title, a bell), gets an event of its own. A client skips an event that it does not know.
@@ -517,10 +536,13 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | --- | --- | --- |
 | 100 | `unknown_command` | No command has this name |
 | 101 | `no_such_project` | About the ID or the name |
-| 102 | `no_such_pane` | No tab shows a pane with this ID |
+| 102 | `no_such_pane` | About the ID |
 | 103 | `name_taken` | Another project has this name |
-| 104 | `not_empty` | The project still has panes |
-| 105 | `no_room` | A pane is too small to split, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
+| 104 | `not_empty` | The project still has panes, in tabs or hidden |
+| 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
+| 106 | `no_such_tab` | About the ID |
+| 107 | `hidden` | The pane is hidden, and the command needs one in a tab |
+| 108 | `not_hidden` | The pane is in a tab, and the command needs a hidden one |
 
 ### Choices that can grow
 
@@ -535,7 +557,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
 
-**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 

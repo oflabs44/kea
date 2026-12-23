@@ -52,6 +52,7 @@ fn saved_messages_of_version_1_keep_their_bytes() {
             FromServer::Refused(refused) => json(refused.encode().unwrap()),
             FromServer::Event(event @ Event::Changed(_)) => json(event.encode().unwrap()),
             FromServer::Answer { id, result } => (answer::<Commands>(&id, &result))
+                .or_else(|| answer::<Command>(&id, &result))
                 .or_else(|| answer::<Called>(&id, &result))
                 .or_else(|| answer::<State>(&id, &result))
                 .expect(line),

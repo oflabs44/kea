@@ -4,3 +4,8 @@
 2 {"jsonrpc":"2.0","id":4,"result":{"machine":"0123456789abcdef0123456789abcdef","run":"5f0c","revision":13,"projects":[{"id":1,"name":"shop","folders":["/home/a/shop",[47,255]],"tabs":[{"id":2,"name":null,"layout":{"split":{"axis":"row","parts":[{"share":5000,"layout":{"pane":{"id":3,"folder":"/","content":"empty"}}},{"share":5000,"layout":{"pane":{"id":4,"folder":"/","content":"empty"}}}]}}}],"hidden":[{"id":5,"folder":"/","content":"empty"}]}]}}
 2 {"jsonrpc":"2.0","id":"a-2","error":{"code":100,"message":"no command has this name","data":{"reason":"unknown_command"}}}
 2 {"jsonrpc":"2.0","method":"events.changed","params":{"run":"5f0c","revision":14,"projects":[1,6],"changed":[{"id":6,"name":"site","folders":[],"tabs":[],"hidden":[]}]}}
+2 {"jsonrpc":"2.0","id":7,"result":{"name":"pane.resize","about":"Make a pane larger on one side","args":[{"name":"by","about":"How far","type":"percent","optional":false}],"result":[]}}
+2 {"jsonrpc":"2.0","id":8,"error":{"code":106,"message":"there is no such tab","data":{"reason":"no_such_tab"}}}
+2 {"jsonrpc":"2.0","id":9,"error":{"code":107,"message":"pane 5 is hidden","data":{"reason":"hidden"}}}
+2 {"jsonrpc":"2.0","id":10,"error":{"code":108,"message":"the pane is already in a tab","data":{"reason":"not_hidden"}}}
+2 {"jsonrpc":"2.0","method":"events.changed","params":{"run":"5f0c","revision":15,"projects":[1],"changed":[{"id":1,"name":"shop","folders":[],"tabs":[],"hidden":[{"id":5,"folder":[47,255],"content":"empty","was":{"tab":2,"beside":[3,4],"direction":"right","share":5000}}]}]}}

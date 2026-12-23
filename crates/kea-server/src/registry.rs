@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::core::Draft;
-use crate::model::{ProjectRef, Refusal, refuse};
+use crate::model::{Percent, ProjectRef, Refusal, refuse};
 
 pub type Object = Map<String, Value>;
 
@@ -101,6 +101,8 @@ pub(crate) use fields;
 /// A type that a field can have.
 pub trait Argument: Sized {
     const OPTIONAL: bool = false;
+    /// What is said about a value that is not one.
+    const WRONG: &str = "has a wrong value";
 
     fn kind() -> Kind;
     /// `None`: it is not one.
@@ -124,7 +126,7 @@ pub fn describe<T: Argument>(name: &str, about: &str) -> Field {
 pub fn take<T: Argument>(from: &mut Object, name: &str) -> Result<T, Refusal> {
     let (read, why) = match from.remove(name) {
         None => (T::missing(), "is missing"),
-        Some(value) => (T::read(value), "has a wrong value"),
+        Some(value) => (T::read(value), T::WRONG),
     };
     match read {
         Some(value) => Ok(value),
@@ -148,6 +150,7 @@ pub fn nothing_left(left: &Object, known: &[Field]) -> Result<(), Refusal> {
 
 impl<T: Argument> Argument for Option<T> {
     const OPTIONAL: bool = true;
+    const WRONG: &str = T::WRONG;
 
     fn kind() -> Kind {
         T::kind()
@@ -189,6 +192,26 @@ impl Argument for ProjectRef {
     }
 }
 
+impl Argument for Percent {
+    const WRONG: &str = "is not a number from 0.01 to 100";
+
+    fn kind() -> Kind {
+        Kind::Percent
+    }
+
+    fn read(value: Value) -> Option<Percent> {
+        // A finer number goes to the nearest step. One that is out of range stays so.
+        let hundredths = (value.as_f64()? * 100.0).round();
+        (1.0..=10_000.0)
+            .contains(&hundredths)
+            .then_some(Percent(hundredths as u16))
+    }
+
+    fn write(self) -> Value {
+        json(f64::from(self.0) / 100.0)
+    }
+}
+
 fn json(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("the state has only string keys")
 }
@@ -222,6 +245,7 @@ arguments! {
     ProjectId => Kind::Project,
     TabId => Kind::Tab,
     PaneId => Kind::Pane,
+    Vec<PaneId> => Kind::List(Box::new(Kind::Pane)),
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
 }

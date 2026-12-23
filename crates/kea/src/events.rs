@@ -1,0 +1,238 @@
+//! `kea events`: prints each change of the server as it comes.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, ErrorKind, Write};
+use std::os::fd::AsFd;
+
+use kea_client::{Connection, Layout, PaneId, Project, StateCopy, TabId, Text};
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+
+use crate::cli::{Failure, clean, folder};
+
+/// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
+/// stops only this: the server then sends several changes as one.
+pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failure> {
+    let cannot_write = |e| Failure::Other(format!("cannot write the output: {e}"));
+    let output = Output::new().map_err(cannot_write)?;
+    connection.subscribe(None).await?;
+    let mut copy = StateCopy::default();
+    loop {
+        let changed = tokio::select! {
+            changed = connection.changed() => changed?,
+            () = output.closed() => return Ok(()),
+        };
+        let text = if json {
+            let line = serde_json::to_string(&changed);
+            line.map_err(|e| Failure::Other(e.to_string()))? + "\n"
+        } else {
+            let revision = changed.position.revision;
+            let is_first = copy.position().is_none();
+            let before = copy.projects().to_vec();
+            copy.apply(changed)?;
+            match is_first {
+                true => format!("{revision}  projects now: {}\n", copy.projects().len()),
+                false => lines(revision, &before, copy.projects()),
+            }
+        };
+        match output.write(text.as_bytes()).await {
+            Ok(()) => {}
+            // Linux says "reset" when a reader closed its socket with something unread in it.
+            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+                return Ok(());
+            }
+            Err(e) => return Err(cannot_write(e)),
+        }
+    }
+}
+
+/// The standard output, without a buffer.
+enum Output {
+    /// A pipe, a socket, or a terminal: the system tells when it can take more, and when its
+    /// reader is gone.
+    Watched(AsyncFd<File>),
+    /// The system has nothing to tell, as for a file.
+    Plain(File),
+}
+
+impl Output {
+    #[expect(
+        unsafe_code,
+        reason = "tokio cannot check that a descriptor stays open"
+    )]
+    fn new() -> io::Result<Output> {
+        let file = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+        // Only for writing: see `closed`.
+        // SAFETY: the file is a copy of the standard output that only the `AsyncFd` has, and it is
+        // never replaced.
+        let watched = unsafe { AsyncFd::register_with_interest(file, Interest::WRITABLE) };
+        Ok(match watched {
+            Ok(watched) => Output::Watched(watched),
+            Err(e) => Output::Plain(e.into_parts().0),
+        })
+    }
+
+    /// Writes all of it, also when the output does not block. We never choose that, but the flag
+    /// belongs to the pipe, and another program that has it can set it.
+    async fn write(&self, mut text: &[u8]) -> io::Result<()> {
+        while !text.is_empty() {
+            let mut file = match self {
+                Output::Watched(watched) => watched.get_ref(),
+                Output::Plain(file) => file,
+            };
+            let written = match (file.write(text), self) {
+                // Waits only after a try: `closed` may have used up the news that there is room.
+                (Err(e), Output::Watched(watched)) if e.kind() == ErrorKind::WouldBlock => {
+                    let write = |mut file: &File| file.write(text);
+                    watched.async_io(Interest::WRITABLE, write).await
+                }
+                (written, _) => written,
+            };
+            match written {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(len) => text = &text[len..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends when nobody can read the output any more, as in `kea events | head -1`. Without it,
+    /// that would wait for one more change. It can be dropped at any moment.
+    ///
+    /// It asks only about writing. That the other side of a socket will not *write* any more says
+    /// nothing about its reading. What the systems say about writing:
+    ///
+    /// | | Linux, `poll(2)` and `epoll_ctl(2)` | macOS, `EVFILT_WRITE` in `kqueue(2)` |
+    /// | --- | --- | --- |
+    /// | A pipe without a reader | `EPOLLERR` | `EV_EOF` |
+    /// | A Unix socket whose other end is closed | `EPOLLHUP` | `EV_EOF` |
+    /// | A terminal that is gone | `EPOLLHUP` | `EV_EOF` |
+    ///
+    /// Not seen here, but by the next write: a socket whose other side closed only its reading,
+    /// and a closed TCP connection, which looks as if only the writing was closed.
+    async fn closed(&self) {
+        if let Output::Watched(watched) = self {
+            while let Ok(mut guard) = watched.writable().await {
+                if guard.ready().is_write_closed() {
+                    return;
+                }
+                // Only room for more.
+                guard.clear_ready();
+            }
+        }
+        std::future::pending().await
+    }
+}
+
+/// A line for each project that is different.
+fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
+    let mut text = String::new();
+    let mut line = |project: &Project, what: &str| {
+        text += &format!("{revision}  {}: {what}\n", clean(&project.name));
+    };
+    for old in before {
+        if now.iter().all(|new| new.id != old.id) {
+            line(old, "removed");
+        }
+    }
+    for new in now {
+        match before.iter().find(|old| old.id == new.id) {
+            Some(old) if old == new => {}
+            Some(old) => {
+                let what = differences(old, new);
+                match what.is_empty() {
+                    true => line(new, "layout changed"),
+                    false => line(new, &what.join(", ")),
+                }
+            }
+            None => {
+                let nothing = Project {
+                    folders: Vec::new(),
+                    tabs: Vec::new(),
+                    hidden: Vec::new(),
+                    ..new.clone()
+                };
+                let mut what = vec![format!("new project {}", new.id.0)];
+                what.extend(differences(&nothing, new));
+                line(new, &what.join(", "));
+            }
+        }
+    }
+    text
+}
+
+/// What is different, and not each step: a client can get several changes as one. Nothing when only
+/// the layout is.
+fn differences(old: &Project, new: &Project) -> Vec<String> {
+    let mut found = Vec::new();
+    if old.name != new.name {
+        found.push(format!("renamed from {}", clean(&old.name)));
+    }
+    let missing = |from: &[Text], other: &[Text]| -> Vec<String> {
+        let missing = from.iter().filter(|path| !other.contains(path));
+        missing.map(|path| folder(path.clone())).collect()
+    };
+    for path in missing(&new.folders, &old.folders) {
+        found.push(format!("folder {path} added"));
+    }
+    for path in missing(&old.folders, &new.folders) {
+        found.push(format!("folder {path} removed"));
+    }
+
+    let tabs = |project: &Project| -> BTreeMap<TabId, Option<String>> {
+        (project.tabs.iter())
+            .map(|tab| (tab.id, tab.name.clone()))
+            .collect()
+    };
+    let (old_tabs, new_tabs) = (tabs(old), tabs(new));
+    for (id, name) in &new_tabs {
+        let name = name.as_deref().map(clean).unwrap_or_default();
+        match old_tabs.get(id) {
+            None if name.is_empty() => found.push(format!("tab {} opened", id.0)),
+            None => found.push(format!("tab {} opened as {name}", id.0)),
+            Some(old) if *old != new_tabs[id] => {
+                found.push(format!("tab {} renamed to {name}", id.0));
+            }
+            Some(_) => {}
+        }
+    }
+    let (old_panes, new_panes) = (places(old), places(new));
+    for (id, place) in &new_panes {
+        let what = match (old_panes.get(id), place) {
+            (Some(old), new) if old == new => continue,
+            (_, None) => "hidden".to_owned(),
+            (None, Some(tab)) => format!("opened in tab {}", tab.0),
+            (Some(_), Some(tab)) => format!("shown in tab {}", tab.0),
+        };
+        found.push(format!("pane {} {what}", id.0));
+    }
+    for id in old_panes.keys().filter(|id| !new_panes.contains_key(id)) {
+        found.push(format!("pane {} ended", id.0));
+    }
+    for id in old_tabs.keys().filter(|id| !new_tabs.contains_key(id)) {
+        found.push(format!("tab {} closed", id.0));
+    }
+    found
+}
+
+/// The tab of each pane. `None`: it is hidden.
+fn places(project: &Project) -> BTreeMap<PaneId, Option<TabId>> {
+    fn add(places: &mut BTreeMap<PaneId, Option<TabId>>, tab: TabId, layout: &Layout) {
+        match layout {
+            Layout::Pane(pane) => {
+                places.insert(pane.id, Some(tab));
+            }
+            Layout::Split { parts, .. } => {
+                (parts.iter()).for_each(|part| add(places, tab, &part.layout));
+            }
+        }
+    }
+    let mut places: BTreeMap<_, _> = project.hidden.iter().map(|p| (p.pane.id, None)).collect();
+    for tab in &project.tabs {
+        add(&mut places, tab.id, &tab.layout);
+    }
+    places
+}
