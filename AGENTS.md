@@ -10,5 +10,7 @@ Read `docs/architecture.md` first, then the current milestone in `docs/milestone
 - **`kea-v1` and the research clones are read only.** Copy from them, never edit them.
 - **Use the `dev` profile** for sockets, settings, and state, so `kea-v1` keeps working.
 - States are one explicit type. Check input at the edges.
+- **Run `mise run check` before each commit.** CI runs the same: format, Clippy, tests, and which crate may depend on which. `mise.toml` pins the tools.
+- A new crate, or a new dependency between Kea crates, must fit the table in the architecture, section 4. `crates/kea/tests/dependency_rules.rs` mirrors it.
 - Work on a branch. Merges to `main` are for Oladayo to approve.
 - Write docs and messages in short, simple English.

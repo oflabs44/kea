@@ -114,7 +114,7 @@ One Cargo workspace, in Rust.
 | `kea` | The binary: command line, `serve`, `worker` | server, worker, client |
 | `kea-app` | The window, on Rune | protocol, client, term, nvim |
 
-**Only `kea-app` may depend on Rune.** A check in the build enforces it.
+**Only `kea-app` may depend on Rune.** A check in the build enforces it, and the whole table (`crates/kea/tests/dependency_rules.rs`).
 
 Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, the app and the server share one protocol definition and one terminal engine, and that engine is a native library, which takes away most of Go's easy cross-building. The protocol itself must not depend on Rust, so that another client stays possible.
 

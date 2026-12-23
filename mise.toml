@@ -1,0 +1,11 @@
+# The one place that pins the tools, for every machine and for CI.
+[tools]
+rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt" }
+
+[tasks.check]
+description = "Every check that CI runs: format, lint, tests, and which crate may depend on which"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  "cargo test --workspace --locked",
+]
