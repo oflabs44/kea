@@ -185,6 +185,25 @@ pub fn now() -> Time {
 
 // ---- Files and terminals ----
 
+/// Nothing that this process has open goes through `exec`, except stdin, stdout, and stderr. What
+/// the worker opens itself is like that from the start, but whoever started it can have left more.
+///
+/// `/dev/fd` and not `close_range`, which macOS and older kernels of Linux do not have.
+pub fn keep_open_files() -> io::Result<()> {
+    for entry in std::fs::read_dir("/dev/fd")? {
+        let name = entry?.file_name();
+        let Some(fd) = name.to_str().and_then(|name| name.parse::<RawFd>().ok()) else {
+            continue;
+        };
+        if fd > 2 {
+            // SAFETY: Changes only a flag. The number is open: nothing closes one meanwhile,
+            // because this process has one thread.
+            check(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs `make`, and only this user can open the files and sockets that it makes.
 pub fn private<T>(make: impl FnOnce() -> T) -> T {
     // SAFETY: Only changes a number of this process, which has one thread.
@@ -261,6 +280,12 @@ pub fn resize(terminal: &File, size: Size) -> io::Result<()> {
     // SAFETY: The descriptor is open, and the call reads a `winsize`.
     check(unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCSWINSZ as _, &raw const size) })?;
     Ok(())
+}
+
+/// Lets the output of the terminal go on, as `Ctrl+Q` does.
+pub fn go_on(terminal: &File) {
+    // SAFETY: Only acts on an open descriptor. An error means that nothing held it.
+    unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
 }
 
 /// The process group in the foreground of the terminal. Never 0 or 1, which are nobody's here.
