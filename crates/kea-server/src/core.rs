@@ -43,7 +43,7 @@ pub struct Core {
     pub machine: MachineId,
     pub starter: Starter,
     pub begun: Begun,
-    pub login: Login,
+    pub login: Arc<Login>,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
     phase: watch::Sender<Phase>,
@@ -92,7 +92,7 @@ impl Core {
             starter,
             registry: commands::all(),
             begun,
-            login: Login::default(),
+            login: Arc::new(Login::new(home.clone(), begun)),
             told_lingering: AtomicBool::new(false),
             phase: watch::Sender::new(Phase::Serving),
             home,
