@@ -6,15 +6,16 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
-use std::io;
+use std::io::{self, PipeReader, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::ptr;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use kea_protocol::worker::{Exit, Process, Signal, Size, Time};
@@ -29,11 +30,18 @@ fn check(result: c_int) -> io::Result<c_int> {
 
 // ---- Waiting ----
 
-/// Lets [`Waiter::wait`] also wake when a program ends.
+/// Lets [`Waiter::wait`] also wake when a program ends: the handler of `SIGCHLD` writes to a pipe.
+///
+/// Not `pselect` with a mask, which is made for this. macOS changes the mask in it without the lock
+/// that the sender of a signal holds (`pselect_nocancel` and `psignal_internal` of XNU), so a signal
+/// that comes at that moment can stay pending while the worker sleeps, and nobody hears of the end.
 pub struct Waiter {
-    /// The signals that are blocked while it waits: not `SIGCHLD`.
-    blocked: libc::sigset_t,
+    /// Has something to read when a program ended since the last wait.
+    ends: PipeReader,
 }
+
+/// The side of the pipe that the handler writes to. It is never closed.
+static ENDS: AtomicI32 = AtomicI32::new(-1);
 
 /// What can go on after a wait.
 pub struct Ready {
@@ -41,29 +49,27 @@ pub struct Ready {
 }
 
 impl Waiter {
-    /// `SIGCHLD` is blocked from here on, except in `wait`. So one that comes just before the wait
-    /// still ends it.
+    /// `SIGCHLD` is blocked from here on, except in `wait`, so it interrupts nothing else. A process
+    /// has only one of these.
     pub fn new() -> io::Result<Waiter> {
-        extern "C" fn wake(_: c_int) {}
-        // SAFETY: Zeroed sets and actions are valid to write to, every pointer is to a local, and
-        // the handler does nothing, so it is safe at any moment.
+        extern "C" fn wake(_: c_int) {
+            // SAFETY: `write` is allowed in a handler. It never waits, and fails only when the pipe
+            // is full, and then `wait` wakes too.
+            unsafe { libc::write(ENDS.load(Ordering::Relaxed), [0_u8].as_ptr().cast(), 1) };
+        }
+        let (ends, into) = io::pipe()?;
+        set_nonblocking(&ends)?;
+        set_nonblocking(&into)?;
+        ENDS.store(into.into_raw_fd(), Ordering::Relaxed);
+        // SAFETY: A zeroed action is valid to write to, and the pointer is to a local.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = wake as extern "C" fn(c_int) as usize;
             action.sa_flags = libc::SA_NOCLDSTOP;
             check(libc::sigaction(libc::SIGCHLD, &action, ptr::null_mut()))?;
-
-            let mut child: libc::sigset_t = std::mem::zeroed();
-            let mut blocked: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut child);
-            libc::sigaddset(&mut child, libc::SIGCHLD);
-            match libc::pthread_sigmask(libc::SIG_BLOCK, &child, &mut blocked) {
-                0 => {}
-                error => return Err(io::Error::from_raw_os_error(error)),
-            }
-            libc::sigdelset(&mut blocked, libc::SIGCHLD);
-            Ok(Waiter { blocked })
         }
+        hear_ends(false)?;
+        Ok(Waiter { ends })
     }
 
     /// Waits until one of these can be read or written, a program ended, or the time is over.
@@ -82,12 +88,17 @@ impl Waiter {
                 set
             }
         };
+        let ends = self.ends.as_raw_fd();
         let (mut readable, mut writable) = (set(read), set(write));
-        let most = read.iter().chain(write).max().map_or(0, |fd| fd + 1);
+        // SAFETY: The number fits: it was one of the first, or `has_room_after` left room for it.
+        unsafe { libc::FD_SET(ends, &mut readable) };
+        let most = read.iter().chain(write).fold(ends, |a, b| a.max(*b)) + 1;
         let time = time.map(|time| libc::timespec {
             tv_sec: time.as_secs() as libc::time_t,
             tv_nsec: time.subsec_nanos().into(),
         });
+        // From here on, an end is in the pipe before `pselect` looks, or interrupts it.
+        hear_ends(true)?;
         // SAFETY: Every pointer is to a local, or null where that means "none".
         let done = check(unsafe {
             libc::pselect(
@@ -96,14 +107,37 @@ impl Waiter {
                 &mut writable,
                 ptr::null_mut(),
                 time.as_ref().map_or(ptr::null(), ptr::from_ref),
-                &self.blocked,
+                ptr::null(),
             )
         });
+        hear_ends(false)?;
+        // Before the caller looks at the programs, so that a later end wakes again.
+        while (&self.ends).read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
         match done {
             Ok(_) => Ok(Ready { read: readable }),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Ready { read: set(&[]) }),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// Unblocks or blocks `SIGCHLD`.
+fn hear_ends(hear: bool) -> io::Result<()> {
+    let how = if hear {
+        libc::SIG_UNBLOCK
+    } else {
+        libc::SIG_BLOCK
+    };
+    // SAFETY: A zeroed set is valid to write to, and every pointer is to a local or null.
+    let error = unsafe {
+        let mut child: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut child);
+        libc::sigaddset(&mut child, libc::SIGCHLD);
+        libc::pthread_sigmask(how, &child, ptr::null_mut())
+    };
+    match error {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
     }
 }
 
