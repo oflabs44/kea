@@ -24,16 +24,20 @@ use crate::log::{Next, Saved, Watch};
 use crate::program::{Dropped, No, Program, no};
 use crate::sys::{self, OpenFiles, Ready, Waiter};
 
-/// So much output may wait for the server in the worker's memory, in bytes. Not more, because what
-/// waits here cannot be overtaken by an answer.
+/// While so much waits for the server in the worker's memory, no output is added, in bytes. Not
+/// more, because what waits here cannot be overtaken by an answer.
 const OUT: usize = 256 << 10;
+
+/// After so many bytes of answers, the programs get their turn, and one piece of output is added
+/// also above [`OUT`]. So answers cannot keep output waiting, and output alone never fills more.
+const ANSWERS: usize = 64 << 10;
 
 /// When so much waits for the server, the worker does not read what it says, in bytes. Answers have
 /// no other limit. Above the largest state, so that a server that takes what it gets never sees it.
 const MOST_OUT: usize = 32 << 20;
 
-/// So long the worker does what the server says before the programs get their turn. A frame that
-/// began is done to its end.
+/// So long the worker does what the server says before the programs get their turn, and so long it
+/// sends before it listens again. A frame that began is done to its end.
 const TURN: Duration = Duration::from_millis(10);
 
 /// A program waits when its watcher is so far behind in its log, in bytes. Far below the limit of
@@ -47,9 +51,6 @@ const GUESTS: usize = 8;
 /// So long a new worker waits for its first server. A server connects at once, and one that comes
 /// too late only starts another worker, because this one has no program.
 const UNCLAIMED: Duration = Duration::from_secs(10);
-
-/// How often to look at a terminal that no process has open.
-const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// `Unclaimed` → `Empty` → `Working` → `Ending`. Without a program, the first two end too: when
 /// the time is over, and when the server is gone.
@@ -98,6 +99,7 @@ pub fn run(config: Config) -> io::Result<()> {
         project,
         machine,
     } = config;
+    sys::keep_open_files()?;
     let lock = File::open(&state)?;
     lock.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => io::Error::other("this project already has a worker"),
@@ -223,9 +225,6 @@ impl Worker {
                 until.push(Instant::now());
             } else {
                 read.extend(program.readable());
-                if program.can_be_opened_again() {
-                    until.push(Instant::now() + LOOK_AGAIN);
-                }
             }
         }
         if let Life::Unclaimed { until: time } = self.life {
@@ -329,17 +328,18 @@ impl Worker {
         self.server = Some(server);
     }
 
-    /// Handles the whole frames in the inbox, for one [`TURN`]. The rest stays there.
+    /// Handles the whole frames in the inbox, for one [`TURN`] or until the answers are
+    /// [`ANSWERS`]. The rest stays there.
     fn handle(&mut self, server: &mut Server) -> Then {
         let inbox = std::mem::take(&mut server.stream.inbox);
         let (mut used, mut then) = (0, Then::GoOn);
-        let until = Instant::now() + TURN;
+        let (until, before) = (Instant::now() + TURN, server.out.len());
         while then == Then::GoOn && self.hears(server) {
             match frame::split(&inbox[used..]) {
                 Ok(Some((frame, len))) => {
                     used += len;
                     then = self.frame(server, frame);
-                    if Instant::now() >= until {
+                    if server.out.len() - before >= ANSWERS || Instant::now() >= until {
                         break;
                     }
                 }
@@ -475,13 +475,7 @@ impl Worker {
     fn input(&mut self, server: &mut Server, input: Input) {
         let id = input.program;
         let taken = match self.programs.get_mut(&id) {
-            Some(program) => {
-                if program.can_be_opened_again() {
-                    // It may have opened its terminal since the last look.
-                    read(id, program, Some(server), &mut self.buffer);
-                }
-                program.input(input)
-            }
+            Some(program) => program.input(input),
             None => Err(Dropped {
                 bytes: input.bytes.len() as u64,
                 reason: Reason::NoSuchProgram,
@@ -503,9 +497,7 @@ impl Worker {
             }
             // Before the read, so that the read takes everything that it wrote before its end.
             program.look_for_exit();
-            let now = program.drains()
-                || program.can_be_opened_again()
-                || program.readable().is_some_and(|fd| ready.readable(fd));
+            let now = program.drains() || program.readable().is_some_and(|fd| ready.readable(fd));
             if !now || Worker::is_held(self.server.as_ref(), *id, program) {
                 continue;
             }
@@ -513,16 +505,22 @@ impl Worker {
         }
     }
 
-    /// Gives the server what comes next, as far as it takes it.
+    /// Gives the server what comes next, as far as it takes it, for one [`TURN`].
     fn talk(&mut self) {
         let Some(mut server) = self.server.take() else {
             return;
         };
+        let until = Instant::now() + TURN;
         loop {
             if server.link == Link::Agreed {
                 self.fill(&mut server);
             }
             let all = server.out.is_empty();
+            if !all && Instant::now() >= until {
+                // Because something waits, the next turn begins as soon as the server takes it.
+                self.server = Some(server);
+                return;
+            }
             if server.flush() == Line::Over {
                 // It can have said something before it went.
                 return self.finish(server);
@@ -535,7 +533,8 @@ impl Worker {
         }
     }
 
-    /// Takes the next frames of the watched programs, one of each in turn, while there is room.
+    /// Takes the next frames of the watched programs, one of each in turn, while there is room or
+    /// the answers had their share.
     fn fill(&self, server: &mut Server) {
         for id in server.untold.clone() {
             self.tell_end(server, id);
@@ -548,12 +547,13 @@ impl Worker {
         loop {
             let mut nothing = true;
             for id in &ids {
-                if server.out.len() >= OUT {
+                if server.out.len() >= OUT && server.since_output < ANSWERS {
                     return;
                 }
                 if self.fill_one(server, *id) {
                     nothing = false;
                     server.turn = *id;
+                    server.since_output = 0;
                     self.tell_end(server, *id);
                 }
             }

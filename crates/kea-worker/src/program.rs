@@ -43,6 +43,11 @@ fn system(e: &io::Error) -> No {
     no(Reason::System, e.to_string())
 }
 
+fn too_many() -> No {
+    let why = "this project has too many programs: its worker cannot open more files";
+    no(Reason::System, why)
+}
+
 /// Input that does not reach the program: how much, in bytes, and why.
 pub struct Dropped {
     pub bytes: u64,
@@ -55,8 +60,7 @@ pub struct Program {
     folder: Text,
     kind: Kind,
     /// The worker's side of the terminal, or of the pipe with stdout and stderr. A terminal stays
-    /// open until the program is forgotten, also when no process has it open: closing it hangs up
-    /// a program that only closed its own side.
+    /// open until the program is forgotten: closing it hangs up what still uses it.
     output: File,
     source: Source,
     pace: Pace,
@@ -66,6 +70,10 @@ pub struct Program {
 
 enum Kind {
     Terminal {
+        /// The program's side, open as long as the worker's. When the last one closes it, macOS
+        /// waits 0.6 seconds for the worker to read, and then drops the output. While it is open
+        /// here, a program that ends waits until all is read.
+        _theirs: File,
         /// Questions before this place have their answers.
         answered: Place,
         /// Input that the program did not take yet.
@@ -78,8 +86,8 @@ enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Open,
-    /// No process has the other side open. A terminal can be opened again, by a program that asks
-    /// for a password on `/dev/tty`.
+    /// Nothing more comes: no process has the other side of the pipe open, or macOS took the
+    /// terminal away from everybody, because its program ended.
     HungUp,
 }
 
@@ -141,18 +149,21 @@ impl Program {
                 }
             })
         };
-        let (output, theirs, stdin) = pipes().map_err(|e| system(&e))?;
-        if !sys::has_room_after(output.as_raw_fd()) {
-            let why = "this project has too many programs: its worker cannot open more files";
-            return Err(no(Reason::System, why));
+        let (output, theirs, stdin) = pipes().map_err(|e| not_opened(&e))?;
+        if !sys::has_room_after(theirs.as_raw_fd()) {
+            return Err(too_many());
         }
-        let stdout = theirs.try_clone().map_err(|e| system(&e))?;
-        run.stdin(stdin).stdout(stdout).stderr(theirs);
+        let clone = || theirs.try_clone().map_err(|e| not_opened(&e));
+        run.stdin(stdin).stdout(clone()?).stderr(clone()?);
 
         let (kind, session) = match size {
             Some(_) => {
-                let (answered, input) = (Place(0), VecDeque::new());
-                (Kind::Terminal { answered, input }, Session::WithTerminal)
+                let kind = Kind::Terminal {
+                    _theirs: theirs,
+                    answered: Place(0),
+                    input: VecDeque::new(),
+                };
+                (kind, Session::WithTerminal)
             }
             None => (Kind::Plain, Session::WithoutTerminal),
         };
@@ -220,13 +231,6 @@ impl Program {
     /// up after a hold.
     pub fn drains(&self) -> bool {
         matches!(self.life, Life::Draining { .. }) || matches!(self.pace, Pace::Behind { .. })
-    }
-
-    /// Whether to look now and then if somebody opened the terminal again: nothing says so.
-    pub fn can_be_opened_again(&self) -> bool {
-        let running = matches!(self.life, Life::Running);
-        let terminal = matches!(self.kind, Kind::Terminal { .. });
-        self.source == Source::HungUp && running && terminal
     }
 
     /// Notes if the process ended.
@@ -310,7 +314,10 @@ impl Program {
     pub fn input(&mut self, new: Input) -> Result<(), Dropped> {
         let bytes = new.bytes.len() as u64;
         let dropped = |reason| Err(Dropped { bytes, reason });
-        let Kind::Terminal { answered, input } = &mut self.kind else {
+        let Kind::Terminal {
+            answered, input, ..
+        } = &mut self.kind
+        else {
             return dropped(Reason::NoTerminal);
         };
         let Life::Running = self.life else {
@@ -322,25 +329,21 @@ impl Program {
         if input.len() >= INPUT {
             return dropped(Reason::InputFull);
         }
-        if self.source == Source::HungUp {
-            return dropped(Reason::NoTerminal);
-        }
         *answered = new.answers.max(*answered);
         input.extend(new.bytes);
         self.write()
     }
 
     /// Gives the program the input that waits, as far as it takes it. All of the rest is dropped
-    /// when no process has the terminal open, because nobody will ever read it. Linux gives no
-    /// error then.
+    /// when the program ended, because nobody will ever read it. Linux gives no error then.
     pub fn write(&mut self) -> Result<(), Dropped> {
         let Kind::Terminal { input, .. } = &mut self.kind else {
             return Ok(());
         };
         while !input.is_empty() {
-            let written = match self.source {
-                Source::Open => self.output.write(input.as_slices().0),
-                Source::HungUp => Err(ErrorKind::BrokenPipe.into()),
+            let written = match self.life {
+                Life::Running => self.output.write(input.as_slices().0),
+                Life::Draining { .. } | Life::Ended { .. } => Err(ErrorKind::BrokenPipe.into()),
             };
             match written {
                 Ok(0) => break,
@@ -350,10 +353,7 @@ impl Program {
                 Err(_) => {
                     let bytes = input.len() as u64;
                     input.clear();
-                    let reason = match self.life {
-                        Life::Running => Reason::NoTerminal,
-                        Life::Draining { .. } | Life::Ended { .. } => Reason::Ended,
-                    };
+                    let reason = Reason::Ended;
                     return Err(Dropped { bytes, reason });
                 }
             }
@@ -393,6 +393,10 @@ impl Program {
             Target::Program => sys::signal(Receiver::Process(self.pid), signal),
             Target::Session => self.signal_session(signal),
         };
+        if let (Signal::Kill, Kind::Terminal { .. }) = (signal, &self.kind) {
+            // On macOS, one that ends while `Ctrl+S` holds its output waits, and no signal helps.
+            sys::go_on(&self.output);
+        }
         sent.map_err(|e| system(&e))
     }
 
@@ -469,19 +473,20 @@ fn ended() -> No {
     no(Reason::Ended, "the program ended")
 }
 
+/// Any step of a start can be the one that needs a file too many.
+fn not_opened(e: &io::Error) -> No {
+    match e.raw_os_error() {
+        Some(libc::EMFILE | libc::ENFILE) => too_many(),
+        _ => system(e),
+    }
+}
+
 /// The system gives one error for the folder, the command, and the new process together.
 fn not_started(e: &io::Error, folder: &Path) -> No {
-    const NOT_THE_COMMAND: [i32; 5] = [
-        libc::EAGAIN,
-        libc::ENOMEM,
-        libc::EMFILE,
-        libc::ENFILE,
-        libc::E2BIG,
-    ];
-    if e.raw_os_error()
-        .is_some_and(|e| NOT_THE_COMMAND.contains(&e))
+    if let Some(libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::E2BIG) =
+        e.raw_os_error()
     {
-        system(e)
+        not_opened(e)
     } else if !sys::can_enter(folder) {
         no(Reason::Folder, format!("the folder cannot be entered: {e}"))
     } else {
