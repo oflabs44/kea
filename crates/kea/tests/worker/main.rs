@@ -11,6 +11,7 @@ mod room;
 mod update;
 
 use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -756,6 +757,53 @@ fn a_window_that_nobody_opens_ends_in_a_cut() {
     assert!(to > 3 << 20, "{to}");
     server.taken(1, to);
     server.output_at(to, to);
+}
+
+/// Each second it says for one program that it took one byte more, and asks for the other one again,
+/// with a window of one byte. Neither starts the 5 seconds again.
+#[test]
+fn a_server_that_takes_nearly_nothing_stops_no_program() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    let done = [1, 2].map(|id| worker.folder.join(format!("done{id}")));
+    let [_, end] = [1, 2].map(|id| {
+        let done = done[id as usize - 1].display();
+        server.sh(id, &format!("{}; : > {done}; cat", letters(12 << 20, 'x')));
+        server.watch_with_window(id, 0);
+        fill_window(&mut server, id, 0)
+    });
+    let began = Instant::now();
+    for taken in 1.. {
+        let waits: Vec<_> = done.iter().filter(|done| !done.exists()).collect();
+        if waits.is_empty() {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(15), "{waits:?}");
+        server.taken(1, taken);
+        let ask = Ask::Watch {
+            program: ProgramId(2),
+            from: Place(end),
+            window: NonZeroU64::new(1),
+        };
+        server.ask(ask).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The worker remembers an answer also while the window of the program is closed, or the next
+/// server would answer the same question again.
+#[test]
+fn an_answer_counts_beside_a_closed_window() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "stty -echo; exec yes");
+    server.watch_with_window(1, 0);
+    let end = fill_window(&mut server, 1, 0);
+    server.answer(1, end, "\x1b[1;1R");
+    // The answer to a question behind it: the worker has handled it, with the window closed.
+    server.inspect(1);
+    let (_, programs) = worker.serve();
+    assert_eq!(answered(&programs[0]), end);
 }
 
 #[test]
