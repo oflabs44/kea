@@ -1314,10 +1314,16 @@ time.sleep(60)
     server.start(0, &["cat"]).unwrap();
     // Not only once, because often nothing starts at the wrong moment. Without a terminal: when
     // that closes, the system itself ends what is left.
+    let mut missed = 0;
     for id in 1..=20 {
         server.start_plain(id, &["python3", "-c", script]).unwrap();
         server.watch(id, 0).unwrap();
         server.read_until(id, "up");
+        server.signal(id, Target::Session, Signal::Kill).unwrap();
+        // Not to wait for something: what got the signal is gone by then.
+        std::thread::sleep(Duration::from_millis(50));
+        missed += u32::from(!server.inspect(id).1.is_empty());
+
         let nothing_left = (0..40).any(|round| {
             if round > 0 {
                 std::thread::sleep(Duration::from_millis(50));
@@ -1329,6 +1335,9 @@ time.sleep(60)
         server.ended(id);
         server.forget(id).unwrap();
     }
+    // One `kill` misses none on Linux, and on macOS about 1 of 20. From a worker that does not look
+    // again, it misses nearly all.
+    assert!(missed < 15, "one signal was not enough for {missed} of 20");
 }
 
 #[test]
