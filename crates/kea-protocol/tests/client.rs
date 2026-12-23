@@ -5,14 +5,15 @@
 //! never change one after the compatibility promise starts.
 
 use kea_protocol::client::{
-    Called, Commands, Event, FromClient, FromServer, RequestId, encode_answer, read_result,
+    Called, Command, Commands, Event, FromClient, FromServer, Kind, RequestId, Role, encode_answer,
+    read_result,
 };
 use kea_protocol::frame::{Frame, split};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::State;
+use kea_protocol::state::{Content, Pane, State};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn lines(file: &str) -> impl Iterator<Item = (u8, &str)> {
     file.lines().map(|line| {
@@ -124,4 +125,52 @@ fn a_request_without_fields_can_leave_them_out() {
     let content = br#"{"jsonrpc":"2.0","id":"a","method":"events.subscribe"}"#;
     let read = FromClient::decode(Frame { kind: 2, content });
     assert!(matches!(read, Ok(FromClient::Request { .. })), "{read:?}");
+}
+
+/// Saved from a newer client. It must get a hello, or it cannot find out who is too old.
+#[test]
+fn a_hello_with_a_new_role_can_be_read() {
+    let content =
+        br#"{"versions":{"version":9,"oldest":8},"role":"agent","pane":3,"build":"9.0.0"}"#;
+    match FromClient::decode(Frame { kind: 1, content }) {
+        Ok(FromClient::Hello(hello)) => assert_eq!(hello.role, Role::Unknown),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The choices that a newer server can extend without a new version.
+#[test]
+fn a_new_type_or_content_does_not_break_what_is_around_it() {
+    let field = |kind: Value| json!({"name": "a", "about": "", "type": kind, "optional": false});
+    let types = [
+        json!("rest"),
+        json!({"map": ["text", 1]}),
+        json!({"choice": 4}),
+        json!(null),
+    ];
+    for new in types {
+        let args = [
+            field(new.clone()),
+            field(json!({"list": new})),
+            field(json!("pane")),
+        ];
+        let command = json!({"name": "a.b", "about": "", "args": args, "result": []});
+        let read: Command = read_result(command.clone()).unwrap();
+        let unknown = Kind::Unknown(new);
+        assert_eq!(read.args[1].kind, Kind::List(Box::new(unknown.clone())));
+        assert_eq!(
+            (&read.args[0].kind, &read.args[2].kind),
+            (&unknown, &Kind::Pane)
+        );
+        assert_eq!(
+            serde_json::to_value(read).unwrap(),
+            command,
+            "passed on as it came"
+        );
+    }
+    for new in [json!("clock"), json!({"terminal": {"title": "sh"}})] {
+        let pane = json!({"id": 3, "folder": "/", "content": new});
+        let read: Pane = read_result(pane).unwrap();
+        assert_eq!(read.content, Content::Unknown(new));
+    }
 }

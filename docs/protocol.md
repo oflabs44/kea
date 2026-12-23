@@ -331,7 +331,8 @@ The [frames](#frames) and [messages](#messages) are the same, with these differe
 - Only the kinds 1 (hello) and 2 (message) exist so far. The server refuses another kind with `unknown_message`.
 - **An `id` is a whole number from 0 on, or a string** of at most 128 bytes. The answer has the same one.
 - `params` can be left out when a method needs none.
-- The server does the requests of one connection one after the other, and answers in that order. It reads the next request only after the client took the answer. So a client that does not read stops only itself.
+- **Answers can come in any order**, and events can come between a request and its answer. A client finds the request of an answer by its `id`. One that needs an order waits for the answer before it asks again.
+- The server can stop reading from a client that does not take its answers. So a client that does not read stops only itself.
 
 ### Hello of a client
 
@@ -343,6 +344,10 @@ The client says hello first. The server answers with the [hello](#hello) that it
 | `role` | `app`, `command_line`, or `server` |
 | `machine` | Only for the role `server`: which one it is. An app and a command line belong to no machine. |
 | `build` | Version of the program, only to show it |
+
+A server that does not know the `role` says hello all the same, so that the client finds out who is too old.
+
+**The server has a limit for connections:** 256, or fewer when the system allows it few open files. One more gets an error with the reason `no_room` and `id` null in the place of the hello, and is closed. This can come before the client wrote its own hello, so read also when that write fails.
 
 The server closes the connection when the first frame is no good hello, when none came in 5 seconds, or when a second one comes. When the versions do not fit, it still says its hello, and then refuses every request with `version`.
 
@@ -356,9 +361,9 @@ The server closes the connection when the first frame is no good hello, when non
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 
-**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"` (an ID or a name), `"tab"`, `"pane"`, `"object"` (from the state), `{"choice":[…]}`, or `{"list":<type>}`.
+**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"whole_project"` (as in the state), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. A newer server can have [other types](#choices-that-can-grow).
 
-**`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save.
+**`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
 An argument that the command does not have is refused with `invalid_params`. This differs from a field of a message, which is skipped: a command that skips an argument does something else than it was asked.
 
@@ -372,11 +377,11 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 | Tab | `id`, `name` or null, `layout` |
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
-| Pane | `id`, `folder`, `content`: `"empty"` so far |
+| Pane | `id`, `folder`, `content`: `"empty"` so far, and [others later](#choices-that-can-grow) |
 
-- `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep.
+- `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - `share` is in 1/10,000 of the split. All shares of a split together are 10,000.
-- **An ID is a number** that the server gives once: never to two things, and never again.
+- **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
 
 ### Events
@@ -409,7 +414,22 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | 102 | `no_such_pane` | No tab shows a pane with this ID |
 | 103 | `name_taken` | Another project has this name |
 | 104 | `not_empty` | The project still has panes |
-| 105 | `no_room` | A pane is too small to split, a split would be too deep, or the state too large |
+| 105 | `no_room` | A pane is too small to split, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
+
+### Choices that can grow
+
+On this link, plugins and newer servers bring new values, and an old client cannot be repaired afterwards. So these choices get new values without a new version, and **every client must survive a value that it does not know**, of any form:
+
+| Choice | What an old client does with a new value |
+| --- | --- |
+| The type of an argument | It shows the command, and refuses only this argument |
+| The type of a result | It shows the value by its shape |
+| A `choice` in a description, such as the direction of a split or what closing did | It takes the values from the description. In a result, it shows a text that it does not know. |
+| The `content` of a pane | It shows the pane in its place, and says that it does not know what is in it |
+| A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
+| The `role` of a client, for an old server | It says hello |
+
+**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 
@@ -418,6 +438,7 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | A new field that is safe to skip | no |
 | A new method, kind of frame, or reason with a new code, when the sender can do without it | no |
 | A field where skipping it does the wrong thing | make it a new method |
+| A new value in a [choice that can grow](#choices-that-can-grow), on the link to a client | no |
 | A new value in any other choice, such as a signal or a state | yes |
 | Removing or renaming something, a new meaning, a new required field | yes, and the old version stays supported |
 | Raising `oldest` | only when no such worker can still run |

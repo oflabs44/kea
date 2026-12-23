@@ -6,22 +6,26 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::state::Project;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::model::Model;
+use crate::model::{HIGHEST, Model};
 
 /// Raise it with every change of the form, also a new field: an older Kea would drop a field that
 /// it does not know when it writes the file again.
 const VERSION: u32 = 1;
 
 const NAME: &str = "state.json";
+
+/// The largest state, as JSON. It must fit in one message, with room for what is around it.
+pub const MAX_STATE: usize = MAX_JSON / 2;
 
 /// How long it waits after a write that failed, when nothing new comes.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -51,24 +55,44 @@ pub struct Loaded {
     pub model: Model,
 }
 
-/// Reads the file. A server without one starts empty, as a new machine.
+/// Reads the file. A server without one starts empty, as a new machine, and writes it. One that is
+/// there stays as it is until something changes, so a full disk does not keep the server away.
 pub fn load(folder: &Path) -> io::Result<Loaded> {
     let path = folder.join(NAME);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
+    // Also one that leads nowhere.
+    if fs::symlink_metadata(&path).is_ok_and(|file| file.is_symlink()) {
+        return Err(io::Error::other(format!(
+            "{} is a link, and Kea would replace it with a file when it saves. \
+             Put the file itself there.",
+            path.display()
+        )));
+    }
+    match fs::read(&path) {
+        Ok(bytes) => parse(&bytes).map_err(|why| cannot_use(&path, &why)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Loaded {
+            let new = Loaded {
                 machine: MachineId::try_from(random()?).map_err(io::Error::other)?,
                 revision: 0,
                 model: Model {
                     next_id: 1,
                     projects: Vec::new(),
                 },
-            });
+            };
+            // Now, because the machine ID must stay from here on.
+            let bytes = encode(&new.machine, new.revision, &new.model);
+            swap(folder, &bytes).map_err(|e| io::Error::other(cannot_save(&path, &e)))?;
+            Ok(new)
         }
-        Err(e) => return Err(cannot_use(&path, &e.to_string())),
-    };
-    parse(&bytes).map_err(|why| cannot_use(&path, &why))
+        Err(e) => Err(cannot_use(&path, &e.to_string())),
+    }
+}
+
+fn cannot_save(path: &Path, e: &io::Error) -> String {
+    format!(
+        "cannot save the state in {}: {e}.\n\
+         Check that the disk has room, and that you may write in this folder.",
+        path.display()
+    )
 }
 
 fn cannot_use(path: &Path, why: &str) -> io::Error {
@@ -98,6 +122,13 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         projects: file.projects.into_iter().map(Arc::new).collect(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
+    if file.revision > HIGHEST {
+        return Err("it breaks a rule (its revision is too high)".to_owned());
+    }
+    // As this server would write it: spaces between the fields do not count.
+    if encode(&file.machine, file.revision, &model).len() > MAX_STATE {
+        return Err("it breaks a rule (it is larger than 2 MiB)".to_owned());
+    }
     Ok(Loaded {
         machine: file.machine,
         revision: file.revision,
@@ -144,18 +175,19 @@ struct Snapshot {
 }
 
 impl Saver {
-    /// `bytes` is the state of `revision`. It is on disk when this returns.
-    pub fn start(folder: &Path, revision: u64, bytes: &[u8]) -> io::Result<Saver> {
+    /// `revision` is the one on disk.
+    pub fn start(folder: &Path, revision: u64) -> io::Result<Saver> {
         let folder = folder.to_owned();
-        swap(&folder, bytes)?;
         let (tell, progress) = watch::channel(Progress {
             tried: revision,
             saved: revision,
         });
         let newest = Arc::new((Mutex::new(None), Condvar::new()));
         let shared = newest.clone();
-        (thread::Builder::new().name("kea state file".into()))
-            .spawn(move || write_all(&folder, &shared, &tell))?;
+        (thread::Builder::new().name("kea state file".into())).spawn({
+            let complain = complainer()?;
+            move || write_all(&folder, &shared, &tell, &complain)
+        })?;
         Ok(Saver { newest, progress })
     }
 
@@ -168,10 +200,23 @@ impl Saver {
     }
 }
 
+/// Writes what it gets to the error output, in a thread of its own: when nobody reads that, a
+/// write can stand still, and the saving must go on. So send with `try_send`.
+fn complainer() -> io::Result<mpsc::SyncSender<String>> {
+    let (complain, complaints) = mpsc::sync_channel::<String>(1);
+    (thread::Builder::new().name("kea error output".into())).spawn(move || {
+        for complaint in complaints {
+            let _ = writeln!(io::stderr(), "kea serve: {complaint}");
+        }
+    })?;
+    Ok(complain)
+}
+
 fn write_all(
     folder: &Path,
     (newest, came): &(Mutex<Option<Snapshot>>, Condvar),
     tell: &watch::Sender<Progress>,
+    complain: &mpsc::SyncSender<String>,
 ) {
     let mut failed: Option<Snapshot> = None;
     loop {
@@ -190,7 +235,10 @@ fn write_all(
         drop(guard);
         let written = swap(folder, &snapshot.bytes);
         if let Err(e) = &written {
-            let _ = writeln!(io::stderr(), "kea serve: cannot save the state: {e}");
+            let why = cannot_save(&folder.join(NAME), e);
+            let again = "Until then, the changes are only in this server, which keeps trying.";
+            // Full: nobody reads the ones before.
+            let _ = complain.try_send(format!("{why} {again}"));
         }
         tell.send_modify(|progress| {
             progress.tried = snapshot.revision;

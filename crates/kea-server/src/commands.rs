@@ -11,10 +11,11 @@ use crate::registry::{Registry, choices, fields};
 pub fn all() -> Registry {
     let mut all = Registry::default();
     all.add("project.new", "Make a project", project_new);
+    all.add("project.list", "Show every project", project_list);
     all.add(
-        "project.list",
-        "Show every project with its tabs and panes",
-        project_list,
+        "project.show",
+        "Show a project with its tabs and panes",
+        project_show,
     );
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
@@ -55,6 +56,16 @@ fields! {
     struct Projects {
         /// Every project, in order
         projects: Vec<Project>,
+    }
+
+    struct ProjectShow {
+        /// The project
+        project: ProjectRef,
+    }
+
+    struct ShownProject {
+        /// The project, with everything in it
+        project: Project,
     }
 
     struct ProjectRename {
@@ -121,6 +132,12 @@ fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
         .map(|p| (**p).clone())
         .collect();
     Ok(Projects { projects })
+}
+
+fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Refusal> {
+    let at = draft.model.position(&args.project)?;
+    let project = (*draft.model.projects[at]).clone();
+    Ok(ShownProject { project })
 }
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {

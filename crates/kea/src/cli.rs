@@ -6,7 +6,10 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use kea_client::{Command, Connection, Error, Field, Kind, Profile, Reason, Role, Text};
+use kea_client::{
+    Axis, Command, Connection, Content, Error, Field, Kind, Layout, Pane, Profile, Project, Reason,
+    Role, Text,
+};
 use serde_json::{Map, Value, json};
 
 /// The options that every command has. No argument of a command can have one of these names.
@@ -141,7 +144,13 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     };
     let mut connection = connection?;
     let commands = connection.commands().await?;
-    let (command, words) = find(&commands, &words)?;
+    let (command, words) = match find(&commands, &words)? {
+        Found::Command(command, words) => (command, words),
+        Found::Group(commands) if json => {
+            return Ok(format!("{}\n", json!({ "commands": commands })));
+        }
+        Found::Group(commands) => return Ok(format!("Commands:\n{}", list(&commands))),
+    };
     let args = match arguments(command, words) {
         Ok(Parsed::Args(args)) => args,
         Ok(Parsed::Help) if json => return Ok(format!("{}\n", json!(command))),
@@ -159,22 +168,25 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     let mut text = String::new();
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
-        false => show_fields(&mut text, 0, &called.result),
+        false => show_result(&mut text, command, called.result),
     }
     Ok(text)
 }
 
-/// The command that the first words name, and the words after it. `pane split` and `pane.split`
-/// are the same.
-fn find<'a, 'w>(
-    commands: &'a [Command],
-    words: &'w [OsString],
-) -> Result<(&'a Command, &'w [OsString]), Failure> {
+enum Found<'a, 'w> {
+    /// With the words after its name.
+    Command(&'a Command, &'w [OsString]),
+    /// The help of a group, such as `pane --help`.
+    Group(Vec<&'a Command>),
+}
+
+/// What the first words name. `pane split` and `pane.split` are the same.
+fn find<'a, 'w>(commands: &'a [Command], words: &'w [OsString]) -> Result<Found<'a, 'w>, Failure> {
     let texts: Vec<&str> = words.iter().map_while(|word| word.to_str()).collect();
     for len in (1..=texts.len()).rev() {
         let name = texts[..len].join(".");
         if let Some(command) = commands.iter().find(|command| command.name == name) {
-            return Ok((command, &words[len..]));
+            return Ok(Found::Command(command, &words[len..]));
         }
     }
     let first = words.first().map(|word| word.display().to_string());
@@ -182,12 +194,21 @@ fn find<'a, 'w>(
     let group = format!("{first}.");
     let near: Vec<_> = (commands.iter())
         .filter(|command| command.name.starts_with(&group))
-        .map(|command| format!("\n  {}", usage(command)))
         .collect();
-    Err(Failure::Usage(match near.is_empty() {
-        true => format!("unknown argument '{first}': no command starts with it. See 'kea --help'"),
-        false => format!("'{first}' needs one of:{}", near.concat()),
-    }))
+    if near.is_empty() {
+        let why = "no command starts with it. See 'kea --help'";
+        return Err(Failure::Usage(format!("unknown argument '{first}': {why}")));
+    }
+    if words.get(1).is_some_and(is_help) {
+        return Ok(Found::Group(near));
+    }
+    let near = near.iter().map(|c| format!("\n  {}", usage(c)));
+    let near: String = near.collect();
+    Err(Failure::Usage(format!("'{first}' needs one of:{near}")))
+}
+
+fn is_help(word: &OsString) -> bool {
+    word == "--help" || word == "-h"
 }
 
 enum Parsed {
@@ -206,7 +227,7 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             positions.extend(words);
             break;
         }
-        if text == "--help" || text == "-h" {
+        if is_help(word) {
             return Ok(Parsed::Help);
         }
         let Some(option) = text.strip_prefix("--") else {
@@ -247,20 +268,25 @@ fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<
 
 /// A word as the value that the server wants. The server checks it again.
 fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
-    if let Kind::Path = kind {
-        return Ok(json!(Text::from(
-            absolute(Path::new(word))?.into_os_string()
-        )));
+    match kind {
+        Kind::Path => {
+            let path = absolute(Path::new(word))?.into_os_string();
+            return Ok(json!(Text::from(path)));
+        }
+        Kind::Unknown(_) => return Err("has a type that this 'kea' does not know: update it"),
+        _ => {}
     }
     let text = word.to_str().ok_or("is not UTF-8")?;
-    let number = || text.parse::<u64>().ok().map(Value::from);
+    // Rust also reads `+1` as a number, but that can be the name of a project.
+    let digits = text.bytes().all(|b| b.is_ascii_digit());
+    let number = || text.parse::<u64>().ok().filter(|_| digits).map(Value::from);
     match kind {
         Kind::Project => Ok(number().unwrap_or_else(|| json!(text))),
         Kind::Tab | Kind::Pane => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
         }
-        Kind::Object | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
+        Kind::WholeProject | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
         _ => Ok(json!(text)),
     }
 }
@@ -303,8 +329,9 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Tab => "tab".to_owned(),
         Kind::Pane => "pane".to_owned(),
         Kind::Choice(values) => values.join("|"),
-        Kind::Object => "object".to_owned(),
+        Kind::WholeProject => "whole project".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
+        Kind::Unknown(_) => "unknown type".to_owned(),
     }
 }
 
@@ -339,35 +366,185 @@ async fn help(
     if json {
         return Ok(format!("{}\n", json!({ "commands": commands })));
     }
-    let mut help = format!("{built_in}\nCommands of the server:\n");
-    for command in &commands {
-        help += &format!("  {}\n      {}\n", usage(command), command.about);
-    }
-    Ok(help)
+    let commands = list(&commands.iter().collect::<Vec<_>>());
+    Ok(format!("{built_in}\nCommands of the server:\n{commands}"))
 }
 
-/// Any result, by its shape alone.
+fn list(commands: &[&Command]) -> String {
+    let line = |c: &&Command| format!("  {}\n      {}\n", usage(c), c.about);
+    commands.iter().map(line).collect()
+}
+
+/// The two types that have a form of their own, and everything else by its shape.
+fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
+    for Field { name, kind, .. } in &command.result {
+        // A project from a newer server that this program cannot read is shown by its shape.
+        let form = match (kind, result.get(name)) {
+            (Kind::WholeProject, Some(value)) => {
+                serde_json::from_value(value.clone()).ok().map(tree)
+            }
+            (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
+                serde_json::from_value(value.clone()).ok().map(table)
+            }
+            _ => None,
+        };
+        if let Some(form) = form {
+            result.remove(name);
+            *text += &form;
+        }
+    }
+    show_fields(text, 0, &result);
+}
+
+/// One line for each project.
+fn table(projects: Vec<Project>) -> String {
+    if projects.is_empty() {
+        return "No projects.\n".to_owned();
+    }
+    let head = ["ID", "NAME", "TABS", "PANES", "HIDDEN", "FOLDERS"];
+    let mut rows = vec![head.map(str::to_owned)];
+    for project in projects {
+        let panes: usize = project.tabs.iter().map(|tab| count(&tab.layout)).sum();
+        let folders: Vec<_> = project.folders.into_iter().map(folder).collect();
+        rows.push([
+            project.id.0.to_string(),
+            clean(&project.name),
+            project.tabs.len().to_string(),
+            panes.to_string(),
+            project.hidden.len().to_string(),
+            folders.join(", "),
+        ]);
+    }
+    let width = |at: usize| rows.iter().map(|row| row[at].chars().count()).max();
+    let widths: [usize; 6] = std::array::from_fn(|at| width(at).unwrap_or(0));
+    let [
+        id_width,
+        name_width,
+        tabs_width,
+        panes_width,
+        hidden_width,
+        _,
+    ] = widths;
+    let line = |[id, name, tabs, panes, hidden, folders]: &[String; 6]| {
+        let line = format!(
+            "{id:<id_width$}  {name:<name_width$}  {tabs:>tabs_width$}  {panes:>panes_width$}  \
+             {hidden:>hidden_width$}  {folders}"
+        );
+        format!("{}\n", line.trim_end())
+    };
+    rows.iter().map(line).collect()
+}
+
+fn count(layout: &Layout) -> usize {
+    match layout {
+        Layout::Pane(_) => 1,
+        Layout::Split { parts, .. } => parts.iter().map(|part| count(&part.layout)).sum(),
+    }
+}
+
+/// A line for each pane, indented by its splits.
+fn tree(project: Project) -> String {
+    let mut text = format!("project {}: {}\n", project.id.0, clean(&project.name));
+    for path in project.folders {
+        text += &format!("  folder: {}\n", folder(path));
+    }
+    for tab in project.tabs {
+        text += &match tab.name {
+            Some(name) => format!("  tab {}: {}\n", tab.id.0, clean(&name)),
+            None => format!("  tab {}\n", tab.id.0),
+        };
+        show_layout(&mut text, 4, "", tab.layout);
+    }
+    if !project.hidden.is_empty() {
+        text += "  hidden:\n";
+    }
+    for pane in project.hidden {
+        show_layout(&mut text, 4, "", Layout::Pane(pane));
+    }
+    text
+}
+
+/// `share`: how much of the split around it this takes.
+fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
+    *text += &format!("{:indent$}{share}", "");
+    match layout {
+        Layout::Pane(Pane {
+            id,
+            folder: path,
+            content,
+        }) => {
+            let content = match content {
+                Content::Empty => "",
+                Content::Unknown(_) => " (this 'kea' does not know what is in it)",
+            };
+            *text += &format!("pane {}{content}  {}\n", id.0, folder(path));
+        }
+        Layout::Split { axis, parts } => {
+            *text += match axis {
+                Axis::Row => "left to right:\n",
+                Axis::Column => "top to bottom:\n",
+            };
+            for part in parts {
+                let share = format!("{}%  ", f64::from(part.share) / 100.0);
+                show_layout(text, indent + 2, &share, part.layout);
+            }
+        }
+    }
+}
+
+fn folder(path: Text) -> String {
+    clean(&OsString::from(path).to_string_lossy())
+}
+
+/// A text without the characters that a terminal would obey. A path can have some.
+fn clean(text: &str) -> String {
+    let mut clean = String::new();
+    for c in text.chars() {
+        match c.is_control() {
+            true => clean.extend(c.escape_default()),
+            false => clean.push(c),
+        }
+    }
+    clean
+}
+
+/// Any result, by its shape alone. A field without a value is left out: a word for it could also
+/// be a value.
 fn show_fields(text: &mut String, indent: usize, fields: &Map<String, Value>) {
     for (name, value) in fields {
+        if is_nothing(value) {
+            continue;
+        }
         *text += &format!("{:indent$}{name}:", "");
         show(text, indent, value);
+    }
+}
+
+fn is_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(entries) => entries.is_empty(),
+        Value::Object(fields) => fields.values().all(is_nothing),
+        _ => false,
     }
 }
 
 /// The value of a field or an entry, after its name or its `-`.
 fn show(text: &mut String, indent: usize, value: &Value) {
     match value {
-        Value::Object(fields) if !fields.is_empty() => {
+        // An entry of a list: its `-` stays, so that the others can be counted.
+        value if is_nothing(value) => text.push('\n'),
+        Value::Object(fields) => {
             text.push('\n');
             show_fields(text, indent + 2, fields);
         }
-        Value::Array(entries) if !entries.is_empty() => {
+        Value::Array(entries) => {
             text.push('\n');
             for entry in entries {
                 *text += &format!("{:1$}-", "", indent + 2);
                 match entry {
                     // The first field is on the line of the `-`.
-                    Value::Object(fields) if !fields.is_empty() => {
+                    Value::Object(fields) if !is_nothing(entry) => {
                         let mut entry = String::new();
                         show_fields(&mut entry, indent + 4, fields);
                         *text += &entry[indent + 3..];
@@ -376,18 +553,7 @@ fn show(text: &mut String, indent: usize, value: &Value) {
                 }
             }
         }
-        Value::Object(_) | Value::Array(_) | Value::Null => *text += " none\n",
-        // A path can have characters that a terminal would obey.
-        Value::String(value) => {
-            text.push(' ');
-            for c in value.chars() {
-                match c.is_control() {
-                    true => text.extend(c.escape_default()),
-                    false => text.push(c),
-                }
-            }
-            text.push('\n');
-        }
+        Value::String(value) => *text += &format!(" {}\n", clean(value)),
         value => *text += &format!(" {value}\n"),
     }
 }

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command};
-use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Position, Project, ProjectId, State};
@@ -14,12 +13,9 @@ use kea_protocol::text::Text;
 use tokio::sync::watch;
 
 use crate::commands;
-use crate::file::{self, Loaded, Saver};
-use crate::model::{Model, Refusal, refuse};
+use crate::file::{self, Loaded, MAX_STATE, Saver};
+use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::registry::{Object, Registry};
-
-/// The largest state, as JSON. It must fit in one message, with room for what is around it.
-const MAX_STATE: usize = MAX_JSON / 2;
 
 /// What a command works on: a copy of the state, which becomes the state when it is done.
 pub struct Draft {
@@ -46,6 +42,12 @@ struct Current {
     changed: BTreeMap<ProjectId, u64>,
 }
 
+/// What a command did to the state.
+enum Effect {
+    Nothing,
+    Changed,
+}
+
 impl Core {
     pub fn new(loaded: Loaded, folder: &Path, home: PathBuf) -> io::Result<Core> {
         let Loaded {
@@ -53,10 +55,8 @@ impl Core {
             revision,
             model,
         } = loaded;
-        // Also at the first start: the machine ID must stay from now on.
-        let bytes = file::encode(&machine, revision, &model);
         Ok(Core {
-            saver: Saver::start(folder, revision, &bytes)?,
+            saver: Saver::start(folder, revision)?,
             machine,
             registry: commands::all(),
             home: home.into_os_string().into(),
@@ -90,14 +90,22 @@ impl Core {
         self.registry.describe(command)
     }
 
-    /// Runs a command, and waits until its change is on disk or cannot be written.
+    /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
+    /// nothing waits for nothing.
     pub async fn call(&self, command: &str, args: Object) -> Result<Called, Refusal> {
-        let (revision, result) = self.change(command, args)?;
+        let (revision, effect, result) = self.change(command, args)?;
         let mut progress = self.saver.progress.clone();
-        let saved = match progress.wait_for(|p| p.tried >= revision).await {
-            Ok(progress) => progress.saved >= revision,
-            // The thread that writes is gone.
-            Err(_) => false,
+        let saved = match effect {
+            Effect::Changed => match progress.wait_for(|p| p.tried >= revision).await {
+                Ok(progress) => progress.saved >= revision,
+                // The thread that writes is gone.
+                Err(_) => false,
+            },
+            // The last write that ended, whoever it was for.
+            Effect::Nothing => {
+                let progress = progress.borrow();
+                progress.saved >= progress.tried
+            }
         };
         Ok(Called {
             revision,
@@ -107,7 +115,7 @@ impl Core {
     }
 
     /// The only place that changes the state.
-    fn change(&self, command: &str, args: Object) -> Result<(u64, Object), Refusal> {
+    fn change(&self, command: &str, args: Object) -> Result<(u64, Effect, Object), Refusal> {
         let mut current = self.current();
         let mut draft = Draft {
             model: current.model.clone(),
@@ -116,9 +124,12 @@ impl Core {
         let result = self.registry.run(command, &mut draft, args)?;
         let model = draft.model;
         if model.projects == current.model.projects {
-            return Ok((current.revision, result));
+            return Ok((current.revision, Effect::Nothing, result));
         }
         model.check()?;
+        if current.revision >= HIGHEST {
+            return refuse(Reason::NoRoom, "the server has no new revisions left");
+        }
         let revision = current.revision + 1;
         let bytes = file::encode(&self.machine, revision, &model);
         if bytes.len() > MAX_STATE {
@@ -140,7 +151,7 @@ impl Core {
         // Under the lock, so that an older state never takes the place of a newer one.
         self.saver.save(revision, bytes);
         self.revision.send_replace(revision);
-        Ok((revision, result))
+        Ok((revision, Effect::Changed, result))
     }
 
     pub fn state(&self) -> State {

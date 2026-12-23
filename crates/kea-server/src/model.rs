@@ -21,9 +21,16 @@ const SMALLEST: u16 = 100;
 /// The most splits inside each other. JSON readers have a limit too: 128 levels for `serde_json`,
 /// and a split takes four.
 const DEEPEST: usize = 16;
+/// The most panes in one tab. Not the most parts of a split: closing a pane can join two splits,
+/// and a close is never refused.
+const MOST_PANES: usize = 256;
 const LONGEST_NAME: usize = 200;
 /// The system takes no longer one on Linux, and a shorter one on macOS.
 const LONGEST_PATH: usize = 4096;
+
+/// The highest number for an ID or a revision: above it, not every language can read them. No use
+/// of Kea gets there, only a state file that somebody changed.
+pub const HIGHEST: u64 = 1 << 53;
 
 /// Why a command is not done.
 #[derive(Debug)]
@@ -170,6 +177,7 @@ impl Model {
         let (at, tab_at, old) = self.find(pane)?;
         let closed = match old.content {
             Content::Empty => Closed::Ended,
+            Content::Unknown(_) => return unknown_content(),
         };
         let tabs = &mut Arc::make_mut(&mut self.projects[at]).tabs;
         let tab = tabs.remove(tab_at);
@@ -182,6 +190,9 @@ impl Model {
 
     /// All rules for the state.
     pub fn check(&self) -> Result<(), Refusal> {
+        if self.next_id > HIGHEST {
+            return refuse(Reason::NoRoom, "the server has no new IDs left");
+        }
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         let mut is_new = |id: u64| id < self.next_id && ids.insert(id);
@@ -209,11 +220,17 @@ impl Model {
                     check_name(name)?;
                 }
                 check_layout(&tab.layout, DEEPEST)?;
+                if panes(&tab.layout).len() > MOST_PANES {
+                    return refuse(Reason::NoRoom, "a tab has at most 256 panes");
+                }
                 fine &= is_new(tab.id.0);
             }
             let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
             for pane in shown.chain(&project.hidden) {
                 check_folder(&pane.folder)?;
+                if let Content::Unknown(_) = pane.content {
+                    return unknown_content();
+                }
                 fine &= is_new(pane.id.0);
             }
             if !fine {
@@ -229,6 +246,10 @@ impl Model {
 pub enum Closed {
     /// The pane is gone.
     Ended,
+}
+
+fn unknown_content<T>() -> Result<T, Refusal> {
+    refuse(Reason::System, "this Kea does not know what is in a pane")
 }
 
 fn check_name(name: &str) -> Result<(), Refusal> {
@@ -357,12 +378,17 @@ fn without(layout: Layout, gone: PaneId) -> Option<Layout> {
         layout => vec![Part { layout, ..part }],
     });
     let mut parts: Vec<Part> = parts.collect();
-    // A very small split can have more parts than space: then the largest part gives some.
-    while let Some(none) = parts.iter().position(|part| part.share == 0) {
-        if let Some(largest) = parts.iter_mut().max_by_key(|part| part.share) {
-            largest.share -= 1;
+    // A very small split can have more parts than space: then the largest part gives some. Each
+    // part gets its turn once, so this ends also when there is not enough for all.
+    for at in 0..parts.len() {
+        if parts[at].share > 0 {
+            continue;
         }
-        parts[none].share = 1;
+        let largest = parts.iter_mut().max_by_key(|part| part.share);
+        if let Some(largest) = largest.filter(|part| part.share > 1) {
+            largest.share -= 1;
+            parts[at].share = 1;
+        }
     }
     Some(Layout::Split { axis, parts })
 }
@@ -382,4 +408,54 @@ fn scaled(mut parts: Vec<Part>, whole: u16) -> Vec<Part> {
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn pane(id: u64) -> Layout {
+        Layout::Pane(Pane {
+            id: PaneId(id),
+            folder: Text::Utf8("/".to_owned()),
+            content: Content::Empty,
+        })
+    }
+
+    fn halves(axis: Axis, layouts: [Layout; 2]) -> Layout {
+        let parts = layouts.map(|layout| Part {
+            share: WHOLE / 2,
+            layout,
+        });
+        let parts = parts.into();
+        Layout::Split { axis, parts }
+    }
+
+    /// No command gets there, because a tab has far fewer panes. It must end all the same: a loop
+    /// here stops the whole server.
+    #[test]
+    fn a_close_ends_also_with_more_parts_than_space() {
+        // Closing the first pane of a side brings its 6,000 parts up into the outer split.
+        let side = |first: u64| {
+            let parts = (1..=6000).map(|n| Part {
+                share: 1,
+                layout: pane(first + n),
+            });
+            let parts = parts.collect();
+            let axis = Axis::Row;
+            halves(Axis::Column, [pane(first), Layout::Split { axis, parts }])
+        };
+        let layout = halves(Axis::Row, [side(10_000), side(20_000)]);
+        let (tell, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let layout = without(layout, PaneId(10_000)).unwrap();
+            let layout = without(layout, PaneId(20_000)).unwrap();
+            tell.send(panes(&layout).len())
+        });
+        let left = done.recv_timeout(Duration::from_secs(60));
+        assert_eq!(left.expect("it never ends"), 12_000);
+    }
 }

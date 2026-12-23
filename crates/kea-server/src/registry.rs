@@ -222,7 +222,8 @@ arguments! {
     ProjectId => Kind::Project,
     TabId => Kind::Tab,
     PaneId => Kind::Pane,
-    Vec<Project> => Kind::List(Box::new(Kind::Object)),
+    Project => Kind::WholeProject,
+    Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
 }
 
 /// Enums whose values are texts.

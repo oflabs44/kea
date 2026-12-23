@@ -4,13 +4,17 @@ mod client;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
 
-use kea_protocol::client::{Ask, FromServer, VERSIONS};
+use kea_protocol::client::{Ask, FromClient, FromServer, RequestId, VERSIONS, encode_answer};
+use kea_protocol::frame;
 use kea_protocol::hello::Versions;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Axis, Layout, Pane, State};
+use kea_protocol::state::{Axis, Layout, Pane, Position, State};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
@@ -149,6 +153,7 @@ fn a_command_that_breaks_a_rule_changes_nothing() {
     let before = client.state();
 
     let long = "x".repeat(201);
+    let long_path = format!("/{}", "x".repeat(4096));
     let cases = [
         ("project.new", json!({"name": "shop"}), Reason::NameTaken),
         ("project.new", json!({"name": "42"}), Reason::InvalidParams),
@@ -167,6 +172,11 @@ fn a_command_that_breaks_a_rule_changes_nothing() {
         (
             "project.new",
             json!({"name": "x", "folder": "/a\0"}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"name": "x", "folder": long_path}),
             Reason::InvalidParams,
         ),
         ("project.new", json!({"nam": "x"}), Reason::InvalidParams),
@@ -263,6 +273,50 @@ fn a_layout_holds_after_any_splits_and_closes() {
     }
 }
 
+/// A close can need more space than a split with too many parts has.
+#[test]
+fn a_tab_has_a_limit_and_a_full_one_can_still_close_panes() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    client.call("project.new", json!({"name": "shop"})).unwrap();
+    let mut open = vec![client.get("tab.new", json!({"project": "shop"}), "pane")];
+    let mut split = |pane: u64, direction: &str| {
+        let args = json!({"pane": pane, "direction": direction});
+        let split = client.call("pane.split", args)?;
+        Ok(split.result["pane"].as_u64().unwrap())
+    };
+    // Every pane once in each round, so that none gets too small and no split too deep.
+    for direction in ["right", "down"].into_iter().cycle().take(8) {
+        for at in 0..open.len() {
+            open.push(split(open[at], direction).unwrap());
+        }
+    }
+    assert_eq!(open.len(), 256);
+    assert_eq!(split(open[0], "right"), Err(Reason::NoRoom));
+    for (closed, pane) in open.iter().enumerate() {
+        client.call("pane.close", json!({"pane": pane})).unwrap();
+        assert_eq!(pane_ids(&client.state()).len(), 255 - closed);
+    }
+}
+
+#[test]
+fn a_pane_that_is_too_small_is_not_split() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    client.call("project.new", json!({"name": "shop"})).unwrap();
+    let pane = client.get("tab.new", json!({"project": "shop"}), "pane");
+    let right = json!({"pane": pane, "direction": "right"});
+    let refused = (0..100).find_map(|_| client.call("pane.split", right.clone()).err());
+    assert_eq!(refused, Some(Reason::NoRoom));
+    // Half of 157 is less than 1 percent.
+    assert_eq!(
+        short(&client.state().projects[0].tabs[0].layout),
+        "Row(157:3 156:9 312:8 625:7 1250:6 2500:5 5000:4)"
+    );
+}
+
 /// JSON has a limit for how deep it can be, and a state above it could never be read again.
 #[test]
 fn the_deepest_layout_can_still_be_read() {
@@ -335,7 +389,7 @@ fn the_command_line_is_made_from_what_the_server_says() {
 fn a_wrong_use_is_told_before_anything_happens() {
     let home = Home::new();
     let server = home.serve();
-    let cases: [(&[&str], &str); 12] = [
+    let cases: [(&[&str], &str); 13] = [
         (&["nope"], "'nope'"),
         (&["."], "'.'"),
         (&["pane"], "kea pane split <pane>"),
@@ -348,6 +402,7 @@ fn a_wrong_use_is_told_before_anything_happens() {
         (&["project", "new", "a", "--folder"], "'--folder'"),
         (&["project", "new", "a", "--name", "b"], "'a'"),
         (&["project", "list", "--profile", "../x"], "profile"),
+        (&["pane", "close", "+3"], "not a number"),
     ];
     for (args, named) in cases {
         let out = home.kea(args);
@@ -361,6 +416,149 @@ fn a_wrong_use_is_told_before_anything_happens() {
     let out = home.kea(&["project", "new", "--", "--name"]);
     assert!(out.status.success());
     assert_eq!(server.client().state().projects[0].name, "--name");
+}
+
+#[test]
+fn a_group_has_a_help_of_its_own() {
+    let home = Home::new();
+    let _server = home.serve();
+    let out = home.kea(&["pane", "--help"]);
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(help.contains("kea pane split <pane>") && !help.contains("kea tab"));
+    assert_eq!(home.kea(&["nope", "--help"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_project_whose_name_looks_like_a_number_is_not_mixed_up() {
+    let home = Home::new();
+    let server = home.serve();
+    home.call(&["project", "new", "first"]);
+    home.call(&["project", "new", "+1"]);
+    home.call(&["project", "rename", "+1", "second"]);
+    let state = server.client().state();
+    let names: Vec<_> = state.projects.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["first", "second"]);
+}
+
+#[test]
+fn projects_are_shown_for_a_person() {
+    let home = Home::new();
+    let server = home.serve();
+    let show = |args: &[&str]| String::from_utf8(home.kea(args).stdout).unwrap();
+    assert_eq!(show(&["project", "list"]), "No projects.\n");
+    let mut client = server.client();
+    // A folder can have characters that a terminal would obey.
+    let args = json!({"name": "shop", "folder": "/a\u{1b}[2J"});
+    client.call("project.new", args).unwrap();
+    home.call(&["tab", "new", "shop", "--name", "none"]);
+    home.call(&["pane", "split", "3", "right"]);
+    home.call(&["pane", "split", "4", "down", "--folder", "/b"]);
+    home.call(&["tab", "new", "shop"]);
+    home.call(&["project", "new", "a longer name"]);
+    assert_eq!(
+        show(&["project", "list"]),
+        "ID  NAME           TABS  PANES  HIDDEN  FOLDERS\n\
+         1   shop              2      4       0  /a\\u{1b}[2J\n\
+         8   a longer name     0      0       0\n"
+    );
+    assert_eq!(
+        show(&["project", "show", "shop"]),
+        "project 1: shop\n\
+         \x20 folder: /a\\u{1b}[2J\n\
+         \x20 tab 2: none\n\
+         \x20   left to right:\n\
+         \x20     50%  pane 3  /a\\u{1b}[2J\n\
+         \x20     50%  top to bottom:\n\
+         \x20       50%  pane 4  /a\\u{1b}[2J\n\
+         \x20       50%  pane 5  /b\n\
+         \x20 tab 6\n\
+         \x20   pane 7  /a\\u{1b}[2J\n"
+    );
+    // For a program, both have everything.
+    let list = home.call(&["project", "list"]);
+    assert_eq!(list["projects"], json!(client.state().projects));
+    let shown = home.call(&["project", "show", "shop"]);
+    assert_eq!(shown["project"], list["projects"][0]);
+}
+
+/// Answers one client as a newer server would, and gives the commands that it was asked to do.
+fn newer_server(home: &Home, commands: &Value, result: &Value) -> Vec<String> {
+    let _ = fs::remove_file(home.socket());
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let mut asked = Vec::new();
+    let (mut stream, _) = listener.accept().unwrap();
+    let hello = br#"{"versions":{"version":2,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"2"}"#;
+    while let Ok(Some(frame)) = frame::read(&mut stream, &mut Vec::new()) {
+        let answer = match FromClient::decode(frame).unwrap() {
+            FromClient::Hello(_) => {
+                let len = u32::try_from(hello.len() + 1).unwrap().to_be_bytes();
+                [&len[..], &[1], hello].concat()
+            }
+            FromClient::Request { id, ask } => match ask {
+                Ask::ListCommands {} => encode_answer(&id, &json!({"commands": commands})).unwrap(),
+                Ask::CallCommand { command, .. } => {
+                    asked.push(command);
+                    let called = json!({"revision": 1, "saved": true, "result": result});
+                    encode_answer(&id, &called).unwrap()
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        stream.write_all(&answer).unwrap();
+    }
+    asked
+}
+
+#[test]
+fn what_a_newer_server_adds_breaks_only_itself() {
+    let home = Home::new();
+    fs::create_dir_all(home.folder()).unwrap();
+    let commands = json!([
+        {"name": "pane.run", "about": "Run it", "result": [],
+         "args": [{"name": "words", "about": "All after it", "type": "rest", "optional": false}]},
+        {"name": "project.show", "about": "Show it", "args": [],
+         "result": [{"name": "project", "about": "", "type": "whole_project", "optional": false},
+                    {"name": "mood", "about": "", "type": {"moon": 1}, "optional": false}]},
+    ]);
+    let result = json!({"mood": "fine", "project": {
+        "id": 1, "name": "shop", "folders": [], "hidden": [],
+        "tabs": [{"id": 2, "name": null,
+                  "layout": {"pane": {"id": 3, "folder": "/", "content": {"clock": {}}}}}],
+    }});
+    let run = |args: &[&str]| {
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| newer_server(&home, &commands, &result));
+            eventually("it listens", || {
+                // Not by connecting: the server takes one client.
+                home.socket().exists()
+            });
+            let out = home.kea(args);
+            let _ = fs::remove_file(home.socket());
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            let asked = server.join().unwrap();
+            (out.status.code(), text(out.stdout), text(out.stderr), asked)
+        })
+    };
+    let (code, out, _, asked) = run(&["project", "show"]);
+    assert_eq!((code, asked.len()), (Some(0), 1), "{out}");
+    assert!(
+        out.contains("pane 3 (this 'kea' does not know what is in it)  /\n"),
+        "{out}"
+    );
+    assert!(out.contains("mood: fine\n"), "{out}");
+    let (code, out, ..) = run(&["--help"]);
+    assert!(
+        code == Some(0) && out.contains("kea pane run <words>"),
+        "{out}"
+    );
+    let (code, _, error, asked) = run(&["pane", "run", "ls"]);
+    assert!(code == Some(2) && asked.is_empty(), "{error}");
+    assert!(
+        error.contains("'words' has a type that this 'kea' does not know"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -570,6 +768,74 @@ fn half_a_new_file_does_not_matter() {
     assert_eq!(home.serve().client().state().projects.len(), 1);
 }
 
+/// A tab with `count` panes side by side, as in the state file. Its IDs are free ones.
+fn wide_tab(count: usize) -> String {
+    let parts: Vec<_> = (0..count)
+        .map(|n| {
+            let share = if n == 0 { 10_000 - (count - 1) } else { 1 };
+            let pane = json!({"id": 1000 + n, "folder": "/", "content": "empty"});
+            json!({"share": share, "layout": {"pane": pane}})
+        })
+        .collect();
+    let layout = json!({"split": {"axis": "row", "parts": parts}});
+    json!({"id": 999, "name": null, "layout": layout}).to_string()
+}
+
+/// Different folders of together about `bytes`, as in the state file.
+fn many_folders(bytes: usize) -> String {
+    let folders: Vec<_> = (0..bytes / 1000)
+        .map(|n| format!("/{n}{}", "x".repeat(1000)))
+        .collect();
+    format!("\"folders\":{}", json!(folders))
+}
+
+/// Only a changed file gets there. What the server wrote itself, it can always read again.
+#[test]
+fn a_server_without_numbers_left_refuses_and_goes_on() {
+    let home = Home::new();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    server.kill();
+    let good = fs::read_to_string(home.state_file()).unwrap();
+    let highest = 1_u64 << 53;
+    for (from, to) in [
+        ("\"next_id\":2", format!("\"next_id\":{highest}")),
+        ("\"revision\":1", format!("\"revision\":{highest}")),
+    ] {
+        let last = good.replace(from, &to);
+        assert_ne!(last, good);
+        fs::write(home.state_file(), last).unwrap();
+        let server = home.serve();
+        let mut client = server.client();
+        let before = client.state();
+        let refused = client.call("project.new", json!({"name": "b"}));
+        assert_eq!(refused.unwrap_err(), Reason::NoRoom);
+        assert_eq!(client.state(), before);
+    }
+}
+
+#[test]
+fn a_link_in_the_place_of_the_state_is_refused_and_stays() {
+    let home = Home::new();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    server.kill();
+    let real = home.path.join("real.json");
+    fs::rename(home.state_file(), &real).unwrap();
+    // One that works, and one that leads nowhere.
+    for to in [real, home.path.join("nowhere")] {
+        symlink(&to, home.state_file()).unwrap();
+        let error = home.serve_fails();
+        let file = home.state_file().display().to_string();
+        assert!(
+            error.contains(&file) && error.contains("is a link"),
+            "{error}"
+        );
+        assert_eq!(fs::read_link(home.state_file()).unwrap(), to);
+        fs::remove_file(home.state_file()).unwrap();
+    }
+}
+
 #[test]
 fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
     let home = Home::new();
@@ -585,6 +851,26 @@ fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
         (good.replace("\"site\"", "\"shop\""), "rule"),
         (good.replace("\"id\":2", "\"id\":1"), "rule"),
         (good.replace("\"next_id\":3", "\"next_id\":2"), "rule"),
+        (
+            good.replace("\"next_id\":3", &format!("\"next_id\":{}", u64::MAX)),
+            "no new IDs",
+        ),
+        (
+            good.replace("\"revision\":2", &format!("\"revision\":{}", u64::MAX)),
+            "revision",
+        ),
+        (
+            good.replacen("\"folders\":[]", r#""folders":["/a","/a"]"#, 1),
+            "folder twice",
+        ),
+        (
+            good.replacen("\"tabs\":[]", &format!("\"tabs\":[{}]", wide_tab(257)), 1),
+            "256 panes",
+        ),
+        (
+            good.replacen("\"folders\":[]", &many_folders(3 << 20), 1),
+            "2 MiB",
+        ),
     ];
     for (bad, why) in cases {
         assert_ne!(bad, good);
@@ -630,6 +916,93 @@ fn a_disk_that_takes_nothing_is_told_and_tried_again() {
     );
 }
 
+#[test]
+fn a_server_with_a_state_starts_also_when_the_disk_takes_nothing() {
+    let home = Home::new();
+    let block = home.folder().join("state.json.new");
+    fs::create_dir_all(&block).unwrap();
+    fs::set_permissions(home.folder(), fs::Permissions::from_mode(0o700)).unwrap();
+    let file = home.state_file().display().to_string();
+    // Without one, it must write the ID of this machine first.
+    let error = home.serve_fails();
+    assert!(
+        error.contains(&file) && error.contains("disk has room"),
+        "{error}"
+    );
+    fs::remove_dir(&block).unwrap();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    server.kill();
+
+    fs::create_dir(&block).unwrap();
+    let server = home.serve();
+    let mut client = server.client();
+    assert_eq!(client.state().projects.len(), 1);
+    let renamed = client.call("project.rename", json!({"project": 1, "name": "site"}));
+    assert!(!renamed.unwrap().saved);
+    server.kill();
+
+    // The socket is a new file for each server, so this one cannot start. It says where and why.
+    fs::set_permissions(home.folder(), fs::Permissions::from_mode(0o500)).unwrap();
+    let error = home.serve_fails();
+    fs::set_permissions(home.folder(), fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = home.socket().display().to_string();
+    assert!(
+        error.contains(&socket) && error.contains("you may write"),
+        "{error}"
+    );
+}
+
+/// The error output of a server that nobody reads any more is full at some time.
+#[test]
+fn a_full_error_output_does_not_stop_the_saving() {
+    let home = Home::new();
+    let (_nobody_reads, mut full) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    while full.write(&[b'x'; 1024]).is_ok() {}
+    while full.write(b"x").is_ok() {}
+    full.set_nonblocking(false).unwrap();
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    kea.arg("serve").stderr(OwnedFd::from(full));
+    let server = Server::start(kea, home.socket());
+    let mut client = server.client();
+    let block = home.folder().join("state.json.new");
+    fs::create_dir(&block).unwrap();
+    // More than one, because the first complaint can still find a place somewhere.
+    for name in ["a", "b", "c", "d"] {
+        let called = client.call("project.new", json!({"name": name}));
+        assert!(!called.unwrap().saved);
+    }
+    fs::remove_dir(&block).unwrap();
+    let called = client.call("project.new", json!({"name": "e"}));
+    assert!(called.unwrap().saved);
+}
+
+/// A disk can hang, such as a network folder. Then a change waits, and reading does not.
+#[test]
+fn a_command_that_changes_nothing_does_not_wait_for_the_disk() {
+    let home = Home::new();
+    let server = home.serve();
+    // Opening it waits for a reader, who never comes.
+    let hangs = home.folder().join("state.json.new");
+    let made = home.command("mkfifo").arg(&hangs).status().unwrap();
+    assert!(made.success());
+    let mut waits = server.client();
+    let command = "project.new".to_owned();
+    let args = json!({"name": "shop"}).as_object().unwrap().clone();
+    let ask = Ask::CallCommand { command, args };
+    waits.send(&ask.encode(&RequestId::Number(1)).unwrap());
+    let mut reader = server.client();
+    eventually("the change is there", || {
+        let list = reader.call("project.list", json!({})).unwrap();
+        list.saved && list.result["projects"][0]["name"] == "shop"
+    });
+    // The change itself has no answer yet.
+    waits.stream.set_nonblocking(true).unwrap();
+    let read = waits.stream.read(&mut [0]);
+    assert!(read.is_err_and(|e| e.kind() == ErrorKind::WouldBlock));
+}
+
 // ---- Events ----
 
 #[test]
@@ -672,6 +1045,12 @@ fn a_client_that_was_away_gets_what_changed() {
     let nothing = server.client().subscribe(Some(state.position.clone()));
     assert!(nothing.changed.is_empty() && nothing.projects.len() == 3);
     assert_eq!(nothing.position, state.position);
+
+    // A revision that did not come yet says nothing either.
+    let Position { run, revision } = state.position.clone();
+    let revision = revision + 1;
+    let future = server.client().subscribe(Some(Position { run, revision }));
+    assert_eq!(future.changed.len(), 3);
 
     // The revisions of another run say nothing, also when the numbers fit.
     server.kill();
@@ -775,13 +1154,64 @@ fn a_broken_client_ends_only_its_own_connection() {
     );
     assert_eq!(odd.state(), good.state());
 
-    // One that goes in the middle of a frame, and one that never says anything.
+    // One that goes in the middle of a frame.
     server.client().send(&[0, 0, 1, 0, 2, b'{']);
-    let mut silent = server.connect();
     good.call("project.new", json!({"name": "shop"})).unwrap();
-    silent.stream.set_nonblocking(true).unwrap();
-    let read = std::io::Read::read(&mut silent.stream, &mut [0]);
-    assert!(read.is_err_and(|e| e.kind() == ErrorKind::WouldBlock));
+}
+
+#[test]
+fn a_client_that_says_nothing_has_5_seconds() {
+    let home = Home::new();
+    let server = home.serve();
+    let start = Instant::now();
+    let mut silent = server.connect();
+    // Nobody waits for it.
+    let mut good = server.client();
+    good.call("project.new", json!({"name": "shop"})).unwrap();
+    assert!(silent.next().is_none());
+    // Only a lower limit: the server counts from later on, and a machine can be slow.
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    good.state();
+}
+
+/// With few open files, clients could else use up the ones that saving needs.
+#[test]
+fn too_many_clients_are_told_and_do_not_stop_the_saving() {
+    let home = Home::new();
+    let mut shell = home.command("sh");
+    let script = r#"ulimit -n 64; exec "$0" serve"#;
+    shell.args(["-c", script, env!("CARGO_BIN_EXE_kea")]);
+    let server = Server::start(shell, home.socket());
+    let mut first = server.client();
+    let mut others: Vec<_> = (1..32).map(|_| server.client()).collect();
+    let mut one_more = server.connect();
+    match one_more.next() {
+        Some(FromServer::Refused(refused)) => {
+            assert_eq!((refused.id, refused.reason), (None, Reason::NoRoom));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(one_more.next().is_none());
+    let (code, reason, why) = home.fails(&["project", "list"]);
+    assert_eq!((code, reason.as_str()), (1, "no_room"), "{why}");
+    let called = first.call("project.new", json!({"name": "shop"}));
+    assert!(called.unwrap().saved);
+    // One that goes makes a place.
+    others.pop();
+    eventually("there is a place again", || {
+        home.kea(&["project", "list"]).status.success()
+    });
+}
+
+#[test]
+fn a_client_with_a_new_role_gets_a_hello() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut agent = server.connect();
+    let hello = br#"{"versions":{"version":9,"oldest":9},"role":"agent","build":"9"}"#;
+    agent.frame(1, hello);
+    assert!(matches!(agent.next(), Some(FromServer::Hello(_))));
+    assert_eq!(agent.ask(&Ask::GetState {}), Err(Reason::Version));
 }
 
 #[test]

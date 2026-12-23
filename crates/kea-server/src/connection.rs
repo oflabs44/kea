@@ -1,7 +1,8 @@
 //! One client. Its task reads a request, does it, and writes the answer, one after the other. So a
-//! client that does not read stops only itself, and nothing piles up for it.
+//! client that does not read stops only itself, and nothing piles up for it. The protocol does not
+//! promise this order, because terminals and slow commands will not keep it.
 
-use std::io;
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,19 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
     if matches!(greeted, Ok(Ok(()))) {
         // An error says only that the client is gone or makes no sense. Both end here.
         let _ = connection.talk().await;
+    }
+}
+
+/// Tells a client that the server has no place for it.
+pub fn turn_away(stream: UnixStream) {
+    let refused = Refused::<RequestId> {
+        id: None,
+        reason: Reason::NoRoom,
+        why: "the server has too many connections".to_owned(),
+    };
+    // It never waits: a new socket has room for this, and the stream does not block.
+    if let (Ok(frame), Ok(mut stream)) = (refused.encode(), stream.into_std()) {
+        let _ = stream.write_all(&frame);
     }
 }
 

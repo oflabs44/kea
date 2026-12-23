@@ -13,6 +13,7 @@ use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS, read_result};
 use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
+pub use kea_protocol::state::{Axis, Content, Layout, Pane, Project};
 pub use kea_protocol::text::Text;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -88,11 +89,14 @@ impl Connection {
             role,
             build,
         };
-        connection.write(hello.encode()).await?;
+        // A server without a place for us says so and closes, maybe before this is written. So
+        // what it said counts first.
+        let said = connection.write(hello.encode()).await;
         let theirs = match tokio::time::timeout(HELLO, connection.next()).await {
             Ok(Ok(FromServer::Hello(hello))) => hello.versions,
+            Ok(Ok(FromServer::Refused(refused))) => return Err(Error::Refused(refused)),
             Ok(Ok(_)) => return Err(Error::Lost("it did not say hello".to_owned())),
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(e)) => return Err(said.err().unwrap_or(e)),
             Err(_) => return Err(Error::Lost("it does not answer".to_owned())),
         };
         match VERSIONS.agree(theirs) {

@@ -2,6 +2,7 @@
 //! says what each word means. The rules are in `kea-server`, which makes every change.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::hello::MachineId;
 use crate::text::Text;
@@ -97,4 +98,8 @@ pub struct Pane {
 pub enum Content {
     /// Nothing runs in it.
     Empty,
+    /// From a newer server, as it came. A client shows the pane in its place, without what is in
+    /// it. A server never has one.
+    #[serde(untagged)]
+    Unknown(Value),
 }

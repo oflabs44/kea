@@ -75,6 +75,10 @@ pub enum Role {
     Server {
         machine: MachineId,
     },
+    /// A role from a newer client. It gets a hello like any other, or it could not find out who
+    /// is too old.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +198,7 @@ pub enum Kind {
     Text,
     /// An absolute path on the machine of the server.
     Path,
-    /// The ID or the name of a project.
+    /// The ID of a project, or in an argument also its name.
     Project,
     /// The ID of a tab.
     Tab,
@@ -202,9 +206,12 @@ pub enum Kind {
     Pane,
     /// One of these texts.
     Choice(Vec<String>),
-    /// An object of the state, such as a whole project.
-    Object,
+    /// A project of the state, with its tabs and panes.
+    WholeProject,
     List(Box<Kind>),
+    /// A type from a newer server, as it came. Only what has this type cannot be used.
+    #[serde(untagged)]
+    Unknown(Value),
 }
 
 // ---- Bytes ----

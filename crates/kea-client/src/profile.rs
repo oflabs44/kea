@@ -32,7 +32,8 @@ impl Profile {
 
     /// The folder with the state and the socket, the same on Linux and macOS. Keep it short: the
     /// path of a socket has at most 107 bytes on Linux and 103 on macOS, and the workers will have
-    /// theirs in folders below this one.
+    /// theirs in folders below this one. Name those by an ID and not by the project's name: on
+    /// macOS, this folder already takes about 47 of the 103 bytes.
     ///
     /// Not in `XDG_RUNTIME_DIR`: macOS has none, and a command that comes over SSH may not.
     pub fn folder(&self) -> Result<PathBuf, String> {
