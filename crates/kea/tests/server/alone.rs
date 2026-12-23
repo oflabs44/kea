@@ -203,8 +203,12 @@ fn a_command_waits_for_a_server_that_somebody_else_started(way: Way) {
     let out = thread::scope(|scope| {
         let second = scope.spawn(|| run(&home, &kea, &["project", "list"]));
         // Its own server gives up after half a second.
-        eventually("a second server", || servers(&home) == 2);
-        eventually("only the first is left", || servers(&home) == 1);
+        eventually("a second server gives up", || {
+            let log = fs::read_to_string(home.folder().join("server.log"));
+            log.is_ok_and(|log| log.contains("already has a server"))
+        });
+        // More than it needs to see that.
+        thread::sleep(Duration::from_secs(1));
         assert!(!second.is_finished());
         fs::write(home.state_file(), state).unwrap();
         second.join().unwrap()
