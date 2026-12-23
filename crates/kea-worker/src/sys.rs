@@ -282,6 +282,12 @@ pub fn resize(terminal: &File, size: Size) -> io::Result<()> {
     Ok(())
 }
 
+/// Lets the output of the terminal go on, as `Ctrl+Q` does.
+pub fn go_on(terminal: &File) {
+    // SAFETY: Only acts on an open descriptor. An error means that nothing held it.
+    unsafe { libc::tcflow(terminal.as_raw_fd(), libc::TCOON) };
+}
+
 /// The process group in the foreground of the terminal. Never 0 or 1, which are nobody's here.
 pub fn foreground(terminal: &File) -> Option<u32> {
     // SAFETY: Only asks about an open descriptor.

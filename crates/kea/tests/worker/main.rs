@@ -567,6 +567,74 @@ fn a_slow_server_gets_every_byte_before_the_end() {
     }
 }
 
+/// 5 seconds. macOS drops what nobody read for 0.6 seconds after the last process closed the
+/// terminal.
+#[test]
+fn a_program_that_ends_while_it_is_held_loses_nothing() {
+    // Writes until the worker does not read any more. The last of it is then still in the system.
+    const FILL: &str = "
+import os, sys, time
+os.set_blocking(1, False)
+count, last = 0, time.monotonic()
+while time.monotonic() < last + 0.3:
+    try: count, last = count + os.write(1, b'x' * 1000), time.monotonic()
+    except BlockingIOError: time.sleep(0.001)
+with open(sys.argv[1] + '-', 'w') as file: file.write(str(count))
+os.rename(sys.argv[1] + '-', sys.argv[1])
+os._exit(3)
+";
+    for plain in [false, true] {
+        let worker = Worker::new();
+        let (mut server, _) = worker.serve();
+        let done = worker.folder.join("done");
+        let command = ["python3", "-c", FILL, done.to_str().unwrap()];
+        match plain {
+            true => server.start_plain(1, &command).unwrap(),
+            false => server.start(1, &command).unwrap(),
+        };
+        // This server takes nothing.
+        let (program, from) = (ProgramId(1), Place(0));
+        server.request(Ask::Watch { program, from });
+        eventually("it wrote all", || done.exists());
+        // Not to wait for something: this is how long nobody reads.
+        std::thread::sleep(Duration::from_secs(2));
+        let written: u64 = std::fs::read_to_string(done).unwrap().parse().unwrap();
+
+        let (mut server, programs) = worker.serve();
+        assert!(programs[0].end.0 < written, "it was not held");
+        assert_eq!(server.ended(1), (Exit::Code(3), written), "plain: {plain}");
+    }
+}
+
+/// On macOS, a program that ends waits until its output is read, and `Ctrl+S` holds that.
+#[test]
+fn a_program_that_ends_while_its_terminal_is_paused_can_be_killed() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    let go = worker.folder.join("go");
+    let script = format!(
+        "printf up; until [ -e {} ]; do sleep 0.01; done; printf words",
+        go.display()
+    );
+    server.sh(1, &script);
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "up");
+    server.type_in(1, "\x13");
+    worker.takes_a_turn();
+    std::fs::write(go, "").unwrap();
+    // Not to wait for something: on Linux it does not end by itself, and on macOS nobody sees it.
+    std::thread::sleep(Duration::from_millis(500));
+    let (_, programs) = worker.serve();
+    assert_eq!(
+        programs[0].state,
+        ProgramState::Running,
+        "it was not paused"
+    );
+    let (mut server, _) = worker.serve();
+    server.signal(1, Target::Session, Signal::Kill).unwrap();
+    server.ended(1);
+}
+
 /// 5 seconds.
 #[test]
 fn a_server_that_takes_nothing_is_closed_and_the_program_goes_on() {
@@ -591,9 +659,13 @@ fn a_server_that_takes_nothing_is_closed_and_the_program_goes_on() {
     std::fs::remove_file(done).unwrap();
     server.until(|got| matches!(got, Got::Over).then_some(()));
 
-    let (mut server, programs) = worker.serve();
-    assert_eq!(programs[0].state, ProgramState::Running);
-    assert_eq!(programs[0].end.0, 4 << 20, "nothing is lost");
+    // The last of it can still be in the terminal.
+    eventually("nothing is lost", || {
+        let programs;
+        (server, programs) = worker.serve();
+        assert_eq!(programs[0].state, ProgramState::Running);
+        programs[0].end.0 == 4 << 20
+    });
     server.watch(1, 0).unwrap();
     assert_eq!(server.output().at, 0);
 }
@@ -879,22 +951,24 @@ fn dropped(server: &mut Server, wanted: u64) -> (u64, Reason) {
 }
 
 #[test]
-fn input_for_a_program_that_closed_its_terminal_is_dropped() {
+fn input_for_a_program_that_left_its_terminal_waits_until_it_comes_back() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let done = worker.folder.join("done");
+    let path = |name: &str| worker.folder.join(name);
+    let (left, go) = (path("left"), path("go"));
     let script = format!(
-        "printf hi; exec </dev/null >/dev/null 2>&1; : > {}; sleep 1000",
-        done.display()
+        "exec </dev/null >/dev/null 2>&1; : > {}; until [ -e {} ]; do sleep 0.01; done; \
+         read x </dev/tty; echo \"got $x\" >/dev/tty; sleep 1000",
+        left.display(),
+        go.display()
     );
     server.sh(1, &script);
-    eventually("it closed its terminal", || done.exists());
+    server.watch(1, 0).unwrap();
+    eventually("it left its terminal", || left.exists());
+    server.type_in(1, "abc\n");
     worker.takes_a_turn();
-    server.answer(1, 2, "abc");
-    assert_eq!(dropped(&mut server, 1), (3, Reason::NoTerminal));
-    // It was dropped whole, so nothing is answered.
-    let (mut server, programs) = worker.serve();
-    assert_eq!(answered(&programs[0]), 0);
+    std::fs::write(go, "").unwrap();
+    server.read_until(1, "got abc");
     server.signal(1, Target::Session, Signal::Kill).unwrap();
 }
 
