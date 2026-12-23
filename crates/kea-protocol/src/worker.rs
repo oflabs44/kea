@@ -6,18 +6,19 @@
 use std::fmt;
 use std::num::NonZeroU16;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, Hello, Versions};
+use crate::rpc::{self, Message, Reason, Refused};
 use crate::text::{Environment, Text};
 
 /// The versions of this build, for the link between a server and a worker. Other links count
 /// their own.
 pub const VERSIONS: Versions = Versions::new(1, 1);
 
-const MESSAGE: u8 = 2;
 const OUTPUT: u8 = 3;
 const INPUT: u8 = 4;
 const STATE: u8 = 5;
@@ -53,6 +54,8 @@ pub struct Size {
 pub enum FromServer<'a> {
     Hello(Hello),
     Request(Request),
+    /// A message without a number. This version knows none: skip it, and never answer.
+    Notification,
     Input(Input<'a>),
     /// Keep this picture, and drop the output before it.
     State(State<'a>),
@@ -62,43 +65,42 @@ pub enum FromServer<'a> {
     },
 }
 
-/// A message with exactly one answer, which repeats the number.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A message with exactly one answer, which repeats the number: an [`Answer`], or [`Refused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// Chosen by the server. No two requests without an answer have the same.
-    pub request: u64,
-    #[serde(flatten)]
+    pub id: u64,
     pub ask: Ask,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "ask", rename_all = "snake_case")]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Ask {
-    /// Starts a program in a new terminal of this size. Answer: [`Tell::Started`].
+    /// Starts a program in a new terminal of this size. Answer: [`Started`].
     Start {
         #[serde(flatten)]
         start: Start,
         size: Size,
     },
     /// Starts a program without a terminal, such as Neovim. Its own message, because an old
-    /// worker would skip a field and start it the wrong way. Answer: [`Tell::Started`].
+    /// worker would skip a field and start it the wrong way. Answer: [`Started`].
     StartPlain {
         #[serde(flatten)]
         start: Start,
     },
-    /// Sends the output from this place on, and then all that comes. Answer: [`Tell::Done`].
+    /// Sends the output from this place on, and then all that comes. Answer: [`Done`].
     Watch { program: ProgramId, from: Place },
-    /// Answer: [`Tell::Done`].
+    /// Answer: [`Done`].
     Resize { program: ProgramId, size: Size },
-    /// Answer: [`Tell::Done`].
+    /// Answer: [`Done`].
     Signal {
         program: ProgramId,
         to: Target,
         signal: Signal,
     },
-    /// Asks what runs in a terminal. Answer: [`Tell::Processes`].
+    /// Asks which processes a program has. Answer: [`Processes`].
     Inspect { program: ProgramId },
-    /// Forgets a program that ended, with its output. Answer: [`Tell::Done`].
+    /// Forgets a program that ended, with its output. Answer: [`Done`].
     Forget { program: ProgramId },
     /// Becomes this binary and keeps the programs. When it works, the connection ends with no
     /// answer. Its fields never change, because it is the way out for two versions that do not fit.
@@ -163,6 +165,10 @@ pub struct Input<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromWorker<'a> {
     Hello(Hello),
+    /// A request is done.
+    Answer(Answer<Unread>),
+    /// A request is not done.
+    Refused(Refused),
     Tell(Tell),
     Output(Output<'a>),
     /// The picture that a server gave before: it stands for all output before its place.
@@ -173,35 +179,60 @@ pub enum FromWorker<'a> {
     },
 }
 
+/// What the worker did: [`Started`], [`Done`], or [`Processes`]. Only the request says which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer<T> {
+    /// The number of the request.
+    pub id: u64,
+    pub result: T,
+}
+
+/// A result, before the server looked up what it asked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Unread(Value);
+
+impl Answer<Unread> {
+    pub fn read<T: DeserializeOwned>(self) -> Result<Answer<T>, Malformed> {
+        let id = self.id;
+        match rpc::read_value(self.result.0) {
+            Ok(result) => Ok(Answer { id, result }),
+            Err(malformed) => Err(Malformed {
+                id: Some(id),
+                ..malformed
+            }),
+        }
+    }
+}
+
+/// The program runs, as this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub pid: u32,
+}
+
+/// Nothing to say but that it is done. An empty object, so that it can get fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {}
+
+/// What a program has running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "tell", rename_all = "snake_case")]
+pub struct Processes {
+    /// The process group in the foreground of the terminal. `None`: it has none, or the program
+    /// has no terminal.
+    pub foreground: Option<u32>,
+    /// Every process in the session of the program, also the program itself.
+    pub processes: Vec<Process>,
+}
+
+/// What the worker says by itself. Nothing answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Tell {
     /// All programs. It comes once, right after the worker's hello.
     Programs {
         /// The server's name for the project, which it gave when it started the worker.
         project: String,
         programs: Vec<Listed>,
-    },
-
-    /// The program runs, as this process.
-    Started { request: u64, pid: u32 },
-    /// It is done.
-    Done { request: u64 },
-    /// What runs in the terminal.
-    Processes {
-        request: u64,
-        /// The process group in the foreground, if there is one.
-        foreground: Option<u32>,
-        /// Every process in the session of the program, also the program itself.
-        processes: Vec<Process>,
-    },
-    /// It is not done.
-    Refused {
-        /// `None`: the refused frame had no number that could be read.
-        request: Option<u64>,
-        reason: Reason,
-        /// For a person. It never repeats a value from the request.
-        why: String,
     },
 
     /// The output from this place on is for a terminal of this size.
@@ -313,48 +344,6 @@ pub struct Process {
     pub name: Text,
 }
 
-/// Why something was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    /// This version does not know the message, or the kind of frame.
-    UnknownMessage,
-    /// It knows the message, and a field is missing or wrong.
-    Malformed,
-    /// The versions do not fit. Only `become` works.
-    Version,
-    NoSuchProgram,
-    /// A program with this ID exists.
-    IdInUse,
-    /// The program still runs.
-    Running,
-    /// The program ended.
-    Ended,
-    /// The program has no terminal.
-    NoTerminal,
-    /// The output does not go that far.
-    NoSuchPlace,
-    /// The program's folder cannot be entered.
-    Folder,
-    /// The command cannot be started.
-    Command,
-    /// The program does not read its input, and too much waits.
-    InputFull,
-    /// The new binary failed before anything changed.
-    Rehearsal,
-    /// The new binary failed to take over, and the old one went on. The worker can no longer see
-    /// how its programs end.
-    WayBack,
-    /// The worker went back from a failed update, and cannot prove that the process ID is still
-    /// the one of its program.
-    Unproven,
-    /// The system said no.
-    System,
-    /// A reason from a newer worker.
-    #[serde(other)]
-    Unknown,
-}
-
 /// Bytes that a program wrote.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Output<'a> {
@@ -390,6 +379,12 @@ impl fmt::Debug for Start {
             .field("folder", &self.folder)
             .field("env", &self.env)
             .finish()
+    }
+}
+
+impl fmt::Debug for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a result")
     }
 }
 
@@ -429,13 +424,19 @@ impl fmt::Debug for State<'_> {
 
 impl Request {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        frame::encode_json(MESSAGE, self)
+        rpc::encode_call(Some(self.id), &self.ask)
+    }
+}
+
+impl<T: Serialize> Answer<T> {
+    pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
+        rpc::encode_result(self.id, &self.result)
     }
 }
 
 impl Tell {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        frame::encode_json(MESSAGE, self)
+        rpc::encode_call(None, self)
     }
 }
 
@@ -458,7 +459,19 @@ impl<'a> FromServer<'a> {
         let Frame { kind, content } = frame;
         Ok(match kind {
             hello::KIND => FromServer::Hello(frame::decode_json(content)?),
-            MESSAGE => FromServer::Request(decode_request(content)?),
+            rpc::KIND => match rpc::decode(content)? {
+                Message::Request { id, call } => FromServer::Request(Request {
+                    id,
+                    ask: call.read(Some(id))?,
+                }),
+                Message::Notification(_) => FromServer::Notification,
+                // Without its number, which is not one of a request of the server.
+                Message::Result { .. } | Message::Refused(_) => {
+                    return Err(Malformed::new(
+                        "a worker asks nothing, so it gets no answer",
+                    ));
+                }
+            },
             INPUT => {
                 let (program, answers, bytes) = decode_placed(content)?;
                 FromServer::Input(Input {
@@ -478,7 +491,18 @@ impl<'a> FromWorker<'a> {
         let Frame { kind, content } = frame;
         Ok(match kind {
             hello::KIND => FromWorker::Hello(frame::decode_json(content)?),
-            MESSAGE => FromWorker::Tell(frame::decode_json(content)?),
+            rpc::KIND => match rpc::decode(content)? {
+                Message::Notification(call) => FromWorker::Tell(call.read(None)?),
+                Message::Result { id, result } => FromWorker::Answer(Answer {
+                    id,
+                    result: Unread(result),
+                }),
+                Message::Refused(refused) => FromWorker::Refused(refused),
+                // Without its number, which is not one of a request of the server.
+                Message::Request { .. } => {
+                    return Err(Malformed::new("a worker has no requests"));
+                }
+            },
             OUTPUT => {
                 let (program, at, mut rest) = decode_placed(content)?;
                 let time = Time(u64::from_be_bytes(take(&mut rest)?));
@@ -493,21 +517,6 @@ impl<'a> FromWorker<'a> {
             kind => FromWorker::Unknown { kind },
         })
     }
-}
-
-/// A request that makes no sense is refused by its number, so that the server does not wait for
-/// its answer.
-fn decode_request(content: &[u8]) -> Result<Request, Malformed> {
-    #[derive(Deserialize)]
-    struct Number {
-        request: u64,
-    }
-    frame::decode_json(content).map_err(|malformed| Malformed {
-        request: serde_json::from_slice(content)
-            .ok()
-            .map(|Number { request }| request),
-        ..malformed
-    })
 }
 
 fn decode_placed(content: &[u8]) -> Result<(ProgramId, Place, &[u8]), Malformed> {
@@ -534,7 +543,8 @@ impl<'a> State<'a> {
         let (program, at, mut rest) = decode_placed(content)?;
         let mut number = || take(&mut rest).map(u16::from_be_bytes);
         let (cols, rows, cell_width, cell_height) = (number()?, number()?, number()?, number()?);
-        let cells = |n| NonZeroU16::new(n).ok_or_else(|| malformed("a terminal without cells"));
+        let cells =
+            |n| NonZeroU16::new(n).ok_or_else(|| Malformed::new("a terminal without cells"));
         let size = Size {
             cols: cells(cols)?,
             rows: cells(rows)?,
@@ -552,14 +562,7 @@ impl<'a> State<'a> {
 
 /// Takes the next `N` bytes from the front of `rest`.
 fn take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], Malformed> {
-    let (taken, after) = (rest.split_first_chunk()).ok_or_else(|| malformed("too short"))?;
+    let (taken, after) = (rest.split_first_chunk()).ok_or_else(|| Malformed::new("too short"))?;
     *rest = after;
     Ok(*taken)
-}
-
-fn malformed(why: &str) -> Malformed {
-    Malformed {
-        request: None,
-        why: why.into(),
-    }
 }

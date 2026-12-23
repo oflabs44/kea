@@ -7,7 +7,10 @@
 
 use kea_protocol::frame::{Frame, MAX_JSON, Malformed, TooLong, split};
 use kea_protocol::hello::{Agreement, Hello, Role, Versions};
-use kea_protocol::worker::{Ask, FromServer, FromWorker, Listed, ProgramId, Reason, Request, Tell};
+use kea_protocol::rpc::{Reason, Refused};
+use kea_protocol::worker::{
+    Answer, Ask, Done, FromServer, FromWorker, Listed, Processes, ProgramId, Request, Started, Tell,
+};
 
 fn saved(file: &str) -> impl Iterator<Item = (&str, Vec<u8>)> {
     file.lines().map(|line| {
@@ -35,13 +38,25 @@ fn server_again(message: &FromServer) -> Result<Vec<u8>, TooLong> {
         FromServer::Request(request) => request.encode(),
         FromServer::Input(input) => input.encode(),
         FromServer::State(state) => state.encode(),
-        FromServer::Unknown { kind } => panic!("kind {kind}"),
+        other => panic!("{other:?}"),
     }
 }
 
 fn worker_again(message: &FromWorker) -> Result<Vec<u8>, TooLong> {
     match message {
         FromWorker::Hello(hello) => hello.encode(),
+        FromWorker::Answer(answer) => {
+            // Without the request, only the fields say what it is. Everything can be read as `Done`.
+            let answer = || answer.clone();
+            if let Ok(processes) = answer().read::<Processes>() {
+                processes.encode()
+            } else if let Ok(started) = answer().read::<Started>() {
+                started.encode()
+            } else {
+                answer().read::<Done>().unwrap().encode()
+            }
+        }
+        FromWorker::Refused(refused) => refused.encode(),
         FromWorker::Tell(tell) => tell.encode(),
         FromWorker::Output(output) => output.encode(),
         FromWorker::State(state) => state.encode(),
@@ -72,31 +87,25 @@ fn with_new_fields(line: &str) -> String {
         out += if fields { r#"{"new":{"a":[1]},"# } else { "{" };
         out += part;
     }
-    out
+    out.replace(",}", "}")
 }
 
 #[test]
 fn a_field_that_is_not_known_is_skipped() {
-    fn both(file: &str, check: impl Fn(&str, Frame, Frame)) {
+    fn both(file: &str, again: impl Fn(Frame) -> Vec<u8>) {
         for line in file.lines().filter(|line| !line.contains(" hex ")) {
             let new = with_new_fields(line);
             let [new, old] = [&new, line].map(|line| saved(line).next().unwrap().1);
             assert_ne!(new, old);
-            check(line, whole(&new), whole(&old));
+            assert_eq!(again(whole(&new)), old, "{line}");
         }
     }
-    both(
-        include_str!("protocol/from-server-1.txt"),
-        |line, new, old| {
-            assert_eq!(FromServer::decode(new), FromServer::decode(old), "{line}");
-        },
-    );
-    both(
-        include_str!("protocol/from-worker-1.txt"),
-        |line, new, old| {
-            assert_eq!(FromWorker::decode(new), FromWorker::decode(old), "{line}");
-        },
-    );
+    both(include_str!("protocol/from-server-1.txt"), |frame| {
+        server_again(&FromServer::decode(frame).unwrap()).unwrap()
+    });
+    both(include_str!("protocol/from-worker-1.txt"), |frame| {
+        worker_again(&FromWorker::decode(frame).unwrap()).unwrap()
+    });
 }
 
 fn from_server(kind: u8, content: &[u8]) -> Result<FromServer<'_>, Malformed> {
@@ -109,23 +118,18 @@ fn from_worker(kind: u8, content: &[u8]) -> Result<FromWorker<'_>, Malformed> {
 
 #[test]
 fn a_message_that_is_not_known_can_be_refused_by_its_number() {
-    let ask = br#"{"request":9,"ask":"paint","program":7,"colour":{"r":1}}"#;
-    let expected = Request {
-        request: 9,
-        ask: Ask::Unknown,
-    };
-    assert_eq!(from_server(2, ask), Ok(FromServer::Request(expected)));
-
-    let tell = from_worker(2, br#"{"tell":"painted","program":7}"#);
-    assert_eq!(tell, Ok(FromWorker::Tell(Tell::Unknown)));
-
-    let refused = br#"{"tell":"refused","request":9,"reason":"too_late","why":"it is late"}"#;
-    let expected = Tell::Refused {
-        request: Some(9),
-        reason: Reason::Unknown,
-        why: "it is late".into(),
-    };
-    assert_eq!(from_worker(2, refused), Ok(FromWorker::Tell(expected)));
+    // Whatever its `params` are, and also without them.
+    for params in [r#","params":{"program":7}"#, r#","params":[7]"#, ""] {
+        let ask = format!(r#"{{"jsonrpc":"2.0","id":9,"method":"paint"{params}}}"#);
+        let expected = Request {
+            id: 9,
+            ask: Ask::Unknown,
+        };
+        let got = from_server(2, ask.as_bytes());
+        assert_eq!(got, Ok(FromServer::Request(expected)), "{ask}");
+    }
+    let tell = br#"{"jsonrpc":"2.0","method":"painted","params":{"program":7}}"#;
+    assert_eq!(from_worker(2, tell), Ok(FromWorker::Tell(Tell::Unknown)));
 
     // A kind of frame, also one that only the other side may send.
     assert_eq!(from_server(77, b"?"), Ok(FromServer::Unknown { kind: 77 }));
@@ -134,27 +138,158 @@ fn a_message_that_is_not_known_can_be_refused_by_its_number() {
 }
 
 #[test]
-fn a_message_that_makes_no_sense_is_refused_by_its_number_if_it_has_one() {
-    let no_columns = [&[0; 16][..], &[0, 0, 0, 24, 0, 8, 0, 16]].concat();
-    let cases: [(u8, &[u8], Option<u64>); 8] = [
-        (2, br#"{"request":9,"ask":"forget"}"#, Some(9)),
-        (2, br#"{"request":9,"ask":"forget","program":-1}"#, Some(9)),
-        (
-            2,
-            br#"{"request":9,"ask":"resize","program":7,"size":{"cols":0,"rows":24,"cell_width":8,"cell_height":16}}"#,
-            Some(9),
-        ),
-        (2, br#"{"ask":"forget","program":7}"#, None),
-        (2, b"\xff\x00garbage", None),
-        (2, b"", None),
-        (4, &[0; 15], None),
-        (5, &no_columns, None),
-    ];
-    for (kind, content, request) in cases {
-        let shown = String::from_utf8_lossy(content);
-        let malformed = from_server(kind, content).expect_err(&shown);
-        assert_eq!(malformed.request, request, "{shown}");
+fn an_error_is_known_by_its_code() {
+    let refused = |error: &str| {
+        let json = format!(r#"{{"jsonrpc":"2.0","id":9,"error":{error}}}"#);
+        match from_worker(2, json.as_bytes()) {
+            Ok(FromWorker::Refused(refused)) => Some(refused.reason),
+            Ok(other) => panic!("{other:?}"),
+            Err(malformed) => {
+                assert_eq!(malformed.id, Some(9), "{error}");
+                None
+            }
+        }
+    };
+    // The standard lets a side leave out `data`.
+    assert_eq!(
+        refused(r#"{"code":-32601,"message":"no"}"#),
+        Some(Reason::UnknownMessage)
+    );
+    let new = r#"{"code":9000000000,"message":"no","data":{"reason":"too_late"}}"#;
+    assert_eq!(refused(new), Some(Reason::Unknown));
+    assert_eq!(refused(r#"{"code":"ended","message":"no"}"#), None);
+    assert_eq!(refused(r#"{"code":5}"#), None);
+}
+
+/// What a worker writes back for a frame that it cannot read.
+fn refusal(kind: u8, content: &[u8]) -> (Option<u64>, Reason) {
+    let shown = String::from_utf8_lossy(content);
+    let malformed = from_server(kind, content).expect_err(&shown);
+    let bytes = Refused::from(malformed).encode().unwrap();
+    match FromWorker::decode(whole(&bytes)) {
+        Ok(FromWorker::Refused(refused)) => (refused.id, refused.reason),
+        other => panic!("{shown}: {other:?}"),
     }
+}
+
+#[test]
+fn a_message_that_makes_no_sense_is_refused_by_its_number_if_it_has_one() {
+    use Reason::{InvalidParams, InvalidRequest, ParseError};
+    let forget = r#""method":"forget","params":{"program":7}"#;
+    let cases = [
+        // The method is known, and its fields are wrong.
+        (r#""id":9,"method":"forget""#, Some(9), InvalidParams),
+        (
+            r#""id":9,"method":"forget","params":{}"#,
+            Some(9),
+            InvalidParams,
+        ),
+        (
+            r#""id":9,"method":"forget","params":{"program":-1}"#,
+            Some(9),
+            InvalidParams,
+        ),
+        (
+            r#""id":9,"method":"resize","params":{"program":7,"size":{"cols":0,"rows":24,"cell_width":8,"cell_height":16}}"#,
+            Some(9),
+            InvalidParams,
+        ),
+        // Fields by position.
+        (
+            r#""id":9,"method":"forget","params":[7]"#,
+            Some(9),
+            InvalidParams,
+        ),
+        // No method.
+        (r#""id":9"#, Some(9), InvalidRequest),
+        (r#""id":9,"method":1"#, Some(9), InvalidRequest),
+        (r#""method":1,"params":"bar""#, None, InvalidRequest),
+        // Each other type of `id`.
+        (&format!(r#""id":"9",{forget}"#), None, InvalidRequest),
+        (&format!(r#""id":null,{forget}"#), None, InvalidRequest),
+        (&format!(r#""id":9.5,{forget}"#), None, InvalidRequest),
+        (&format!(r#""id":-9,{forget}"#), None, InvalidRequest),
+        (&format!(r#""id":[9],{forget}"#), None, InvalidRequest),
+        // An answer, which only a worker sends. Its number is not one of the server's.
+        (r#""id":9,"result":{}"#, None, InvalidRequest),
+        (
+            r#""id":9,"error":{"code":5,"message":""}"#,
+            None,
+            InvalidRequest,
+        ),
+    ];
+    for (members, id, reason) in cases {
+        let json = format!(r#"{{"jsonrpc":"2.0",{members}}}"#);
+        assert_eq!(refusal(2, json.as_bytes()), (id, reason), "{json}");
+    }
+
+    // JSON-RPC 1.0, or none.
+    let good = format!(r#"{{"jsonrpc":"2.0","id":9,{forget}}}"#);
+    assert!(from_server(2, good.as_bytes()).is_ok());
+    for version in ["", r#""jsonrpc":"1.0","#, r#""jsonrpc":2.0,"#] {
+        let json = good.replace(r#""jsonrpc":"2.0","#, version);
+        let expected = (Some(9), InvalidRequest);
+        assert_eq!(refusal(2, json.as_bytes()), expected, "{json}");
+    }
+    // A batch gets one answer, and nothing in it is done.
+    for batch in ["[]".into(), format!("[{good}]"), format!("[{good},{good}]")] {
+        assert_eq!(refusal(2, batch.as_bytes()), (None, InvalidRequest));
+    }
+    for garbage in [&b"\xff\x00garbage"[..], b"", &good.as_bytes()[..40]] {
+        assert_eq!(refusal(2, garbage), (None, ParseError));
+    }
+    // Frames that are not JSON.
+    let no_columns = [&[0; 16][..], &[0, 0, 0, 24, 0, 8, 0, 16]].concat();
+    assert_eq!(refusal(4, &[0; 15]), (None, InvalidRequest));
+    assert_eq!(refusal(5, &no_columns), (None, InvalidRequest));
+}
+
+#[test]
+fn a_notification_never_gets_an_answer() {
+    // Also when the same message with a number would be refused, or done.
+    for rest in [
+        r#""method":"forget","params":{"program":7}"#,
+        r#""method":"forget","params":{"program":-1}"#,
+        r#""method":"paint","params":"red""#,
+        r#""method":"paint""#,
+    ] {
+        let json = format!(r#"{{"jsonrpc":"2.0",{rest}}}"#);
+        let got = from_server(2, json.as_bytes());
+        assert_eq!(got, Ok(FromServer::Notification), "{json}");
+    }
+}
+
+#[test]
+fn an_answer_that_makes_no_sense_still_has_its_number() {
+    let error = r#""error":{"code":5,"message":"no"}"#;
+    let cases = [
+        (format!(r#""id":9,"result":{{}},{error}"#), Some(9)),
+        (r#""id":9"#.into(), Some(9)),
+        (r#""result":{}"#.into(), None),
+        (r#""id":null,"result":{}"#.into(), None),
+        (r#""id":"9","result":{}"#.into(), None),
+        (format!(r#""id":"9",{error}"#), None),
+        (error.into(), None),
+        // A worker asks nothing.
+        (r#""id":9,"method":"paint","params":{}"#.into(), None),
+    ];
+    for (members, id) in cases {
+        let json = format!(r#"{{"jsonrpc":"2.0",{members}}}"#);
+        let malformed = from_worker(2, json.as_bytes()).expect_err(&json);
+        assert_eq!(malformed.id, id, "{json}");
+    }
+
+    // The envelope is right, and the result is not one for this request.
+    let done = Answer {
+        id: 9,
+        result: Done {},
+    };
+    let bytes = done.encode().unwrap();
+    let Ok(FromWorker::Answer(answer)) = FromWorker::decode(whole(&bytes)) else {
+        panic!("the answer is not read");
+    };
+    assert_eq!(answer.clone().read::<Done>(), Ok(done));
+    assert_eq!(answer.read::<Started>().unwrap_err().id, Some(9));
 }
 
 #[test]
@@ -173,7 +308,9 @@ fn a_program_that_cannot_be_read_does_not_hide_the_others() {
         program("12", r#""plain""#, r#""running""#),
     ];
     let list = entries.join(",");
-    let json = format!(r#"{{"tell":"programs","project":"shop","programs":[{list}]}}"#);
+    let json = format!(
+        r#"{{"jsonrpc":"2.0","method":"programs","params":{{"project":"shop","programs":[{list}]}}}}"#
+    );
     let Ok(FromWorker::Tell(Tell::Programs { programs, .. })) = from_worker(2, json.as_bytes())
     else {
         panic!("the list is not read");
@@ -197,7 +334,7 @@ fn a_program_that_cannot_be_read_does_not_hide_the_others() {
 fn a_start_that_the_system_cannot_pass_is_refused() {
     let start = |command: &str, args: &str, folder: &str, env: &str| {
         let json = format!(
-            r#"{{"request":9,"ask":"start_plain","program":7,"command":{command},"args":{args},"folder":{folder},"env":{env}}}"#
+            r#"{{"jsonrpc":"2.0","id":9,"method":"start_plain","params":{{"program":7,"command":{command},"args":{args},"folder":{folder},"env":{env}}}}}"#
         );
         from_server(2, json.as_bytes()).map(|_| ())
     };
@@ -216,14 +353,14 @@ fn a_start_that_the_system_cannot_pass_is_refused() {
         start(a, "[]", zero, "[]"),
     ];
     for (n, start) in bad.into_iter().enumerate() {
-        assert_eq!(start.expect_err(&n.to_string()).request, Some(9), "{n}");
+        assert_eq!(start.expect_err(&n.to_string()).id, Some(9), "{n}");
     }
 }
 
 #[test]
 fn a_message_has_a_lower_limit_than_a_state() {
-    let refused = |why: usize| Tell::Refused {
-        request: None,
+    let refused = |why: usize| Refused {
+        id: None,
         reason: Reason::System,
         why: "x".repeat(why),
     };
@@ -242,7 +379,7 @@ fn a_message_has_a_lower_limit_than_a_state() {
 fn no_argument_and_nothing_of_an_environment_is_ever_printed() {
     let start = |env: &str| {
         format!(
-            r#"{{"request":1,"ask":"start_plain","program":7,"command":"a","args":["--key=hunter2"],"folder":"/","env":{env}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"start_plain","params":{{"program":7,"command":"a","args":["--key=hunter2"],"folder":"/","env":{env}}}}}"#
         )
     };
     let good = start(r#"[["TOKEN","hunter2"]]"#);
@@ -254,11 +391,18 @@ fn no_argument_and_nothing_of_an_environment_is_ever_printed() {
     // A client that sends it in another form, or as a name, or in the wrong field.
     let program = good.replace(r#""program":7"#, r#""program":"hunter2""#);
     let cut = &good[..good.len() - 4];
+    let (id, method) = (
+        good.replace(r#""id":1"#, r#""id":"hunter2""#),
+        good.replace("start_plain", "hunter2"),
+    );
+    let printed = format!("{:?}", from_server(2, method.as_bytes()).unwrap());
+    assert!(!printed.contains("hunter2"), "{printed}");
     for bad in [
         &start(r#""hunter2""#),
         &start(r#"{"TOKEN":"hunter2"}"#),
         &start(r#"[["TOKEN=hunter2",""]]"#),
         &program,
+        &id,
         cut,
     ] {
         let malformed = from_server(2, bad.as_bytes()).expect_err(bad);

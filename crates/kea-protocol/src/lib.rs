@@ -15,5 +15,6 @@
 
 pub mod frame;
 pub mod hello;
+pub mod rpc;
 pub mod text;
 pub mod worker;

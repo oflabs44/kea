@@ -17,7 +17,7 @@ Examples of every message, as they are on the wire: `crates/kea-protocol/tests/p
 | Kind | Content | From |
 | --- | --- | --- |
 | 1 | Hello, JSON | both |
-| 2 | Message, JSON | both |
+| 2 | [Message](#messages), one JSON-RPC 2.0 object | both |
 | 3 | Output: program (8), place (8), [time](#the-time-of-output) (8), bytes | worker |
 | 4 | Input: program (8), answers (8), bytes | server |
 | 5 | State: program (8), place (8), columns (2), rows (2), cell width (2), cell height (2), bytes | both |
@@ -26,7 +26,7 @@ Examples of every message, as they are on the wire: `crates/kea-protocol/tests/p
 - **A hello or a message has at most 4 MiB of content** (4,194,304). Linux usually takes 2 MiB of arguments and environment for one program, and macOS 1 MiB, and JSON needs more bytes for some of them. A reader treats a larger one as a frame that makes no sense: JSON can take many times its size in memory.
 - **Do not trust a length.** Take memory as the bytes come, not for the whole length at once.
 - **A kind that you do not know**, or that only your own side may send: skip its bytes, and go on. A worker also refuses it.
-- **A frame that you know and that makes no sense** (bad JSON, a missing field, too short, too much JSON): the next frame is still fine, so go on. Only a hello is different, see below. A worker refuses it. A server notes that it came, without its content.
+- **A frame that you know and that makes no sense** (bad JSON, a missing field, too short, too much JSON): the next frame is still fine, so go on. Only a hello is different, see below. A worker refuses it. A server never answers: it notes that the frame came, without its content.
 - A sender puts at most 64 KiB of output in one frame, and the programs take turns, so that a noisy one does not delay the others.
 
 **In JSON:**
@@ -34,6 +34,29 @@ Examples of every message, as they are on the wire: `crates/kea-protocol/tests/p
 - A **text** (path, argument, name of a process) is a string, or an array of bytes when it is not UTF-8. It has no zero byte, because the system cannot pass one.
 - Keep numbers below 2^53, so that every language can read them.
 - An object with one name, such as `{"code":3}`, is a choice. It has exactly that one name.
+
+## Messages
+
+The content of a message frame is one object of [JSON-RPC 2.0](https://www.jsonrpc.org/specification). [Decision 5](decisions/5-json-rpc.md) says why.
+
+```text
+request        {"jsonrpc":"2.0","id":12,"method":"forget","params":{"program":7}}
+result         {"jsonrpc":"2.0","id":12,"result":{}}
+error          {"jsonrpc":"2.0","id":12,"error":{"code":4,"message":"for a person","data":{"reason":"running"}}}
+notification   {"jsonrpc":"2.0","method":"cut","params":{"program":7,"from":10,"to":4096}}
+```
+
+- `"jsonrpc":"2.0"` is always there. A message without it is an invalid request.
+- **`id`** is a whole number from 0 on. Any other one (a string, null, a fraction, a negative number) is an invalid request, and nothing is done. The standard also allows strings. On this link only Kea's own server asks, and it counts. A link to clients should take strings too, because many libraries send them.
+- **`params`** is an object with the fields by name. An array is refused, because a field by its position cannot be skipped or added.
+- **A response has `result` or `error`**, never both. A `result` is always an object, `{}` when there is nothing to say, so that it can get fields. Only the request says what is in it.
+- **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along. `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
+- **A notification** has no `id`, and never gets an answer, also not an error. So a request that lost its `id` is not done, and nobody says so.
+- **No batches.** A frame already holds one message, and several can go out in one write. An array of any length is an invalid request: a worker answers it with one error with `id` null, and does nothing that is in it.
+- **Names of methods** are lower case with `_`. Here they have no prefix, because a connection is one link and this link has one subject: programs. A link with several groups puts the group in front, such as `commands.list`. No name starts with `rpc.`, which the standard keeps for itself.
+- Other fields are skipped, in the envelope too.
+
+JSON-RPC says nothing about frames, bytes of a terminal, places, times, or versions. These are Kea's own.
 
 ## Hello
 
@@ -48,6 +71,8 @@ Each side sends one hello, before anything else. The side that connected starts.
 | `build` | Version of the program, only to show it |
 
 **The machine** is a random number that the server makes at its first start and keeps with its state. A worker gets it from the server that starts it. So there is one for each user, machine, and profile. A client that tries several addresses compares it with the one it knows. The system's own machine ID is not used: it is the same for each user and profile, and systemd asks programs not to send it to others.
+
+The hello has its own kind of frame and is not a JSON-RPC request: both sides send one, nobody answers it, and it must be readable for ever, also if the messages change.
 
 **Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`.
 
@@ -64,7 +89,7 @@ The hello does not say what each side can do. On this link, refusals do that job
 - The numbers count for one link. A change between client and server does not make a worker old.
 - **A version alone never makes a server end a worker.** The server shows a worker that it cannot use.
 - When they do not fit, the worker keeps the connection, sends no `programs`, and refuses everything with `version`, except `become`. So a new server can still update a worker that is too old for it.
-- **Frozen in every version:** the length and the kind of a frame, and the fields of the hello, `become`, and `refused`. None of them ever changes or goes away. A new optional field is allowed. Without this, two versions that do not fit could not find that out, or solve it.
+- **Frozen in every version:** the length and the kind of a frame, and the fields of the hello, the request `become`, and an error with its codes, both with their JSON-RPC envelope. None of them ever changes or goes away. A new optional field is allowed. Without this, two versions that do not fit could not find that out, or solve it.
 
 ### One server at a time
 
@@ -77,56 +102,58 @@ It does step 1 also when the old connection ended by itself, such as after a cra
 
 ## From the server to the worker
 
-Kind 2. Each message has `ask`, its name, and `request`, a number that the server chooses. **Each gets exactly one answer with the same number**: the one in the table, or `refused`. No two requests that wait for an answer have the same number. Answers can come in any order.
+Requests, with an `id` that the server chooses. **Each gets exactly one answer with the same `id`**: the result in the table, or an error. In this document, *refused* means an error. No two requests that wait for an answer have the same number. Answers can come in any order.
 
 When the connection ends before the answer, the next list of programs says if a `start`, `resize`, or `forget` happened. It cannot say that of a `signal`. The server never repeats one by itself, because a second `int` can do harm.
 
-| `ask` | Fields | Answer | What it does |
+| `method` | `params` | `result` | What it does |
 | --- | --- | --- | --- |
-| `start` | `program`, `command`, `args`, `folder`, `env`, `size` | `started` | Starts a program in a new terminal |
-| `start_plain` | the same without `size` | `started` | Starts one without a terminal, such as Neovim. Its stdin is empty. |
-| `watch` | `program`, `from`: a place | `done` | Sends the output from there, and then all that comes, on this connection |
-| `resize` | `program`, `size` | `done` | Gives the terminal a new size |
-| `signal` | `program`, `to`, `signal` | `done` | See [Ending a program](#ending-a-program) |
-| `inspect` | `program` | `processes` | See [Is the shell idle?](#is-the-shell-idle) |
-| `forget` | `program` | `done` | Forgets an ended program and its output |
+| `start` | `program`, `command`, `args`, `folder`, `env`, `size` | `pid` | Starts a program in a new terminal |
+| `start_plain` | the same without `size` | `pid` | Starts one without a terminal, such as Neovim. Its stdin is empty. |
+| `watch` | `program`, `from`: a place | `{}` | Sends the output from there, and then all that comes, on this connection |
+| `resize` | `program`, `size` | `{}` | Gives the terminal a new size |
+| `signal` | `program`, `to`, `signal` | `{}` | See [Ending a program](#ending-a-program) |
+| `inspect` | `program` | `foreground` (a process group, or null when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
+| `forget` | `program` | `{}` | Forgets an ended program and its output |
 | `become` | `binary`: a path | none when it works | The worker becomes this binary and keeps its programs. See below. |
 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
 - `folder`: an absolute path.
-- `env`: pairs of name and value. A name is not empty and has no `=`, or the start is `malformed`: the sender leaves such a variable out. See [The environment](#the-environment).
+- `env`: pairs of name and value. A name is not empty and has no `=`, or the start is refused with `invalid_params`: the sender leaves such a variable out. See [The environment](#the-environment).
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
+
+The worker knows no notifications from the server, and skips each one.
 
 **Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. Input has no number and no other answer, because each key is one.
 
 **State (kind 5)** is a picture of the whole terminal at a place, written as plain terminal output. The worker keeps it, drops the output before that place, and never reads it. It ignores one that is older than what it has, for a place that its output does not have, or for a program that is unknown or plain. There is no answer. A state has no time, because the server never answers a question in it.
 
-**`become`:** the new binary first rehearses. When it takes over, the connection ends, and the next hello comes from it. When it does not, the answer is `refused`: `rehearsal` when nothing changed, or `way_back` when the old worker went on as a copy. The copy is another process, so it closes the connection after this answer, and its next hello has the new `pid`.
+**`become`:** the new binary first rehearses. When it takes over, the connection ends, and the next hello comes from it. When it does not, the answer is an error: `rehearsal` when nothing changed, or `way_back` when the old worker went on as a copy. The copy is another process, so it closes the connection after this answer, and its next hello has the new `pid`.
+
+**A `become` that works has no response**, although JSON-RPC wants one for each request. The end of the connection takes its place, and the next hello confirms it: the same `pid`, and the `versions` of the new binary. The new binary cannot answer on the old connection, because the first thing it says must be a hello, and the server may not share a version with the old worker. It cannot be a notification either, because a refusal needs the `id`. When a connection ends, a JSON-RPC client has to give up its open requests anyway.
 
 After `become`, the server sends nothing until the next hello, or until a refusal that is not `way_back`. It keeps typed keys until then, because what waits in a connection that ends is lost.
 
-**End of a worker:** a new worker waits for its first program. If it has none when its server connection closes, and no new server took its place, it ends. This does not count for a `become`. When its last program is forgotten, it answers `done` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
+**End of a worker:** a new worker waits for its first program. If it has none when its server connection closes, and no new server took its place, it ends. This does not count for a `become`. When its last program is forgotten, it sends the result of that `forget` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
 
 ## From the worker to the server
 
-Kind 2, with `tell` as its name.
+The answers to requests, and these notifications:
 
-| `tell` | Fields | When |
+| `method` | `params` | When |
 | --- | --- | --- |
 | `programs` | `project`, `programs` | Once, right after the worker's hello |
-| `started` | `request`, `pid` | Answer |
-| `done` | `request` | Answer |
-| `processes` | `request`, `foreground` (a process group, or null when the terminal has none), `processes` (each with `pid`, `group`, `name`) | Answer |
-| `refused` | `request` (null: it had none that could be read), `reason`, `why` | Answer |
 | `size` | `program`, `at`, `size` | The output from this place on is for this size |
 | `cut` | `program`, `from`, `to` | The output between these places is lost |
 | `ended` | `program`, `exit`, `end` | The program ended, and all that it wrote is before `end` |
 | `input_dropped` | `program`, `bytes`, `reason` | One frame of input did not reach the program: `input_full`, `ended`, `no_terminal`, `no_such_place`, or `no_such_program` |
 
 - `project` is the server's name for the project, which it gave when it started the worker.
-- `why` is for a person, and never repeats a value from the request.
+- `reason` is the name of a [reason](#reasons).
+- A worker sends no requests in this version.
+- An answer that makes no sense, such as one with a result and an error, still ends the request with its `id`. The server then does not know if it was done, as when the connection ends.
 - `size`, `cut`, output, and state go only to a server that watches the program, in the order of the output. `ended` and `input_dropped` can come at any time after the list.
 - **`ended` comes after the last output.** The worker says it, and puts it in `state`, only after it took in everything that the terminal or pipe held when the program ended. `end` is the place after that. A server that watches gets all output before `end` first. More can follow when another process still has the terminal open.
 - The programs come after the hello and not in it, so that a server can always read the hello, also when a newer worker describes its programs in another way.
@@ -135,7 +162,7 @@ Kind 2, with `tell` as its name.
 
 A second `watch` for a program replaces the first. The worker does this, in this order:
 
-1. It sends `done`: after the last frame of the old watch, and before the first of the new one.
+1. It sends the result `{}`: after the last frame of the old watch, and before the first of the new one.
 2. If the output at `from` is gone and there is a state for a later place, it sends the state and goes on from there.
 3. If the output at the place where it is now is gone too, it sends `cut` from there to the start of the log, and goes on from there.
 4. For a terminal, it sends `size`: before the first output, and again after each `cut`. A plain program has no size.
@@ -186,21 +213,30 @@ The last one is for a program that ended after an update of its worker went back
 
 ### Reasons
 
-| `reason` | Why |
-| --- | --- |
-| `unknown_message` | This version does not know the message or the kind of frame. The server does without it, or offers an update. |
-| `malformed` | It knows the message, and a field is missing or wrong |
-| `version` | The versions do not fit |
-| `no_such_program`, `id_in_use` | About the ID |
-| `running` | `forget` for a program that runs |
-| `ended` | The program ended |
-| `unproven` | After a way back, the worker cannot prove that the process ID is still the one of its program |
-| `no_terminal` | `resize`, `inspect`, input, or the signal target `foreground`, for a plain program |
-| `no_such_place` | `watch` from a place after the end of the output, or input that `answers` one |
-| `folder`, `command` | The folder cannot be entered, or the command cannot be started |
-| `input_full` | The program does not read, and too much waits |
-| `rehearsal`, `way_back` | `become` failed |
-| `system` | The system said no, for another reason |
+A refusal has one of these. The numbers below zero are from the standard, which keeps -32768 to -32000 for itself. Kea's own count up from 1. A number never gets another meaning.
+
+| `code` | `reason` | Why |
+| --- | --- | --- |
+| -32700 | `parse_error` | The message is not JSON |
+| -32600 | `invalid_request` | It is JSON and no request, or it is too long, or another frame makes no sense |
+| -32601 | `unknown_message` | This version does not know the method or the kind of frame. The server does without it, or offers an update. |
+| -32602 | `invalid_params` | It knows the method, and a field is missing or wrong |
+| 1 | `version` | The versions do not fit |
+| 2 | `no_such_program` | About the ID |
+| 3 | `id_in_use` | About the ID |
+| 4 | `running` | `forget` for a program that runs |
+| 5 | `ended` | The program ended |
+| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program |
+| 7 | `no_such_place` | `watch` from a place after the end of the output, or input that `answers` one |
+| 8 | `folder` | The folder cannot be entered |
+| 9 | `command` | The command cannot be started |
+| 10 | `input_full` | The program does not read, and too much waits |
+| 11 | `rehearsal` | `become` failed, and nothing changed |
+| 12 | `way_back` | `become` failed, and the old worker went on as a copy |
+| 13 | `unproven` | After a way back, the worker cannot prove that the process ID is still the one of its program |
+| 14 | `system` | The system said no, for another reason |
+
+A code that you do not know is a refusal like any other.
 
 ## Decisions
 
@@ -229,6 +265,8 @@ We ran bash, zsh, and fish on Linux. A program in the foreground has a group of 
 
 After the program ended, `inspect` lists what is left of its session, without the program itself, and `foreground` is null.
 
+**For a plain program**, `inspect` gives the same list, and `foreground` is always null. So the server can see language servers that outlive their Neovim.
+
 Why the worker: only it holds the terminal, and it can keep [the process ID](#whose-process-id-is-it) from going to another program. It also needs the list for a signal to the session. Why the server decides: a rule about shells changes more often than a worker should.
 
 ### The environment
@@ -256,7 +294,7 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 | `session` | Every process in the program's session. The worker looks again until it finds no new one. | Closing a pane |
 
 - After the program ended, `foreground` and `program` are refused with `ended`. `session` works until `forget`.
-- A signal to a `foreground` or `session` that has no process is `done`.
+- A signal to a `foreground` or `session` that has no process counts as done, with the result `{}`.
 - **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it sends `kill` to the `session`. Then `forget`.
 - Not `term`: an interactive bash ignores it.
 - **A program that handles or ignores `hup` goes on** when its shell ends in time, as with any terminal window: one with `nohup`, or a server that reads its settings again on `hup`. Before `forget`, the server can see it with `inspect`, and end it with `kill` to the `session`. After `forget`, it cannot.
@@ -271,7 +309,7 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 ### Smaller ones
 
 - **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again.
-- **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new message "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
+- **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
 
 ## What a new version may do
@@ -279,8 +317,8 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 | Change | New version? |
 | --- | --- |
 | A new field that is safe to skip | no |
-| A new message, kind of frame, or reason, when the sender can do without it | no |
-| A field where skipping it does the wrong thing | make it a new message |
+| A new method, kind of frame, or reason with a new code, when the sender can do without it | no |
+| A field where skipping it does the wrong thing | make it a new method |
 | A new value in any other choice, such as a signal or a state | yes |
 | Removing or renaming something, a new meaning, a new required field | yes, and the old version stays supported |
 | Raising `oldest` | only when no such worker can still run |

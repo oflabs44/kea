@@ -1,30 +1,34 @@
 1 {"versions":{"version":1,"oldest":1},"role":"worker","pid":4200,"machine":"0123456789abcdef0123456789abcdef","build":"0.1.0"}
-2 {"tell":"programs","project":"new checkout","programs":[{"program":7,"pid":4242,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":"running","end":5000},{"program":8,"pid":4243,"command":"/usr/bin/nvim","folder":[47,255],"kind":"plain","state":"running","end":0},{"program":9,"pid":4244,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"code":3}},"end":12},{"program":10,"pid":4245,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"signal":9}},"end":12},{"program":11,"pid":4246,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":"unknown"},"end":12}]}
-2 {"tell":"started","request":1,"pid":4242}
-2 {"tell":"done","request":3}
-2 {"tell":"processes","request":11,"foreground":4250,"processes":[{"pid":4242,"group":4242,"name":"fish"},{"pid":4250,"group":4250,"name":[255,97]}]}
-2 {"tell":"processes","request":11,"foreground":null,"processes":[]}
-2 {"tell":"refused","request":1,"reason":"malformed","why":"for a person"}
-2 {"tell":"refused","request":2,"reason":"version","why":"for a person"}
-2 {"tell":"refused","request":3,"reason":"no_such_program","why":"for a person"}
-2 {"tell":"refused","request":4,"reason":"id_in_use","why":"for a person"}
-2 {"tell":"refused","request":5,"reason":"running","why":"for a person"}
-2 {"tell":"refused","request":6,"reason":"ended","why":"for a person"}
-2 {"tell":"refused","request":7,"reason":"no_terminal","why":"for a person"}
-2 {"tell":"refused","request":8,"reason":"no_such_place","why":"for a person"}
-2 {"tell":"refused","request":9,"reason":"folder","why":"for a person"}
-2 {"tell":"refused","request":10,"reason":"command","why":"for a person"}
-2 {"tell":"refused","request":11,"reason":"rehearsal","why":"for a person"}
-2 {"tell":"refused","request":12,"reason":"way_back","why":"for a person"}
-2 {"tell":"refused","request":13,"reason":"unproven","why":"for a person"}
-2 {"tell":"refused","request":14,"reason":"system","why":"for a person"}
-2 {"tell":"refused","request":null,"reason":"unknown_message","why":"for a person"}
-2 {"tell":"size","program":7,"at":4096,"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}
-2 {"tell":"cut","program":7,"from":10,"to":4096}
-2 {"tell":"ended","program":7,"exit":{"code":0},"end":5000}
-2 {"tell":"ended","program":7,"exit":{"signal":15},"end":5000}
-2 {"tell":"ended","program":7,"exit":"unknown","end":5000}
-2 {"tell":"input_dropped","program":7,"bytes":65536,"reason":"input_full"}
-2 {"tell":"input_dropped","program":7,"bytes":3,"reason":"no_such_place"}
+2 {"jsonrpc":"2.0","method":"programs","params":{"project":"new checkout","programs":[{"program":7,"pid":4242,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":"running","end":5000},{"program":8,"pid":4243,"command":"/usr/bin/nvim","folder":[47,255],"kind":"plain","state":"running","end":0},{"program":9,"pid":4244,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"code":3}},"end":12},{"program":10,"pid":4245,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":{"signal":9}},"end":12},{"program":11,"pid":4246,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":{"ended":"unknown"},"end":12}]}}
+2 {"jsonrpc":"2.0","id":1,"result":{"pid":4242}}
+2 {"jsonrpc":"2.0","id":3,"result":{}}
+2 {"jsonrpc":"2.0","id":11,"result":{"foreground":4250,"processes":[{"pid":4242,"group":4242,"name":"fish"},{"pid":4250,"group":4250,"name":[255,97]}]}}
+2 {"jsonrpc":"2.0","id":11,"result":{"foreground":null,"processes":[{"pid":4243,"group":4243,"name":"nvim"}]}}
+2 {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"for a person","data":{"reason":"parse_error"}}}
+2 {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"for a person","data":{"reason":"invalid_request"}}}
+2 {"jsonrpc":"2.0","id":20,"error":{"code":-32601,"message":"for a person","data":{"reason":"unknown_message"}}}
+2 {"jsonrpc":"2.0","id":20,"error":{"code":-32602,"message":"for a person","data":{"reason":"invalid_params"}}}
+2 {"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"for a person","data":{"reason":"version"}}}
+2 {"jsonrpc":"2.0","id":2,"error":{"code":2,"message":"for a person","data":{"reason":"no_such_program"}}}
+2 {"jsonrpc":"2.0","id":3,"error":{"code":3,"message":"for a person","data":{"reason":"id_in_use"}}}
+2 {"jsonrpc":"2.0","id":4,"error":{"code":4,"message":"for a person","data":{"reason":"running"}}}
+2 {"jsonrpc":"2.0","id":5,"error":{"code":5,"message":"for a person","data":{"reason":"ended"}}}
+2 {"jsonrpc":"2.0","id":6,"error":{"code":6,"message":"for a person","data":{"reason":"no_terminal"}}}
+2 {"jsonrpc":"2.0","id":7,"error":{"code":7,"message":"for a person","data":{"reason":"no_such_place"}}}
+2 {"jsonrpc":"2.0","id":8,"error":{"code":8,"message":"for a person","data":{"reason":"folder"}}}
+2 {"jsonrpc":"2.0","id":9,"error":{"code":9,"message":"for a person","data":{"reason":"command"}}}
+2 {"jsonrpc":"2.0","id":10,"error":{"code":10,"message":"for a person","data":{"reason":"input_full"}}}
+2 {"jsonrpc":"2.0","id":11,"error":{"code":11,"message":"for a person","data":{"reason":"rehearsal"}}}
+2 {"jsonrpc":"2.0","id":12,"error":{"code":12,"message":"for a person","data":{"reason":"way_back"}}}
+2 {"jsonrpc":"2.0","id":13,"error":{"code":13,"message":"for a person","data":{"reason":"unproven"}}}
+2 {"jsonrpc":"2.0","id":14,"error":{"code":14,"message":"for a person","data":{"reason":"system"}}}
+2 {"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"for a person","data":{"reason":"unknown_message"}}}
+2 {"jsonrpc":"2.0","method":"size","params":{"program":7,"at":4096,"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}}
+2 {"jsonrpc":"2.0","method":"cut","params":{"program":7,"from":10,"to":4096}}
+2 {"jsonrpc":"2.0","method":"ended","params":{"program":7,"exit":{"code":0},"end":5000}}
+2 {"jsonrpc":"2.0","method":"ended","params":{"program":7,"exit":{"signal":15},"end":5000}}
+2 {"jsonrpc":"2.0","method":"ended","params":{"program":7,"exit":"unknown","end":5000}}
+2 {"jsonrpc":"2.0","method":"input_dropped","params":{"program":7,"bytes":65536,"reason":"input_full"}}
+2 {"jsonrpc":"2.0","method":"input_dropped","params":{"program":7,"bytes":3,"reason":"no_such_place"}}
 3 hex 00000000000000070000000000001000000000003f81f0dd68690d0aff
 5 hex 0000000000000007000000000000100000500018000800101b5b486869

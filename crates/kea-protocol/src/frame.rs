@@ -12,6 +12,8 @@ use std::io::{self, Read};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::rpc::Reason;
+
 /// The largest length of a frame: its kind and its content. A saved terminal or an environment
 /// with room to spare; a larger number is more likely garbage than a message.
 pub const MAX_FRAME: usize = 16 << 20;
@@ -81,9 +83,21 @@ impl std::error::Error for TooLong {}
 /// content can be an environment.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Malformed {
-    /// The request to refuse, when that much could be read.
-    pub request: Option<u64>,
+    /// The number of the request, or of the answer, when that much could be read.
+    pub id: Option<u64>,
+    pub reason: Reason,
     pub why: String,
+}
+
+impl Malformed {
+    /// Without a number, as [`Reason::InvalidRequest`].
+    pub(crate) fn new(why: impl Into<String>) -> Malformed {
+        Malformed {
+            id: None,
+            reason: Reason::InvalidRequest,
+            why: why.into(),
+        }
+    }
 }
 
 impl fmt::Display for Malformed {
@@ -120,17 +134,17 @@ pub(crate) fn encode_json(kind: u8, message: &impl Serialize) -> Result<Vec<u8>,
 
 pub(crate) fn decode_json<T: DeserializeOwned>(content: &[u8]) -> Result<T, Malformed> {
     if content.len() > MAX_JSON {
-        return Err(Malformed {
-            request: None,
-            why: format!("a message of {} bytes is too long", content.len()),
-        });
+        let len = content.len();
+        return Err(Malformed::new(format!("{len} bytes of JSON are too many")));
     }
-    serde_json::from_slice(content).map_err(|e| Malformed {
-        request: None,
-        // Not the error's own text: it repeats the value that it did not expect.
-        why: match e.classify() {
-            serde_json::error::Category::Data => "a field is missing or has a wrong value".into(),
-            _ => format!("not JSON from byte {} on", e.column()),
+    // Not the error's own text: it repeats the value that it did not expect.
+    serde_json::from_slice(content).map_err(|e| match e.classify() {
+        serde_json::error::Category::Data => {
+            Malformed::new("a field is missing or has a wrong value")
+        }
+        _ => Malformed {
+            reason: Reason::ParseError,
+            ..Malformed::new(format!("not JSON from byte {} on", e.column()))
         },
     })
 }
