@@ -7,12 +7,14 @@
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Project, ProjectId, TabId, Worker, WorkerId};
 use kea_protocol::text::{Environment, Text};
-use kea_protocol::worker::Process;
+use kea_protocol::worker::{Exit, Process};
+use kea_term::Key;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -46,6 +48,8 @@ pub enum Handler {
     Change(Box<Change>),
     /// It waits for a worker. It changes the state as often as it needs, by [`Core::change`].
     Work(Box<Work>),
+    /// It only waits, and can be dropped at any moment.
+    Wait(Box<Work>),
 }
 
 #[derive(Default)]
@@ -68,7 +72,7 @@ impl Registry {
         self.insert::<A, R>(name, about, Handler::Change(handler));
     }
 
-    /// The same for a command that waits.
+    /// The same for a command that waits for a worker.
     pub fn add_work<A: Fields + 'static, R: Fields + 'static, F>(
         &mut self,
         name: &str,
@@ -77,15 +81,19 @@ impl Registry {
     ) where
         F: Future<Output = Result<Answer<R>, Refusal>> + Send + 'static,
     {
-        let handler = Box::new(move |core, args| -> Result<Running, Refusal> {
-            let running = run(core, A::read(args)?);
-            Ok(Box::pin(async move {
-                let Answer { result, notices } = running.await?;
-                let result = result.write();
-                Ok(Answer { result, notices })
-            }))
-        });
-        self.insert::<A, R>(name, about, Handler::Work(handler));
+        self.insert::<A, R>(name, about, Handler::Work(running(run)));
+    }
+
+    /// The same for a command that only waits, and changes nothing.
+    pub fn add_wait<A: Fields + 'static, R: Fields + 'static, F>(
+        &mut self,
+        name: &str,
+        about: &str,
+        run: fn(Arc<Core>, A) -> F,
+    ) where
+        F: Future<Output = Result<Answer<R>, Refusal>> + Send + 'static,
+    {
+        self.insert::<A, R>(name, about, Handler::Wait(running(run)));
     }
 
     fn insert<A: Fields, R: Fields>(&mut self, name: &str, about: &str, handler: Handler) {
@@ -124,6 +132,20 @@ impl Registry {
             None => refuse(Reason::UnknownCommand, "no command has this name"),
         }
     }
+}
+
+fn running<A: Fields + 'static, R: Fields + 'static, F>(run: fn(Arc<Core>, A) -> F) -> Box<Work>
+where
+    F: Future<Output = Result<Answer<R>, Refusal>> + Send + 'static,
+{
+    Box::new(move |core, args| -> Result<Running, Refusal> {
+        let running = run(core, A::read(args)?);
+        Ok(Box::pin(async move {
+            let Answer { result, notices } = running.await?;
+            let result = result.write();
+            Ok(Answer { result, notices })
+        }))
+    })
 }
 
 /// The arguments or the result of a command.
@@ -305,6 +327,62 @@ impl Argument for Percent {
     }
 }
 
+/// Keys, by their names.
+pub struct Keys(pub Vec<String>, pub Vec<Key>);
+
+impl Argument for Keys {
+    const WRONG: &str = "has a word that is no key. A key is one character, or enter, tab, escape, \
+                         space, backspace, delete, insert, home, end, pageup, pagedown, up, down, \
+                         left, right, or f1 to f24, with ctrl+, alt+, shift+, or super+ before it, \
+                         such as ctrl+c";
+
+    fn kind() -> Kind {
+        Kind::Keys
+    }
+
+    fn read(value: Value) -> Option<Keys> {
+        let names: Vec<String> = from_json(value)?;
+        let keys: Result<Vec<Key>, ()> = names.iter().map(|name| name.parse()).collect();
+        (!names.is_empty()).then_some(Keys(names, keys.ok()?))
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+}
+
+/// A time that somebody types: `30s`, `5m`, `1h`, or a number of seconds.
+pub struct Time(pub Duration);
+
+impl Argument for Time {
+    const WRONG: &str = "is not a time, such as 30s, 5m, 1h, or 0.5";
+
+    fn kind() -> Kind {
+        Kind::Text
+    }
+
+    fn read(value: Value) -> Option<Time> {
+        let text = match value {
+            Value::Number(seconds) => seconds.to_string(),
+            value => value.as_str()?.to_owned(),
+        };
+        let (number, seconds) = match text.char_indices().last()? {
+            (at, 's') => (&text[..at], 1.0),
+            (at, 'm') => (&text[..at], 60.0),
+            (at, 'h') => (&text[..at], 3600.0),
+            _ => (&text[..], 1.0),
+        };
+        let is_number = number.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        let time = number.parse::<f64>().ok().filter(|_| is_number)? * seconds;
+        // Longer than anybody waits, and the clock can still count it.
+        Duration::try_from_secs_f64(time.min(1e9)).ok().map(Time)
+    }
+
+    fn write(self) -> Value {
+        json(self.0.as_secs_f64())
+    }
+}
+
 /// Rows of a terminal.
 pub struct Rows(pub Vec<String>);
 
@@ -362,6 +440,7 @@ arguments! {
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
     Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),
+    Exit => Kind::Exit,
     Vec<Process> => Kind::List(Box::new(Kind::Process)),
     Vec<Text> => Kind::Program,
     Environment => Kind::Environment,

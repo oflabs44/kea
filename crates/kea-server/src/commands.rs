@@ -28,7 +28,7 @@ use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::Found;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
-use crate::registry::{Answer, Argument, Registry, Rows, choices, fields};
+use crate::registry::{Answer, Argument, Keys, Registry, Rows, Time, choices, fields};
 use crate::{ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
@@ -94,6 +94,26 @@ pub fn all() -> Registry {
         pane_capture,
     );
     all.short("pane.capture", "capture");
+    all.add_work(
+        "pane.send",
+        "Paste text into a terminal, as if somebody did it there. `--enter` presses Enter after it. \
+         For other keys: `pane press`",
+        pane_send,
+    );
+    all.add_work(
+        "pane.press",
+        "Press keys in a terminal, one after the other: `enter`, `ctrl+c`, `shift+tab`, `up`, `f5`, \
+         `a`",
+        pane_press,
+    );
+    all.add_wait(
+        "pane.wait",
+        "Wait until the program of a pane ends, and say how. The command line ends as the program \
+         did: with its code, or 128 and the number of the signal. 124: the time was over. 125: Kea \
+         could not wait, or nobody saw the end",
+        pane_wait,
+    );
+    all.short("pane.wait", "wait");
     all.add_work(
         "pane.reset",
         "Start an empty screen for a terminal, from now on. What runs in it goes on. This also \
@@ -464,6 +484,130 @@ async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Noth
     core.streams.asked(&(worker, program), size);
     link.resize(program, size).await?;
     Ok(Nothing {}.into())
+}
+
+fields! {
+    struct PaneSend {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+        /// The text. Control characters become spaces. For a program that does not know of pastes, the end of a line is Enter
+        text: String,
+        /// Press Enter after it, in the same piece
+        enter: Option<bool>,
+    }
+
+    struct PanePress {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+        /// The keys. Before a key: `ctrl+`, `alt+`, `shift+`, or `super+`
+        keys: Keys,
+    }
+
+    struct PaneWait {
+        /// The pane. It can be hidden, and its program can have ended
+        pane: PaneRef,
+        /// How long to wait at most, such as 30s, 5m, 1h, or 0.5. Without it, there is no limit
+        timeout: Option<Time>,
+    }
+
+    struct HowItEnded {
+        /// How the program ended
+        exit: Exit,
+    }
+}
+
+/// The most text that can be sent at once, in bytes. Half of what can wait for a program.
+const MOST_SENT: usize = 512 << 10;
+
+async fn pane_send(core: Arc<Core>, args: PaneSend) -> Result<Answer<Nothing>, Refusal> {
+    if args.text.len() > MOST_SENT {
+        return refuse(Reason::NoRoom, "the text is longer than 512 KiB");
+    }
+    let enter = args.enter == Some(true);
+    let text = args.text;
+    type_into(&core, &args.pane, engine::Typed::Text { text, enter }).await
+}
+
+async fn pane_press(core: Arc<Core>, args: PanePress) -> Result<Answer<Nothing>, Refusal> {
+    let Keys(_, keys) = args.keys;
+    type_into(&core, &args.pane, engine::Typed::Keys(keys)).await
+}
+
+async fn type_into(
+    core: &Core,
+    pane: &PaneRef,
+    typed: engine::Typed,
+) -> Result<Answer<Nothing>, Refusal> {
+    let encoded = async {
+        let terminal = until_connected(core, pane).await?;
+        let encoded = core.engine.encode(terminal.clone(), typed).await;
+        let bytes = encoded.or_else(|why| refuse(Reason::System, why))?;
+        Ok::<_, Refusal>((terminal, bytes))
+    };
+    // With the time limit only here: what went to the worker cannot be taken back.
+    let Ok(encoded) = timeout(PATIENCE, encoded).await else {
+        let why = "the server does not have all output of this terminal yet";
+        return refuse(Reason::NoAnswer, why);
+    };
+    let ((worker, program), bytes) = encoded?;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.send(program, bytes).await?;
+    Ok(Nothing {}.into())
+}
+
+async fn pane_wait(core: Arc<Core>, args: PaneWait) -> Result<Answer<HowItEnded>, Refusal> {
+    let until = args.timeout.map(|Time(time)| Instant::now() + time);
+    let ended = ended(&core, &args.pane);
+    let exit = match until {
+        None => ended.await?,
+        Some(until) => match timeout_at(until, ended).await {
+            Ok(exit) => exit?,
+            Err(_) => return refuse(Reason::TimeLimit, "the program still runs"),
+        },
+    };
+    Ok(HowItEnded { exit }.into())
+}
+
+async fn ended(core: &Core, pane: &PaneRef) -> Result<Exit, Refusal> {
+    // Before the first look, so that no end is between the two.
+    let mut ends = core.ends();
+    let look = |model: &Model| {
+        let (pane, worker) = model.look(model.resolve(pane)?)?;
+        let Content::Terminal(terminal) = &pane.content else {
+            return refuse(Reason::NoTerminal, "the pane has no terminal");
+        };
+        let program = worker.map(|worker| (worker.clone(), terminal.program));
+        Ok((terminal.state, program))
+    };
+    let (_, waits_for) = core.look(look)?;
+    let decided = |model: &Model| match look(model) {
+        Ok((Life::Starting | Life::Running { .. } | Life::Ending, _)) => None,
+        Ok((Life::Ended(exit), _)) => Some(Ok(exit)),
+        Ok((Life::Lost, _)) => {
+            let why = "the worker of this program is gone, so nobody knows how it ended";
+            Some(refuse(Reason::NoWorker, why))
+        }
+        Err(refusal) => Some(Err(refusal)),
+    };
+    loop {
+        // First, because an end can take the pane with it.
+        while let Ok((terminal, exit)) = ends.try_recv() {
+            if Some(&terminal) == waits_for.as_ref() {
+                return Ok(exit);
+            }
+        }
+        if let Some(decided) = core.look(decided) {
+            return decided;
+        }
+        tokio::select! {
+            () = core.until(|model| decided(model).is_some()) => {}
+            end = ends.recv() => if let Ok((terminal, exit)) = end
+                && Some(&terminal) == waits_for.as_ref()
+            {
+                return Ok(exit);
+            },
+        }
+    }
 }
 
 /// Whether a client can have this size.

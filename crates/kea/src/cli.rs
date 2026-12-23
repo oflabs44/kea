@@ -107,6 +107,8 @@ impl Done {
 /// The exit code of a command that ends as a program did, when it could not do that. `env`, `nohup`,
 /// and `timeout` have the same.
 const COULD_NOT: u8 = 125;
+/// And this when the time was over, as `timeout` has it.
+const TIME_OVER: u8 = 124;
 
 /// The exit code for the end of a program, as a shell has it.
 pub fn exit_code(exit: Exit) -> u8 {
@@ -138,7 +140,15 @@ impl From<Error> for Failure {
 
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
-    let ends_as_program = matches!(invocation.wanted, Wanted::Attach(_));
+    let ends_as_program = match &invocation.wanted {
+        Wanted::Attach(_) => true,
+        Wanted::Call(words) => {
+            let commands = kea_server::commands();
+            let found = find(&commands, words);
+            matches!(found, Ok(Found::Command(command, _)) if tells_exit(command).is_some())
+        }
+        Wanted::Help(_) | Wanted::Events => false,
+    };
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -152,6 +162,10 @@ pub fn run(invocation: Invocation) -> ExitCode {
         },
         Err(failure) => failure,
     };
+    let instead = match failure {
+        Failure::Refused(Reason::TimeLimit, _) => TIME_OVER,
+        _ => COULD_NOT,
+    };
     let (code, reason, why) = match failure {
         Failure::Refused(reason, why) => (1, json!(reason), why),
         Failure::Other(why) => (1, json!("failed"), why),
@@ -163,7 +177,13 @@ pub fn run(invocation: Invocation) -> ExitCode {
         false => format!("kea: {why}"),
     };
     let _ = writeln!(io::stderr(), "{text}");
-    ExitCode::from(if ends_as_program { COULD_NOT } else { code })
+    ExitCode::from(if ends_as_program { instead } else { code })
+}
+
+/// The result of a command that waits for the end of a program. The command line then ends as the
+/// program did.
+fn tells_exit(command: &Command) -> Option<&Field> {
+    (command.result.iter()).find(|field| field.kind == Kind::Exit)
 }
 
 /// What to print.
@@ -292,12 +312,17 @@ async fn once(
     for notice in &called.notices {
         let _ = writeln!(io::stderr(), "kea: {}", clean(notice));
     }
+    let code = tells_exit(command).map_or(0, |field| {
+        let exit = called.result.get(&field.name).cloned();
+        // One that this program does not know is as good as unknown.
+        exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
+    });
     let mut text = String::new();
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
         false => show_result(&mut text, command, called.result),
     }
-    Ok(Done::said(text))
+    Ok(Done { text, code })
 }
 
 /// How often a command starts a server, when others stop it again.
@@ -491,6 +516,12 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         set(&mut args, field, value)?;
     }
     let mut positions = positions.into_iter().peekable();
+    let needed = |args: &Map<String, Value>| {
+        let fields = command.args.iter().filter(|field| !field.optional);
+        fields
+            .filter(|field| !args.contains_key(&field.name))
+            .count()
+    };
     for field in command.args.iter().filter(|field| !field.optional) {
         if args.contains_key(&field.name) {
             continue;
@@ -500,10 +531,17 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             set(&mut args, field, &own)?;
             continue;
         }
-        let word = positions.next().ok_or_else(|| match field.kind {
-            Kind::Pane => "<pane> is missing, and this is not a pane of Kea".to_owned(),
-            _ => format!("<{}> is missing", field.name),
-        })?;
+        // A wrong pane is not a missing one: then there are words enough.
+        if is_own && positions.len() < needed(&args) {
+            return Err("<pane> is missing, and this is not a pane of Kea".to_owned());
+        }
+        if field.kind == Kind::Keys && positions.peek().is_some() {
+            let keys: Option<Vec<&str>> = positions.by_ref().map(|word| word.to_str()).collect();
+            let keys = keys.ok_or_else(|| format!("'{}' is not UTF-8", field.name))?;
+            args.insert(field.name.clone(), json!(keys));
+            continue;
+        }
+        let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word)?;
     }
     for word in positions {
@@ -540,9 +578,10 @@ fn is_typed(field: &Field) -> bool {
     field.kind != Kind::Program
 }
 
-/// Whether a word is meant as a pane, and not as the next argument.
+/// Whether a word is meant as a pane, and not as the next argument: `5`, or `5@3fa9c1d2`.
 fn is_pane(word: &OsString) -> bool {
-    (word.to_str()).is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+    let id = word.to_str().and_then(|word| word.split('@').next());
+    id.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// `NAME=VALUE`, or `NAME` for the value that this process has. No error repeats a value.
@@ -601,6 +640,7 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
         }
+        Kind::Keys => Ok(json!([text])),
         Kind::WholeProject | Kind::WholeWorker | Kind::Process | Kind::List(_) => {
             serde_json::from_str(text).map_err(|_| "is not JSON")
         }
@@ -629,6 +669,7 @@ fn usage(command: &Command) -> String {
     let (optional, needed): (Vec<_>, Vec<_>) = typed.partition(|f| f.optional);
     for field in needed {
         match &field.kind {
+            Kind::Keys => usage += &format!(" <{}>...", field.name),
             Kind::Choice(values) => usage += &format!(" <{}>", values.join("|")),
             _ => usage += &format!(" <{}>", field.name),
         }
@@ -716,6 +757,8 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::WholeProject, Some(value)) => {
                 serde_json::from_value(value.clone()).ok().map(tree)
             }
+            (Kind::Exit, Some(value)) => (serde_json::from_value(value.clone()).ok())
+                .map(|exit| format!("{}\n", how_it_ended(exit))),
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
                 serde_json::from_value(value.clone()).ok().map(table)
             }

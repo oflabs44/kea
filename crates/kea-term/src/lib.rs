@@ -7,11 +7,15 @@
 //! `NOTICE.md`).
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
+mod keys;
+
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
 
 use libghostty_vt_sys as ffi;
+
+pub use keys::Key;
 
 /// The most rows that are kept from before the screen. The library drops a whole page at once, so
 /// it can have some hundred fewer.

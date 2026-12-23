@@ -189,6 +189,8 @@ A machine can have more than one address, such as one in the home network and on
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
+| `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
+| `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |

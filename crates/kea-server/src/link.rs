@@ -110,6 +110,8 @@ enum Job {
     Took(ProgramId, Place),
     /// What a client typed.
     Type(Vec<u8>, Arc<Stream>),
+    /// Input whose sender waits until the worker took it, or did not.
+    Send(ProgramId, Vec<u8>, Reply<()>),
 }
 
 /// A whole terminal at a place, see [`kea_protocol::worker::State`].
@@ -138,7 +140,7 @@ impl Job {
         match self {
             Job::Start(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::Ask(_, reply) | Job::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
-            Job::Reset(_, reply) => drop(reply.send(Err(trouble))),
+            Job::Reset(_, reply) | Job::Send(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::List(reply) => drop(reply.send(Err(trouble))),
             Job::Type(bytes, stream) => {
                 let Refusal { reason, .. } = trouble.into();
@@ -211,6 +213,11 @@ impl Link {
         if let Err(mpsc::error::SendError(job)) = self.0.send(Job::Type(bytes, stream)) {
             job.fail(Trouble::Gone);
         }
+    }
+
+    /// Gives a program this input whole, or says why not.
+    pub async fn send(&self, program: ProgramId, bytes: Vec<u8>) -> Result<(), Trouble> {
+        self.give(|reply| Job::Send(program, bytes, reply)).await
     }
 
     pub async fn reset(&self, program: ProgramId) -> Result<(), Trouble> {
@@ -510,6 +517,12 @@ impl Task {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
                 (Pending::Watch(_) | Pending::ResizeAgain, _) => {}
+                (Pending::Sent(_, _, reply), End::Silent) => {
+                    let _ = reply.send(Err(Trouble::NoAnswer));
+                }
+                (Pending::Sent(_, _, reply), End::Over | End::Released) => {
+                    let _ = reply.send(Err(Trouble::Gone));
+                }
                 (
                     Pending::Ask(reply) | Pending::Forget(_, reply) | Pending::Resize(_, _, reply),
                     end,
@@ -559,6 +572,9 @@ enum Pending {
     Resize(ProgramId, Size, Reply<Answer<Unread>>),
     ResizeAgain,
     Watch(ProgramId),
+    /// Nothing answers input. But the worker handles what it hears in order, and says at once when
+    /// it drops some. So the answer to a question behind it proves that it was taken.
+    Sent(ProgramId, Option<Reason>, Reply<()>),
 }
 
 /// A program whose output the worker sends.
@@ -701,6 +717,25 @@ impl Talk<'_> {
             }
             Job::Took(program, at) => return self.took(program, at).await,
             Job::Type(bytes, stream) => return self.types(&bytes, &stream).await,
+            Job::Send(program, bytes, reply) => {
+                let input = Input {
+                    program,
+                    answers: Place(0),
+                    bytes: &bytes,
+                };
+                let frame = match input.encode() {
+                    Ok(frame) => frame,
+                    Err(e) => {
+                        let _ = reply.send(Err(Trouble::NoWorker(e.to_string())));
+                        return Ok(());
+                    }
+                };
+                self.write(&frame).await?;
+                (
+                    Ask::Inspect { program },
+                    Pending::Sent(program, None, reply),
+                )
+            }
             Job::Reset(program, reply) => {
                 let _ = reply.send(self.reset(program));
                 return Ok(());
@@ -820,6 +855,7 @@ impl Talk<'_> {
                     Pending::Ask(reply)
                     | Pending::Forget(_, reply)
                     | Pending::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
+                    Pending::Sent(_, _, reply) => drop(reply.send(Err(trouble))),
                     Pending::Watch(_) | Pending::ResizeAgain => {}
                 }
                 return Ok(());
@@ -866,6 +902,7 @@ impl Talk<'_> {
             Heard::Ended(program, exit) => {
                 core.learn(|model| model.program_ended(worker, program, exit));
                 core.streams.ended(&self.task.terminal(program), exit);
+                core.tell_end(self.task.terminal(program), exit);
                 if let Some(ended) = self.programs.get_mut(&program) {
                     *ended = true;
                 }
@@ -879,6 +916,13 @@ impl Talk<'_> {
                 return false;
             }
             Heard::Dropped(program, bytes, reason) => {
+                for open in self.open.values_mut() {
+                    if let Pending::Sent(id, dropped, _) = &mut open.reply
+                        && *id == program
+                    {
+                        *dropped = Some(reason);
+                    }
+                }
                 (core.streams).dropped(&self.task.terminal(program), bytes, reason);
                 return false;
             }
@@ -923,6 +967,17 @@ impl Talk<'_> {
                 let _ = reply.send(answer);
             }
             Pending::Ask(reply) => drop(reply.send(answer)),
+            Pending::Sent(_, None, reply) => drop(reply.send(answer.map(drop))),
+            Pending::Sent(_, Some(reason), reply) => {
+                let why = match reason {
+                    Reason::InputFull => "the program does not read its input, and too much waits",
+                    Reason::Ended => "the program has ended",
+                    Reason::NoTerminal => "the program has no terminal",
+                    _ => "the program did not get it",
+                };
+                let why = why.to_owned();
+                let _ = reply.send(Err(Trouble::Refused(Refusal { reason, why })));
+            }
             Pending::Resize(program, size, reply) => {
                 // A shell that is just drawing its prompt can put the old size back, as bash 3.2
                 // does, the one of macOS. The worker cannot tell. When the size held, the system

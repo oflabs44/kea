@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use kea_protocol::frame::MAX_FRAME;
 use kea_protocol::state::WorkerId;
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
-use kea_term::{Error, Has, Screen, Shown, Wrapped};
+use kea_term::{Error, Has, Key, Screen, Shown, Wrapped};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use crate::commands::first_size;
@@ -142,7 +142,20 @@ pub struct Capture {
     pub lost: bool,
 }
 
-type Reader = (How, oneshot::Sender<Result<Capture, String>>);
+enum Reader {
+    Capture(How, oneshot::Sender<Result<Capture, String>>),
+    Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
+}
+
+/// What somebody types into a terminal. Its bytes depend on what the program set.
+pub enum Typed {
+    Keys(Vec<Key>),
+    /// `enter`: Enter comes after it, in the same piece.
+    Text {
+        text: String,
+        enter: bool,
+    },
+}
 
 enum Job {
     Open(Option<Known>, Takes, Link),
@@ -209,10 +222,20 @@ impl Engine {
     /// be dropped at any time. An error is for a person.
     pub async fn read(&self, terminal: Terminal, how: How) -> Result<Capture, String> {
         let (tell, read) = oneshot::channel();
-        self.give(terminal, Job::Read((how, tell)));
-        let gone = || Err("the server has no screen of this terminal".to_owned());
+        self.give(terminal, Job::Read(Reader::Capture(how, tell)));
         read.await.unwrap_or_else(|_| gone())
     }
+
+    /// The bytes that the program expects for this, after all output that the engine has.
+    pub async fn encode(&self, terminal: Terminal, typed: Typed) -> Result<Vec<u8>, String> {
+        let (tell, encoded) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Encode(typed, tell)));
+        encoded.await.unwrap_or_else(|_| gone())
+    }
+}
+
+fn gone<T>() -> Result<T, String> {
+    Err("the server has no screen of this terminal".to_owned())
 }
 
 /// Starts the thread. A panic in it ends the process.
@@ -724,14 +747,32 @@ impl State {
         }
     }
 
-    fn show(&self, guard: &Guard, terminal: &Terminal, (how, tell): Reader) {
-        let shown = guard.with(terminal, |_| self.screen.shown(how.before, how.wrapped));
-        let capture = shown.map(|shown| Capture {
-            shown,
-            lost: self.lost,
-        });
-        // Whoever asked can have stopped waiting.
-        let _ = tell.send(capture.map_err(|e| e.to_string()));
+    /// Whoever asked can have stopped waiting.
+    fn show(&self, guard: &Guard, terminal: &Terminal, reader: Reader) {
+        match reader {
+            Reader::Capture(how, tell) => {
+                let shown = guard.with(terminal, |_| self.screen.shown(how.before, how.wrapped));
+                let capture = shown.map(|shown| Capture {
+                    shown,
+                    lost: self.lost,
+                });
+                let _ = tell.send(capture.map_err(|e| e.to_string()));
+            }
+            Reader::Encode(typed, tell) => {
+                let encoded = guard.with(terminal, |_| match typed {
+                    Typed::Keys(keys) => self.screen.press(&keys),
+                    Typed::Text { text, enter } => {
+                        let enter = if enter { &[Key::ENTER][..] } else { &[] };
+                        let text = match text.is_empty() {
+                            true => Vec::new(),
+                            false => self.screen.paste(&text)?,
+                        };
+                        Ok([text, self.screen.press(enter)?].concat())
+                    }
+                });
+                let _ = tell.send(encoded.map_err(|e| e.to_string()));
+            }
+        }
     }
 }
 
