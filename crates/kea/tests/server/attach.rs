@@ -32,9 +32,10 @@ async fn person(connection: &Connection, pane: u64) -> View {
 }
 
 /// Changes all that a full-screen program changes, and a question, which only the server answers.
+/// `dd` and not `head -c 1`, which reads more than one byte on macOS and throws the rest away.
 const FULL_SCREEN: &str = r#"stty raw -echo
     printf '\033[?1049h\033[?1002h\033[?1006h\033[?2004h\033[?1h\033[?25l\033[>5u\033[3;9r\033[4 q\033[41m'
-    printf 'ready\033[6n\033[c'; head -c 1 > /dev/null; exec cat > "$0typed""#;
+    printf 'ready\033[6n\033[c'; dd bs=1 count=1 > /dev/null 2>&1; exec cat > "$0typed""#;
 
 #[test]
 fn a_person_attaches_types_and_detaches() {
@@ -212,7 +213,7 @@ fn one_ctrl_q_does_nothing_while_another_client_has_the_pane() {
 fn a_copy_reaches_the_terminal_of_the_person() {
     let (home, server) = home();
     let kea = home.own_kea();
-    let script = r#"stty raw -echo; echo ready; head -c 1 > /dev/null; printf '\033]52;c;?\007'
+    let script = r#"stty raw -echo; echo ready; dd bs=1 count=1 > /dev/null 2>&1; printf '\033]52;c;?\007'
         perl -e 'print "\e]52;c;", "a2Vh" x 30000, "\a"'; echo copied; exec sleep 1000"#;
     let inner = tab(&home, script);
     shows(&home, inner, "ready");

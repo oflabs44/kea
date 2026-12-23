@@ -206,6 +206,13 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
                 .unwrap(),
             )
             .unwrap();
+        // What the server says is read and skipped, until it is gone. Beside the writing, as a real
+        // worker does: a socket of macOS holds 8 KiB, so two sides that only write would both wait.
+        let mut hears = stream.try_clone().unwrap();
+        let heard = thread::spawn(move || {
+            let mut piece = [0; 4096];
+            while hears.read(&mut piece).is_ok_and(|n| n > 0) {}
+        });
         for (index, bytes) in output.chunks(64 << 10).enumerate() {
             let output = Output {
                 program: ProgramId(5),
@@ -216,8 +223,7 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
             stream.write_all(&output.encode().unwrap()).unwrap();
         }
         tell.send(watch).unwrap();
-        // What the server says is read and skipped, until it is gone.
-        while stream.read(&mut piece).is_ok_and(|n| n > 0) {}
+        heard.join().unwrap();
         drop(strange);
     });
     asked
