@@ -9,12 +9,14 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kea_protocol::frame;
 use kea_protocol::hello::{Hello, MachineId, Role};
+use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::WorkerId;
 use kea_protocol::text::Text;
 use kea_protocol::worker::{
-    Answer, Done, Kind, Listed, Output, Place, Program, ProgramId, ProgramState, Size, Tell, Time,
-    VERSIONS,
+    Answer, Ask, Done, FromServer, Kind, Listed, Output, Place, Program, ProgramId, ProgramState,
+    Size, Tell, Time, VERSIONS,
 };
 use serde_json::json;
 
@@ -216,8 +218,20 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
             stream.write_all(&output.encode().unwrap()).unwrap();
         }
         tell.send(watch).unwrap();
-        // What the server says is read and skipped, until it is gone.
-        while stream.read(&mut piece).is_ok_and(|n| n > 0) {}
+        // The rest is skipped until the server is gone, but for one question, which is refused.
+        let mut buffer = Vec::new();
+        while let Ok(Some(frame)) = frame::read(&mut stream, &mut buffer) {
+            if let Ok(FromServer::Request(request)) = FromServer::decode(frame)
+                && let Ask::Inspect { .. } = request.ask
+            {
+                let refused = Refused {
+                    id: Some(request.id),
+                    reason: Reason::System,
+                    why: "it cannot look".to_owned(),
+                };
+                stream.write_all(&refused.encode().unwrap()).unwrap();
+            }
+        }
         drop(strange);
     });
     asked
@@ -236,6 +250,19 @@ fn a_worker_that_knows_no_window_still_gives_everything() {
     let pane = server.client().state().projects[0].hidden[0].pane.id.0;
     let screen = home.run(&["pane", "capture", &pane.to_string()])["screen"].to_string();
     assert!(screen.contains("600000"), "{screen}");
+}
+
+/// The server asks something behind the input, to know when the worker has it. Whoever hears that it
+/// failed would send the text twice.
+#[test]
+fn text_that_arrived_is_not_called_failed() {
+    let home = home_with_a_project();
+    home.change_state(|state| state["projects"][0]["worker"] = json!("aaaaaaaa"));
+    let asked = old_worker(&home, b"ready".to_vec());
+    let server = home.serve();
+    asked.recv_timeout(Duration::from_secs(30)).unwrap();
+    let pane = server.client().state().projects[0].hidden[0].pane.id.0;
+    home.run(&["pane", "send", &pane.to_string(), "text", "--enter"]);
 }
 
 #[test]
