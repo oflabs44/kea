@@ -45,9 +45,12 @@ const PRINT: &str = "/bin/sh -c 'printf %s%s __KEA_LOGIN_ BEGIN__; /usr/bin/env 
 /// Becomes the login shell, and leaves a process beside it that kills all of its group when the
 /// input ends: when the server gives up, and also when somebody kills the server. A line says that
 /// all is well. An interactive shell ignores some signals that would end this process, so it must
-/// too, or a signal to the group would leave the shell alone.
+/// too, or a signal to the group would leave the shell alone. It ignores them from before it exists:
+/// a signal between the fork and a `trap` of its own ended it, and the shell stayed for ever.
 const WATCHED: &str = "exec 3<&0 </dev/null
-{ trap '' HUP INT QUIT TERM; read -r said || kill -s KILL 0; } <&3 3<&- >/dev/null &
+trap '' HUP INT QUIT TERM
+{ read -r said || kill -s KILL 0; } <&3 3<&- >/dev/null &
+trap - HUP INT QUIT TERM
 exec \"$0\" \"$@\" 3<&-";
 /// They describe the shell itself, and not the user's environment.
 const SKIP: [&[u8]; 4] = [b"PWD", b"OLDPWD", b"SHLVL", b"_"];
