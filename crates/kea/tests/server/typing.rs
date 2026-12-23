@@ -88,7 +88,7 @@ fn a_key_is_fast_beside_every_flood() {
     let counts: &[usize] = if long { &[1, 3, 10] } else { &[4] };
     let alone = block_on(type_keys(&home, quiet, &[], keys));
     say("no flood", &alone);
-    for project in ["other"] {
+    for project in ["other", "shop"] {
         if part
             .as_ref()
             .is_some_and(|part| part != "1" && part != project)
@@ -104,7 +104,14 @@ fn a_key_is_fast_beside_every_flood() {
                 let times = block_on(type_keys(&home, quiet, &floods, keys));
                 let place = if project == "shop" { "same" } else { "other" };
                 say(&format!("{count} {name}, {place} project"), &times);
-                for flood in floods {
+                let begin = std::time::Instant::now();
+                home.run(&["pane", "end", &floods[0].to_string()]);
+                let took = begin.elapsed();
+                assert!(took < Duration::from_secs(3), "the end took {took:?}");
+                if long {
+                    say("  the end of one", &[took]);
+                }
+                for flood in &floods[1..] {
                     home.run(&["pane", "end", &flood.to_string()]);
                 }
                 // Far more than it takes, and far less than when one stream stops another.

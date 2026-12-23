@@ -67,8 +67,20 @@ const MOST_PICTURE: usize = MAX_FRAME - 256;
 const PIECE: usize = 64 << 10;
 
 pub type Terminal = (WorkerId, ProgramId);
-/// Held while output waits here.
-pub type Room = OwnedSemaphorePermit;
+/// Held while news waits here. The end of it tells the worker that there is room again.
+pub struct Room {
+    pub _permit: OwnedSemaphorePermit,
+    pub link: Link,
+    pub program: ProgramId,
+    /// The place after the news.
+    pub at: Place,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.link.took(self.program, self.at);
+    }
+}
 
 /// What happened to a terminal.
 pub enum News {

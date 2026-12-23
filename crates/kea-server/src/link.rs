@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{ProjectId, WorkerId, WorkerState};
 use kea_protocol::worker::{
     Answer, Ask, FromWorker, Input, Kind, Listed, Place, ProgramId, ProgramState, Request, Size,
-    Start, Started, State, Tell, Time, Unread, VERSIONS,
+    Start, Started, State, Tell, Time, Told, Unread, VERSIONS,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -48,8 +49,11 @@ const PAUSE: Duration = Duration::from_secs(1);
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
 /// How often the task looks at a worker that belongs to another server.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
-/// The most output of one worker that waits for the engine, in bytes. Then its connection waits.
-const WAITS: usize = 256 << 10;
+/// The most output of one program that waits for the engine, in bytes. The worker sends no more
+/// until there is room. One that is too old to know that makes the whole connection wait.
+const WAITS: usize = 64 << 10;
+/// The worker hears of the room at the latest after so many bytes.
+const TELL_AFTER: u64 = 16 << 10;
 /// So long after a new size, the same one is sent once more.
 const HOLDS: Duration = Duration::from_millis(200);
 /// The server answers no question that is older, in ms.
@@ -100,6 +104,10 @@ enum Job {
     Reset(ProgramId, Reply<()>),
     /// A picture of a terminal, for the next server.
     Keep(Kept),
+    /// Somebody ends the program, so its screen gets nothing more.
+    LeaveScreen(ProgramId),
+    /// The engine is done with everything of a program before this place.
+    Took(ProgramId, Place),
     /// What a client typed.
     Type(Vec<u8>, Arc<Stream>),
 }
@@ -136,7 +144,7 @@ impl Job {
                 let Refusal { reason, .. } = trouble.into();
                 stream.passed(bytes.len(), Some(reason));
             }
-            Job::End(..) | Job::Say(_) | Job::Keep(_) => {}
+            Job::End(..) | Job::Say(_) | Job::Keep(_) | Job::Took(..) | Job::LeaveScreen(_) => {}
         }
     }
 }
@@ -169,6 +177,17 @@ impl Link {
     /// Without those whose ID cannot be read.
     pub async fn programs(&self) -> Result<Vec<ProgramId>, Trouble> {
         self.give(Job::List).await
+    }
+
+    /// Somebody ends the program. Its end comes only after its output, and among costly floods the
+    /// engine needs seconds for that. Clients still get all of it.
+    pub fn leave_screen(&self, program: ProgramId) {
+        let _ = self.0.send(Job::LeaveScreen(program));
+    }
+
+    pub fn took(&self, program: ProgramId, at: Place) {
+        // Without the task, there is no worker to tell.
+        let _ = self.0.send(Job::Took(program, at));
     }
 
     async fn give<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, Trouble> {
@@ -233,7 +252,6 @@ pub fn connect(core: Arc<Core>, id: WorkerId, origin: Origin) -> Link {
         link: link.clone(),
         unclear: BTreeMap::new(),
         given: BTreeMap::new(),
-        room: Arc::new(Semaphore::new(WAITS)),
     };
     tokio::spawn(task.run(origin));
     link
@@ -250,7 +268,6 @@ struct Task {
     /// The programs that have a screen, and how far the engine got their output, also from the
     /// connections before.
     given: BTreeMap<ProgramId, Place>,
-    room: Arc<Semaphore>,
 }
 
 /// How a try to talk to a worker went.
@@ -472,6 +489,7 @@ impl Task {
         }
         let mut talk = Talk {
             watch,
+            watched: BTreeMap::new(),
             held: None,
             task: self,
             conversation,
@@ -543,6 +561,14 @@ enum Pending {
     Watch(ProgramId),
 }
 
+/// A program whose output the worker sends.
+struct Watched {
+    /// What the worker knows of how far the engine is.
+    told: Place,
+    /// For its screen. `None`: that gets nothing more, because somebody ends the program.
+    room: Option<Arc<Semaphore>>,
+}
+
 struct Talk<'a> {
     task: &'a mut Task,
     conversation: Conversation,
@@ -555,7 +581,8 @@ struct Talk<'a> {
     waiting: Vec<(ProgramId, oneshot::Sender<()>)>,
     /// The programs to watch, and from where on.
     watch: Vec<(ProgramId, Place)>,
-    /// Output that waits until the engine has room. Nothing more is read until then.
+    watched: BTreeMap<ProgramId, Watched>,
+    /// News that waits until the engine has room. Nothing more is read until then.
     held: Option<(ProgramId, News)>,
     /// The sizes to send once more, and when.
     again: Vec<(Instant, ProgramId, Size)>,
@@ -567,10 +594,16 @@ impl Talk<'_> {
         let mut can_go = !is_new;
         loop {
             while let Some((program, from)) = self.watch.pop() {
+                let watched = Watched {
+                    told: from,
+                    room: Some(Arc::new(Semaphore::new(WAITS))),
+                };
+                self.watched.insert(program, watched);
+                let window = NonZeroU64::new(WAITS as u64);
                 let watch = Ask::Watch {
                     program,
                     from,
-                    window: None,
+                    window,
                 };
                 if let Err(end) = self.ask(watch, Pending::Watch(program)).await {
                     return end;
@@ -586,19 +619,33 @@ impl Talk<'_> {
                 .count();
             let hears = forgets == 0 || forgets < self.programs.len();
             let again = self.again.first().map(|(when, _, _)| *when);
-            let held = self.held.as_ref().map_or(0, |(_, news)| news.len());
-            let room = self.task.room.clone();
+            let held = self.held.as_ref();
+            let bytes = held.map_or(0, |(_, news)| news.len()) as u32;
+            let room = held.and_then(|(program, _)| self.watched.get(program)?.room.clone());
+            let room = room.unwrap_or_else(|| Arc::new(Semaphore::new(WAITS)));
             tokio::select! {
-                Ok(room) = room.acquire_many_owned(held as u32), if self.held.is_some() => {
+                Ok(permit) = room.acquire_many_owned(bytes), if self.held.is_some() => {
                     if let Some((program, news)) = self.held.take() {
+                        let link = self.task.link.clone();
+                        let at = news.after(Place(0));
+                        let room = Room {
+                            _permit: permit, link, program, at };
                         self.tell_engine(program, news, Some(room));
                     }
                 }
                 frame = self.conversation.next(), if self.held.is_none() => match frame {
                     Ok(Heard::Screen(program, news)) => {
                         self.tell_streams(program, &news);
-                        match news.len() {
-                            0 => self.tell_engine(program, news, None),
+                        let leaves = (self.watched.get(&program)).is_some_and(|w| w.room.is_none());
+                        match news {
+                            News::Size(_) => self.tell_engine(program, news, None),
+                            _ if leaves => {
+                                let to = news.after(Place(0));
+                                self.tell_engine(program, News::Cut { to }, None);
+                                if let Err(end) = self.took(program, to).await {
+                                    return end;
+                                }
+                            }
                             _ => self.held = Some((program, news)),
                         }
                     }
@@ -644,6 +691,15 @@ impl Talk<'_> {
             }
             Job::Say(said) => return self.say(said).await,
             Job::Keep(kept) => return self.keep(kept).await,
+            Job::LeaveScreen(program) => {
+                if let Some(watched) = self.watched.get_mut(&program) {
+                    watched.room = None;
+                }
+                // Also what the engine still has does not hold it up.
+                let given = self.task.given.get(&program).copied();
+                return self.took(program, given.unwrap_or(Place(0))).await;
+            }
+            Job::Took(program, at) => return self.took(program, at).await,
             Job::Type(bytes, stream) => return self.types(&bytes, &stream).await,
             Job::Reset(program, reply) => {
                 let _ = reply.send(self.reset(program));
@@ -665,6 +721,21 @@ impl Talk<'_> {
             Job::Ask(ask, reply) => (ask, Pending::Ask(reply)),
         };
         self.ask(ask, reply).await
+    }
+
+    async fn took(&mut self, program: ProgramId, at: Place) -> Result<(), End> {
+        let Some(watched) = self.watched.get_mut(&program) else {
+            return Ok(());
+        };
+        // Not each time, because most output comes in small pieces.
+        if at.0.saturating_sub(watched.told.0) < TELL_AFTER {
+            return Ok(());
+        }
+        watched.told = at;
+        match (Told::Taken { program, at }).encode() {
+            Ok(frame) => self.write(&frame).await,
+            Err(_) => Ok(()),
+        }
     }
 
     /// The worker drops the output before it, and says nothing.
