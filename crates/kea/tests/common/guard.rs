@@ -1,6 +1,6 @@
 //! Ends what a test started, whatever becomes of the test.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
@@ -8,9 +8,12 @@ use std::process::{Child, Command, Stdio};
 /// ends each worker with its programs, also those that ignore a hang-up, and all else that has the
 /// mark in its arguments. Again until nothing is found: a program that starts others all the time
 /// can win a round.
+///
+/// When the tests were killed, it looks for [`RUN`] too, where the system shows the environment of
+/// a process (Linux). A worker that was updated has no path in its arguments any more.
 const SCRIPT: &str = r#"
 trap '' HUP INT TERM
-cat > /dev/null
+said=$(cat)
 [ -z "$UNITS" ] || systemctl --user kill --signal=KILL "$UNITS"
 rounds=0
 while [ $rounds -lt 50 ]; do
@@ -21,7 +24,27 @@ while [ $rounds -lt 50 ]; do
     done
     pkill -KILL -f "$MARK" || break
 done
+[ "$said" = done ] && exit
+rounds=0
+while [ $rounds -lt 50 ]; do
+    rounds=$((rounds + 1))
+    # Its exit code only says that it may not read all of them.
+    left=$(grep -lzsx "KEA_TEST_RUN=$TESTS" /proc/[0-9]*/environ)
+    [ -n "$left" ] || break
+    for file in $left; do
+        process=${file#/proc/}
+        kill -s KILL ${process%/environ}
+    done
+done
 "#;
+
+/// A variable that says which run of the tests a process is from, with the value of [`run`].
+#[allow(dead_code, reason = "not all tests need it")]
+pub const RUN: &str = "KEA_TEST_RUN";
+
+pub fn run() -> String {
+    std::process::id().to_string()
+}
 
 /// A process of its own, because nothing of a killed one runs any more.
 pub struct Guard(Child);
@@ -35,13 +58,17 @@ impl Guard {
         // goes to the whole group of the tests.
         guard.args(["-c", SCRIPT]).process_group(0);
         guard.env("MARK", mark).env("UNITS", units);
+        guard.env("TESTS", run());
         guard.stdin(Stdio::piped()).stdout(Stdio::null());
         Guard(guard.stderr(Stdio::null()).spawn().unwrap())
     }
 
-    /// Ends all now, and waits until it is done.
+    /// Ends all of this test now, and waits until it is done.
     pub fn end(&mut self) {
-        drop(self.0.stdin.take());
+        if let Some(mut input) = self.0.stdin.take() {
+            // Other tests of this run go on.
+            let _ = input.write_all(b"done");
+        }
         while let Err(e) = self.0.wait() {
             assert_eq!(e.kind(), ErrorKind::Interrupted);
         }

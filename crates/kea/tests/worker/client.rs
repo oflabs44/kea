@@ -21,7 +21,7 @@ use kea_protocol::worker::{
     VERSIONS,
 };
 
-use crate::guard::Guard;
+use crate::guard::{self, Guard};
 
 /// Far more than anything here takes. A test that needs it has failed.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -99,6 +99,7 @@ impl Worker {
     pub fn command(mut kea: Command, state: &Path) -> Command {
         kea.arg("worker").arg("--state").arg(state);
         kea.args(["--project", "shop", "--machine", MACHINE]);
+        kea.env(guard::RUN, guard::run());
         kea
     }
 
@@ -593,6 +594,7 @@ pub fn start(program: u64, command: &[&str]) -> Start {
             (text("HISTFILE"), text("")),
             (text("TERM"), text("dumb")),
             (text("PS1"), text("ready> ")),
+            (text(guard::RUN), text(&guard::run())),
         ]),
     }
 }

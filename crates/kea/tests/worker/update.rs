@@ -21,6 +21,7 @@ use kea_protocol::worker::{
 };
 
 use crate::client::{Got, MACHINE, Server, Worker, children, eventually, hello, kill, size};
+use crate::guard;
 use crate::{FILL, SHELL, answered, new_programs_get_no_file};
 
 const NEW: &str = env!("CARGO_BIN_EXE_kea");
@@ -839,6 +840,7 @@ fn hand_over(
     let mut kea = Command::new(NEW);
     kea.args(["worker", "--hand-over", &kept[3].to_string()]);
     kea.stderr(Stdio::null());
+    kea.env(guard::RUN, guard::run());
     #[expect(unsafe_code, reason = "a child gets a descriptor only in this way")]
     // SAFETY: Between `fork` and `exec` it only changes flags.
     unsafe {
