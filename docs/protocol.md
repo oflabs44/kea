@@ -325,19 +325,21 @@ One `kill` to the `session` can miss a process. So the server repeats two reques
 
 **After a way back this is not so.** The worker is then not the parent, and the ID is free as soon as the program ends. It then sends a signal or lists processes only when it can prove that the ID is still its program. Else it refuses with `unproven`.
 
-- **The proof is the time when the process started**, as the system gives it, read while the worker was the parent. An ID comes back only after all others, so two processes with the same ID never have the same time.
+- **The proof is a number that the system gives a process once**, read while the worker was the parent. It stays the same through `exec`, and can be read for a process of another user too.
 
 | Linux | macOS |
 | --- | --- |
-| field 22 of `/proc/<pid>/stat`, in steps of 10 ms | `proc_pidinfo` with `PROC_PIDTBSDINFO`, in µs. Its argument is 1, so that it also finds a program that ends and waits until its output is read. |
+| When it started: field 22 of `/proc/<pid>/stat`, in steps of 10 ms. An ID comes back only after all others, so two processes with the same ID never have the same time. | Its unique identifier: `proc_pidinfo` with `PROC_PIDUNIQIDENTIFIERINFO` (17). Apple never uses one twice. We did not test that. |
 
-- The worker checks it right before each signal, and right after it made a list. A program without this time is never proven.
+- **On macOS, the number does not say that the program runs:** it is also there for one that ended and was not collected. So the worker first asks for the state, with `PROC_PIDT_SHORTBSDINFO`. The argument of both is 1, so that they also find a program that ends and waits until its output is read.
+- The worker checks it right before each signal, and right after it made a list. A program without this number is never proven.
 - **A gap stays:** between the check and the signal, the program can end and its ID go to another process. It is a very short time, and the IDs would have to come round in it. On Linux, `pidfd_send_signal` can close it later.
 - A signal to the `session` looks for new processes only while the program itself lives.
 - Why not a handle (`pidfd`, `kqueue`): a `kqueue` goes through neither `fork` nor `exec`, so a second update could not keep the proof on macOS. A number goes through both, and through the hand-over.
 - `foreground` and `program` are refused with `ended` after the end, as always. So `unproven` comes for `session` and `inspect` then.
 - Nothing tells the worker about the end of such a program, so it looks once a second. `ended` can come that much later.
-- When the worker cannot read this time for a program that runs, it refuses `become` with `rehearsal`, because it could not go back.
+- **A program of another user**, such as `sudo`, or `top` on macOS, has a proof like any other. If the worker may send it a signal is another question, and the system decides it. When it says no, the answer is `system` and the process did not get the signal: before an update, after it, and after a way back. A signal to the `session` is refused only when no process got it.
+- When the worker cannot read this number for a program that runs, it refuses `become` with `rehearsal`, because it could not go back.
 
 ### Smaller ones
 

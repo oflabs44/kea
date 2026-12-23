@@ -482,10 +482,10 @@ pub fn collect(pid: u32) {
     unsafe { libc::waitpid(pid as pid_t, ptr::null_mut(), libc::WNOHANG) };
 }
 
-/// When this process started, as a number of the system. `None`: it ended, or there is none.
-/// With the process ID it names one process for ever: an ID comes back only after all others, and
-/// never within one step of this clock (10 ms on Linux, 1 µs on macOS). It stays the same through
-/// `exec`.
+/// A number that the system gives a process once. `None`: it ended, or there is none. With the
+/// process ID it names one process for ever, and it stays the same through `exec`. On Linux, it is
+/// when the process started, in steps of 10 ms: an ID comes back only after all others, and never
+/// within one step. On macOS, it is Apple's unique identifier of a process.
 #[cfg(target_os = "linux")]
 pub fn started(pid: u32) -> io::Result<Option<u64>> {
     match std::fs::read(format!("/proc/{pid}/stat")) {
@@ -498,24 +498,91 @@ pub fn started(pid: u32) -> io::Result<Option<u64>> {
 
 #[cfg(target_os = "macos")]
 pub fn started(pid: u32) -> io::Result<Option<u64>> {
-    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = size_of::<libc::proc_bsdinfo>() as c_int;
-    // One that ends is hidden while it waits until its output is read, and that can be long. This
-    // finds it too. It still counts as running, as for `exit_of`.
-    const ALSO_ENDING: u64 = 1;
-    // SAFETY: Writes at most `size` bytes to a local, for which every value is valid.
-    let (len, info) = unsafe {
-        let to = info.as_mut_ptr().cast();
-        let len = libc::proc_pidinfo(pid as c_int, libc::PROC_PIDTBSDINFO, ALSO_ENDING, to, size);
-        (len, info.assume_init())
+    // Both, because the identifier alone is also there for one that ended and was not collected.
+    // It comes last, so that it is never the one of a process whose state nobody looked at.
+    let Some(short) = apple::info::<apple::Short>(pid)? else {
+        return Ok(None);
     };
-    if len == size {
-        let started = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
-        return Ok((info.pbi_status != libc::SZOMB).then_some(started));
+    if short.status == libc::SZOMB {
+        return Ok(None);
     }
-    match io::Error::last_os_error() {
-        e if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
-        e => Err(e),
+    Ok(apple::info::<apple::Unique>(pid)?.map(|unique| unique.id))
+}
+
+/// What macOS says about a process of any user. `PROC_PIDTBSDINFO` and `proc_name` say nothing
+/// about one of another user, such as `top`, which runs as root.
+///
+/// The `libc` crate has neither struct. They are from Apple's `sys/proc_info.h` and
+/// `sys/proc_info_private.h`, which says that the second one is API.
+#[cfg(target_os = "macos")]
+mod apple {
+    use std::io;
+    use std::mem::MaybeUninit;
+
+    use libc::c_int;
+
+    /// # Safety
+    ///
+    /// It must be what the system writes for `FLAVOR`, and every value must be valid.
+    pub unsafe trait Info {
+        const FLAVOR: c_int;
+    }
+
+    /// `proc_bsdshortinfo`.
+    #[repr(C)]
+    pub struct Short {
+        _pid: u32,
+        _parent: u32,
+        _group: u32,
+        pub status: u32,
+        /// The name, which ends with a zero.
+        pub name: [u8; 16],
+        _flags: u32,
+        _users: [u32; 6],
+        _reserved: u32,
+    }
+    const _: () = assert!(size_of::<Short>() == 64);
+    // SAFETY: As in Apple's header, and it has only numbers.
+    unsafe impl Info for Short {
+        const FLAVOR: c_int = libc::PROC_PIDT_SHORTBSDINFO;
+    }
+
+    /// `proc_uniqidentifierinfo`.
+    #[repr(C)]
+    pub struct Unique {
+        _binary: [u8; 16],
+        pub id: u64,
+        _parent: u64,
+        _versions: [i32; 2],
+        _reserved: [u64; 2],
+    }
+    const _: () = assert!(size_of::<Unique>() == 56);
+    // SAFETY: As in Apple's header, and it has only numbers.
+    unsafe impl Info for Unique {
+        /// `PROC_PIDUNIQIDENTIFIERINFO`.
+        const FLAVOR: c_int = 17;
+    }
+
+    /// `None`: there is no such process.
+    pub fn info<T: Info>(pid: u32) -> io::Result<Option<T>> {
+        // One that ends is hidden while it waits until its output is read, and that can be long.
+        // This finds it too. It still counts as running, as for `exit_of`.
+        const ALSO_ENDING: u64 = 1;
+        let mut info = MaybeUninit::<T>::zeroed();
+        let size = size_of::<T>() as c_int;
+        // SAFETY: Writes at most `size` bytes to a local, for which every value is valid.
+        let (len, info) = unsafe {
+            let to = info.as_mut_ptr().cast();
+            let len = libc::proc_pidinfo(pid as c_int, T::FLAVOR, ALSO_ENDING, to, size);
+            (len, info.assume_init())
+        };
+        if len == size {
+            return Ok(Some(info));
+        }
+        match io::Error::last_os_error() {
+            e if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            e => Err(e),
+        }
     }
 }
 
@@ -641,8 +708,7 @@ pub fn session(session: u32) -> io::Result<Vec<Process>> {
     for pid in pids.into_iter().filter(|pid| *pid > 0) {
         let mut name = vec![0_u8; 256];
         // SAFETY: Only asks about a process, which can be gone: then the answer is an error, or no
-        // name. One of another user, such as `sudo`, has no name either, and stays in the list.
-        // `proc_name` writes at most the length of the buffer.
+        // name. `proc_name` writes at most the length of the buffer.
         let (group, len) = unsafe {
             if libc::getsid(pid) != session as pid_t {
                 continue;
@@ -654,6 +720,12 @@ pub fn session(session: u32) -> io::Result<Vec<Process>> {
             continue;
         };
         name.truncate(usize::try_from(len).unwrap_or(0));
+        if name.is_empty()
+            && let Ok(Some(short)) = apple::info::<apple::Short>(pid as u32)
+        {
+            // One of another user. This name has at most 15 bytes.
+            name.extend(short.name.iter().take_while(|byte| **byte != 0));
+        }
         let name = Text::from(OsString::from_vec(name));
         found.push(Process {
             pid: pid as u32,

@@ -97,8 +97,8 @@ pub enum Tie {
     Child,
     /// It is not, after a way back. The ID can go to another process when the program ended.
     Adopted {
-        /// When the program started, as a number of the system that two processes with the same
-        /// ID never share. `None`: it had already ended at the way back.
+        /// A number that the system gives a process once: on Linux, when the program started, and
+        /// on macOS, its unique identifier. `None`: it had already ended at the way back.
         started: Option<u64>,
     },
 }

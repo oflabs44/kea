@@ -247,7 +247,7 @@ impl Program {
         let Life::Running = self.life else { return };
         let exit = match self.tie {
             Tie::Child => sys::exit_of(self.pid),
-            // One that cannot be asked about still runs: `exec sudo` on macOS.
+            // One that the system says nothing about counts as running.
             Tie::Adopted { started } => sys::started(self.pid)
                 .is_ok_and(|now| now.is_none() || now != started)
                 .then_some(Exit::Unknown),

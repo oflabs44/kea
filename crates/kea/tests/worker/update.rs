@@ -715,6 +715,36 @@ fn a_binary_that_fails_the_take_over_costs_only_the_exit_codes() {
     });
 }
 
+/// `top` runs as root on macOS, and there the worker may ask less about it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_of_another_user_goes_through_an_update_and_a_way_back() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    // Without a screen, and for ever.
+    let top = ["/usr/bin/top", "-l", "0"];
+    let pid = server.start(1, &top).unwrap();
+    let named = vec![(pid, "top".to_owned())];
+    eventually("top runs", || server.inspect(1).1 == named);
+    good(server);
+    let (mut server, _) = worker.serve();
+    assert_eq!(server.inspect(1).1, named);
+
+    let bad = script(&worker, "bad", ":", "kill -KILL $$");
+    assert_eq!(server.ask(become_(&bad)), Err(Reason::WayBack));
+    over(&mut server);
+    let (mut server, _, _) = worker.serve_copy();
+    assert_eq!(server.inspect(1).1, named);
+    // The system decides if it may get a signal. The answer says what happened.
+    match server.signal(1, Target::Session, Signal::Kill) {
+        Ok(()) => assert_eq!(server.ended(1).0, Exit::Unknown),
+        Err(reason) => {
+            assert_eq!(reason, Reason::System);
+            assert_eq!(server.inspect(1).1, named);
+        }
+    }
+}
+
 /// The server did not read for a while, so the answer has to wait behind the output.
 #[test]
 fn a_server_that_is_behind_still_gets_the_answer_of_a_way_back() {
@@ -723,7 +753,13 @@ fn a_server_that_is_behind_still_gets_the_answer_of_a_way_back() {
     server.sh(1, "stty -opost; echo kept; seq 1 300000; exec cat");
     server.watch(1, 0).unwrap();
     server.read_until(1, "kept");
-    eventually("much waits", || server.unread() > 100_000);
+    // How much a connection holds is not the same on each system.
+    let mut before = 0;
+    eventually("the connection is full", || {
+        std::thread::sleep(Duration::from_millis(200));
+        let unread = server.unread();
+        unread > 0 && unread == std::mem::replace(&mut before, unread)
+    });
     let bad = script(&worker, "bad", ":", "kill -KILL $$");
     server.request(become_(&bad));
     // Not to wait for something: the copy has gone on by then, and nobody read.
@@ -961,15 +997,18 @@ fn a_process_that_started_at_another_time_is_a_stranger() {
 #[test]
 #[ignore = "it measures"]
 fn how_long_an_update_takes() {
+    /// More than a log keeps.
+    const WRITTEN: u64 = 9_000_000;
     let worker = old();
     let (mut server, _) = worker.serve();
     for id in 1..=20 {
-        server.sh(id, "stty -opost; seq 1 1300000; exec cat");
+        let fill = format!("stty -opost; yes 1234567 | head -c {WRITTEN}; exec cat");
+        server.sh(id, &fill);
     }
     eventually("the logs are full", || {
         let (new, programs) = worker.serve();
         server = new;
-        programs.iter().all(|program| program.end.0 == 9_288_896)
+        programs.iter().all(|program| program.end.0 >= WRITTEN)
     });
     for _ in 0..5 {
         let begin = Instant::now();
