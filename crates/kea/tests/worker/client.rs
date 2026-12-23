@@ -41,6 +41,15 @@ pub fn kill(signal: &str, pid: u32) -> bool {
     kill.status().unwrap().success()
 }
 
+/// How many children a process has, also those that ended and that it did not collect.
+pub fn children(pid: u32) -> usize {
+    let all = Command::new("ps").args(["-A", "-o", "ppid="]).output();
+    let all = String::from_utf8(all.unwrap().stdout).unwrap();
+    (all.lines())
+        .filter(|parent| parent.trim() == pid.to_string())
+        .count()
+}
+
 // ---- The worker ----
 
 pub struct Worker {
@@ -108,8 +117,8 @@ impl Worker {
         (server, programs)
     }
 
-    /// The process that is the worker now, if there is one.
-    fn listens(&self) -> Option<u32> {
+    /// Says hello, and gives the process that is the worker now, with its programs.
+    fn meet(&self) -> Option<(UnixStream, u32, Vec<ProgramId>)> {
         let mut stream = UnixStream::connect(self.socket()).ok()?;
         let second = Some(Duration::from_secs(1));
         stream.set_read_timeout(second).ok()?;
@@ -117,18 +126,55 @@ impl Worker {
         stream.write_all(&hello).ok()?;
         let mut buffer = Vec::new();
         let frame = frame::read(&mut stream, &mut buffer).ok()??;
-        match FromWorker::decode(frame) {
-            Ok(FromWorker::Hello(hello)) => match hello.role {
-                Role::Worker { pid } => Some(pid),
-                _ => None,
-            },
-            _ => None,
+        let Ok(FromWorker::Hello(hello)) = FromWorker::decode(frame) else {
+            return None;
+        };
+        let Role::Worker { pid } = hello.role else {
+            return None;
+        };
+        let frame = frame::read(&mut stream, &mut buffer).ok()??;
+        let Ok(FromWorker::Tell(Tell::Programs { programs, .. })) = FromWorker::decode(frame)
+        else {
+            return None;
+        };
+        let programs = (programs.iter())
+            .filter_map(|listed| match listed {
+                Listed::Program(program) => Some(program.program),
+                Listed::Unreadable { program } => *program,
+            })
+            .collect();
+        Some((stream, pid, programs))
+    }
+
+    /// Ends every process of every program, and then the worker. `None`: there is no worker.
+    fn end(&self) -> Option<()> {
+        let (mut stream, pid, programs) = self.meet()?;
+        for (id, program) in (1..).zip(&programs) {
+            let (program, to, signal) = (*program, Target::Session, Signal::Kill);
+            let ask = Ask::Signal {
+                program,
+                to,
+                signal,
+            };
+            let _ = stream.write_all(&Request { id, ask }.encode().ok()?);
         }
+        let (mut answers, mut buffer) = (0, Vec::new());
+        while answers < programs.len()
+            && let Ok(Some(frame)) = frame::read(&mut stream, &mut buffer)
+        {
+            let answer = FromWorker::decode(frame);
+            answers += usize::from(matches!(
+                answer,
+                Ok(FromWorker::Answer(_) | FromWorker::Refused(_))
+            ));
+        }
+        kill("-KILL", pid);
+        Some(())
     }
 
     /// As `serve`, after a way back: the worker is another process now, which this gives too.
     pub fn serve_copy(&self) -> (Server, Vec<Program>, u32) {
-        let copy = self.listens().expect("a copy goes on as the worker");
+        let (_, copy, _) = self.meet().expect("a copy goes on as the worker");
         assert_ne!(copy, self.process.id());
         let mut server = self.connect();
         server.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
@@ -160,13 +206,13 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Its programs lose their terminals, and end.
+        // One that a failed test left stopped can do nothing.
+        kill("-CONT", self.process.id());
+        self.end();
         let _ = self.process.kill();
         let _ = self.process.wait();
         // After a way back, or in the middle of one, a copy of it is the worker.
-        while let Some(copy) = self.listens() {
-            kill("-KILL", copy);
-        }
+        while self.end().is_some() {}
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
@@ -269,7 +315,9 @@ impl Server {
             match self.stream.read(&mut piece) {
                 Ok(0) => return Got::Over,
                 Ok(n) => self.buffer.extend(&piece[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Got::Over,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return Got::Over,
+                // A read with a time limit is not started again by the system.
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => panic!("nothing comes: {e}"),
             }
         }

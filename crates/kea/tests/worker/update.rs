@@ -20,7 +20,7 @@ use kea_protocol::worker::{
     self as wire, Ask, Exit, Place, ProgramId, ProgramState, Signal, Target, Time, VERSIONS,
 };
 
-use crate::client::{Got, MACHINE, Server, Worker, eventually, hello, kill, size};
+use crate::client::{Got, MACHINE, Server, Worker, children, eventually, hello, kill, size};
 use crate::{SHELL, answered};
 
 const NEW: &str = env!("CARGO_BIN_EXE_kea");
@@ -135,8 +135,9 @@ fn programs_go_on_through_an_update() {
     let time = server.output().time;
 
     good(server);
-    // The same process, by the hello.
+    // The same process, by the hello. The copy that waited is gone.
     let (mut server, programs) = worker.serve();
+    assert_eq!(children(worker.process.id()), 5);
     let states: Vec<_> = programs.iter().map(|p| (p.program.0, p.state)).collect();
     let running = ProgramState::Running;
     let ended = ProgramState::Ended(Exit::Code(3));
@@ -324,6 +325,34 @@ fn an_update_goes_on_when_its_server_dies_and_the_next_one_gets_the_new_binary()
     answers(&mut next, 1, programs[0].end.0);
 }
 
+#[test]
+fn output_that_waited_for_an_update_has_its_old_time() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    let path = |name: &str| worker.folder.join(name).display().to_string();
+    let wait = |name| format!("until [ -e '{}' ]; do sleep 0.02; done", path(name));
+    let program = format!(
+        "{}; echo late; touch '{}'; cat",
+        wait("slow.ran"),
+        path("said")
+    );
+    server.sh(1, &program);
+    let slow = script(&worker, "slow", &wait("go"), ":");
+    server.request(become_(&slow));
+    eventually("it wrote", || worker.folder.join("said").exists());
+    // Not to wait for something: the output gets old.
+    std::thread::sleep(Duration::from_millis(600));
+    fs::write(path("go"), "").unwrap();
+    over(&mut server);
+    let (mut server, _) = worker.serve();
+    server.watch(1, 0).unwrap();
+    let late = server.output();
+    assert!(late.bytes.starts_with(b"late"));
+    server.type_in(1, "x");
+    let new = server.output();
+    assert!(new.time.0 >= late.time.0 + 600, "{late:?} {new:?}");
+}
+
 // ---- Binaries that are bad ----
 
 /// The message that a new binary says when it has everything, with a wrong place.
@@ -373,6 +402,8 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
                 assert_eq!(server.ask(become_(&bad)), Err(Reason::Rehearsal), "{what}");
                 let took = begin.elapsed().as_secs();
                 assert_eq!(took >= 5, what == "hangs", "{what} took {took} s");
+                // Only the shell: the binary that failed is gone.
+                assert_eq!(children(worker.process.id()), 1, "{what}");
                 // The same connection, the same process, and the watch goes on.
                 server.type_in(1, "echo $((40+2))$kept\n");
                 server.read_until(1, "42yes");
@@ -418,6 +449,8 @@ fn a_binary_that_fails_the_take_over_costs_only_the_exit_codes() {
                 server.ended(2);
                 server.start(3, &["sleep", "1000"]).unwrap();
                 server.start_plain(4, &["sleep", "1000"]).unwrap();
+                // Another process keeps its terminal open, so nothing shows its end.
+                let unseen = server.sh(7, "trap '' HUP; sleep 1000 & exec sleep 1001");
                 let wrong = wrong_ready(&worker);
                 let take_over = match take_over {
                     "wrong place" => &wrong,
@@ -433,7 +466,12 @@ fn a_binary_that_fails_the_take_over_costs_only_the_exit_codes() {
                 for id in [3, 4] {
                     assert_eq!(server.ended(id).0, Exit::Unknown);
                 }
-                for id in [2, 3, 4] {
+                let left = server.inspect(7).1;
+                assert!(kill("-KILL", unseen));
+                assert_eq!(server.ended(7).0, Exit::Unknown);
+                let left = left.iter().filter(|(pid, _)| *pid != unseen);
+                left.for_each(|(pid, _)| assert!(kill("-KILL", *pid)));
+                for id in [2, 3, 4, 7] {
                     let kill = server.signal(id, Target::Session, Signal::Kill);
                     assert_eq!(kill, Err(Reason::Unproven));
                     let kill = server.signal(id, Target::Program, Signal::Kill);
@@ -495,9 +533,7 @@ fn nobody_sees_the_worker_die_when_the_copy_takes_over() {
     shell(&mut server, 1);
     let (mut server, copy) = way_back(&worker, server, "exec sleep 20");
     // The process that hung is gone, so nobody else reads the terminals.
-    eventually("it is gone", || {
-        worker.process.try_wait().unwrap().is_some()
-    });
+    assert!(worker.process.try_wait().unwrap().is_some(), "it is gone");
     server.signal(1, Target::Session, Signal::Kill).unwrap();
     server.ended(1);
     server.forget(1).unwrap();
@@ -595,6 +631,12 @@ fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover
     };
     // Nobody says that it is the worker now.
     drop(ours);
+    let until = Instant::now() + Duration::from_secs(10);
+    while kea.try_wait().unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Only one that went on without the word is still there.
+    let _ = kea.kill();
     assert_eq!(kea.wait().unwrap().success(), answer.is_some());
     assert!(folder.join("socket").exists());
     answer

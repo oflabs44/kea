@@ -6,6 +6,7 @@
 //! `hex` and bytes.
 
 use kea_protocol::frame::{Frame, MAX_JSON, Malformed, TooLong, split};
+use kea_protocol::handover::Handed;
 use kea_protocol::hello::{Agreement, Hello, Role, Versions};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::worker::{
@@ -64,6 +65,16 @@ fn worker_again(message: &FromWorker) -> Result<Vec<u8>, TooLong> {
     }
 }
 
+fn handed_again(message: &Handed) -> Result<Vec<u8>, TooLong> {
+    match message {
+        Handed::Tell(tell) => tell.encode(),
+        Handed::State(state) => state.encode(),
+        Handed::Output(output) => output.encode(),
+        Handed::Input(input) => input.encode(),
+        Handed::Unknown => panic!("not known"),
+    }
+}
+
 #[test]
 fn saved_messages_of_version_1_keep_their_bytes() {
     for (line, bytes) in saved(include_str!("protocol/from-server-1.txt")) {
@@ -74,12 +85,17 @@ fn saved_messages_of_version_1_keep_their_bytes() {
         let message = FromWorker::decode(whole(&bytes)).expect(line);
         assert_eq!(worker_again(&message).unwrap(), bytes, "{line}");
     }
+    for (line, bytes) in saved(include_str!("protocol/hand-over-1.txt")) {
+        let message = Handed::decode(whole(&bytes)).expect(line);
+        assert_eq!(handed_again(&message).unwrap(), bytes, "{line}");
+    }
 }
 
 /// Puts a new field into every object of the JSON. `{"ended":..}` and its like are a name with one
 /// value, not an object with fields.
 fn with_new_fields(line: &str) -> String {
-    let named = ["terminal", "ended", "code", "signal"].map(|name| format!("\"{name}\":"));
+    let named =
+        ["terminal", "ended", "code", "signal", "adopted"].map(|name| format!("\"{name}\":"));
     let mut parts = line.split('{');
     let mut out = parts.next().unwrap().to_owned();
     for part in parts {
@@ -105,6 +121,9 @@ fn a_field_that_is_not_known_is_skipped() {
     });
     both(include_str!("protocol/from-worker-1.txt"), |frame| {
         worker_again(&FromWorker::decode(frame).unwrap()).unwrap()
+    });
+    both(include_str!("protocol/hand-over-1.txt"), |frame| {
+        handed_again(&Handed::decode(frame).unwrap()).unwrap()
     });
 }
 
