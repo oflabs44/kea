@@ -17,6 +17,11 @@ dbg_macro = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 
+# Without this, Cargo gives crates that a build script shares with Kea another setting in a build, in
+# Clippy, and in a test of one crate. Each then builds libghostty-vt again, for more than a minute.
+[profile.dev.build-override]
+debug = false
+
 [workspace.dependencies]
 kea-client.path = "crates/kea-client"
 kea-protocol.path = "crates/kea-protocol"
