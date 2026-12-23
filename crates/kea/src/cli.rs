@@ -1,14 +1,15 @@
 //! The command line: it runs a command of the server. It knows no command itself. It asks the
 //! server for the descriptions, and makes the arguments, the help, and the output from them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Command, Connection, Content, Environment, Error, Exit, Field, Kind, Layout, Life, Pane,
-    Profile, Project, Reason, Role, Terminal, Text,
+    Axis, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Pane, Profile,
+    Project, Reason, Role, Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -136,39 +137,62 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
         json,
         wanted,
     } = invocation;
-    let socket = profile.socket().map_err(Failure::Other)?;
-    let mut connection = Connection::open(&socket, Role::CommandLine).await;
-    let mut outcome = Outcome::RunsAlready;
-    if matches!(connection, Err(Error::NoServer)) && starts_server(&wanted) {
-        outcome = start_server(&profile).await?;
-        connection = Connection::open(&socket, Role::CommandLine).await;
+    if let Wanted::Call(words) = &wanted {
+        check_server(words)?;
     }
-    let connection = connection.map_err(|error| match error {
+    let socket = profile.socket().map_err(Failure::Other)?;
+    let mut started = false;
+    // Somebody can stop also the one that was just started.
+    for _ in 0..STARTS {
+        match once(&profile, &socket, json, &wanted, started).await {
+            Err(Failure::NoServer(_)) if starts_server(&wanted) => {}
+            done => return done,
+        }
+        started |= start_server(&profile).await? == Outcome::Started;
+    }
+    let done = once(&profile, &socket, json, &wanted, started).await;
+    done.map_err(|failure| match failure {
+        Failure::NoServer(_) if starts_server(&wanted) => Failure::NoServer(format!(
+            "the server ended each time, and said nothing. It was started {STARTS} times"
+        )),
+        failure => failure,
+    })
+}
+
+/// Does it with the server that runs now. [`Failure::NoServer`]: nothing was done. `started`:
+/// whether this command started that server.
+async fn once(
+    profile: &Profile,
+    socket: &Path,
+    json: bool,
+    wanted: &Wanted,
+    started: bool,
+) -> Result<String, Failure> {
+    let failure = |error| match error {
         Error::NoServer => Failure::NoServer(format!(
             "no server runs for the profile '{0}'. Start one with: kea server start --profile {0}",
             profile.name()
         )),
         error => error.into(),
-    });
+    };
+    let met = meet(socket, wanted).await.map_err(failure);
     let words = match wanted {
         Wanted::Call(words) => words,
-        Wanted::Help(text) => return help(text, json, connection).await,
+        Wanted::Help(text) => return help(text, json, met.map(|(_, commands)| commands)),
         Wanted::Events => {
-            crate::events::follow(connection?, json).await?;
+            crate::events::follow(met?.0, json).await?;
             return Ok(String::new());
         }
     };
-    let mut connection = connection?;
-    if is_server(&words, "start") {
-        let started = outcome == Outcome::Started;
+    let (mut connection, commands) = met?;
+    if is_server(words, "start") {
         return Ok(match (json, started) {
             (true, _) => format!("{}\n", json!({ "started": started })),
             (false, true) => "The server runs now.\n".to_owned(),
             (false, false) => "The server runs already.\n".to_owned(),
         });
     }
-    let commands = connection.commands().await?;
-    let (command, words) = match find(&commands, &words)? {
+    let (command, words) = match find(&commands, words)? {
         Found::Command(command, words) => (command, words),
         Found::Group(commands) if json => {
             return Ok(format!("{}\n", json!({ "commands": commands })));
@@ -184,7 +208,8 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
             return Err(Failure::Usage(format!("{why}\nUsage: {usage}")));
         }
     };
-    let called = connection.call(command.name.clone(), args).await?;
+    let called = connection.call(command.name.clone(), args).await;
+    let called = called.map_err(failure)?;
     if !called.saved {
         let warning = "kea: done, but the server cannot write its state to disk now";
         let _ = writeln!(io::stderr(), "{warning}");
@@ -198,6 +223,49 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
         false => show_result(&mut text, command, called.result),
     }
     Ok(text)
+}
+
+/// How often a command starts a server, when others stop it again.
+const STARTS: usize = 5;
+
+/// A connection, and the commands of the server when somebody needs them. Until here nothing is
+/// asked for, so a server that ends in the meantime is as good as none.
+async fn meet(socket: &Path, wanted: &Wanted) -> Result<(Connection, Vec<Command>), Error> {
+    let mut connection = Connection::open(socket, Role::CommandLine).await?;
+    let commands = match wanted {
+        Wanted::Events => Vec::new(),
+        Wanted::Help(_) | Wanted::Call(_) => match connection.commands().await {
+            Err(Error::Ended(_)) => return Err(Error::NoServer),
+            commands => commands?,
+        },
+    };
+    Ok((connection, commands))
+}
+
+/// What comes after `server` is known here, so that a wrong word starts no server.
+fn check_server(words: &[OsString]) -> Result<(), Failure> {
+    let texts: Vec<_> = words
+        .iter()
+        .map(|word| word.to_str().unwrap_or(""))
+        .collect();
+    let (verb, rest) = match texts[..] {
+        ["server"] => (None, &words[1..]),
+        ["server", verb, ..] => (Some(verb), &words[2..]),
+        [first, ..] if first.starts_with("server.") => (first.strip_prefix("server."), &words[1..]),
+        _ => return Ok(()),
+    };
+    let why = match (verb, rest) {
+        (Some("--help" | "-h"), _) => return Ok(()),
+        (Some("show" | "start" | "stop"), []) => return Ok(()),
+        (Some("show" | "start" | "stop"), [extra, ..]) if is_help(extra) => return Ok(()),
+        (Some("show" | "start" | "stop"), [extra, ..]) => {
+            format!("unknown argument '{}'", extra.display())
+        }
+        (Some(verb), _) => format!("unknown argument '{verb}'"),
+        (None, _) => "a word is missing after 'server'".to_owned(),
+    };
+    let usage = "Usage: kea server show|start|stop";
+    Err(Failure::Usage(format!("{why}\n{usage}")))
 }
 
 /// Whether a command starts a server when none runs. Not one that only looks at the server or ends
@@ -276,8 +344,7 @@ enum Parsed {
 /// Arguments that must be there can come by position, and each can come as `--name value`. A choice
 /// that need not be there can also come by position, after them.
 ///
-/// Two things come from the command line itself: the pane that it runs in, when none is given, and
-/// the environment of a program.
+/// One thing comes from the command line itself: the pane that it runs in, when none is given.
 fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
     let mut args = Map::new();
     let mut positions = Vec::new();
@@ -304,14 +371,15 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         if is_help(word) {
             return Ok(Parsed::Help);
         }
-        let Some(option) = text.strip_prefix("--") else {
+        let Some(option) = word.as_bytes().strip_prefix(b"--") else {
             positions.push(word);
             continue;
         };
-        let (name, joined) = match option.split_once('=') {
-            Some((name, value)) => (name, Some(OsString::from(value))),
-            None => (option, None),
-        };
+        let mut parts = option.splitn(2, |byte| *byte == b'=');
+        let name = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let joined = parts
+            .next()
+            .map(|value| OsStr::from_bytes(value).to_owned());
         let field = (command
             .args
             .iter()
@@ -348,11 +416,6 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             None => return Err(unknown_word(command, program, word)),
         }
     }
-    for field in &command.args {
-        if field.kind == Kind::Environment {
-            args.insert(field.name.clone(), json!(environment()));
-        }
-    }
     Ok(Parsed::Args(args))
 }
 
@@ -373,7 +436,7 @@ fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> 
 
 /// Whether somebody types it as an option.
 fn is_typed(field: &Field) -> bool {
-    !matches!(field.kind, Kind::Program | Kind::Environment)
+    field.kind != Kind::Program
 }
 
 /// Whether a word is meant as a pane, and not as the next argument.
@@ -381,18 +444,29 @@ fn is_pane(word: &OsString) -> bool {
     (word.to_str()).is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The one of this process. The server takes out what belongs to this terminal.
-fn environment() -> Environment {
-    let all = std::env::vars_os();
-    // Such a name cannot be passed on.
-    let fine = all.filter(|(name, _)| !name.is_empty() && !name.as_encoded_bytes().contains(&b'='));
-    Environment(
-        fine.map(|(name, value)| (name.into(), value.into()))
-            .collect(),
-    )
+/// `NAME=VALUE`, or `NAME` for the value that this process has. No error repeats a value.
+fn variable(word: &OsStr) -> Result<(Text, Text), String> {
+    let mut parts = word.as_bytes().splitn(2, |byte| *byte == b'=');
+    let mut part = || parts.next().map(|part| OsStr::from_bytes(part).to_owned());
+    let name = part().unwrap_or_default();
+    if name.is_empty() {
+        return Err("needs a name".to_owned());
+    }
+    match part().or_else(|| std::env::var_os(&name)) {
+        Some(value) => Ok((name.into(), value.into())),
+        None => Err(format!("has '{}', which is not set here", name.display())),
+    }
 }
 
 fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<(), String> {
+    if field.kind == Kind::Environment {
+        let pair = variable(word).map_err(|why| format!("'{}' {why}", field.name))?;
+        let all = args.entry(&field.name).or_insert_with(|| json!([]));
+        all.as_array_mut()
+            .expect("only this fills it")
+            .push(json!(pair));
+        return Ok(());
+    }
     let value = value(&field.kind, word).map_err(|why| format!("'{}' {why}", field.name))?;
     match args.insert(field.name.clone(), value) {
         None => Ok(()),
@@ -479,7 +553,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
         Kind::Program => "program".to_owned(),
-        Kind::Environment => "environment".to_owned(),
+        Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
@@ -495,7 +569,7 @@ fn command_help(command: &Command) -> String {
         if !fields.is_empty() {
             help += &format!("\n{title}:\n");
         }
-        for field in fields.iter().filter(|f| f.kind != Kind::Environment) {
+        for field in fields {
             let Field { name, about, .. } = field;
             let own = match field.kind == Kind::Pane && title == "Arguments" && !field.optional {
                 true => ". Without it, in a pane of Kea: that pane",
@@ -507,13 +581,13 @@ fn command_help(command: &Command) -> String {
     help
 }
 
-async fn help(
+fn help(
     built_in: &str,
     json: bool,
-    connection: Result<Connection, Failure>,
+    commands: Result<Vec<Command>, Failure>,
 ) -> Result<String, Failure> {
-    let commands = match connection {
-        Ok(mut connection) => connection.commands().await?,
+    let commands = match commands {
+        Ok(commands) => commands,
         Err(failure) if json => return Err(failure),
         Err(Failure::NoServer(why) | Failure::Other(why)) => {
             return Ok(format!(
@@ -534,7 +608,7 @@ fn list(commands: &[&Command]) -> String {
     commands.iter().map(line).collect()
 }
 
-/// The two types that have a form of their own, and everything else by its shape.
+/// The types that have a form of their own, and everything else by its shape.
 fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
     for Field { name, kind, .. } in &command.result {
         // A project from a newer server that this program cannot read is shown by its shape.
@@ -544,6 +618,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             }
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
                 serde_json::from_value(value.clone()).ok().map(table)
+            }
+            (Kind::List(kind), Some(value)) if **kind == Kind::WholeWorker => {
+                serde_json::from_value(value.clone()).ok().map(workers)
             }
             _ => None,
         };
@@ -574,22 +651,58 @@ fn table(projects: Vec<Project>) -> String {
             folders.join(", "),
         ]);
     }
+    use Side::{Left, Right};
+    columns(&rows, [Left, Left, Right, Right, Right, Left])
+}
+
+/// One line for each worker.
+fn workers(workers: Vec<Worker>) -> String {
+    if workers.is_empty() {
+        return "No workers.\n".to_owned();
+    }
+    let head = ["ID", "PROJECT", "STATE", "PROCESS", "WITHOUT A PANE"];
+    let mut rows = vec![head.map(str::to_owned)];
+    for worker in workers {
+        let (state, pid) = match worker.state {
+            WorkerState::Connecting => ("connecting", None),
+            WorkerState::Running { pid } => ("running", Some(pid)),
+            WorkerState::Orphan { pid } => ("orphan", Some(pid)),
+            WorkerState::Silent => ("silent", None),
+            WorkerState::Foreign => ("foreign", None),
+            WorkerState::TooOld { pid } => ("too old", Some(pid)),
+            WorkerState::TooNew { pid } => ("too new", Some(pid)),
+        };
+        let or_none = |number: Option<String>| number.unwrap_or_else(|| "-".to_owned());
+        rows.push([
+            worker.id.as_str().to_owned(),
+            or_none(worker.project.map(|id| id.0.to_string())),
+            state.to_owned(),
+            or_none(pid.map(|pid| pid.to_string())),
+            (worker.others.len() + worker.left_out).to_string(),
+        ]);
+    }
+    use Side::{Left, Right};
+    columns(&rows, [Left, Right, Left, Right, Right])
+}
+
+/// Where a text is in its column.
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Each column is as wide as its widest text.
+fn columns<const N: usize>(rows: &[[String; N]], sides: [Side; N]) -> String {
     let width = |at: usize| rows.iter().map(|row| row[at].chars().count()).max();
-    let widths: [usize; 6] = std::array::from_fn(|at| width(at).unwrap_or(0));
-    let [
-        id_width,
-        name_width,
-        tabs_width,
-        panes_width,
-        hidden_width,
-        _,
-    ] = widths;
-    let line = |[id, name, tabs, panes, hidden, folders]: &[String; 6]| {
-        let line = format!(
-            "{id:<id_width$}  {name:<name_width$}  {tabs:>tabs_width$}  {panes:>panes_width$}  \
-             {hidden:>hidden_width$}  {folders}"
-        );
-        format!("{}\n", line.trim_end())
+    let widths: [usize; N] = std::array::from_fn(|at| width(at).unwrap_or(0));
+    let line = |row: &[String; N]| {
+        let cells = row.iter().zip(widths).zip(sides);
+        let cells = cells.map(|((text, width), side)| match side {
+            Side::Left => format!("{text:<width$}"),
+            Side::Right => format!("{text:>width$}"),
+        });
+        format!("{}\n", cells.collect::<Vec<_>>().join("  ").trim_end())
     };
     rows.iter().map(line).collect()
 }
@@ -634,7 +747,10 @@ pub fn program(terminal: &Terminal) -> String {
         Life::Ending => "ending".to_owned(),
         Life::Lost => "lost".to_owned(),
     };
-    format!("{}, {state}", folder(terminal.command.clone()))
+    // The same for `/usr/bin/bash` and `bash`.
+    let command = OsString::from(terminal.command.clone());
+    let name = Path::new(&command).file_name().unwrap_or(&command);
+    format!("{}, {state}", clean(&name.to_string_lossy()))
 }
 
 /// `share`: how much of the split around it this takes.

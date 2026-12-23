@@ -132,6 +132,11 @@ pub fn run(config: Config) -> io::Result<()> {
     runtime.block_on(async {
         core.find_workers()?;
         tokio::spawn(launchd::tidy(left));
+        // Now, so that the first program seldom waits for it.
+        let reads = core.clone();
+        tokio::spawn(async move {
+            reads.login.get(&reads.home).await;
+        });
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));
         loop {
@@ -209,6 +214,13 @@ fn listen(socket: &Path) -> io::Result<UnixListener> {
     fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Whether a process has the lock of its folder: a server, or a worker. This takes the lock for a
+/// moment when nobody has it.
+fn is_locked(folder: &Path) -> bool {
+    let folder = File::open(folder);
+    folder.is_ok_and(|folder| matches!(folder.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// Takes the lock of the profile. A process that a killed server was just starting shares its lock

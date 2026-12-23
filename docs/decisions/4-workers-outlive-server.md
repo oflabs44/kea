@@ -220,6 +220,8 @@ Version 2 of the protocol has a new optional field (how old the output is) and a
 
 A reboot ends every program.
 
+**A `$` in a path, on systemd 250 to 253:** systemd puts variables in the place of `$NAME` in the arguments of a unit. From version 254 on, `--expand-environment=no` turns that off. Before, Kea writes `$$` for `$`. When systemd reads its files again (`daemon-reload`) at the moment of a start, `$$` can stay as it is, and the worker or server does not start, because its path is wrong. It needs a `$` in the path of the state or of `kea`, and the next start works.
+
 ## What it costs
 
 - The gap while the server is away, as measured above.

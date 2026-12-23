@@ -1,7 +1,7 @@
 //! Starts the process of a worker. One worker is one ID, one folder, and one unit.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, File, TryLockError};
+use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::SocketAddr;
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use kea_protocol::hello::MachineId;
 use kea_protocol::state::{ProjectId, WorkerId};
 
+use crate::is_locked;
 use crate::launch::{self, Launch, Started, What};
 
 /// Where the folders of the workers are, in the folder of the profile. Short, for the path of the
@@ -95,8 +96,7 @@ impl Starter {
     /// Whether a worker lives there: it holds a lock on its folder until its end. Do not ask about
     /// one that starts, because it could find the folder locked by us.
     pub fn lives(&self, id: &WorkerId) -> bool {
-        let folder = File::open(self.worker_folder(id));
-        folder.is_ok_and(|folder| matches!(folder.try_lock(), Err(TryLockError::WouldBlock)))
+        is_locked(&self.worker_folder(id))
     }
 
     /// Removes what a worker left that lives no more.

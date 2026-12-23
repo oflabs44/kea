@@ -1,8 +1,8 @@
 //! A real `kea serve` in a folder of its own, the real command line, and a small raw client.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -87,16 +87,25 @@ impl Home {
     }
 
     /// For real workers. They have a profile of their own, because their services share one place.
-    /// Their folder has a name that systemd must not replace. In a longer word, it does that only
-    /// with the brackets.
     pub fn with_workers(way: Way) -> Home {
-        let profile = |count| format!("test-{}-{count}", std::process::id());
-        // A job file is XML.
+        Home::with(way, "state", Home::own_profile)
+    }
+
+    /// The folder of the workers has a name that systemd must not replace. In a longer word, it
+    /// does that only with the brackets. An old systemd gets it wrong when it reads its files again
+    /// at the moment of a start, so the one test that makes it do so is the one with this.
+    ///
+    /// For launchd, it also has what XML must not have as it is: a job file is XML.
+    pub fn with_a_dollar(way: Way) -> Home {
         let state = match way {
             Way::Launchd => "${A}&<é>",
             Way::Systemd | Way::Session => "${A}",
         };
-        Home::with(way, state, profile)
+        Home::with(way, state, Home::own_profile)
+    }
+
+    fn own_profile(count: u32) -> String {
+        format!("test-{}-{count}", std::process::id())
     }
 
     fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
@@ -171,6 +180,24 @@ impl Home {
         let kea = self.path.join("kea");
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
         kea.to_str().unwrap().to_owned()
+    }
+
+    /// Lets the disk stand still for the server, until the path is removed and this is dropped. The
+    /// server writes its state here first, and this pipe is full. An empty one that nobody reads
+    /// would do too, but then the server goes on when any program opens it, such as a scanner.
+    pub fn stop_disk(&self) -> (PathBuf, File) {
+        let pipe = self.path.join("full");
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let mut open = OpenOptions::new();
+        open.read(true).write(true).custom_flags(libc::O_NONBLOCK);
+        let mut full = open.open(&pipe).unwrap();
+        while full.write(&[b'x'; 1024]).is_ok() {}
+        while full.write(b"x").is_ok() {}
+        let new = self.folder().join("state.json.new");
+        // Not while the server is just writing there.
+        eventually("the place is free", || fs::hard_link(&pipe, &new).is_ok());
+        (new, full)
     }
 
     /// Changes the state on disk, while no server runs.

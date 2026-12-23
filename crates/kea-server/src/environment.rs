@@ -80,6 +80,16 @@ pub fn own() -> Environment {
     Environment(own.filter(|(name, _)| !is_foreign(name)).collect())
 }
 
+/// What somebody gave on purpose takes the place of what has the same name. The last one counts.
+pub fn with(base: &Environment, given: Environment) -> Environment {
+    let mut all = base.0.clone();
+    for (name, value) in given.0 {
+        all.retain(|(old, _)| *old != name);
+        all.push((name, value));
+    }
+    Environment(all)
+}
+
 fn is_foreign(name: &Text) -> bool {
     matches!(name, Text::Utf8(name) if foreign(name))
 }

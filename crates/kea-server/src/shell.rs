@@ -30,11 +30,14 @@ pub fn is_interactive(command: &Text, args: &[Text]) -> bool {
     is_shell(command) && args.iter().all(is_typed)
 }
 
-/// Whether nothing runs but the shell itself, which has this process.
+/// Whether nothing runs but the shell itself, which has this process, and it waits at its prompt.
+/// What the shell does by itself, such as a loop or `read`, runs with the terminal in line mode. A
+/// shell that does not edit its line stays in it, and is never idle.
 pub fn is_idle(pid: u32, found: &Processes) -> bool {
     let [only] = &found.processes[..] else {
         return false;
     };
     // After `exec vim`, the same process is no shell any more.
-    found.foreground == Some(pid) && only.pid == pid && is_shell(&only.name)
+    let waits = found.foreground == Some(pid) && found.line_mode == Some(false);
+    waits && only.pid == pid && is_shell(&only.name)
 }

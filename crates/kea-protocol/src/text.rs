@@ -29,7 +29,8 @@ impl TryFrom<Unchecked> for Text {
     fn try_from(from: Unchecked) -> Result<Text, Self::Error> {
         let text = match from {
             Unchecked::Utf8(text) => Text::Utf8(text),
-            Unchecked::Bytes(text) => Text::Bytes(text),
+            // One text has one form, or a name could hide from who looks for it.
+            Unchecked::Bytes(text) => OsString::from_vec(text).into(),
         };
         (!text.as_bytes().contains(&0))
             .then_some(text)
@@ -64,9 +65,9 @@ impl From<Text> for OsString {
     }
 }
 
-/// The whole environment of a program: names and values, in order. It can hold secrets, so
-/// `Debug` prints only how many there are. Never log it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Variables of a program: names and values, in order. They can hold secrets, so `Debug` prints only
+/// how many there are. Never log them.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<(Text, Text)>")]
 pub struct Environment(pub Vec<(Text, Text)>);
 

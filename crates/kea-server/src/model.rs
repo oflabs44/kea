@@ -554,6 +554,22 @@ impl Model {
         }
     }
 
+    /// The idle shell that was to end with its pane got something to do. So it goes on, hidden.
+    pub fn keep(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
+        if let Some((pane, Life::Ending)) = self.terminal(worker, program) {
+            self.set(pane, Life::Running { pid });
+            // It can be hidden by now.
+            let _ = self.hide(pane);
+        }
+    }
+
+    /// The program ended while its pane was [`Life::Ending`], which was taken back only then.
+    pub fn missed_end(&mut self, worker: &WorkerId, program: ProgramId) {
+        if let Some((_, Life::Running { .. })) = self.terminal(worker, program) {
+            self.program_ended(worker, program, Exit::Unknown);
+        }
+    }
+
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
         if let Some((pane, _)) = self.terminal(worker, program) {
