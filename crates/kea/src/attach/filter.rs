@@ -350,6 +350,10 @@ fn osc(sequence: &[u8], out: &mut Vec<u8>) {
         return;
     };
     let (number, values) = text.split_once(';').unwrap_or((text, ""));
+    // Rust also reads `+52`, and nobody knows what a terminal makes of it.
+    if number.contains('+') {
+        return;
+    }
     let mark;
     let text = match number.parse::<u32>() {
         // The title, and links: these can have any text.
@@ -439,6 +443,7 @@ mod tests {
             "\x1b[1;1'z",
             "\x1b]11;?\x07",
             "\x1b]010;?\x07",
+            "\x1b]+11;#fff\x07",
             "\x1b]4;1;?\x1b\\",
             "\x1b]21;foreground=?\x1b\\",
             // Newer ones, the clipboard, files, and notifications.
