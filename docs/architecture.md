@@ -1,6 +1,6 @@
 # Kea: architecture
 
-Status: agreed with Oladayo on 2026-12-23, before any code. Parts marked **(to prove)** depend on a trial in milestone A.
+Status: agreed with Oladayo on 2026-12-23, before any code. The four trials of milestone A settled the parts that were open then. Their results were accepted with the pull request that added the four records, `docs/decisions/1` to `4`.
 When a decision changes, change this file in the same commit and add a short record in `docs/decisions/`.
 
 ## 1. What Kea is
@@ -11,7 +11,7 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 - **Kea gives the place and the tools. The agent brings the brain.** Kea is not an agent harness.
 - **Everything a person can do, an agent can do**, through the same commands.
 - **It does not matter which agent you run.** Claude Code, Pi, Codex, and a plain shell are equal.
-- **It does not matter where the work runs.** A session on another machine feels like a local one.
+- **It does not matter where the work runs.** A project on another machine feels like a local one.
 - **It does not look like a terminal emulator.** The editor is Neovim, drawn natively.
 
 ### What Kea never does
@@ -55,7 +55,7 @@ Machine: pc
 - `kea .` opens a project with that one folder. More folders can be added later.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **Closing a pane:** a pane whose program is only an idle shell ends. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
+- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it is the foreground program of its terminal and has no background jobs. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
 
@@ -68,26 +68,29 @@ Machine: pc
  SERVER                        Kea server (one per user and machine)
                                projects, tabs, layout, commands, access
                                     │                      │
- BEHIND IT          worker, one per project          plugin host
-                    holds the running programs       plugins' background work
+ BEHIND IT          worker, one per project          plugin host, one per plugin
+                    holds the running programs       the plugin's background work
 ```
 
 | Process | Owns | Must survive |
 | --- | --- | --- |
-| **Worker** | The pseudo-terminals, their screen state, and the Neovim processes of one project | A crash, restart, or update of everything else |
-| **Server** | Projects, tabs, layout, hidden panes, the command registry, events, access, connections | The app closing |
-| **Plugin host** | The background part of each plugin | Nothing: it can restart at any time |
+| **Worker** | The pseudo-terminals, their recent raw output, and the Neovim processes of one project | A crash, restart, or update of everything else |
+| **Server** | Projects, tabs, layout, hidden panes, the screen state of each terminal, the command registry, events, access, connections | The app closing |
+| **Plugin host**, one Node process per plugin, in a sandbox | The background part of that plugin | Nothing: it can restart at any time |
 | **App** | Drawing, input, the leader and its hints, theme, fonts, clipboard | Nothing |
 
 ### The worker is small on purpose
 
-A running shell or Claude Code ends when the owner of its terminal ends. It cannot be moved to a new process. So:
+A running shell or Claude Code ends when the owner of its terminal ends. So:
 
-- The worker holds programs and their screen state, and nothing else. It knows no commands, layout, plugins, or agents.
-- A change to the worker is expensive: a new version reaches a project only when its programs have ended. Avoid it.
-- The worker keeps a Neovim process alive, but does not read its messages. Neovim listens on a socket of its own, and the server attaches to that.
-- The server starts workers so that they are not in its own process group or service group. On Linux, a systemd service ends its whole control group by default, so the unit or the worker's start must prevent that. launchd on macOS needs the same check.
-- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker.
+- The worker holds programs, their raw output up to a limit with each size, and a saved picture of each terminal, which the server gives it now and then so that old output can be dropped. It never reads what is in them. It has no terminal engine, and knows no commands, layout, plugins, or agents.
+- The server builds the screen from them and answers the programs. So a crash of the terminal engine costs a server restart, not the running programs. After such a crash, the server must be able to skip the terminal that caused it, or it would crash again on the same output. While no server runs, a program that asks its terminal a question gets no answer. The server does not answer a question older than 1 second, because a late answer can land in a shell as typed text.
+- A change to the worker is a risk. A running worker can replace itself with a new binary (`exec`) and keep its programs. The new binary first rehearses with the real state, and a copy of the old worker goes on if the new one does not take over (the way back). A crash after that ends the programs. So change the worker rarely.
+- **Two things must be in the first worker, because they cannot be added later:** the rehearsal and the way back, which the old worker does, and the exit code "unknown" in the protocol, for a program that ended during a way back.
+- The worker starts Neovim without a terminal and keeps it alive, but does not read its messages. Neovim listens on a socket of its own, and the server attaches to that.
+- On Linux, the server starts each worker as a transient systemd user service of its own. On macOS, it starts each worker as a child in a session of its own (`setsid`), because launchd ends a job's whole process group.
+- On Linux, the user's services must be allowed to run after logout (lingering). Kea checks this and tells the user. It does not change it. Without a systemd user manager, a worker starts as on macOS.
+- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The server opens before all workers have answered.
 
 Pi Roam also has one process per conversation, but its server stops the workers when it closes, because they can start again from a store. A terminal cannot, so Kea's workers outlive the server.
 
@@ -104,9 +107,9 @@ One Cargo workspace, in Rust.
 | --- | --- | --- |
 | `kea-protocol` | Messages, framing, versions, names of states | nothing in Kea |
 | `kea-term` | Terminal state on libghostty-vt, status and resume reports | nothing in Kea |
-| `kea-worker` | The worker | protocol, term |
-| `kea-nvim` | Talks to Neovim, reads its screen events | protocol |
-| `kea-server` | The server and the command registry | protocol, nvim |
+| `kea-worker` | The worker | protocol |
+| `kea-nvim` | Neovim for both sides: the server attaches and keeps the grids, the app draws from them | protocol |
+| `kea-server` | The server and the command registry | protocol, term, nvim |
 | `kea-client` | Connects, reconnects, keeps a copy of the state | protocol |
 | `kea` | The binary: command line, `serve`, `worker` | server, worker, client |
 | `kea-app` | The window, on Rune | protocol, client, term, nvim |
@@ -121,26 +124,34 @@ One protocol for the app, the command line, agents, and other servers. There is 
 
 **Connection.** Local: a Unix socket that only the user's account can open. Remote: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
 
+A machine can have more than one address, such as one in the home network and one in Tailscale. Kea tries them all, and uses the first one where the right server answers. It chooses again at each reconnect. The app keeps one connection to each machine.
+
 **Framing.** A length, a kind, and the content: a JSON message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 
-**Channels.** One connection carries many streams. Each stream has its own flow control, so one noisy terminal cannot block the others or the commands.
+**Channels.** One connection carries many streams. Each stream has its own flow control: the sender may have at most 64 KB on its way that the other side did not take yet. So one noisy terminal cannot block the others or the commands. Without this, typing over a relay took 14 times longer (trial 2). The bytes of the pane that the person types in go before the bytes of other panes.
 
 | Part | What it does |
 | --- | --- |
-| `hello` | Versions, who is calling, what each side can do |
+| `hello` | Versions, which machine this is, who is calling, what each side can do |
 | `commands.list`, `.describe`, `.call` | Every action |
 | `state.get` | The whole state, with a revision number |
 | `events.subscribe` | Changes after a revision |
-| `stream.attach` | The content of a pane: terminal bytes, or Neovim's screen events |
+| `stream.attach` | The content of a pane: terminal bytes, or the editor's grids |
 
-**Reconnecting is normal.** After sleep or lost Wi-Fi, a client says the last revision it saw. It gets the changes since then, or the whole state again. A terminal comes back as its full state, then live output.
+**Reconnecting is normal.** After sleep or lost Wi-Fi, a client says the last revision it saw. It gets the changes since then, or the whole state again. A terminal comes back as its full state, then live output. An editor comes back as its full grids from the server, then the changes. Neither SSH nor TCP notices a lost network quickly. So both sides check that the other one is alive, and give up after about 5 seconds.
 
 **Versions differ in daily use.** The Mac app can be newer than the PC's server.
 - Both sides ignore fields they do not know. A new optional field needs no new version.
 - Any other change raises the version, and the old one stays supported and tested with saved messages.
 - The app says clearly when a server is too old, and never ends its work to update it.
 
-**What crosses the network for a terminal** is the program's output, and the app has its own terminal state to draw from. The worker keeps a second one, which answers the program and serves a client that comes later.
+**A worker can be weeks older than its server.** Both sides say their version and the oldest version they still work with.
+- A new field is optional, and it must be safe to skip. If skipping it does the wrong thing, it is a new message.
+- A worker refuses a message it does not know, and the connection goes on. The server then does without it, or offers to update the worker.
+- A server never ends a worker because of its version. It shows a worker that it cannot use.
+- Each change is tested with an old worker binary and a new server, and the other way round.
+
+**What crosses the network for a terminal** is the program's output, and the app has its own terminal state to draw from. The server keeps a second one, which serves a client that comes later. Only the server answers a program's questions. The app's state only draws, or a program would get two answers. What the server saves for later is plain terminal output, which any version of the engine can read.
 
 **Size with several clients:** a pane has one size, set by the client that used it last.
 
@@ -173,7 +184,7 @@ A known command wins over a file with that name. `kea ./split` opens the file. E
 
 **Only a person grants access:** a plugin's permissions, and what another machine may do. The app asks, and only the app can answer.
 
-This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation needs a different account or a sandbox, which is out of scope.
+This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what it was not allowed is enforced. The guard is only about who can give the permission.
 
 ## 7. Apps in a pane
 
@@ -190,7 +201,7 @@ The question is: **"Are you taking text now?"**
 
 | In the pane | Answer |
 | --- | --- |
-| Neovim in insert, command line, or terminal mode, or waiting for the rest of a key sequence | yes |
+| Neovim in insert, command line, or terminal mode, or waiting for a key (the rest of a sequence, or a plugin) | yes |
 | Neovim in normal or visual mode | no |
 | A plugin's view | no, except in a text field |
 | A program in a terminal | always yes |
@@ -212,9 +223,11 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 Neovim runs in the background, and Kea draws its text, cursor, command line, messages, and menus. It never shows a terminal grid look.
 
-- **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them.
-- **Kea owns the layout, not Neovim.** One editor pane shows one Neovim window. **(to prove)** The first idea is Neovim's external windows (`ext_multigrid` with `nvim_open_win({external = true})`), or resizing each window's grid on its own.
-- `:split`, `:vsplit`, `:q`, `:only`, and the `Ctrl+W` keys become Kea's commands through a bridge. In `kea-v1`, Neovim's layout was the pane tree, so this part is new.
+- **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them. A file outside the project's folders opens in the Neovim that asked for it, or else in one Neovim for the project's loose files, where each pane has the folder of its file.
+- **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
+- Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.
+- **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
+- Neovim draws only its current tab page. So the server asks it to draw a hidden one when an agent reads it, and on a timer only while a client shows that tab. When Neovim cannot draw now, because it waits for a key, the answer has a field that says the picture is an old one.
 
 ### Views from plugins
 
@@ -239,15 +252,21 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - **A view is optional.** A plugin that only agents use has none.
 - **A view has no powers.** It shows the plugin's state and calls its commands. So an agent can always do what the view can do.
 - The server sends the view's code to the app. This is how a plugin on the PC shows its view on the Mac.
-- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts.
-- The first choice for the view engine is **`rune-psychoscript`**, which is in the Rune version that `kea-v1` uses. It is sandboxed, has time and memory limits, keeps the old version when a new one fails, and can hand state over at a reload. **(to prove)**
-- The runtime of the plugin host (Bun, or the same script engine without a window) is **(to prove)**. Bun gives packages and the network. The script engine gives a real sandbox.
+- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over a permission question.
+- The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
+- A view is **TSX with Rune's own elements**, with no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
+- The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors. Node runs TypeScript that only adds types: no `enum`, and imports end in `.ts`.
+- **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
+- Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
 
-**Loading.** Kea watches the plugin folders. It checks a changed plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it.
+**Loading.** Kea watches the plugin folders. It checks a changed plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it. Kea holds commands during the swap, so no change is lost.
 
 **Safety.**
-- Plugins never run in a worker or in the server's process.
+- Plugins never run in a worker or in the server's process. Each has a process of its own.
 - The manifest says what it needs: network, files, running programs, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
+- Network, files, and programs are enforced by the sandbox. Where there is no sandbox, Kea says that they are only a promise. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
+- **Open for milestone E:** the view engine runs in the app, so a view is checked by an app. With no app connected, the command says that the view is not checked yet. An agent that writes a view then gets no error to read.
+- **Open for milestone E:** an allowed program runs inside the sandbox too, so it cannot read its own sign-in, unless the person also allows that file, and then the plugin can read it too. A pull request watcher that runs `gh` would find no login there. The first idea: the person allows a named program "with its sign-in", Kea runs it outside the sandbox with the arguments the plugin gives, and shows this permission as full trust for that program.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
@@ -256,13 +275,14 @@ The Claude Code integration of `kea-v1` (its IDE server and its hooks) becomes a
 ## 9. Several machines
 
 - The app connects to several servers at the same time. The sidebar shows each machine with its projects.
+- A machine is one entry in the sidebar, also when it has several addresses. When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the project's machine.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.
 - Clipboard, links, and notifications work on the machine you sit at. A port on the server's machine can be opened in the local browser.
 - If you close the Mac, the PC goes on.
 - One server belongs to one person. Several people on one server is out of scope.
 
-**Typing delay (to prove).** The leader and hints are local. Text goes to the server and back. Milestone A measures this and sets a limit. If it is too slow on a bad network, showing typed text before the answer comes is a later step, for terminals first.
+**Typing delay.** The leader and hints are local. Text goes to the server and back. On a quiet connection, Kea may add at most 2 ms at the median and 5 ms at p95 (the slowest 5 of 100 keys) to plain SSH, typed at the same moment on the same network. Next to a very noisy terminal the goal is 4 ms and 10 ms for now, and milestone B must lower it: the bytes of the pane that the person types in go before the bytes of other panes. Record 2 says how to measure it. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
 
 ### Servers that talk to each other
 
@@ -278,7 +298,7 @@ The Claude Code integration of `kea-v1` (its IDE server and its hooks) becomes a
 
 These levels are for agents and other servers, not for the person in the app. A normal SSH key gives a full shell, which would make the levels meaningless. So a server uses its own key, limited on the other side to `kea connect` with its name.
 
-One machine is for work and one is personal. The default level must never copy files, screen content, or clipboard between them.
+One machine is for work and one is personal. The default level must never copy files, screen content, or clipboard between them. As in section 6, this is a guard against mistakes, not a wall: an agent runs under your account and could use your own SSH key.
 
 ## 10. Status and resume
 

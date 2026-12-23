@@ -8,4 +8,4 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 - [Milestones](docs/milestones.md): the steps, A to G
 - [References](docs/references.md): the projects we learn from
 
-Status: nothing is built yet. Milestone A is first. The earlier version is in the repository `kea-v1`.
+Status: no product code yet. Milestone A, the four trials, is done: see [the decisions](docs/decisions/). Milestone B is next. The earlier version is in the repository `kea-v1`.

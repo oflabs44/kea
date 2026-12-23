@@ -2,7 +2,7 @@
 
 Read `docs/architecture.md` first, then the current milestone in `docs/milestones.md`.
 
-- **The architecture is a decision of Oladayo.** Do not change a rule in it on your own. When a trial or the code shows that a rule is wrong, say so with the evidence and a recommendation. Parts marked "(to prove)" are yours to settle by a trial.
+- **The architecture is a decision of Oladayo.** Do not change a rule in it on your own. When a trial or the code shows that a rule is wrong, say so with the evidence and a recommendation. A part marked "(to prove)" or "Open" is yours to settle by a trial.
 - **Look before you build.** For each part, check `docs/references.md` and say: copy, adapt, or differ.
 - **Keep the core thin.** Ask: does it work the same for a plain shell, Claude Code, and Codex? If not, it is a plugin.
 - **A feature without a command is not finished.**

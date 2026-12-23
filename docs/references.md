@@ -46,3 +46,6 @@ Before you build a part, look at how these projects did it. Then write down one 
 - **From OpenCode:** the owner of the terminals is not one connection. When it goes, the programs go on, with no time limit.
 - **From Kea v1:** the server owns the layout, not Neovim. A project is not a folder. There is no Normal mode in terminals. The command line has no `ctl`.
 - **From Rex:** the editor is native, and plugins can bring their own views.
+- **From Pi Roam and OpenCode:** a plugin's background part runs in a process of its own, in a sandbox, on the server's machine.
+
+Zed (GPL) is not in the table: we take ideas from it, and no code.
