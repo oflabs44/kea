@@ -300,27 +300,33 @@ fn a_program_is_not_kept_waiting_by_many_requests() {
     const COUNT: u64 = 500;
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    server.sh(1, "while :; do echo tick; sleep 0.005; done");
-    server.watch(1, 0).unwrap();
-    server.read_until(1, "tick");
-    let program = ProgramId(1);
-    let ask = |id| Request {
-        id,
-        ask: Ask::Inspect { program },
-    };
-    let all: Vec<u8> = (1000..1000 + COUNT)
-        .flat_map(|id| ask(id).encode().unwrap())
-        .collect();
-    server.send(all);
-    let (mut answers, mut between) = (0, 0);
-    while answers < COUNT {
-        match server.next() {
-            Got::Answer(answer) if answer.id >= 1000 => answers += 1,
-            Got::Output(_) if answers > 0 => between += 1,
-            Got::Over => panic!("the connection ended"),
-            _ => {}
+    // Asks everything at once, and counts the pieces of output between the answers.
+    let ask_all = |server: &mut Server| {
+        let program = ProgramId(1);
+        let ask = |id| Request {
+            id,
+            ask: Ask::Inspect { program },
+        };
+        let all = (1000..1000 + COUNT).flat_map(|id| ask(id).encode().unwrap());
+        server.send(all.collect());
+        let (mut answers, mut between) = (0, 0);
+        while answers < COUNT {
+            match server.next() {
+                Got::Answer(answer) if answer.id >= 1000 => answers += 1,
+                Got::Output(_) if answers > 0 => between += 1,
+                Got::Over => panic!("the connection ended"),
+                _ => {}
+            }
         }
-    }
+        between
+    };
+    // While the program is quiet, nothing else wakes the worker for the rest of them.
+    server.sh(1, "read x; while :; do echo tick; sleep 0.005; done");
+    server.watch(1, 0).unwrap();
+    ask_all(&mut server);
+    server.type_in(1, "\n");
+    server.read_until(1, "tick");
+    let between = ask_all(&mut server);
     assert!(
         between >= 5,
         "{between} pieces of output between the answers"
@@ -844,14 +850,17 @@ fn input_for_a_program_that_closed_its_terminal_is_dropped() {
     let (mut server, _) = worker.serve();
     let done = worker.folder.join("done");
     let script = format!(
-        "exec </dev/null >/dev/null 2>&1; : > {}; sleep 1000",
+        "printf hi; exec </dev/null >/dev/null 2>&1; : > {}; sleep 1000",
         done.display()
     );
     server.sh(1, &script);
     eventually("it closed its terminal", || done.exists());
     worker.takes_a_turn();
-    server.type_in(1, "abc");
+    server.answer(1, 2, "abc");
     assert_eq!(dropped(&mut server, 1), (3, Reason::NoTerminal));
+    // It was dropped whole, so nothing is answered.
+    let (mut server, programs) = worker.serve();
+    assert_eq!(answered(&programs[0]), 0);
     server.signal(1, Target::Session, Signal::Kill).unwrap();
 }
 
