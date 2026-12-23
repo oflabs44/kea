@@ -694,7 +694,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 
 #### A client that is too slow
 
-**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. It sees a hole in what scrolled by, and the rows before the screen are in the new picture. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
+**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. What scrolled by in the meantime is not in it: a picture has the screen, and no rows before it. `pane.capture` with `lines` has them. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
 
 It stops neither the program, nor another client, nor its own commands. The most memory for one stream is 256 KiB and one picture.
 
