@@ -1,5 +1,9 @@
 //! The loop, and what each message does.
 
+mod update;
+
+pub use update::take_over;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -52,6 +56,12 @@ const GUESTS: usize = 8;
 /// too late only starts another worker, because this one has no program.
 const UNCLAIMED: Duration = Duration::from_secs(10);
 
+/// The most that is read at once, in bytes.
+const BUFFER: usize = 64 << 10;
+
+/// How often to look at what nothing tells: the end of a program that is not a child.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
 /// `Unclaimed` → `Empty` → `Working` → `Ending`. Without a program, the first two end too: when
 /// the time is over, and when the server is gone.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +77,18 @@ enum Life {
     Ending,
 }
 
+impl Life {
+    /// A worker that no server knows yet.
+    fn without_server(has_programs: bool) -> Life {
+        match has_programs {
+            true => Life::Working,
+            false => Life::Unclaimed {
+                until: Instant::now() + UNCLAIMED,
+            },
+        }
+    }
+}
+
 /// What becomes of a connection after a frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -77,9 +99,11 @@ enum Then {
 struct Worker {
     waiter: Waiter,
     listener: UnixListener,
+    /// The folder of the worker, and the socket in it.
+    state: PathBuf,
     socket: PathBuf,
     /// The locked folder. The system frees the lock when the process ends, however that happens.
-    _lock: File,
+    lock: File,
     project: String,
     machine: MachineId,
     /// How many files a program may open.
@@ -116,29 +140,19 @@ pub fn run(config: Config) -> io::Result<()> {
     let mut worker = Worker {
         waiter: Waiter::new()?,
         listener,
+        state,
         socket,
-        _lock: lock,
+        lock,
         project,
         machine,
         files: OpenFiles::raise()?,
-        life: Life::Unclaimed {
-            until: Instant::now() + UNCLAIMED,
-        },
+        life: Life::without_server(false),
         guests: Vec::new(),
         server: None,
         programs: BTreeMap::new(),
-        buffer: vec![0; 64 << 10],
+        buffer: vec![0; BUFFER],
     };
-    while !worker.is_over() {
-        let ready = worker.wait()?;
-        worker.greet();
-        worker.listen();
-        worker.run_programs(&ready);
-        worker.talk();
-    }
-    // Before the lock goes, so it is not the socket of the next worker.
-    let _ = fs::remove_file(&worker.socket);
-    Ok(())
+    worker.work()
 }
 
 /// The system has room for about 100 bytes, less on macOS than on Linux.
@@ -174,6 +188,25 @@ fn say_dropped(server: &mut Server, program: ProgramId, dropped: Dropped) {
 }
 
 impl Worker {
+    /// Works until its last program is forgotten.
+    fn work(&mut self) -> io::Result<()> {
+        // First the programs, because they waited while the worker became this binary.
+        let mut ready = Ready::nothing();
+        loop {
+            self.run_programs(&ready);
+            self.talk();
+            if self.is_over() {
+                break;
+            }
+            ready = self.wait()?;
+            self.greet();
+            self.listen();
+        }
+        // Before the lock goes, so it is not the socket of the next worker.
+        let _ = fs::remove_file(&self.socket);
+        Ok(())
+    }
+
     fn is_over(&self) -> bool {
         let alone = self.server.is_none() && self.guests.is_empty();
         match self.life {
@@ -191,9 +224,10 @@ impl Worker {
     }
 
     /// Whether the worker does what the server says now. It waits when too much waits for the
-    /// server, and hears nothing after the last program is forgotten.
+    /// server, and hears nothing after the last program is forgotten or a way back.
     fn hears(&self, server: &Server) -> bool {
-        self.life != Life::Ending && server.out.len() < MOST_OUT
+        let listens = self.life != Life::Ending && server.link != Link::Leaving;
+        listens && server.out.len() < MOST_OUT
     }
 
     fn wait(&mut self) -> io::Result<Ready> {
@@ -219,6 +253,9 @@ impl Worker {
         }
         for (id, program) in &mut self.programs {
             write.extend(program.writable());
+            if program.ends_unseen() {
+                until.push(Instant::now() + LOOK_AGAIN);
+            }
             if Worker::is_held(self.server.as_ref(), *id, program) {
                 program.hold();
             } else if program.drains() {
@@ -291,7 +328,7 @@ impl Worker {
     /// on: a server that goes on sending must not hold up the programs.
     fn finish(&mut self, mut server: Server) {
         let mut left = sys::unread(&server.stream.socket);
-        loop {
+        while server.link != Link::Leaving {
             if !server.stream.has_frame() {
                 if left == 0 {
                     return;
@@ -389,6 +426,9 @@ impl Worker {
         };
         if let Err(No { reason, why }) = refused {
             server.say(Refused { id, reason, why }.encode());
+            if reason == Reason::WayBack {
+                server.link = Link::Leaving;
+            }
         }
         Then::GoOn
     }
@@ -435,10 +475,7 @@ impl Worker {
                     self.life = Life::Ending;
                 }
             }
-            Ask::Become { .. } => {
-                let why = "this worker cannot become another binary yet";
-                return Err(no(Reason::Rehearsal, why));
-            }
+            Ask::Become { binary } => return Err(self.turn_into(server, binary)),
             Ask::Unknown => {
                 let why = "this worker does not know this method";
                 return Err(no(Reason::UnknownMessage, why));
@@ -524,6 +561,9 @@ impl Worker {
             if server.flush() == Line::Over {
                 // It can have said something before it went.
                 return self.finish(server);
+            }
+            if all && server.link == Link::Leaving {
+                return;
             }
             // Either there is nothing more, or it takes no more now.
             if all || !server.out.is_empty() {

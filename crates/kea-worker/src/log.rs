@@ -97,6 +97,28 @@ impl Log {
         }
     }
 
+    /// One whose output before this place is gone. Its sizes and output are added again, in their
+    /// order, as [`Log::next`] gave them from this place on.
+    pub fn from(start: Place) -> Log {
+        Log {
+            start,
+            ..Log::new(None)
+        }
+    }
+
+    /// Puts back the state that the log had. Only for one that was made by [`Log::from`].
+    pub fn restore(&mut self, state: Saved) {
+        self.saved = Some(state);
+    }
+
+    pub fn start(&self) -> Place {
+        self.start
+    }
+
+    pub fn saved(&self) -> Option<&Saved> {
+        self.saved.as_ref()
+    }
+
     pub fn end(&self) -> Place {
         Place(self.start.0 + self.bytes.len() as u64)
     }

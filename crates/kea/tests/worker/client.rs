@@ -17,7 +17,8 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{
     Answer, Ask, Done, Exit, FromWorker, Input, Listed, Place, Processes, Program, ProgramId,
-    Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread, VERSIONS,
+    ProgramState, Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread,
+    VERSIONS,
 };
 
 /// Far more than anything here takes. A test that needs it has failed.
@@ -39,6 +40,15 @@ pub fn kill(signal: &str, pid: u32) -> bool {
     let mut kill = Command::new("kill");
     kill.args([signal, &pid.to_string()]).stderr(Stdio::null());
     kill.status().unwrap().success()
+}
+
+/// How many children a process has, also those that ended and that it did not collect.
+pub fn children(pid: u32) -> usize {
+    let all = Command::new("ps").args(["-A", "-o", "ppid="]).output();
+    let all = String::from_utf8(all.unwrap().stdout).unwrap();
+    (all.lines())
+        .filter(|parent| parent.trim() == pid.to_string())
+        .count()
 }
 
 // ---- The worker ----
@@ -108,6 +118,71 @@ impl Worker {
         (server, programs)
     }
 
+    /// Says hello, and gives the process that is the worker now, with its programs.
+    fn meet(&self) -> Option<(UnixStream, u32, Vec<ProgramId>)> {
+        let mut stream = UnixStream::connect(self.socket()).ok()?;
+        let second = Some(Duration::from_secs(1));
+        stream.set_read_timeout(second).ok()?;
+        let hello = hello(VERSIONS, Role::Server, MACHINE).encode().ok()?;
+        stream.write_all(&hello).ok()?;
+        let mut buffer = Vec::new();
+        let frame = frame::read(&mut stream, &mut buffer).ok()??;
+        let Ok(FromWorker::Hello(hello)) = FromWorker::decode(frame) else {
+            return None;
+        };
+        let Role::Worker { pid } = hello.role else {
+            return None;
+        };
+        let frame = frame::read(&mut stream, &mut buffer).ok()??;
+        let Ok(FromWorker::Tell(Tell::Programs { programs, .. })) = FromWorker::decode(frame)
+        else {
+            return None;
+        };
+        let programs = (programs.iter())
+            .filter_map(|listed| match listed {
+                Listed::Program(program) => Some(program.program),
+                Listed::Unreadable { program } => *program,
+            })
+            .collect();
+        Some((stream, pid, programs))
+    }
+
+    /// Ends every process of every program, and then the worker. `None`: there is no worker.
+    fn end(&self) -> Option<()> {
+        let (mut stream, pid, programs) = self.meet()?;
+        for (id, program) in (1..).zip(&programs) {
+            let (program, to, signal) = (*program, Target::Session, Signal::Kill);
+            let ask = Ask::Signal {
+                program,
+                to,
+                signal,
+            };
+            let _ = stream.write_all(&Request { id, ask }.encode().ok()?);
+        }
+        let (mut answers, mut buffer) = (0, Vec::new());
+        while answers < programs.len()
+            && let Ok(Some(frame)) = frame::read(&mut stream, &mut buffer)
+        {
+            let answer = FromWorker::decode(frame);
+            answers += usize::from(matches!(
+                answer,
+                Ok(FromWorker::Answer(_) | FromWorker::Refused(_))
+            ));
+        }
+        kill("-KILL", pid);
+        Some(())
+    }
+
+    /// As `serve`, after a way back: the worker is another process now, which this gives too.
+    pub fn serve_copy(&self) -> (Server, Vec<Program>, u32) {
+        let (_, copy, _) = self.meet().expect("a copy goes on as the worker");
+        assert_ne!(copy, self.process.id());
+        let mut server = self.connect();
+        server.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
+        let programs = server.greeted(copy);
+        (server, programs, copy)
+    }
+
     /// Waits until the worker did everything that it was sent before this. It lets connections in
     /// first in each turn, so the second one is let in after the whole turn of the first.
     pub fn takes_a_turn(&self) {
@@ -132,9 +207,13 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Its programs lose their terminals, and end.
+        // One that a failed test left stopped can do nothing.
+        kill("-CONT", self.process.id());
+        self.end();
         let _ = self.process.kill();
         let _ = self.process.wait();
+        // After a way back, or in the middle of one, a copy of it is the worker.
+        while self.end().is_some() {}
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
@@ -157,7 +236,7 @@ pub struct Server {
     buffer: Vec<u8>,
     /// What came while it waited for something else.
     later: VecDeque<Got>,
-    /// Each program that ended. It can come before anybody waits for it.
+    /// Each program that ended, as `ended` or the list said. It can come before anybody waits.
     ends: BTreeMap<u64, (Exit, u64)>,
     last: u64,
     /// The text of the last refusal.
@@ -237,7 +316,9 @@ impl Server {
             match self.stream.read(&mut piece) {
                 Ok(0) => return Got::Over,
                 Ok(n) => self.buffer.extend(&piece[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Got::Over,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return Got::Over,
+                // A read with a time limit is not started again by the system.
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => panic!("nothing comes: {e}"),
             }
         }
@@ -284,12 +365,19 @@ impl Server {
             panic!("no list");
         };
         assert_eq!(project, "shop");
-        (programs.into_iter())
+        let programs: Vec<_> = (programs.into_iter())
             .map(|listed| match listed {
                 Listed::Program(program) => program,
                 Listed::Unreadable { program } => panic!("{program:?} cannot be read"),
             })
-            .collect()
+            .collect();
+        for program in &programs {
+            // No `ended` comes for it any more.
+            if let ProgramState::Ended(exit) = program.state {
+                self.ends.insert(program.program.0, (exit, program.end.0));
+            }
+        }
+        programs
     }
 
     /// Sends a request, and does not wait for its answer.
@@ -307,6 +395,8 @@ impl Server {
             match self.receive() {
                 Got::Answer(answer) if answer.id == wanted => return Ok(answer),
                 Got::Refused(refused) if refused.id == Some(wanted) => {
+                    // Shown only when the test fails, which often knows no more than the reason.
+                    eprintln!("refused: {refused:?}");
                     self.why = refused.why;
                     return Err(refused.reason);
                 }
@@ -429,7 +519,11 @@ impl Server {
     /// The output of a watched program, until `text` is in it.
     pub fn read_until(&mut self, program: u64, text: &str) -> String {
         let mut all = String::new();
-        while !all.contains(text) {
+        // Searches only what is new. In all of a long output, that takes so long on a busy machine
+        // that the worker closes the connection, because this server takes nothing.
+        let mut searched = 0;
+        while !all[searched..].contains(text) {
+            searched = all.floor_char_boundary(all.len().saturating_sub(text.len()));
             let output = self.output();
             if output.program.0 == program {
                 all += &String::from_utf8_lossy(&output.bytes);

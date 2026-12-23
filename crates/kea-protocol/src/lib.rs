@@ -15,6 +15,7 @@
 
 pub mod client;
 pub mod frame;
+pub mod handover;
 pub mod hello;
 pub mod rpc;
 pub mod state;

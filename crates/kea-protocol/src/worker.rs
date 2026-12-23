@@ -35,7 +35,8 @@ pub struct Place(pub u64);
 
 /// A time in ms, on the clock of this machine that also counts while it sleeps: `CLOCK_BOOTTIME` on
 /// Linux, `CLOCK_MONOTONIC_RAW` on macOS. Not the one of [`std::time::Instant`], which stops then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Time(pub u64);
 
 /// The size of a terminal in cells, and of a cell in pixels (0: not known).

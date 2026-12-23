@@ -4,6 +4,7 @@
 //! that it can see. Those that need real time need it for a rule of the protocol, in seconds.
 
 mod client;
+mod update;
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -195,13 +196,15 @@ fn versions_that_do_not_fit_leave_only_become() {
     };
     server.type_in(1, "x");
     assert_eq!(refused(&mut server), (None, Reason::Version));
-    // Until the worker can do it. Nothing changed, and the connection goes on.
-    let binary = Text::Utf8("/bin/true".into());
-    for _ in 0..2 {
-        let binary = binary.clone();
-        let answer = server.ask(Ask::Become { binary });
-        assert_eq!(answer, Err(Reason::Rehearsal));
-    }
+    // One that does not work changes nothing, and the connection goes on.
+    let binary = |path: &str| Text::Utf8(path.into());
+    let bad = binary("/no/such/kea");
+    let answer = server.ask(Ask::Become { binary: bad });
+    assert_eq!(answer, Err(Reason::Rehearsal));
+    let good = binary(env!("CARGO_BIN_EXE_kea"));
+    server.request(Ask::Become { binary: good });
+    assert!(matches!(server.next(), Got::Over));
+    worker.serve().0.start(1, &["cat"]).unwrap();
 }
 
 #[test]
@@ -554,13 +557,12 @@ fn a_slow_server_gets_every_byte_before_the_end() {
     }
 }
 
-/// 5 seconds. macOS drops what nobody read for 0.6 seconds after the last process closed the
-/// terminal.
-#[test]
-fn a_program_that_ends_while_it_is_held_loses_nothing() {
-    // Writes until the worker does not read any more. The last of it is then still in the system.
-    const FILL: &str = "
+/// Python: writes until the worker does not read any more, notes how much that was in the first
+/// file, and ends with 3. The last of it is then still in the system. With a second file, it waits
+/// for that first.
+const FILL: &str = "
 import os, sys, time
+while sys.argv[2:] and not os.path.exists(sys.argv[2]): time.sleep(0.01)
 os.set_blocking(1, False)
 count, last = 0, time.monotonic()
 while time.monotonic() < last + 0.3:
@@ -570,6 +572,11 @@ with open(sys.argv[1] + '-', 'w') as file: file.write(str(count))
 os.rename(sys.argv[1] + '-', sys.argv[1])
 os._exit(3)
 ";
+
+/// 5 seconds. macOS drops what nobody read for 0.6 seconds after the last process closed the
+/// terminal.
+#[test]
+fn a_program_that_ends_while_it_is_held_loses_nothing() {
     for plain in [false, true] {
         let worker = Worker::new();
         let (mut server, _) = worker.serve();
@@ -598,17 +605,14 @@ os._exit(3)
 fn a_program_that_ends_while_its_terminal_is_paused_can_be_killed() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let go = worker.folder.join("go");
-    let script = format!(
-        "printf up; until [ -e {} ]; do sleep 0.01; done; printf words",
-        go.display()
-    );
-    server.sh(1, &script);
+    // With `ixany`, as on macOS, the line would end the pause.
+    server.sh(1, "stty -ixany; printf up; read line; printf words");
     server.watch(1, 0).unwrap();
     server.read_until(1, "up");
-    server.type_in(1, "\x13");
+    // The system pauses the terminal some time after it got `Ctrl+S`, but before it gives out the
+    // line behind it.
+    server.type_in(1, "\x13\n");
     worker.takes_a_turn();
-    std::fs::write(go, "").unwrap();
     // Not to wait for something: on Linux it does not end by itself, and on macOS nobody sees it.
     std::thread::sleep(Duration::from_millis(500));
     let (_, programs) = worker.serve();
@@ -1061,6 +1065,13 @@ fn a_program_gets_no_file_of_the_worker() {
     server.start(1, &["cat"]).unwrap();
     server.start_plain(2, &["true"]).unwrap();
     let _guest = worker.connect();
+    new_programs_get_no_file(&mut server, 3, 4);
+    update::good(server);
+    new_programs_get_no_file(&mut worker.serve().0, 5, 6);
+}
+
+/// Starts two that say what they have open: one in a terminal, and one without.
+fn new_programs_get_no_file(server: &mut Server, terminal: u64, plain: u64) {
     // Asks for each number, so that no folder has to be open to list them.
     let list = "
 import fcntl
@@ -1070,9 +1081,9 @@ def is_open(fd):
 print([fd for fd in range(1024) if is_open(fd)])
 ";
     let list = ["python3", "-c", list];
-    server.start(3, &list).unwrap();
-    server.start_plain(4, &list).unwrap();
-    for id in [3, 4] {
+    server.start(terminal, &list).unwrap();
+    server.start_plain(plain, &list).unwrap();
+    for id in [terminal, plain] {
         server.watch(id, 0).unwrap();
         let files = server.read_until(id, "]");
         assert_eq!(files.trim_end(), "[0, 1, 2]");
@@ -1086,9 +1097,14 @@ fn a_worker_uses_what_the_system_allows_and_its_programs_get_what_is_usual() {
     for id in 1..=50 {
         server.start(id, &["cat"]).unwrap();
     }
-    server.start_plain(51, &["sh", "-c", "ulimit -n"]).unwrap();
-    server.watch(51, 0).unwrap();
-    assert_eq!(server.read_until(51, "\n"), "40\n");
+    let limit = |server: &mut Server, id| {
+        server.start_plain(id, &["sh", "-c", "ulimit -n"]).unwrap();
+        server.watch(id, 0).unwrap();
+        server.read_until(id, "\n")
+    };
+    assert_eq!(limit(&mut server, 51), "40\n");
+    update::good(server);
+    assert_eq!(limit(&mut worker.serve().0, 52), "40\n");
 }
 
 #[test]
