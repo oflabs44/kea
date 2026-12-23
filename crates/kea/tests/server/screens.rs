@@ -18,6 +18,7 @@ pub fn home() -> (Home, Server) {
     (home, server)
 }
 
+#[track_caller]
 pub fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
     // Not `run`: a notice that output was lost is no error.
     let out = home.kea(&[&["capture", &pane.to_string(), "--json"], more].concat());
@@ -25,7 +26,21 @@ pub fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// For the first second of a costly flood, before the server skips: it needs that second of
+/// processor time, and on a busy machine `capture` can give up before. Then ask again.
+fn skipped(home: &Home, pane: u64) -> Option<Value> {
+    let out = home.kea(&["capture", &pane.to_string(), "--json"]);
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("\"no_answer\""), "{why}");
+        return None;
+    }
+    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    (found["lost"] == json!(true)).then_some(found)
+}
+
 /// The rows of the screen that have something.
+#[track_caller]
 pub fn screen(home: &Home, pane: u64) -> Vec<String> {
     texts(&capture(home, pane, &[])["screen"])
 }
@@ -282,9 +297,7 @@ fn a_costly_flood_stops_nobody(project: &str) {
             &home.mark(),
         ];
         let pane = home.run(&run)["pane"].as_u64().unwrap();
-        eventually("some is skipped", || {
-            capture(&home, pane, &[])["lost"] == json!(true)
-        });
+        eventually("some is skipped", || skipped(&home, pane).is_some());
         let before = answers();
         eventually("programs get answers", || answers() > before + 3);
         for _ in 0..10 {
@@ -318,8 +331,10 @@ fn the_end_of_a_costly_flood_is_shown() {
     let (home, _server) = home();
     let script = r#"perl -e 'print "\ec" x 300000'; printf '\r\nthe prompt'; sleep 1000"#;
     let pane = tab(&home, script);
-    shows(&home, pane, "the prompt");
-    assert_eq!(capture(&home, pane, &[])["lost"], json!(true));
+    eventually("the prompt", || {
+        let found = skipped(&home, pane);
+        found.is_some_and(|found| texts(&found["screen"]) == ["the prompt"])
+    });
 }
 
 /// Asks for the place of the cursor all the time, each time from another place, and notes when it

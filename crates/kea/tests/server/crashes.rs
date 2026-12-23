@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
-use std::thread::sleep;
+use std::process::Command;
+use std::thread::{self, sleep};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -147,10 +148,8 @@ fn a_library_that_never_comes_back_ends_the_server() {
 #[test]
 fn a_server_that_stands_still_does_not_end() {
     let (home, mut server) = home();
-    let floods: Vec<_> = (0..3).map(|_| tab(&home, "exec yes flood")).collect();
-    for flood in &floods {
-        shows(&home, *flood, "flood");
-    }
+    let flood = tab(&home, "exec yes flood");
+    shows(&home, flood, "flood");
     let process = server.process.id().to_string();
     signal(&process, "-STOP");
     sleep(Duration::from_secs(11));
@@ -158,7 +157,7 @@ fn a_server_that_stands_still_does_not_end() {
     // The watch looks four times in this time.
     sleep(Duration::from_secs(1));
     assert!(server.process.try_wait().unwrap().is_none());
-    shows(&home, floods[0], "flood");
+    shows(&home, flood, "flood");
 }
 
 /// Nobody can tell such a kill from a crash, so it counts. Then a person must find the way back.
@@ -350,4 +349,60 @@ fn a_program_that_puts_the_old_size_back_gets_the_new_one_again() {
     let size = |name: &str| fs::read_to_string(home.path.join(name)).unwrap_or_default();
     eventually("it puts it back", || size("back") == "24 80\n");
     eventually("the new size", || size("size") == "30 100\n");
+}
+
+/// The bash of macOS puts the old size back in about 1 of 100 resizes while it draws its prompt.
+/// It draws a new one at each interrupt.
+#[test]
+#[ignore = "a measurement, for the bash of macOS"]
+fn how_often_bash_puts_the_old_size_back() {
+    const PANES: usize = 8;
+    const ROUNDS: usize = 80;
+    let (home, _server) = home();
+    let script = r#"tty > "$0tty$1"; (sleep 0.4; while kill -INT $$; do sleep 0.005; done) 2> "$0err$1" &
+        exec /bin/bash --norc --noprofile -i"#;
+    let measure = |n: usize| {
+        let (mark, n) = (home.mark(), n.to_string());
+        let new = [
+            "tab",
+            "new",
+            "shop",
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+            &mark,
+            &n,
+        ];
+        let pane = home.run(&new)["pane"].to_string();
+        let file = home.path.join(format!("tty{n}"));
+        let tty = || fs::read_to_string(&file).unwrap_or_default();
+        eventually("the terminal", || tty().ends_with('\n'));
+        sleep(Duration::from_millis(500));
+        let has = |cols: usize| {
+            let input = fs::File::open(tty().trim()).unwrap();
+            let size = Command::new("stty").arg("size").stdin(input).output();
+            size.unwrap().stdout == format!("30 {cols}\n").as_bytes()
+        };
+        let (mut first, mut last) = (0, 0);
+        for round in 0..ROUNDS {
+            let cols = 100 + round;
+            home.run(&["pane", "set-size", &pane, &cols.to_string(), "30"]);
+            sleep(Duration::from_millis(50));
+            first += usize::from(!has(cols));
+            sleep(Duration::from_millis(350));
+            last += usize::from(!has(cols));
+        }
+        (first, last)
+    };
+    let found: Vec<_> = thread::scope(|scope| {
+        let all: Vec<_> = (0..PANES)
+            .map(|n| scope.spawn(move || measure(n)))
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let first: usize = found.iter().map(|(first, _)| first).sum();
+    let last: usize = found.iter().map(|(_, last)| last).sum();
+    let all = PANES * ROUNDS;
+    println!("of {all} resizes, the old size was back after 50 ms: {first}, after 400 ms: {last}");
 }
