@@ -100,6 +100,9 @@ fn a_full_screen_program_is_read_with_what_it_covers() {
         (&json!(true), &json!(false))
     );
     assert_eq!(found["lines"], json!(["before"]));
+    // An optional field that is not there is left out.
+    let fields = found.as_object().unwrap();
+    assert!(!fields.contains_key("title") && !fields.contains_key("lines_hidden"));
     let rows = texts(&found["screen"]);
     assert_eq!((rows[0].len(), rows[1].len(), rows.len()), (80, 20, 24));
     assert_eq!(rows[22], "row 20 漢字");

@@ -153,6 +153,8 @@ macro_rules! fields {
             fn write(self) -> $crate::registry::Object {
                 [$((stringify!($field).to_owned(), $crate::registry::Argument::write(self.$field))),*]
                     .into_iter()
+                    // An optional field that is not there, as in the state.
+                    .filter(|(_, value): &(String, serde_json::Value)| !value.is_null())
                     .collect()
             }
         }

@@ -286,6 +286,40 @@ fn a_server_that_closes_the_connection_is_no_server() {
     }
 }
 
+/// The command line knows the commands of the server that it would start.
+#[test]
+fn only_a_good_command_starts_a_server() {
+    let (home, kea) = home(Way::Session);
+    for (args, named) in [
+        (&["help"][..], "'help'"),
+        (&["nonsense"], "'nonsense'"),
+        (&["pane", "nonsense"], "kea pane split <pane>"),
+        (&["project", "new"], "<name> is missing"),
+        (&["project", "list", "--nope"], "'--nope'"),
+    ] {
+        let out = run(&home, &kea, args);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {error}");
+        assert!(error.contains(named), "{args:?}: {error}");
+    }
+    for (args, has) in [
+        (&["--help"][..], "kea pane split <pane>"),
+        (&["pane", "--help"], "kea pane split <pane>"),
+        (&["split", "--help"], "Usage: kea pane split <pane>"),
+        (&["server", "show", "--help"], "Usage: kea server show"),
+        (&["--help", "--json"], r#""name":"pane.split""#),
+    ] {
+        let out = run(&home, &kea, args);
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{args:?}");
+        assert!(help.contains(has), "{args:?}: {help}");
+    }
+    assert_eq!(servers(&home), 0);
+    assert!(!home.folder().exists(), "they make no folder");
+    assert!(run(&home, &kea, &["project", "list"]).status.success());
+    assert_eq!(servers(&home), 1);
+}
+
 #[test]
 fn a_wrong_word_after_server_starts_none() {
     let home = Home::new();

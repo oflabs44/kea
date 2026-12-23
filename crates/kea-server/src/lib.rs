@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
+use kea_protocol::client::Command;
+
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 
@@ -63,6 +65,11 @@ pub struct Config {
     /// The `kea` that runs the workers.
     pub binary: PathBuf,
     pub begun: Begun,
+}
+
+/// What a server of this program can do, without one.
+pub fn commands() -> Vec<Command> {
+    commands::all().list()
 }
 
 /// How this server was started. Nothing depends on it: it is only shown.

@@ -1,5 +1,6 @@
-//! The command line: it runs a command of the server. It knows no command itself. It asks the
-//! server for the descriptions, and makes the arguments, the help, and the output from them.
+//! The command line: it runs a command of the server. It asks the server for the descriptions, and
+//! makes the arguments, the help, and the output from them. When no server runs, it has those of the
+//! server that it would start, which is this same program. So a wrong word starts none.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -49,7 +50,7 @@ pub fn split(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Stri
 }
 
 enum Wanted {
-    /// The text that Kea shows without a server, and then the server's commands.
+    /// The text of the command line itself, and then the server's commands.
     Help(&'static str),
     Call(Vec<OsString>),
     Events,
@@ -145,18 +146,49 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     // Somebody can stop also the one that was just started.
     for _ in 0..STARTS {
         match once(&profile, &socket, json, &wanted, started).await {
-            Err(Failure::NoServer(_)) if starts_server(&wanted) => {}
+            Err(Failure::NoServer(why)) => match without_server(&wanted, json, why)? {
+                Alone::Says(text) => return Ok(text),
+                Alone::NeedsServer => {}
+            },
             done => return done,
         }
         started |= start_server(&profile).await? == Outcome::Started;
     }
     let done = once(&profile, &socket, json, &wanted, started).await;
     done.map_err(|failure| match failure {
-        Failure::NoServer(_) if starts_server(&wanted) => Failure::NoServer(format!(
+        Failure::NoServer(_) => Failure::NoServer(format!(
             "the server ended each time, and said nothing. It was started {STARTS} times"
         )),
         failure => failure,
     })
+}
+
+/// What becomes of a wish when no server runs.
+enum Alone {
+    /// The commands of this program were enough.
+    Says(String),
+    /// It is a good command, so it is worth to start a server.
+    NeedsServer,
+}
+
+/// `why`: that no server runs. Those that only look at the server or end it say that. And `events`: a
+/// script that runs it again and again would undo each `server stop`.
+fn without_server(wanted: &Wanted, json: bool, why: String) -> Result<Alone, Failure> {
+    let words = match wanted {
+        Wanted::Help(text) => return Ok(Alone::Says(help(text, json, &kea_server::commands()))),
+        Wanted::Events => return Err(Failure::NoServer(why)),
+        Wanted::Call(words) => words,
+    };
+    if is_server(words, "start") {
+        return Ok(Alone::NeedsServer);
+    }
+    match read(&kea_server::commands(), words, json)? {
+        Asked::Help(text) => Ok(Alone::Says(text)),
+        Asked::Call(command, _) if ["server.show", "server.stop"].contains(&&*command.name) => {
+            Err(Failure::NoServer(why))
+        }
+        Asked::Call(..) => Ok(Alone::NeedsServer),
+    }
 }
 
 /// Does it with the server that runs now. [`Failure::NoServer`]: nothing was done. `started`:
@@ -178,7 +210,15 @@ async fn once(
     let met = meet(socket, wanted).await.map_err(failure);
     let words = match wanted {
         Wanted::Call(words) => words,
-        Wanted::Help(text) => return help(text, json, met.map(|(_, commands)| commands)),
+        Wanted::Help(text) => {
+            return match met {
+                Ok((_, commands)) => Ok(help(text, json, &commands)),
+                Err(Failure::Other(why)) if !json => Ok(format!(
+                    "{text}\nThe commands come from the server: {why}\n"
+                )),
+                Err(failure) => Err(failure),
+            };
+        }
         Wanted::Events => {
             crate::events::follow(met?.0, json).await?;
             return Ok(String::new());
@@ -192,21 +232,9 @@ async fn once(
             (false, false) => "The server runs already.\n".to_owned(),
         });
     }
-    let (command, words) = match find(&commands, words)? {
-        Found::Command(command, words) => (command, words),
-        Found::Group(commands) if json => {
-            return Ok(format!("{}\n", json!({ "commands": commands })));
-        }
-        Found::Group(commands) => return Ok(format!("Commands:\n{}", list(&commands))),
-    };
-    let args = match arguments(command, words) {
-        Ok(Parsed::Args(args)) => args,
-        Ok(Parsed::Help) if json => return Ok(format!("{}\n", json!(command))),
-        Ok(Parsed::Help) => return Ok(command_help(command)),
-        Err(why) => {
-            let usage = usage(command);
-            return Err(Failure::Usage(format!("{why}\nUsage: {usage}")));
-        }
+    let (command, args) = match read(&commands, words, json)? {
+        Asked::Call(command, args) => (command, args),
+        Asked::Help(text) => return Ok(text),
     };
     let called = connection.call(command.name.clone(), args).await;
     let called = called.map_err(failure)?;
@@ -268,18 +296,6 @@ fn check_server(words: &[OsString]) -> Result<(), Failure> {
     Err(Failure::Usage(format!("{why}\n{usage}")))
 }
 
-/// Whether a command starts a server when none runs. Not one that only looks at the server or ends
-/// it. And not `events`: a script that runs it again and again would undo each `server stop`.
-fn starts_server(wanted: &Wanted) -> bool {
-    match wanted {
-        Wanted::Help(_) | Wanted::Events => false,
-        Wanted::Call(words) => {
-            let own = words.iter().take_while(|word| *word != "--");
-            !own.clone().any(is_help) && !["show", "stop"].iter().any(|name| is_server(words, name))
-        }
-    }
-}
-
 /// `server start` is known here and not by the server, which cannot start itself.
 fn is_server(words: &[OsString], verb: &str) -> bool {
     match words {
@@ -293,6 +309,35 @@ async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
     let config = crate::server(profile, Begun::ByHand).map_err(Failure::Other)?;
     (kea_server::start(&config).await)
         .map_err(|why| Failure::NoServer(format!("the server did not start: {why}")))
+}
+
+/// What somebody typed.
+enum Asked<'a> {
+    Call(&'a Command, Map<String, Value>),
+    /// The help of a command or a group, as it is printed.
+    Help(String),
+}
+
+fn read<'a>(commands: &'a [Command], words: &[OsString], json: bool) -> Result<Asked<'a>, Failure> {
+    let (command, words) = match find(commands, words)? {
+        Found::Command(command, words) => (command, words),
+        Found::Group(commands) if json => {
+            let text = format!("{}\n", json!({ "commands": commands }));
+            return Ok(Asked::Help(text));
+        }
+        Found::Group(commands) => {
+            return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
+        }
+    };
+    match arguments(command, words) {
+        Ok(Parsed::Args(args)) => Ok(Asked::Call(command, args)),
+        Ok(Parsed::Help) if json => Ok(Asked::Help(format!("{}\n", json!(command)))),
+        Ok(Parsed::Help) => Ok(Asked::Help(command_help(command))),
+        Err(why) => {
+            let usage = usage(command);
+            Err(Failure::Usage(format!("{why}\nUsage: {usage}")))
+        }
+    }
 }
 
 enum Found<'a, 'w> {
@@ -597,26 +642,12 @@ fn command_help(command: &Command) -> String {
     help
 }
 
-fn help(
-    built_in: &str,
-    json: bool,
-    commands: Result<Vec<Command>, Failure>,
-) -> Result<String, Failure> {
-    let commands = match commands {
-        Ok(commands) => commands,
-        Err(failure) if json => return Err(failure),
-        Err(Failure::NoServer(why) | Failure::Other(why)) => {
-            return Ok(format!(
-                "{built_in}\nThe commands come from the server: {why}\n"
-            ));
-        }
-        Err(failure) => return Err(failure),
-    };
+fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
     if json {
-        return Ok(format!("{}\n", json!({ "commands": commands })));
+        return format!("{}\n", json!({ "commands": commands }));
     }
     let commands = list(&commands.iter().collect::<Vec<_>>());
-    Ok(format!("{built_in}\nCommands of the server:\n{commands}"))
+    format!("{built_in}\nCommands of the server:\n{commands}")
 }
 
 fn list(commands: &[&Command]) -> String {
