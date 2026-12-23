@@ -200,6 +200,7 @@ impl Screen {
             out.extend(normal.content(has)?);
             // What the program gets back when it leaves the alternate screen: 1049 saves it here.
             out.extend(normal.extras(CURSOR)?);
+            out.extend(normal.cursor_shape()?);
             out.extend(format!("\x1b[?{enter}h").bytes());
             // The alternate screen starts with the style and character sets of the normal one. A
             // soft reset ends them, on this screen alone.
@@ -226,6 +227,15 @@ impl Screen {
         // Last: the output after this finishes it.
         out.extend(unfinished);
         Ok(Some(out))
+    }
+
+    /// What the program set that says how it and its terminal talk: the modes, and how keys are
+    /// encoded. As output for a new terminal, which takes the place of this one while the program
+    /// goes on.
+    pub fn modes(&self) -> Result<Vec<u8>, Error> {
+        let Modes { before, after, .. } = Modes::of(&self.terminal)?;
+        let keys = ffi::FORMATTER_EXTRA_KEYBOARD | ffi::FORMATTER_EXTRA_KITTY_KEYBOARD;
+        Ok([before, after, self.terminal.extras(keys)?].concat())
     }
 
     fn answers(&mut self) -> Vec<u8> {
@@ -467,17 +477,113 @@ impl Handle {
     }
 
     /// The text of the screen in front as terminal output.
+    ///
+    /// The library writes no line end after a row that went on in the next one. But the characters
+    /// on both sides can have been erased since, and then nothing wraps there. So the text is
+    /// written in parts, with a line end between them.
     fn content(&self, has: Has) -> Result<Vec<u8>, Error> {
+        use ffi::TerminalData as Data;
+        // SAFETY: ROWS is a `uint16_t`, and SCROLLBACK_ROWS a `size_t`.
+        let (rows, before) = unsafe {
+            (
+                self.get::<u16>(Data::ROWS)?,
+                self.get::<usize>(Data::SCROLLBACK_ROWS)?,
+            )
+        };
+        let (tag, count) = match has {
+            Has::All => (ffi::PointTag::SCREEN, before as u32 + u32::from(rows)),
+            Has::ScreenOnly => (ffi::PointTag::ACTIVE, rows.into()),
+        };
+        // SAFETY: COLS is a `uint16_t`.
+        let cols = unsafe { self.get::<u16>(Data::COLS) }?;
         let format = Format::output(ffi::FORMATTER_EXTRAS_NONE);
-        match has {
-            Has::All => self.format(None, &format),
-            Has::ScreenOnly => {
-                // SAFETY: ROWS is a `uint16_t`.
-                let rows = unsafe { self.get::<u16>(ffi::TerminalData::ROWS) }?;
-                let screen = self.selection(ffi::PointTag::ACTIVE, 0, u32::from(rows) - 1)?;
-                self.format(Some(&screen), &format)
+        let (mut out, mut first) = (Vec::new(), 0);
+        for row in 0..count {
+            let is_last = row + 1 == count;
+            if !is_last && !self.must_part(tag, row)? {
+                continue;
             }
+            // With the gap before a wide character, the library would take that one too.
+            let (last, _) = self.width_and_text(tag, cols - 1, row)?;
+            let gap = u16::from(last == ffi::CellWide::SPACER_HEAD);
+            let part = ffi::Selection {
+                start: self.cell(tag, 0, first)?,
+                end: self.cell(tag, (cols - 1).saturating_sub(gap), row)?,
+                rectangle: false,
+            };
+            out.extend(self.format(Some(&part), &format)?);
+            if !is_last {
+                out.extend(b"\r\n");
+            }
+            first = row + 1;
         }
+        Ok(out)
+    }
+
+    /// A flag of this row about lines that were too long.
+    fn row_says(
+        &self,
+        what: ffi::RowData::Type,
+        tag: ffi::PointTag::Type,
+        y: u32,
+    ) -> Result<bool, Error> {
+        debug_assert!([ffi::RowData::WRAP, ffi::RowData::WRAP_CONTINUATION].contains(&what));
+        let (at, mut row, mut says) = (self.cell(tag, 0, y)?, 0, false);
+        // SAFETY: The reference is of now, and both flags are a `bool`.
+        unsafe {
+            let got = ffi::ghostty_grid_ref_row(&raw const at, &raw mut row);
+            check("ghostty_grid_ref_row", got)?;
+            let got = ffi::ghostty_row_get(row, what, (&raw mut says).cast());
+            check("ghostty_row_get", got)?;
+        }
+        Ok(says)
+    }
+
+    /// Whether the library takes this row and the next one for one line, and is wrong.
+    fn must_part(&self, tag: ffi::PointTag::Type, y: u32) -> Result<bool, Error> {
+        use ffi::RowData::{WRAP, WRAP_CONTINUATION};
+        Ok(match self.row_says(WRAP, tag, y)? {
+            true => !self.flows(tag, y)?,
+            false => self.row_says(WRAP_CONTINUATION, tag, y + 1)?,
+        })
+    }
+
+    /// Whether a line that went on in the next row does so by itself when it is written again: it
+    /// fills this row, and the next one begins with a character.
+    fn flows(&self, tag: ffi::PointTag::Type, y: u32) -> Result<bool, Error> {
+        use ffi::CellWide::{SPACER_HEAD, SPACER_TAIL, WIDE};
+        // SAFETY: COLS is a `uint16_t`.
+        let cols = unsafe { self.get::<u16>(ffi::TerminalData::COLS) }?;
+        let (next, next_has_text) = self.width_and_text(tag, 0, y + 1)?;
+        let (mut last, mut has_text) = self.width_and_text(tag, cols - 1, y)?;
+        // The last column is free when a wide character had no place in it.
+        if last == SPACER_HEAD && next == WIDE && cols > 1 {
+            (last, has_text) = self.width_and_text(tag, cols - 2, y)?;
+        }
+        Ok(next_has_text && (has_text || last == SPACER_TAIL))
+    }
+
+    /// How a cell belongs to a wide character, and whether it has a character. A space is one, an
+    /// erased cell has none, and neither has the second half of a wide one.
+    fn width_and_text(
+        &self,
+        tag: ffi::PointTag::Type,
+        x: u16,
+        y: u32,
+    ) -> Result<(ffi::CellWide::Type, bool), Error> {
+        use ffi::CellData as Data;
+        let (at, mut cell) = (self.cell(tag, x, y)?, 0);
+        let (mut wide, mut has_text) = (ffi::CellWide::NARROW, false);
+        // SAFETY: The reference is of now, WIDE is a `GhosttyCellWide`, and HAS_TEXT a `bool`.
+        unsafe {
+            let got = ffi::ghostty_grid_ref_cell(&raw const at, &raw mut cell);
+            check("ghostty_grid_ref_cell", got)?;
+            let got = ffi::ghostty_cell_get(cell, Data::WIDE, (&raw mut wide).cast());
+            check("ghostty_cell_get", got)?;
+            let got = ffi::ghostty_cell_get(cell, Data::HAS_TEXT, (&raw mut has_text).cast());
+            check("ghostty_cell_get", got)?;
+        }
+        Ok((wide, has_text))
     }
 
     /// Only the sequences of `extras`. The library gives them only around text, so this formats one
@@ -746,8 +852,21 @@ mod tests {
 
     fn dump(terminal: &Handle) -> String {
         use ffi::TerminalData as Data;
-        let everything = Format::output(ffi::FORMATTER_EXTRAS_ALL);
+        // Row by row, so that no line end is only guessed.
+        let everything = Format {
+            unwrap: false,
+            ..Format::output(ffi::FORMATTER_EXTRAS_ALL)
+        };
         let mut all = terminal.format(None, &everything).unwrap();
+        // Which rows are one line, when text goes from one to the next.
+        // SAFETY: TOTAL_ROWS is a `size_t`.
+        let rows = unsafe { terminal.get::<usize>(Data::TOTAL_ROWS) }.unwrap() as u32;
+        let screen = ffi::PointTag::SCREEN;
+        let flows = |row: &u32| {
+            let wraps = terminal.row_says(ffi::RowData::WRAP, screen, *row).unwrap();
+            wraps && terminal.flows(screen, *row).unwrap()
+        };
+        let joined: Vec<_> = (0..rows - 1).filter(flows).collect();
         // The library's formatter leaves these out.
         all.extend(terminal.cursor_shape().unwrap());
         let title = terminal.title().unwrap();
@@ -762,7 +881,7 @@ mod tests {
         // SAFETY: MOUSE_SHIFT_CAPTURE is a `bool`, or has no value.
         let mouse = unsafe { terminal.get::<bool>(Data::MOUSE_SHIFT_CAPTURE) }.ok();
         let all = String::from_utf8_lossy(&all).replace('\x1b', "\n^");
-        format!("{all}\n{title:?} {colors:?} {mouse:?}")
+        format!("{all}\n{title:?} {colors:?} {mouse:?} {joined:?}")
     }
 
     fn again(first: &Screen) -> Screen {
@@ -781,6 +900,18 @@ mod tests {
             lines.clone(),
             // A line that was too long, and rows that are empty at the end.
             "0123456789012345678901234567890123\r\nx".into(),
+            // The same, and then the start of the next row was erased.
+            "0123456789012345678901\x1b[2K\r\nx".into(),
+            "\x1b[41m0123456789012345678901\r\x1b[K".into(),
+            "0123456789012345678901\r\x1b[1@\r\nx".into(),
+            // The same with the end of the first row, or with a gap that a wide character left.
+            "\x1b[41m0123456789012345678901\x1b[1;20H\x1b[X".into(),
+            "a\x1b[2;20H漢".into(),
+            // At the end of the screen, below the scrolling region, a line goes on in the same row.
+            "abc\x1b[2;3r\x1b[5;18Hdefgh".into(),
+            "012345678901234567漢漢\x1b[1;20H\x1b[X".into(),
+            "0123456789012345678漢\r\x1b[2Kx".into(),
+            format!("{lines}0123456789012345678901\x1b[2K\r\nx\x1b[?1049hvim"),
             "a\r\n\r\n\x1b[2;3H".into(),
             format!("{lines}\x1b[H\x1b[J"),
             format!("{lines}\x1b[Hx\x1b[J\x1b[4;2H"),
@@ -815,6 +946,10 @@ mod tests {
             "$ vi\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[2J\x1b[Hx\x1b[2;4r\x1b[3;1H".into(),
             "abc\x1b[?47h\x1b[2;2Hdef".into(),
             "abc\x1b[?1047h\x1b[2;2Hdef".into(),
+            // The shape of the cursor belongs to each screen.
+            "\x1b[5 qsh\x1b[?1049h\x1b[2 qvim".into(),
+            "\x1b[5 qsh\x1b[?1049h\x1b[0 qvim".into(),
+            "sh\x1b[?1049h\x1b[5 qvim".into(),
         ];
         for output in cases {
             let mut first = Screen::new(20, 5).unwrap();
