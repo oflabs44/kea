@@ -245,12 +245,25 @@ fn input_that_waits_in_the_worker_goes_through_an_update() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_update_leaves_no_descriptor_open() {
-    let worker = old();
+    let mut kea = old_kea();
+    #[expect(unsafe_code, reason = "a child loses a descriptor only in this way")]
+    // SAFETY: Between `fork` and `exec` it only changes flags.
+    unsafe {
+        // What the tests were started with, such as a pipe of what runs them, would stay open in
+        // the first worker, and be gone after the first update.
+        kea.pre_exec(|| {
+            let flag = libc::CLOSE_RANGE_CLOEXEC as libc::c_int;
+            match libc::close_range(3, libc::c_uint::MAX, flag) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let worker = Worker::with(kea);
     let open = || {
         let mut all: Vec<_> = fs::read_dir(format!("/proc/{}/fd", worker.process.id()))
             .unwrap()
             .map(|fd| fd.unwrap())
-            // Not what the tests were started with.
             .filter(|fd| !["0", "1", "2"].iter().any(|std| fd.file_name() == *std))
             .filter_map(|fd| fs::read_link(fd.path()).ok())
             .map(|to| to.display().to_string().replace(char::is_numeric, ""))
@@ -504,7 +517,8 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
                 let long = what == "hangs, with a long log";
                 if long {
                     // More than the connection holds, so the worker waits in the middle of it.
-                    server.sh(2, "seq 1 300000");
+                    // Without a terminal, which is slow on macOS.
+                    server.start_plain(2, &["seq", "1", "300000"]).unwrap();
                     server.ended(2);
                 }
                 let bad = match what {
@@ -565,9 +579,10 @@ fn a_binary_that_is_slow_for_ever_is_refused_at_the_limit() {
                     shell(&mut server, 1);
                     let slow = match what {
                         "takes a little" => {
-                            server.sh(2, "seq 1 300000; exec cat");
-                            server.watch(2, 0).unwrap();
-                            server.read_until(2, "300000");
+                            // Without a terminal, which is slow on macOS.
+                            let long = ["seq", "1", "300000"];
+                            server.start_plain(2, &long).unwrap();
+                            server.ended(2);
                             "while [ \"$(head -c 100000 <&$from | wc -c)\" -gt 0 ]; do sleep 2; done".into()
                         }
                         // The start of a long answer, and then byte after byte.
@@ -748,7 +763,7 @@ fn a_program_of_another_user_goes_through_an_update_and_a_way_back() {
 /// The server did not read for a while, so the answer has to wait behind the output.
 #[test]
 fn a_server_that_is_behind_still_gets_the_answer_of_a_way_back() {
-    let worker = old();
+    let mut worker = old();
     let (mut server, _) = worker.serve();
     server.sh(1, "stty -opost; echo kept; seq 1 300000; exec cat");
     server.watch(1, 0).unwrap();
@@ -762,8 +777,10 @@ fn a_server_that_is_behind_still_gets_the_answer_of_a_way_back() {
     });
     let bad = script(&worker, "bad", ":", "kill -KILL $$");
     server.request(become_(&bad));
-    // Not to wait for something: the copy has gone on by then, and nobody read.
-    std::thread::sleep(Duration::from_secs(1));
+    // Then the copy goes on, and nobody read. Not longer: it closes a connection that takes nothing.
+    eventually("the binary that failed is gone", || {
+        worker.process.try_wait().unwrap().is_some()
+    });
     let reason = server.until(|got| match got {
         Got::Refused(refused) => Some(refused.reason),
         _ => None,
@@ -1005,11 +1022,16 @@ fn how_long_an_update_takes() {
         let fill = format!("stty -opost; yes 1234567 | head -c {WRITTEN}; exec cat");
         server.sh(id, &fill);
     }
-    eventually("the logs are full", || {
-        let (new, programs) = worker.serve();
-        server = new;
-        programs.iter().all(|program| program.end.0 >= WRITTEN)
-    });
+    // However long that takes, as long as more comes: terminals are slow on macOS.
+    let mut written = 0;
+    while written < 20 * WRITTEN {
+        eventually("more output comes", || {
+            let (new, programs) = worker.serve();
+            server = new;
+            let before = std::mem::replace(&mut written, programs.iter().map(|p| p.end.0).sum());
+            written > before
+        });
+    }
     for _ in 0..5 {
         let begin = Instant::now();
         good(server);

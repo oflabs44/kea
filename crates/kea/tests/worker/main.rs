@@ -605,17 +605,14 @@ fn a_program_that_ends_while_it_is_held_loses_nothing() {
 fn a_program_that_ends_while_its_terminal_is_paused_can_be_killed() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let go = worker.folder.join("go");
-    let script = format!(
-        "printf up; until [ -e {} ]; do sleep 0.01; done; printf words",
-        go.display()
-    );
-    server.sh(1, &script);
+    // With `ixany`, as on macOS, the line would end the pause.
+    server.sh(1, "stty -ixany; printf up; read line; printf words");
     server.watch(1, 0).unwrap();
     server.read_until(1, "up");
-    server.type_in(1, "\x13");
+    // The system pauses the terminal some time after it got `Ctrl+S`, but before it gives out the
+    // line behind it.
+    server.type_in(1, "\x13\n");
     worker.takes_a_turn();
-    std::fs::write(go, "").unwrap();
     // Not to wait for something: on Linux it does not end by itself, and on macOS nobody sees it.
     std::thread::sleep(Duration::from_millis(500));
     let (_, programs) = worker.serve();

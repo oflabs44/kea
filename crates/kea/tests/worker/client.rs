@@ -395,6 +395,8 @@ impl Server {
             match self.receive() {
                 Got::Answer(answer) if answer.id == wanted => return Ok(answer),
                 Got::Refused(refused) if refused.id == Some(wanted) => {
+                    // Shown only when the test fails, which often knows no more than the reason.
+                    eprintln!("refused: {refused:?}");
                     self.why = refused.why;
                     return Err(refused.reason);
                 }
@@ -517,7 +519,11 @@ impl Server {
     /// The output of a watched program, until `text` is in it.
     pub fn read_until(&mut self, program: u64, text: &str) -> String {
         let mut all = String::new();
-        while !all.contains(text) {
+        // Searches only what is new. In all of a long output, that takes so long on a busy machine
+        // that the worker closes the connection, because this server takes nothing.
+        let mut searched = 0;
+        while !all[searched..].contains(text) {
+            searched = all.floor_char_boundary(all.len().saturating_sub(text.len()));
             let output = self.output();
             if output.program.0 == program {
                 all += &String::from_utf8_lossy(&output.bytes);
