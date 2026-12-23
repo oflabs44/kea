@@ -105,7 +105,7 @@ pub enum Tie {
 
 impl Tell {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        rpc::encode_call(None, self)
+        rpc::encode_call(None::<u64>, self)
     }
 }
 

@@ -1,6 +1,6 @@
 # The protocol
 
-What goes over a connection, for someone who writes one side of it in any language. Today it has the link between a server and a worker. The link between a client and a server comes later, with the same frames and the same hello.
+What goes over a connection, for someone who writes one side of it in any language. There are two links, with the same frames and messages: between a server and a worker, and [between a client and a server](#the-link-to-a-client). What is said about a worker counts for the first link. The section on the second one says what differs there.
 
 **Compatibility promise:** it starts when Kea is first used for real work, at the end of milestone B. Until then, version 1 may change freely.
 
@@ -49,7 +49,7 @@ notification   {"jsonrpc":"2.0","method":"cut","params":{"program":7,"from":10,"
 ```
 
 - `"jsonrpc":"2.0"` is always there. A message without it is an invalid request.
-- **`id`** is a whole number from 0 on. Any other one (a string, null, a fraction, a negative number) is an invalid request, and nothing is done. The standard also allows strings. On this link only Kea's own server asks, and it counts. A link to clients should take strings too, because many libraries send them.
+- **`id`** is a whole number from 0 on. Any other one (a string, null, a fraction, a negative number) is an invalid request, and nothing is done. The standard also allows strings. On this link only Kea's own server asks, and it counts. The link to a client takes strings too, because many libraries send them.
 - **`params`** is an object with the fields by name. An array is refused, because a field by its position cannot be skipped or added.
 - **A response has `result` or `error`**, never both. A `result` is always an object, `{}` when there is nothing to say, so that it can get fields. Only the request says what is in it.
 - **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along. `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
@@ -67,7 +67,7 @@ Each side sends one hello, before anything else. The side that connected starts.
 | Field | What |
 | --- | --- |
 | `versions` | `version`: what this side speaks. `oldest`: the oldest version that it still works with, never above `version`. |
-| `role` | `server` or `worker`. Later also the app, the command line, and another server. A role can have fields of its own, next to this one. |
+| `role` | `server` or `worker`. A client has [others](#hello-of-a-client). A role can have fields of its own, next to this one. |
 | `pid` | Only for the role `worker`, and always there: its process. The server needs it to show or end a worker that it cannot use. The socket cannot tell: after a [way back](#from-the-server-to-the-worker), it still names the process that is gone. |
 | `machine` | Which Kea server this is, or belongs to: 32 hexadecimal digits in lower case |
 | `build` | Version of the program, only to show it |
@@ -78,7 +78,7 @@ The hello has its own kind of frame and is not a JSON-RPC request: both sides se
 
 **Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`, or when no whole hello came in 5 seconds. Only 8 connections can wait without a hello: one more closes the oldest, so that silent ones cannot keep a server out.
 
-The hello does not say what each side can do. On this link, refusals do that job. Such a field is for the link to a client.
+The hello does not say what each side can do. Refusals do that job, and `commands.list` for a client.
 
 ### Do two versions fit?
 
@@ -223,7 +223,7 @@ The last one is for a program that ended after an update of its worker went back
 
 ### Reasons
 
-A refusal has one of these. The numbers below zero are from the standard, which keeps -32768 to -32000 for itself. Kea's own count up from 1. A number never gets another meaning.
+A refusal has one of these. The numbers below zero are from the standard, which keeps -32768 to -32000 for itself. Kea's own count up from 1, and from 100 on the [link to a client](#reasons-on-this-link). A number never gets another meaning.
 
 | `code` | `reason` | Why |
 | --- | --- | --- |
@@ -428,6 +428,115 @@ For whoever writes the server's side of an update:
 9. **Never use `MainPID` or `Result` of the systemd unit.** After a way back they are `0` and `exit-code`, and the unit runs well.
 10. **Never stop the unit during an update.** That ends everything.
 
+## The link to a client
+
+A client is the app, the command line, or another server. It connects to the Unix socket `socket` in the folder of a [profile](architecture.md#the-worker-is-small-on-purpose), which only the user can open. This link counts its own versions, from 1.
+
+The [frames](#frames) and [messages](#messages) are the same, with these differences:
+
+- Only the kinds 1 (hello) and 2 (message) exist so far. The server refuses another kind with `unknown_message`.
+- **An `id` is a whole number from 0 on, or a string** of at most 128 bytes. The answer has the same one.
+- `params` can be left out when a method needs none.
+- **Answers can come in any order**, and events can come between a request and its answer. A client finds the request of an answer by its `id`. One that needs an order waits for the answer before it asks again.
+- The server can stop reading from a client that does not take its answers. So a client that does not read stops only itself.
+
+### Hello of a client
+
+The client says hello first. The server answers with the [hello](#hello) that it also says to a worker, and its `machine` tells the client if this is the right server.
+
+| Field | What |
+| --- | --- |
+| `versions` | As on the other link |
+| `role` | `app`, `command_line`, or `server` |
+| `machine` | Only for the role `server`: which one it is. An app and a command line belong to no machine. |
+| `build` | Version of the program, only to show it |
+
+A server that does not know the `role` says hello all the same, so that the client finds out who is too old.
+
+**The server has a limit for connections:** 256, or fewer when the system allows it few open files. One more gets an error with the reason `no_room` and `id` null in the place of the hello, and is closed. This can come before the client wrote its own hello, so read also when that write fails.
+
+The server closes the connection when the first frame is no good hello, when none came in 5 seconds, or when a second one comes. When the versions do not fit, it still says its hello, and then refuses every request with `version`.
+
+### Methods
+
+| `method` | `params` | `result` |
+| --- | --- | --- |
+| `commands.list` | | `commands`: a description of each |
+| `commands.describe` | `command`: a name | One description |
+| `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
+| `state.get` | | The [state](#the-state) |
+| `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
+
+**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"whole_project"` (as in the state), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. A newer server can have [other types](#choices-that-can-grow).
+
+**`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
+
+An argument that the command does not have is refused with `invalid_params`. This differs from a field of a message, which is skipped: a command that skips an argument does something else than it was asked.
+
+### The state
+
+`machine`, `run`, `revision`, and `projects`. The words are those of the [architecture](architecture.md#2-the-model).
+
+| | Fields |
+| --- | --- |
+| Project | `id`, `name`, `folders`, `tabs`, `hidden`: the panes that no tab shows |
+| Tab | `id`, `name` or null, `layout` |
+| Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
+| Part | `share`, `layout` |
+| Pane | `id`, `folder`, `content`: `"empty"` so far, and [others later](#choices-that-can-grow) |
+
+- `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
+- `share` is in 1/10,000 of the split. All shares of a split together are 10,000.
+- **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
+- The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
+
+### Events
+
+After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
+
+| Field | What |
+| --- | --- |
+| `run`, `revision` | The state that the client has after this event |
+| `projects` | The ID of every project, in order |
+| `changed` | Each project that is new or different, whole |
+
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, and keep `run` and `revision`.
+
+- **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
+- **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
+- **An event says what is, not each step.** Several changes can come as one, when the client was slow. Nothing waits for it, and nothing piles up.
+- An event can come before the change is on disk. Only the answer to `commands.call` says that it is.
+- A second `events.subscribe` takes the place of the first.
+- **Do not put something into the project only to get it sent.** What changes often, or is a moment (the status of a program, a title, a bell), gets an event of its own. A client skips an event that it does not know.
+
+### Reasons on this link
+
+These come next to the first four of the [list](#reasons), `version`, and `system`.
+
+| `code` | `reason` | Why |
+| --- | --- | --- |
+| 100 | `unknown_command` | No command has this name |
+| 101 | `no_such_project` | About the ID or the name |
+| 102 | `no_such_pane` | No tab shows a pane with this ID |
+| 103 | `name_taken` | Another project has this name |
+| 104 | `not_empty` | The project still has panes |
+| 105 | `no_room` | A pane is too small to split, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
+
+### Choices that can grow
+
+On this link, plugins and newer servers bring new values, and an old client cannot be repaired afterwards. So these choices get new values without a new version, and **every client must survive a value that it does not know**, of any form:
+
+| Choice | What an old client does with a new value |
+| --- | --- |
+| The type of an argument | It shows the command, and refuses only this argument |
+| The type of a result | It shows the value by its shape |
+| A `choice` in a description, such as the direction of a split or what closing did | It takes the values from the description. In a result, it shows a text that it does not know. |
+| The `content` of a pane | It shows the pane in its place, and says that it does not know what is in it |
+| A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
+| The `role` of a client, for an old server | It says hello |
+
+**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), and the two forms of a text and of an `id`. A new value there needs a new version.
+
 ## What a new version may do
 
 | Change | New version? |
@@ -435,6 +544,7 @@ For whoever writes the server's side of an update:
 | A new field that is safe to skip | no |
 | A new method, kind of frame, or reason with a new code, when the sender can do without it | no |
 | A field where skipping it does the wrong thing | make it a new method |
+| A new value in a [choice that can grow](#choices-that-can-grow), on the link to a client | no |
 | A new value in any other choice, such as a signal or a state | yes |
 | Removing or renaming something, a new meaning, a new required field | yes, and the old version stays supported |
 | Raising `oldest` | only when no such worker can still run |

@@ -82,9 +82,9 @@ impl std::error::Error for TooLong {}
 /// A frame of a known kind with content that does not fit it. It says where, and never what: the
 /// content can be an environment.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Malformed {
+pub struct Malformed<Id = u64> {
     /// The number of the request, or of the answer, when that much could be read.
-    pub id: Option<u64>,
+    pub id: Option<Id>,
     pub reason: Reason,
     pub why: String,
 }
@@ -98,15 +98,20 @@ impl Malformed {
             why: why.into(),
         }
     }
+
+    pub(crate) fn with_id<Id>(self, id: Option<Id>) -> Malformed<Id> {
+        let Malformed { reason, why, .. } = self;
+        Malformed { id, reason, why }
+    }
 }
 
-impl fmt::Display for Malformed {
+impl<Id> fmt::Display for Malformed<Id> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.why)
     }
 }
 
-impl std::error::Error for Malformed {}
+impl<Id: fmt::Debug> std::error::Error for Malformed<Id> {}
 
 /// The bytes of one frame, whose content is `parts` in a row. Write them in one go, so that the
 /// reader wakes up once.

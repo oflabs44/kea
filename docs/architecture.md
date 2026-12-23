@@ -90,7 +90,7 @@ A running shell or Claude Code ends when the owner of its terminal ends. So:
 - The worker starts Neovim without a terminal and keeps it alive, but does not read its messages. Neovim listens on a socket of its own, and the server attaches to that.
 - On Linux, the server starts each worker as a transient systemd user service of its own. On macOS, it starts each worker as a child in a session of its own (`setsid`), because launchd ends a job's whole process group.
 - On Linux, the user's services must be allowed to run after logout (lingering). Kea checks this and tells the user. It does not change it. Without a systemd user manager, a worker starts as on macOS.
-- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The server opens before all workers have answered.
+- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered.
 
 Pi Roam also has one process per conversation, but its server stops the workers when it closes, because they can start again from a store. A terminal cannot, so Kea's workers outlive the server.
 
@@ -118,6 +118,8 @@ One Cargo workspace, in Rust.
 
 Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, the app and the server share one protocol definition and one terminal engine, and that engine is a native library, which takes away most of Go's easy cross-building. The protocol itself must not depend on Rust, so that another client stays possible.
 
+**tokio** (decided on 23 December 2026): the server and the client use it. The worker and `kea-protocol` never do, and the same check enforces it.
+
 ## 5. The protocol
 
 One protocol for the app, the command line, agents, and other servers. There is no private route for the app.
@@ -133,7 +135,7 @@ A machine can have more than one address, such as one in the home network and on
 
 | Part | What it does |
 | --- | --- |
-| `hello` | Versions, which machine this is, who is calling, what each side can do |
+| `hello` | Versions, which machine this is, who is calling. What a server can do is in `commands.list`. |
 | `commands.list`, `.describe`, `.call` | Every action |
 | `state.get` | The whole state, with a revision number |
 | `events.subscribe` | Changes after a revision |

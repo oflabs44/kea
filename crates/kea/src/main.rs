@@ -1,5 +1,7 @@
 //! The `kea` binary.
 
+mod cli;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,16 +12,25 @@ use kea_worker::{Config, MachineId};
 const HELP: &str = "\
 Kea, an agentic developer environment.
 
-Usage: kea <option>
+Usage: kea <command> [arguments]
+       kea serve
        kea worker <options>
 
-Commands:
+A command is something that the server does, such as 'kea project new shop'.
+
+Built in:
+  serve          Runs the server of a profile, in the foreground
   worker         Holds the programs of one project. The server starts it: see
                  'kea worker --help'
 
 Options:
-  -h, --help     Show this help
-  -V, --version  Show the version
+  --profile <name>  Which Kea: each has its own server and state. Without it:
+                    KEA_PROFILE, or else 'dev'
+  --json            Print the result, or the error, as JSON
+  -h, --help        Show this help. After a command: the help of that command
+  -V, --version     Show the version
+
+Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs.
 ";
 
 const WORKER_HELP: &str = "\
@@ -51,21 +62,25 @@ enum Invocation {
     Worker(Config),
     /// Takes the place of the worker that hands over on this descriptor.
     TakeOver(i32),
+    Serve(kea_server::Config),
+    Command(cli::Invocation),
 }
 
 fn main() -> ExitCode {
-    let worked = |done: std::io::Result<()>| match done {
+    let done = |name: &str, result: std::io::Result<()>| match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Not `eprintln!`: it panics when nobody reads it any more.
-            let _ = writeln!(std::io::stderr(), "kea worker: {e}");
+            let _ = writeln!(std::io::stderr(), "kea {name}: {e}");
             ExitCode::FAILURE
         }
     };
     let text = match parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Say(text)) => text,
-        Ok(Invocation::Worker(config)) => return worked(kea_worker::run(config)),
-        Ok(Invocation::TakeOver(from)) => return worked(kea_worker::take_over(from)),
+        Ok(Invocation::Worker(config)) => return done("worker", kea_worker::run(config)),
+        Ok(Invocation::TakeOver(from)) => return done("worker", kea_worker::take_over(from)),
+        Ok(Invocation::Serve(config)) => return done("serve", kea_server::run(config)),
+        Ok(Invocation::Command(command)) => return cli::run(command),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
             return ExitCode::from(2);
@@ -81,15 +96,44 @@ fn main() -> ExitCode {
 /// Reads `OsString`s, because an argument can be a path, and a path need not be UTF-8.
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     let first = args.next().ok_or("an argument is missing")?;
-    let say = match first.to_str() {
-        Some("worker") => return worker(args),
-        Some("-h" | "--help") => HELP.to_owned(),
-        Some("-V" | "--version") => format!("kea {}\n", env!("CARGO_PKG_VERSION")),
-        _ => return Err(unknown(&first)),
+    if first == "worker" {
+        return worker(args);
+    }
+    let cli::Arguments { options, words } = cli::split(std::iter::once(first).chain(args))?;
+    let first = words.first().ok_or("a command is missing")?;
+    let alone = match words.get(1) {
+        None => Ok(()),
+        Some(extra) => Err(unknown(extra)),
     };
-    match args.next() {
-        None => Ok(Invocation::Say(say)),
-        Some(extra) => Err(unknown(&extra)),
+    match first.to_str() {
+        Some("serve")
+            if words
+                .get(1)
+                .is_some_and(|word| word == "--help" || word == "-h") =>
+        {
+            Ok(Invocation::Say(HELP.to_owned()))
+        }
+        Some("serve") => {
+            alone?;
+            let profile = kea_client::Profile::choose(options.profile)?;
+            Ok(Invocation::Serve(kea_server::Config {
+                folder: profile.folder()?,
+                home: kea_client::home()?,
+            }))
+        }
+        Some("-V" | "--version") => {
+            alone?;
+            let version = env!("CARGO_PKG_VERSION");
+            Ok(Invocation::Say(format!("kea {version}\n")))
+        }
+        Some("-h" | "--help") => {
+            alone?;
+            Ok(Invocation::Command(cli::Invocation::help(options, HELP)?))
+        }
+        Some(word) if !word.starts_with('-') => {
+            Ok(Invocation::Command(cli::Invocation::call(options, words)?))
+        }
+        _ => Err(unknown(first)),
     }
 }
 

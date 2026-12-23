@@ -1,0 +1,9 @@
+1 {"versions":{"version":1,"oldest":1},"role":"command_line","build":"0.1.0"}
+1 {"versions":{"version":1,"oldest":1},"role":"app","build":"0.1.0"}
+1 {"versions":{"version":1,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"0.1.0"}
+2 {"jsonrpc":"2.0","id":1,"method":"commands.list","params":{}}
+2 {"jsonrpc":"2.0","id":"a-2","method":"commands.describe","params":{"command":"pane.split"}}
+2 {"jsonrpc":"2.0","id":3,"method":"commands.call","params":{"command":"pane.split","args":{"direction":"right","pane":3}}}
+2 {"jsonrpc":"2.0","id":4,"method":"state.get","params":{}}
+2 {"jsonrpc":"2.0","id":5,"method":"events.subscribe","params":{}}
+2 {"jsonrpc":"2.0","id":6,"method":"events.subscribe","params":{"after":{"run":"5f0c","revision":12}}}
