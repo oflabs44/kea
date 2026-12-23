@@ -3,7 +3,8 @@
 use std::fs;
 use std::time::Duration;
 
-use kea_client::Connection;
+use kea_client::{Connection, PaneId, PaneName};
+use kea_protocol::client::{Ask, FromServer, StreamId, Tell, encode_input};
 use tokio::time::sleep;
 
 use crate::client::{Home, eventually};
@@ -203,6 +204,47 @@ fn one_ctrl_q_does_nothing_while_another_client_has_the_pane() {
         }
         assert_eq!(typed(), b"y");
     });
+}
+
+/// A copy of more than one frame in the pane of a person who is attached. A question for the
+/// clipboard, just before it, does not arrive.
+#[test]
+fn a_copy_reaches_the_terminal_of_the_person() {
+    let (home, server) = home();
+    let kea = home.own_kea();
+    let script = r#"stty raw -echo; echo ready; head -c 1 > /dev/null; printf '\033]52;c;?\007'
+        perl -e 'print "\e]52;c;", "a2Vh" x 30000, "\a"'; echo copied; exec sleep 1000"#;
+    let inner = tab(&home, script);
+    shows(&home, inner, "ready");
+    let outer = attaches(&home, &kea, inner);
+    shows(&home, outer, "ready");
+    let mut client = server.client();
+    let stream = StreamId(1);
+    let attach = Ask::Attach {
+        stream,
+        pane: PaneName::Id(PaneId(outer)),
+        size: None,
+        from: None,
+    };
+    client.ask(&attach).unwrap();
+    client.send(&encode_input(stream, b"x").unwrap());
+    let mut seen = Vec::new();
+    while !seen
+        .windows(6)
+        .rev()
+        .take(20_000)
+        .any(|end| end == b"copied")
+    {
+        if let FromServer::Output(output) = client.next().expect("the server is there") {
+            seen.extend(output.bytes);
+            let bytes = seen.len() as u64;
+            client.send(&Tell::Taken { stream, bytes }.encode().unwrap());
+        }
+    }
+    let seen = String::from_utf8(seen).unwrap();
+    let copy = format!("\x1b]52;c;{}\x1b\\", "a2Vh".repeat(30_000));
+    assert!(seen.contains(&copy), "{} bytes", seen.len());
+    assert_eq!(seen.matches("]52;").count(), 1);
 }
 
 /// What a terminal answers just after a detach must not look typed to the shell.

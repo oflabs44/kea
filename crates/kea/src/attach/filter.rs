@@ -7,6 +7,9 @@ use super::tty;
 
 /// The longest title or link, and the longest other sequence. A terminal has its own limits.
 const LONGEST: usize = 16 << 10;
+/// The longest sequence that sets the clipboard. tmux takes no longer one by default. Ghostty, foot,
+/// and Alacritty take several times as much.
+const LONGEST_COPY: usize = 1 << 20;
 
 /// The alternate screen.
 const ALTERNATE: [u32; 3] = [47, 1047, 1049];
@@ -177,9 +180,21 @@ impl Filter {
         self.held.push(byte);
     }
 
+    /// How long the sequence may be. Looks only at its start, because this is asked for each byte.
+    fn longest(&self) -> usize {
+        let start = &self.held[..self.held.len().min(16)];
+        let number = (start.strip_prefix(b"\x1b]"))
+            .and_then(|text| std::str::from_utf8(text).ok()?.split_once(';'))
+            .and_then(|(number, _)| number.parse().ok());
+        match number {
+            Some(52) => LONGEST_COPY,
+            Some(_) | None => LONGEST,
+        }
+    }
+
     /// One that is too long never passes, so its rest is not kept.
     fn keep(&mut self, byte: u8) {
-        if self.held.len() <= LONGEST {
+        if self.held.len() <= LONGEST || self.held.len() <= self.longest() {
             self.held.push(byte);
         }
     }
@@ -187,8 +202,9 @@ impl Filter {
     /// The whole sequence. Nothing, when it was too long.
     fn take(&mut self) -> Vec<u8> {
         self.state = State::Text;
+        let longest = self.longest();
         let sequence = std::mem::take(&mut self.held);
-        if sequence.len() > LONGEST {
+        if sequence.len() > longest {
             return Vec::new();
         }
         sequence
@@ -366,9 +382,25 @@ fn osc(sequence: &[u8], out: &mut Vec<u8>) {
             mark = format!("133;{}", known.collect::<Vec<_>>().join(";"));
             &mark
         }
+        // Sets the clipboard. All that is not surely that could be a question for what is in it.
+        Ok(52) if is_copy(values) => text,
         Ok(_) | Err(_) => return,
     };
     out.extend(format!("\x1b]{text}\x1b\\").bytes());
+}
+
+/// Which clipboards, and a text in base64 for them. An empty one clears them.
+fn is_copy(values: &str) -> bool {
+    let Some((clipboards, data)) = values.split_once(';') else {
+        return false;
+    };
+    let text = data.trim_end_matches('=');
+    clipboards
+        .chars()
+        .all(|c| matches!(c, 'c' | 'p' | 'q' | 's' | '0'..='7'))
+        && data.len().is_multiple_of(4)
+        && data.len() - text.len() <= 2
+        && (text.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/'))
 }
 
 #[cfg(test)]
@@ -448,7 +480,6 @@ mod tests {
             "\x1b]21;foreground=?\x1b\\",
             // Newer ones, the clipboard, files, and notifications.
             "\x1b]52;c;?\x07",
-            "\x1b]52;c;aGk=\x07",
             "\x1b]5522;type=read;Lg==\x1b\\",
             "\x1b]99;i=a:p=alive;\x1b\\",
             "\x1b]99;i=a:p=?;\x1b\\",
@@ -520,6 +551,77 @@ mod tests {
         assert_eq!(passed("\x1b[>1u\x1b[<9u"), "\x1b[>1u\x1b[<1u");
         // Without what makes a click type.
         assert_eq!(passed("\x1b]133;A;click_events=1\x07"), "\x1b]133;A\x1b\\");
+    }
+
+    /// A program may set the clipboard of the person, and never read it.
+    #[test]
+    fn a_copy_goes_through_and_a_question_for_the_clipboard_does_not() {
+        for values in ["c;aGk=", ";aGk=", "pqs07;aGkh", "c;", ";", "c;+/+/YQ=="] {
+            let copy = format!("\x1b]52;{values}\x1b\\");
+            assert_eq!(passed(&copy), copy);
+            assert_eq!(passed(format!("\x1b]52;{values}\x07")), copy);
+        }
+        for number in [
+            "52",
+            "052",
+            "0000052",
+            "00000000000000000052",
+            "+52",
+            " 52",
+            "52 ",
+        ] {
+            for values in [
+                "c;?",
+                ";?",
+                "c; ?",
+                "c;? ",
+                "c ;?",
+                "?;?",
+                "?;",
+                "?",
+                "",
+                "c",
+                "c;?;",
+                "c;;?",
+                "c;aGk=;?",
+                "c;aGk=?",
+                "c;?aGk=",
+                "c;?aGk",
+                "c;aGk=;c;?",
+                "c;aGk=;aGk=",
+                "c;????",
+                // Not known, or not whole.
+                "x;aGk=",
+                "8;aGk=",
+                "c,p;aGk=",
+                "c;aGk",
+                "c;a===",
+                "c;====",
+                "c;aG=k",
+                "c;aG k",
+                "c;aGk-",
+                "c;\u{ff1f}",
+            ] {
+                for (begin, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+                    let left = passed(format!("{begin}{number};{values}{end}"));
+                    assert!(
+                        !left.contains(['\x1b', '\u{9d}']),
+                        "{number};{values}: {left:?}"
+                    );
+                }
+            }
+        }
+        // Control characters in it do not count, and a question after it is one of its own.
+        assert_eq!(passed("\x1b]52;c;\x05?\x07"), "");
+        assert_eq!(passed("\x1b]5\r2;c;\n?\x07"), "");
+        assert_eq!(passed("\x1b]52;c;aGk=\x1b]52;c;?\x07"), "");
+        assert_eq!(passed("\x1b]52;c;aGk=\x1b[c"), "");
+        assert_eq!(passed(b"\x9d52;c;?\x9c"), "\u{fffd}52;c;?\u{fffd}");
+
+        let copy = |len: usize| format!("\x1b]52;c;{}", "A".repeat(len - "\x1b]52;c;".len()));
+        let longest = copy(LONGEST_COPY - 1);
+        assert_eq!(passed(format!("{longest}\x07")), format!("{longest}\x1b\\"));
+        assert_eq!(passed(format!("a{}\x07b", copy(LONGEST_COPY + 3))), "ab");
     }
 
     #[test]
@@ -598,7 +700,9 @@ mod tests {
     /// Whatever a program writes, a terminal does not answer, and gets only what is listed.
     #[test]
     fn no_output_makes_a_terminal_answer() {
-        const PIECES: [&[u8]; 72] = [
+        const PIECES: [&[u8]; 74] = [
+            b"\x1b]52;c;",
+            b"aGk=",
             b"\x1b",
             b"\x1b",
             b"\x1b[",
@@ -679,7 +783,7 @@ mod tests {
             number ^= number << 17;
             number
         };
-        let mut sequences = 0;
+        let (mut sequences, mut copies) = (0, 0);
         for round in 0..5_000 {
             let mut bytes = Vec::new();
             for _ in 0..random() % 64 {
@@ -702,7 +806,8 @@ mod tests {
                     b']' => {
                         let (text, _) = rest.split_once("\x1b\\").unwrap();
                         let number = text[1..].split(';').next().unwrap().parse::<u32>().unwrap();
-                        let known = [0, 1, 2, 8, 4, 104, 133];
+                        let known = [0, 1, 2, 8, 4, 52, 104, 133];
+                        copies += u32::from(number == 52);
                         assert!(
                             known.contains(&number) || matches!(number, 10..=19 | 110..=119),
                             "{text:?}"
@@ -727,6 +832,7 @@ mod tests {
             assert!(out.chars().all(is_plain), "{bytes:?} gives {out:?}");
         }
         assert!(sequences > 2_000, "only {sequences}");
+        assert!(copies > 20, "only {copies}");
     }
 
     /// What the server sends first must draw the same through the filter.
