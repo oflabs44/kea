@@ -121,12 +121,13 @@ Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, 
 ## 5. The protocol
 
 One protocol for the app, the command line, agents, and other servers. There is no private route for the app.
+The reference, with every message, is [`docs/protocol.md`](protocol.md).
 
 **Connection.** Local: a Unix socket that only the user's account can open. Remote: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
 
 A machine can have more than one address, such as one in the home network and one in Tailscale. Kea tries them all, and uses the first one where the right server answers. It chooses again at each reconnect. The app keeps one connection to each machine.
 
-**Framing.** A length, a kind, and the content: a JSON message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
+**Framing.** A length, a kind, and the content: a JSON-RPC 2.0 message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 
 **Channels.** One connection carries many streams. Each stream has its own flow control: the sender may have at most 64 KB on its way that the other side did not take yet. So one noisy terminal cannot block the others or the commands. Without this, typing over a relay took 14 times longer (trial 2). The bytes of the pane that the person types in go before the bytes of other panes.
 

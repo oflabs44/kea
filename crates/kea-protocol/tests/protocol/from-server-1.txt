@@ -1,0 +1,17 @@
+1 {"versions":{"version":1,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"0.1.0"}
+2 {"jsonrpc":"2.0","id":1,"method":"start","params":{"program":7,"command":"claude","args":["--continue","café"],"folder":"/home/a/shop","env":[["PATH","/usr/bin:/bin"],["TOKEN","x"],["BYTES",[255,97]]],"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}}
+2 {"jsonrpc":"2.0","id":2,"method":"start_plain","params":{"program":8,"command":"/usr/bin/nvim","args":["--headless","--listen","/run/s"],"folder":[47,255],"env":[]}}
+2 {"jsonrpc":"2.0","id":3,"method":"watch","params":{"program":7,"from":4096}}
+2 {"jsonrpc":"2.0","id":4,"method":"resize","params":{"program":7,"size":{"cols":100,"rows":24,"cell_width":0,"cell_height":0}}}
+2 {"jsonrpc":"2.0","id":5,"method":"signal","params":{"program":7,"to":"foreground","signal":"int"}}
+2 {"jsonrpc":"2.0","id":6,"method":"signal","params":{"program":7,"to":"foreground","signal":"quit"}}
+2 {"jsonrpc":"2.0","id":7,"method":"signal","params":{"program":7,"to":"program","signal":"term"}}
+2 {"jsonrpc":"2.0","id":8,"method":"signal","params":{"program":7,"to":"session","signal":"hup"}}
+2 {"jsonrpc":"2.0","id":9,"method":"signal","params":{"program":7,"to":"session","signal":"cont"}}
+2 {"jsonrpc":"2.0","id":10,"method":"signal","params":{"program":7,"to":"session","signal":"kill"}}
+2 {"jsonrpc":"2.0","id":11,"method":"inspect","params":{"program":7}}
+2 {"jsonrpc":"2.0","id":12,"method":"forget","params":{"program":7}}
+2 {"jsonrpc":"2.0","id":13,"method":"become","params":{"binary":"/opt/kea/bin/kea"}}
+4 hex 000000000000000700000000000000006c730d
+4 hex 000000000000000700000000000010001b5b3f36323b63
+5 hex 0000000000000007000000000000100000500018000800101b5b486869
