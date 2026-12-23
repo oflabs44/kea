@@ -270,3 +270,12 @@ Section 5, new, after "Versions differ in daily use":
 - A worker unit without `ExitType=cgroup`.
 - A terminal whose output crashes the engine, and how the server skips it.
 - Folder and environment for a program: the toy does not have them.
+
+## Found when it was built
+
+2026-12-23. The decision stays. The way back has one more limit than the table above says:
+
+- **While the new binary takes over, the copy must live too.** If the copy dies before it has said "go", every program of the project ends. If the new binary dies, the copy goes on, as planned.
+- It is most likely when memory runs out, because an update needs room for a second copy of the logs and states: with 20 full logs and 75 MB of states, a worker went from 209 MB to 430 MB. So the server checks the free memory first, and updates one worker at a time.
+
+The details are in [the protocol, "What can still go wrong"](../protocol.md#what-can-still-go-wrong).

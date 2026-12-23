@@ -574,7 +574,11 @@ impl Program {
             Pace::Behind { since } => since,
         };
         let about = handover::Program {
-            listed: self.listed(program),
+            listed: wire::Program {
+                // Not the end of the log: another process can have written more since.
+                end: self.ended().map_or(self.log.end(), |(_, end)| end),
+                ..self.listed(program)
+            },
             output: self.output.as_raw_fd(),
             theirs: self.theirs(),
             start: self.log.start(),

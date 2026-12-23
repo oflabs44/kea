@@ -4,6 +4,8 @@
 //! - It never reads what is in the output, and has no terminal engine.
 //! - It has one thread, which waits for everything in one place and never for one side: not for a
 //!   slow server, and not for a program that does not read.
+//! - It must never have a second thread, also not one of a library: an update uses `fork`, and
+//!   that copies only the thread that calls it.
 //! - A panic would end every program of the project. So nothing here may panic on what comes from
 //!   outside, and nothing prints: the one who read it can be gone.
 

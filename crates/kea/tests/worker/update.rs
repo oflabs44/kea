@@ -26,9 +26,11 @@ use crate::{FILL, SHELL, answered, new_programs_get_no_file};
 const NEW: &str = env!("CARGO_BIN_EXE_kea");
 
 fn old() -> Worker {
-    Worker::with(Command::new(
-        std::env::var_os("KEA_OLD_WORKER").unwrap_or(NEW.into()),
-    ))
+    Worker::with(old_kea())
+}
+
+fn old_kea() -> Command {
+    Command::new(std::env::var_os("KEA_OLD_WORKER").unwrap_or(NEW.into()))
 }
 
 fn become_(binary: &Path) -> Ask {
@@ -285,6 +287,33 @@ fn a_worker_without_a_program_waits_for_its_server_after_an_update() {
     server.start(1, &["cat"]).unwrap();
 }
 
+/// A message and a kind of frame that this version does not know.
+fn unknown() -> Vec<u8> {
+    let json = br#"{"jsonrpc":"2.0","method":"later","params":{"a":1}}"#;
+    let len = (json.len() as u32 + 1).to_be_bytes();
+    [&len[..], &[2], json, &[0, 0, 0, 3, 99, 1, 2]].concat()
+}
+
+/// A script's command that says [`unknown`] to the old binary.
+fn say_unknown(worker: &Worker) -> String {
+    let path = worker.folder.join("unknown");
+    fs::write(&path, unknown()).unwrap();
+    format!("cat '{}' >&\"$from\"", path.display())
+}
+
+#[test]
+fn a_new_binary_may_say_what_the_old_one_does_not_know_before_it_is_ready() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    shell(&mut server, 1);
+    let say = say_unknown(&worker);
+    let later = script(&worker, "later", &say, &say);
+    server.request(become_(&later));
+    over(&mut server);
+    let (mut server, programs) = worker.serve();
+    answers(&mut server, 1, programs[0].end.0);
+}
+
 // ---- What the server does meanwhile ----
 
 #[test]
@@ -463,6 +492,7 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
             "no program",
             "ends",
             "hangs",
+            "hangs, with a long log",
             "nonsense",
             "wrong place",
             "ends late",
@@ -471,6 +501,12 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
                 let worker = old();
                 let (mut server, _) = worker.serve();
                 shell(&mut server, 1);
+                let long = what == "hangs, with a long log";
+                if long {
+                    // More than the connection holds, so the worker waits in the middle of it.
+                    server.sh(2, "seq 1 300000");
+                    server.ended(2);
+                }
                 let bad = match what {
                     "no program" => {
                         let path = worker.folder.join("bad");
@@ -478,7 +514,7 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
                         path
                     }
                     "ends" => script(&worker, "bad", "exit 1", ""),
-                    "hangs" => script(&worker, "bad", "exec sleep 20", ""),
+                    _ if what.starts_with("hangs") => script(&worker, "bad", "exec sleep 20", ""),
                     "nonsense" => script(&worker, "bad", NONSENSE, ""),
                     "wrong place" => script(&worker, "bad", &wrong_ready(&worker), ""),
                     _ => script(
@@ -491,9 +527,16 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
                 let begin = Instant::now();
                 assert_eq!(server.ask(become_(&bad)), Err(Reason::Rehearsal), "{what}");
                 let took = begin.elapsed().as_secs();
-                assert_eq!(took >= 5, what == "hangs", "{what} took {took} s");
-                // Only the shell: the binary that failed is gone.
-                assert_eq!(children(worker.process.id()), 1, "{what}");
+                // Once 5 seconds, and not again for the part of a frame that still fitted.
+                let wanted = if what.starts_with("hangs") {
+                    5..10
+                } else {
+                    0..5
+                };
+                assert!(wanted.contains(&took), "{what} took {took} s");
+                // Only the programs: the binary that failed is gone.
+                let programs = 1 + usize::from(long);
+                assert_eq!(children(worker.process.id()), programs, "{what}");
                 // The same connection, the same process, and the watch goes on.
                 server.type_in(1, "echo $((40+2))$kept\n");
                 server.read_until(1, "42yes");
@@ -505,6 +548,84 @@ fn a_binary_that_fails_its_rehearsal_changes_nothing() {
             });
         }
     });
+}
+
+/// Each one always makes some progress, so only the limit for all of it can stop it.
+#[test]
+fn a_binary_that_is_slow_for_ever_is_refused_at_the_limit() {
+    const LIMIT: u64 = 7;
+    std::thread::scope(|all| {
+        for what in ["takes a little", "says a little", "says much"] {
+            for reason in [Reason::Rehearsal, Reason::WayBack] {
+                all.spawn(move || {
+                    let mut kea = old_kea();
+                    kea.env("KEA_UPDATE_LIMIT", LIMIT.to_string());
+                    let worker = Worker::with(kea);
+                    let (mut server, _) = worker.serve();
+                    shell(&mut server, 1);
+                    let slow = match what {
+                        "takes a little" => {
+                            server.sh(2, "seq 1 300000; exec cat");
+                            server.watch(2, 0).unwrap();
+                            server.read_until(2, "300000");
+                            "while head -c 100000 <&\"$from\" >/dev/null; do sleep 2; done".into()
+                        }
+                        // The start of a long answer, and then byte after byte.
+                        "says a little" => "printf '\\0\\0\\1\\0\\2' >&\"$from\"; \
+                             while sleep 2; do printf x >&\"$from\"; done"
+                            .into(),
+                        _ => format!("while {}; do :; done", say_unknown(&worker)),
+                    };
+                    let slow = match reason {
+                        Reason::Rehearsal => script(&worker, "slow", &slow, ""),
+                        _ => script(&worker, "slow", ":", &slow),
+                    };
+                    let begin = Instant::now();
+                    assert_eq!(server.ask(become_(&slow)), Err(reason), "{what}");
+                    let took = begin.elapsed().as_secs();
+                    assert!((LIMIT..20).contains(&took), "{what} took {took} s");
+                    let mut server = match reason {
+                        Reason::Rehearsal => server,
+                        _ => worker.serve_copy().0,
+                    };
+                    answers(&mut server, 1, 0);
+                });
+            }
+        }
+    });
+}
+
+/// The file is gone after the rehearsal, so the system cannot run it for the take-over.
+#[test]
+fn a_binary_that_is_gone_at_the_take_over_changes_nothing() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    shell(&mut server, 1);
+    let gone = script(&worker, "gone", "rm \"$0\"", "");
+    assert_eq!(server.ask(become_(&gone)), Err(Reason::Rehearsal));
+    assert!(!gone.exists(), "it rehearsed");
+    // The same connection, then the same process, and it is still the parent.
+    answers(&mut server, 1, 0);
+    drop(server);
+    let (mut server, _) = worker.serve();
+    assert_eq!(children(worker.process.id()), 1);
+    new_programs_get_no_file(&mut server, 2, 3);
+    server.type_in(1, "exit 9\n");
+    assert_eq!(server.ended(1).0, Exit::Code(9));
+}
+
+/// It would have the lock open, and the project could get no new worker while it lives.
+#[test]
+fn what_a_bad_binary_started_in_its_rehearsal_is_gone() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    let left = worker.folder.join("left");
+    let starts = format!("sleep 1000 & echo $! > '{}'; exit 1", left.display());
+    let bad = script(&worker, "bad", &starts, "");
+    assert_eq!(server.ask(become_(&bad)), Err(Reason::Rehearsal));
+    let left = fs::read_to_string(left).unwrap().trim().parse().unwrap();
+    eventually("it is gone", || !kill("-0", left));
 }
 
 /// Runs a binary that rehearses well and then fails, and gives the copy that went on. Program 1 is
@@ -754,10 +875,7 @@ fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover
 fn a_new_binary_skips_what_it_does_not_know_and_refuses_what_it_cannot_read() {
     let programs = vec![(ProgramId(7), Place(103))];
     let ready = Some(handover::Tell::Ready { programs });
-    let json = br#"{"jsonrpc":"2.0","method":"later","params":{"a":1}}"#;
-    let len = (json.len() as u32 + 1).to_be_bytes();
-    let new = [&len[..], &[2], json, &[0, 0, 0, 3, 99, 1, 2]].concat();
-    assert_eq!(offer(|_| {}, &new), ready);
+    assert_eq!(offer(|_| {}, &unknown()), ready);
 
     assert_eq!(
         offer(|about| about.versions = Versions::new(9, 9), &[]),

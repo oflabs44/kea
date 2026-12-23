@@ -17,7 +17,8 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{
     Answer, Ask, Done, Exit, FromWorker, Input, Listed, Place, Processes, Program, ProgramId,
-    Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread, VERSIONS,
+    ProgramState, Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread,
+    VERSIONS,
 };
 
 /// Far more than anything here takes. A test that needs it has failed.
@@ -235,7 +236,7 @@ pub struct Server {
     buffer: Vec<u8>,
     /// What came while it waited for something else.
     later: VecDeque<Got>,
-    /// Each program that ended. It can come before anybody waits for it.
+    /// Each program that ended, as `ended` or the list said. It can come before anybody waits.
     ends: BTreeMap<u64, (Exit, u64)>,
     last: u64,
     /// The text of the last refusal.
@@ -364,12 +365,19 @@ impl Server {
             panic!("no list");
         };
         assert_eq!(project, "shop");
-        (programs.into_iter())
+        let programs: Vec<_> = (programs.into_iter())
             .map(|listed| match listed {
                 Listed::Program(program) => program,
                 Listed::Unreadable { program } => panic!("{program:?} cannot be read"),
             })
-            .collect()
+            .collect();
+        for program in &programs {
+            // No `ended` comes for it any more.
+            if let ProgramState::Ended(exit) = program.state {
+                self.ends.insert(program.program.0, (exit, program.end.0));
+            }
+        }
+        programs
     }
 
     /// Sends a request, and does not wait for its answer.

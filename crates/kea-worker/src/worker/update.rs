@@ -10,10 +10,11 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::handover::{self, Handed, Tell, Tie, VERSIONS};
@@ -29,6 +30,13 @@ use crate::program::{No, Piece, Program, no};
 use crate::sys::{self, Fork, OpenFiles, Waiter};
 
 // ---- The old binary ----
+
+/// So long may the rehearsal take, and again the take-over, also when the new binary makes
+/// progress all the time: the programs stand still, and nobody can stop it.
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// For tests: a shorter [`LONGEST`], in seconds. It can never make it longer.
+const SHORTER: &str = "KEA_UPDATE_LIMIT";
 
 /// How an update failed after the rehearsal.
 enum Failed {
@@ -57,13 +65,16 @@ impl Worker {
             // From now on nobody reads it, until this is over.
             program.hold();
         }
-        let ties = (self.programs.values())
-            .map(Program::tie_of_copy)
-            .collect::<io::Result<Vec<_>>>();
-        let ties = match ties {
-            Ok(ties) => ties,
-            Err(e) => return no(Reason::Rehearsal, format!("there is no way back: {e}")),
-        };
+        let mut ties = Vec::new();
+        for (id, program) in &self.programs {
+            match program.tie_of_copy() {
+                Ok(tie) => ties.push(tie),
+                Err(e) => {
+                    let why = format!("there is no way back for program {}: {e}", id.0);
+                    return no(Reason::Rehearsal, why);
+                }
+            }
+        }
         if let Err(e) = self.rehearse(&binary) {
             return no(Reason::Rehearsal, format!("the rehearsal failed: {e}"));
         }
@@ -81,13 +92,17 @@ impl Worker {
         let (ours, theirs) = UnixStream::pair()?;
         match sys::fork()? {
             Fork::Child => {
+                sys::lead_group(std::process::id());
                 self.run(binary, &theirs);
                 sys::leave()
             }
             Fork::Parent { child } => {
+                // Both do it, because nobody knows which one is first.
+                sys::lead_group(child);
                 drop(theirs);
                 let done = self.offer(&ours);
-                sys::end_child(child);
+                // What it started has the lock and the terminals open too.
+                sys::end_group(child);
                 done
             }
         }
@@ -136,10 +151,9 @@ impl Worker {
     }
 
     /// Gives a new binary everything, and checks that it has it. It fails when the new one ends,
-    /// or takes nothing and says nothing for [`PATIENCE`].
+    /// or is too slow for [`Limited`].
     fn offer(&self, to: &UnixStream) -> io::Result<()> {
-        to.set_write_timeout(Some(PATIENCE))?;
-        to.set_read_timeout(Some(PATIENCE))?;
+        let to = &Limited::new(to);
         let about = handover::Worker {
             versions: VERSIONS,
             state: self.state.clone().into_os_string().into(),
@@ -155,19 +169,15 @@ impl Worker {
         }
         say(to, Tell::Whole {}.encode())?;
 
-        // Exactly one frame, so that one that talks nonsense cannot do so for ever.
         let mut buffer = Vec::new();
-        let answer = match frame::read(&mut &*to, &mut buffer) {
-            Ok(Some(frame)) => Handed::decode(frame).map_err(io::Error::other)?,
-            Ok(None) => return Err(io::Error::other("the new binary ended")),
-            Err(frame::FrameError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                return Err(io::Error::other("the new binary does not answer"));
-            }
-            Err(e) => return Err(io::Error::other(e)),
-        };
-        match answer {
-            Handed::Tell(Tell::Ready { programs }) if programs == self.ends() => Ok(()),
-            _ => Err(io::Error::other("the new binary does not have everything")),
+        loop {
+            return match next(to, &mut buffer)? {
+                None => Err(io::Error::other("the new binary ended")),
+                // From a later one, such as how far it is.
+                Some(Handed::Unknown | Handed::Tell(Tell::Unknown)) => continue,
+                Some(Handed::Tell(Tell::Ready { programs })) if programs == self.ends() => Ok(()),
+                Some(_) => Err(io::Error::other("the new binary does not have everything")),
+            };
         }
     }
 
@@ -185,8 +195,65 @@ impl Worker {
     }
 }
 
-fn say(to: &UnixStream, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
-    let mut to = to;
+/// The connection to a new binary. It fails after [`PATIENCE`] without progress, and in any case
+/// after [`LONGEST`].
+struct Limited<'a> {
+    to: &'a UnixStream,
+    until: Instant,
+}
+
+impl Limited<'_> {
+    fn new(to: &UnixStream) -> Limited<'_> {
+        let shorter = std::env::var(SHORTER).ok().and_then(|s| s.parse().ok());
+        let limit = shorter.map_or(LONGEST, |s| LONGEST.min(Duration::from_secs(s)));
+        let until = Instant::now() + limit;
+        Limited { to, until }
+    }
+
+    /// How long the next step may wait.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        match self.until.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(io::Error::other("the new binary takes too long")),
+            left => Ok(Some(left.min(PATIENCE))),
+        }
+    }
+
+    fn waited(&self) -> io::Error {
+        let stuck = || io::Error::other("the new binary takes nothing and says nothing");
+        self.left().err().unwrap_or_else(stuck)
+    }
+}
+
+impl Read for &Limited<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.to.set_read_timeout(self.left()?)?;
+        match { self.to }.read(buffer) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(self.waited()),
+            done => done,
+        }
+    }
+}
+
+impl Write for &Limited<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        /// The system starts its wait again for each part that it could put out.
+        const AT_ONCE: usize = 64 << 10;
+        let bytes = &bytes[..bytes.len().min(AT_ONCE)];
+        self.to.set_write_timeout(self.left()?)?;
+        match { self.to }.write(bytes) {
+            // It waited for the rest already, and must not do so again.
+            Ok(n) if n < bytes.len() => Err(self.waited()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(self.waited()),
+            done => done,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn say(mut to: impl Write, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
     to.write_all(&frame.map_err(io::Error::other)?)
 }
 
@@ -217,8 +284,7 @@ pub fn take_over(from: i32) -> io::Result<()> {
     }
 }
 
-fn next<'a>(from: &UnixStream, buffer: &'a mut Vec<u8>) -> io::Result<Option<Handed<'a>>> {
-    let mut from = from;
+fn next(mut from: impl Read, buffer: &mut Vec<u8>) -> io::Result<Option<Handed<'_>>> {
     let frame = frame::read(&mut from, buffer).map_err(io::Error::other)?;
     frame
         .map(Handed::decode)

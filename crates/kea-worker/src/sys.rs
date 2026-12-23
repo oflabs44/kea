@@ -319,6 +319,9 @@ pub enum Fork {
 }
 
 /// Makes a copy of this process, with everything that it has open.
+///
+/// **The worker must never have a second thread.** The copy would not have it, and a lock that it
+/// held, also one inside the system's library, would stay locked in the copy for ever.
 pub fn fork() -> io::Result<Fork> {
     // SAFETY: This process has one thread, so the copy is whole, and may do anything.
     match check(unsafe { libc::fork() })? {
@@ -372,6 +375,20 @@ pub fn take(fd: RawFd) -> io::Result<OwnedFd> {
         keep_on_exec(fd, false);
         Ok(OwnedFd::from_raw_fd(fd))
     }
+}
+
+/// Gives this child, or this process itself, a process group of its own.
+pub fn lead_group(pid: u32) {
+    // SAFETY: Changes only the group of one process. An error means that it has one already.
+    unsafe { libc::setpgid(pid as pid_t, pid as pid_t) };
+}
+
+/// Ends a child that leads a group, with everything in the group, and collects it.
+pub fn end_group(child: u32) {
+    // SAFETY: The child is not collected yet, so the ID of the group is its own.
+    unsafe { libc::kill(-(child as pid_t), libc::SIGKILL) };
+    // By its own ID too: it can have left the group.
+    end_child(child);
 }
 
 /// Ends a child that is not a program, and collects it.

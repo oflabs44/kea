@@ -51,7 +51,7 @@ pub enum Tell {
         /// The process that says it. It ends now, and the new worker collects it.
         copy: u32,
     },
-    /// From a newer binary. Skip it.
+    /// From a newer binary, on either side. Skip it.
     #[serde(other)]
     Unknown,
 }
@@ -75,7 +75,7 @@ pub struct Worker {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Program {
-    /// As in the list for a server.
+    /// As in the list for a server, but `end` of an ended program is the place where it ended.
     #[serde(flatten)]
     pub listed: worker::Program,
     /// The descriptor of the worker's side of its terminal, or of the pipe with its output.

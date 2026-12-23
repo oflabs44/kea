@@ -136,7 +136,7 @@ The worker knows no notifications from the server, and skips each one.
 **`become`:** the new binary first rehearses. When it takes over, the connection ends, and the next hello comes from it. When it does not, the answer is an error: `rehearsal` when nothing changed, or `way_back` when the old worker went on as a copy. The copy is another process, so it closes the connection after this answer, and its next hello has the new `pid`. [The hand-over](#the-hand-over) says how it works.
 
 - A path that is not absolute is refused with `invalid_params`.
-- The answer can take more than 10 seconds: the new binary has 5 seconds without progress in the rehearsal, and again in the take-over. The programs wait so long. Usually it is far below one second.
+- **The answer can take a little more than 2 minutes:** the rehearsal and the take-over have [60 seconds each](#how-long-it-may-take). The programs wait so long, and the server must wait longer. Usually it is far below one second.
 - Nothing stops a `become` that began, also not the end of its connection. A server that connects meanwhile waits, and then gets the hello of the worker that goes on. One that connected before and is not the server yet is closed when the new binary takes over.
 - After a way back, a new `become` is possible.
 
@@ -359,11 +359,26 @@ What a worker gives to the binary that takes its place. It never goes to a serve
 
 1. **Rehearsal.** The worker runs the binary in a child, and gives it everything. The binary takes it, and says `ready`. The worker compares that with what it has, and ends the child.
 2. **Take-over.** The worker makes a copy of itself (`fork`), and becomes the binary (`exec`). So the process stays the same, and is still the parent of its programs. The copy gives it everything again, compares its `ready`, says `go`, and ends.
-3. **Way back.** When the binary ends, says something else, or takes nothing and says nothing for 5 seconds, the copy ends it and goes on as the worker.
+3. **Way back.** When the binary ends, gives a wrong answer, or is [too slow](#how-long-it-may-take), the copy ends it and goes on as the worker.
 
 - **The binary cannot tell the rehearsal from the take-over.** It must touch nothing before `go`: no output, no program, not the socket. When the connection ends without `go`, it ends.
 - After `go`, there is no way back: the new binary reads output, and the copy would not have it.
-- **The 5 seconds** are from the last progress, not for all of it, so a large project is not refused. 20 programs with full logs take about 0.15 seconds together.
+
+### How long it may take
+
+The programs stand still meanwhile, and the worker hears nobody. So there are two limits, each for the rehearsal and again for the take-over:
+
+- **5 seconds without progress:** the binary takes nothing and says nothing. This finds one that hangs.
+- **60 seconds for all of it,** also when it makes progress all the time.
+
+20 programs with full logs take about 0.15 seconds together. The environment variable `KEA_UPDATE_LIMIT` of the worker makes the 60 seconds shorter, never longer. It is only for tests.
+
+### What can still go wrong
+
+- **Until `go`, both processes of the take-over are needed.** When the copy dies before it said `go`, the new binary does not have everything, or does not know that it is the worker. It ends, and **every program of the project ends with it.** The death of the new binary costs only the exit codes.
+- **This is most likely when memory runs out,** because an update needs room for a second copy of the logs and the states. With 20 full logs and 75 MB of states, the worker went from 209 MB to a peak of 430 MB. So the server [looks at the free memory first](#what-the-server-must-do), and updates one worker at a time.
+- **After `go`,** a crash of the new binary ends every program, as any crash of a worker does.
+- **What a bad binary started:** the rehearsal has a process group of its own, and the worker ends the whole group. A process that left the group lives on, and so does one that was started in the take-over. It can have the lock and the terminals open. Then the project gets no new worker until that process ends. A real `kea` starts nothing before `go`.
 
 ### What it holds
 
@@ -383,17 +398,33 @@ The binary answers with `ready`: each program with the end of its output. Then c
 - `theirs` is the program's side of its terminal, and null for a plain program. It is open at every moment of an update, or macOS could drop output that waits: [see here](#what-watch-sends).
 - `listener`, `lock`, `output`, and `theirs` are the numbers of descriptors that stay open. **Nothing else stays open.** Once the binary has them, it marks everything that it has open as close-on-exec, also what it was not told about, so no program gets any of it. The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
 - `since` is the time when the worker stopped reading: [the time of output](#the-time-of-output) that waited.
-- `tie` is `"child"`, or `{"adopted":{"started":…}}` after a way back: [the proof](#whose-process-id-is-it), or null when the program had ended by then.
+- `end` of an ended program is the place where it ended. The log can go on after it, when another process still wrote.
+- `tie` is `"child"`, or `{"adopted":{"started":…}}` after a way back: [the proof](#whose-process-id-is-it), or null when the program had ended by then. `started` is a number that the system gives a process once. A binary compares it only with what the same system says, and reads nothing else in it.
 - A program that ended, and still has output in the system, is read to its end first. So each one runs or is ended.
 
 ### When the two do not know the same
 
-- **A field, message, or kind of frame that the binary does not know:** it skips it. So a new one must be safe to skip, as on the link to a server.
+- **A field, message, or kind of frame that one side does not know:** it skips it. So a new one must be safe to skip, as on the link to a server. This holds in both directions: before `ready`, a newer binary may say something that the old worker does not know, such as how far it is. That starts the 5 seconds again, but not the 60.
 - **Any other change raises the version.** The two versions fit by [the same rule](#do-two-versions-fit). When they do not, the binary ends, and the worker refuses `become` with `rehearsal`.
 - A new binary must read what each older one gives, as long as such a worker can still run.
 - Saved messages: `crates/kea-protocol/tests/protocol/hand-over-1.txt`.
 
 **It holds output, input, and states, so it is as secret as they are.** It is in no file and has no name, so no other process can open it, and an error about it never repeats what is in it.
+
+### What the server must do
+
+For whoever writes the server's side of an update:
+
+1. **Each version of `kea` has a path of its own.** Never overwrite or remove a file that a worker may be told to become. Write a new one beside it, and then rename it.
+2. **Send `become` only when it is needed,** to one worker at a time, and only when there is enough free memory for a second copy of its logs and states.
+3. **Wait for the answers to open requests first.** When the update works, the ones on their way are lost.
+4. **After `become`, send nothing** and keep typed keys, until the next hello or a refusal. Wait longer than both limits together, so more than 2 minutes.
+5. **When the connection ends,** connect again, and compare `pid` and `versions` of the hello. `watch` each program from the last place that you have. Take the end of a program from the list: no `ended` comes for one that ended before you connected.
+6. **After `rehearsal`,** nothing changed. Show the reason, and do not try the same file again by yourself.
+7. **After `way_back`,** use the new `pid`. Tell the user that the exit codes of the running programs will be unknown. Do not try this version again.
+8. **When nobody listens after the connection ended,** the worker is gone, and its programs in a terminal with it. Plain programs can live on, and belong to nobody.
+9. **Never use `MainPID` or `Result` of the systemd unit.** After a way back they are `0` and `exit-code`, and the unit runs well.
+10. **Never stop the unit during an update.** That ends everything.
 
 ## What a new version may do
 
