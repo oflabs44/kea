@@ -11,12 +11,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use tokio::net::UnixStream;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::launch::{self, Launch, Way, What};
 use crate::{Begun, Config, environment, file, is_locked, private_folder};
 
-/// How long all of it may take, also the wait for somebody else who starts it.
+/// How long the wait for somebody else who starts it may take, and then how long the new server has
+/// until it listens. The question to systemd or launchd in between has a limit of its own.
 const LIMIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(10);
 
@@ -37,12 +38,11 @@ pub enum Outcome {
 
 /// Makes sure that a server listens. An error is for a person.
 pub async fn start(config: &Config) -> Result<Outcome, String> {
-    let until = Instant::now() + LIMIT;
     let folder = &config.folder;
     let socket = folder.join("socket");
     private_folder(folder).map_err(|e| e.to_string())?;
     // It is free again when this is done, or when this process is killed.
-    let _lock = take(&folder.join(LOCK), until).await?;
+    let _lock = take(&folder.join(LOCK), Instant::now() + LIMIT).await?;
     if listens(&socket).await {
         return Ok(Outcome::RunsAlready);
     }
@@ -83,7 +83,7 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
             () = started.over() => comes_from_another(folder, &socket).await,
         }
     };
-    let why = match timeout_at(until, first).await {
+    let why = match timeout(LIMIT, first).await {
         Ok(Some(outcome)) => return Ok(outcome),
         Ok(None) => match said(&log) {
             Some(said) => said,

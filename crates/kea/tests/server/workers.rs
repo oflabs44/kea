@@ -944,7 +944,7 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
 }
 
 fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
-    let home = Home::with_workers(way);
+    let home = Home::alone(way);
     // A server whose own program is replaced while it runs, by one that only fails.
     let kea = home.path.join("kea");
     let mut copy = Command::new("cp");

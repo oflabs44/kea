@@ -12,7 +12,15 @@ use crate::client::{Home, Server, Way, eventually};
 use crate::workers::tab;
 
 pub fn home() -> (Home, Server) {
-    let home = Home::with_workers(Way::Session);
+    with_project(Home::with_workers(Way::Session))
+}
+
+/// For a test that floods or has a limit: no other test runs meanwhile.
+pub fn home_alone() -> (Home, Server) {
+    with_project(Home::alone(Way::Session))
+}
+
+fn with_project(home: Home) -> (Home, Server) {
     let server = home.serve();
     home.run(&["project", "new", "shop", "--folder", &home.mark()]);
     (home, server)
@@ -134,7 +142,7 @@ fn a_new_server_has_the_same_screen() {
 /// A read right after the start waits until the server has read all that the worker kept.
 #[test]
 fn the_first_read_of_a_new_server_has_everything() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     let pane = tab(&home, "seq 900000; echo end; sleep 1000");
     shows(&home, pane, "end");
     server.kill();
@@ -145,7 +153,7 @@ fn the_first_read_of_a_new_server_has_everything() {
 /// The library gives the memory back, so many panes one after the other need no more than one.
 #[test]
 fn an_ended_pane_leaves_no_screen() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     let pid = server.process.id().to_string();
     let memory = || {
         let out = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output();
@@ -164,11 +172,17 @@ fn an_ended_pane_leaves_no_screen() {
         }
         home.run(&["pane", "end", &pane.to_string()]);
     }
-    let last = memory();
-    assert!(
-        last < first + 30,
-        "{first} MB with one, {last} MB after all"
-    );
+    // macOS takes the memory back some seconds later.
+    let until = Instant::now() + Duration::from_secs(15);
+    let mut last = memory();
+    while last >= first + 30 {
+        assert!(
+            Instant::now() < until,
+            "{first} MB with one, {last} MB after all"
+        );
+        sleep(Duration::from_millis(100));
+        last = memory();
+    }
 }
 
 #[test]
@@ -215,7 +229,7 @@ fn output_that_was_lost_is_told() {
 
 #[test]
 fn a_flood_stops_no_other_terminal() {
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     let mut floods: Vec<_> = (0..3).map(|_| tab(&home, "exec yes flood")).collect();
     let quiet = tab(
         &home,
@@ -274,7 +288,7 @@ fn a_costly_flood_stops_nobody(project: &str) {
         // A reset.
         r#"$x = "\ec" x 32768"#,
     ];
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     home.run(&["project", "new", "other", "--folder", &home.mark()]);
     fs::write(home.path.join("asks.pl"), ASKS_ON).unwrap();
     tab(&home, r#"exec perl "$0asks.pl" "$0""#);
@@ -331,7 +345,7 @@ fn a_costly_flood_stops_no_program_of_its_project() {
 /// What a flood left out is not what a person looks for after it.
 #[test]
 fn the_end_of_a_costly_flood_is_shown() {
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     let script = r#"perl -e 'print "\ec" x 300000'; printf '\r\nthe prompt'; sleep 1000"#;
     let pane = tab(&home, script);
     eventually("the prompt", || {
@@ -464,7 +478,7 @@ fn a_new_connection_of_the_same_server_goes_on() {
 
 #[test]
 fn each_question_gets_one_answer_in_time_over_restarts() {
-    let (home, mut server) = home();
+    let (home, mut server) = home_alone();
     fs::write(home.path.join("asks.pl"), ASKS).unwrap();
     tab(&home, r#"exec perl "$0asks.pl" "$0""#);
     let log = || fs::read_to_string(home.path.join("asked")).unwrap_or_default();

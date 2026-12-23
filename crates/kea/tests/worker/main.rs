@@ -6,6 +6,8 @@
 mod client;
 #[path = "../common/guard.rs"]
 mod guard;
+#[path = "../common/room.rs"]
+mod room;
 mod update;
 
 use std::io::{ErrorKind, Read, Write};
@@ -777,7 +779,7 @@ while True:
         time.sleep(0.001)
         if len(rest) == 64: rest = stamp()
 ";
-    let worker = Worker::new();
+    let worker = Worker::alone();
     let (mut server, _) = worker.serve();
     server.sh(1, "read x; printf '?'; cat");
     let stamps = [CLOCK, STAMPS].concat();

@@ -513,7 +513,10 @@ fn the_server_and_each_worker_have_a_group_of_their_own() {
 
 /// A home whose login shell reads this file.
 fn home_with_login(startup: &str) -> Home {
-    let home = Home::with_workers(Way::Session);
+    with_login(Home::with_workers(Way::Session), startup)
+}
+
+fn with_login(home: Home, startup: &str) -> Home {
     fs::write(home.path.join(".bash_profile"), startup).unwrap();
     home
 }
@@ -792,7 +795,7 @@ fn an_environment_is_whole_or_not_taken() {
 fn a_startup_file_that_prints_much_stops_nobody() {
     let waits = "until [ -e ~/go ]; do sleep 0.02; done";
     let much = "head -c 7500000 /dev/zero | tr '\\0' x";
-    let home = home_with_login(&format!("{waits}; {much}\n"));
+    let home = with_login(Home::alone(Way::Session), &format!("{waits}; {much}\n"));
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     fs::write(home.path.join("go"), "").unwrap();
