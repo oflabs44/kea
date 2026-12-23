@@ -80,6 +80,8 @@ pub struct Program {
     pub listed: worker::Program,
     /// The descriptor of the worker's side of its terminal, or of the pipe with its output.
     pub output: i32,
+    /// The descriptor of the program's side of its terminal. `None` for a plain program.
+    pub theirs: Option<i32>,
     /// The place where the output that follows starts.
     pub start: Place,
     /// Since when nobody reads its output.

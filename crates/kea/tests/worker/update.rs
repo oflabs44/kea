@@ -615,6 +615,7 @@ fn hand_over(
             end: Place(103),
         },
         output: kept[2],
+        theirs: None,
         start: Place(100),
         since: Time(1),
         tie: Tie::Adopted { started: Some(1) },

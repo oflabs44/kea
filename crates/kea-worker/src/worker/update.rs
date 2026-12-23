@@ -127,7 +127,7 @@ impl Worker {
             self.listener.as_raw_fd(),
             self.lock.as_raw_fd(),
         ];
-        kept.extend(self.programs.values().map(Program::output));
+        kept.extend(self.programs.values().flat_map(Program::descriptors));
         kept.iter().for_each(|fd| sys::keep_on_exec(*fd, true));
         let from = from.as_raw_fd().to_string();
         let e = sys::exec(binary, &["worker", "--hand-over", &from]);

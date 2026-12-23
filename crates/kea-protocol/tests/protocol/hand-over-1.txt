@@ -1,7 +1,7 @@
 2 {"jsonrpc":"2.0","method":"worker","params":{"versions":{"version":1,"oldest":1},"state":"/run/user/1000/kea/dev/shop","project":"new checkout","machine":"0123456789abcdef0123456789abcdef","listener":4,"lock":3,"files":[1024,524288]}}
-2 {"jsonrpc":"2.0","method":"program","params":{"program":7,"pid":4242,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":"running","end":5000,"output":6,"start":4500,"since":123456,"tie":"child"}}
-2 {"jsonrpc":"2.0","method":"program","params":{"program":8,"pid":4243,"command":"/usr/bin/nvim","folder":[47,255],"kind":"plain","state":"running","end":0,"output":7,"start":0,"since":123456,"tie":{"adopted":{"started":987654}}}}
-2 {"jsonrpc":"2.0","method":"program","params":{"program":9,"pid":4244,"command":"claude","folder":"/home/a/shop","kind":"plain","state":{"ended":"unknown"},"end":12,"output":8,"start":0,"since":123456,"tie":{"adopted":{"started":null}}}}
+2 {"jsonrpc":"2.0","method":"program","params":{"program":7,"pid":4242,"command":"claude","folder":"/home/a/shop","kind":{"terminal":{"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16},"answered":4096}},"state":"running","end":5000,"output":6,"theirs":9,"start":4500,"since":123456,"tie":"child"}}
+2 {"jsonrpc":"2.0","method":"program","params":{"program":8,"pid":4243,"command":"/usr/bin/nvim","folder":[47,255],"kind":"plain","state":"running","end":0,"output":7,"theirs":null,"start":0,"since":123456,"tie":{"adopted":{"started":987654}}}}
+2 {"jsonrpc":"2.0","method":"program","params":{"program":9,"pid":4244,"command":"claude","folder":"/home/a/shop","kind":"plain","state":{"ended":"unknown"},"end":12,"output":8,"theirs":null,"start":0,"since":123456,"tie":{"adopted":{"started":null}}}}
 5 hex 0000000000000007000000000000119400500018000800101b5b48
 2 {"jsonrpc":"2.0","method":"size","params":{"program":7,"at":4500,"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}}
 3 hex 00000000000000070000000000001194000000000001e2406869

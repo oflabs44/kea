@@ -122,14 +122,14 @@ When the connection ends before the answer, the next list of programs says if a 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
 - `folder`: an absolute path, or the start is refused with `invalid_params`.
-- The number of programs has a limit, because the system limits the open files of a process: about 1000, or fewer when the hard limit of the system is lower. A start above it is refused with `system`. The worker raises only its own soft limit. A program gets the limits that the worker was started with.
+- The number of programs has a limit, because the system limits the open files of a process: about 500 with a terminal, or fewer when the hard limit of the system is lower. A start above it is refused with `system`. The worker raises only its own soft limit. A program gets the limits that the worker was started with.
 - `env`: pairs of name and value. A name is not empty and has no `=`, or the start is refused with `invalid_params`: the sender leaves such a variable out. See [The environment](#the-environment).
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
 
 The worker knows no notifications from the server, and skips each one.
 
-**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program closes its terminal while input still waits for it, one `input_dropped` has the bytes of all that waited. Input has no number and no other answer, because each key is one.
+**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program ends while input still waits for it, one `input_dropped` has the bytes of all that waited. Input for a program that closed its terminal waits there, until a process opens it again. Input has no number and no other answer, because each key is one.
 
 **State (kind 5)** is a picture of the whole terminal at a place, written as plain terminal output. The worker keeps it, drops the output before that place, and never reads it. It ignores one that is older than what it has, for a place that its output does not have, or for a program that is unknown or plain. There is no answer. A state has no time, because the server never answers a question in it.
 
@@ -177,6 +177,8 @@ A second `watch` for a program replaces the first. The worker does this, in this
 5. It sends the output, with a new `size` where it changed.
 
 **A program waits while its watcher is slow.** The worker then stops reading, and the terminal fills. A full log drops its oldest output, but never what a connected watcher did not get yet. So output is lost only when nobody watches the program, also after the worker closed a connection that took nothing for 5 seconds.
+
+**What a program wrote last is not lost when it ends while it waits.** Linux keeps it. macOS drops it 0.6 seconds after the last process closed the terminal, so the worker keeps the program's side open too, on both systems. On macOS, such a program then ends only when the worker has read everything. If `Ctrl+S` holds its output, `kill` lets the output go on, so that it can end.
 
 ### The time of output
 
@@ -234,7 +236,7 @@ A refusal has one of these. The numbers below zero are from the standard, which 
 | 3 | `id_in_use` | About the ID |
 | 4 | `running` | `forget` for a program that runs |
 | 5 | `ended` | The program ended |
-| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program. Also input for a program that closed its terminal. |
+| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program |
 | 7 | `no_such_place` | `watch` from a place after the end of the output, or input that `answers` one |
 | 8 | `folder` | The folder cannot be entered |
 | 9 | `command` | The command cannot be started |
@@ -362,7 +364,7 @@ The frames of this document, with other messages, in this order:
 | | Content |
 | --- | --- |
 | `worker` | `versions` (of the hand-over), `state`, `project`, `machine`, `listener`, `lock`, and `files`: the limits for open files that a program gets |
-| for each program: `program` | The fields of [the list](#the-list-of-programs), and `output`, `start`, `since`, `tie` |
+| for each program: `program` | The fields of [the list](#the-list-of-programs), and `output`, `theirs`, `start`, `since`, `tie` |
 | State (kind 5) | The state, if there is one |
 | `size`, Output (kind 3) | The log from `start` on, as after a `watch` |
 | Input (kind 4) | What the program did not take yet. `answers` is 0. |
@@ -370,7 +372,8 @@ The frames of this document, with other messages, in this order:
 
 The binary answers with `ready`: each program with the end of its output. Then comes `go`, with the process ID of the copy, which the new worker collects.
 
-- `listener`, `lock`, and `output` are the numbers of descriptors that stay open. **Nothing else stays open.** The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
+- `theirs` is the program's side of its terminal, and null for a plain program. It is open at every moment of an update, or macOS could drop output that waits: [see here](#what-watch-sends).
+- `listener`, `lock`, `output`, and `theirs` are the numbers of descriptors that stay open. **Nothing else stays open.** The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
 - `since` is the time when the worker stopped reading: [the time of output](#the-time-of-output) that waited.
 - `tie` is `"child"`, or `{"adopted":{"started":…}}` after a way back: [the proof](#whose-process-id-is-it), or null when the program had ended by then.
 - A program that ended, and still has output in the system, is read to its end first. So each one runs or is ended.

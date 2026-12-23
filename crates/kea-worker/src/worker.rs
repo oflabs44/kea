@@ -55,8 +55,7 @@ const UNCLAIMED: Duration = Duration::from_secs(10);
 /// The most that is read at once, in bytes.
 const BUFFER: usize = 64 << 10;
 
-/// How often to look at what nothing tells: a terminal that no process has open, and a program
-/// that is not a child.
+/// How often to look at what nothing tells: the end of a program that is not a child.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// `Unclaimed` → `Empty` → `Working` → `Ending`. Without a program, the first two end too: when
@@ -120,6 +119,7 @@ pub fn run(config: Config) -> io::Result<()> {
         project,
         machine,
     } = config;
+    sys::keep_open_files()?;
     let lock = File::open(&state)?;
     lock.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => io::Error::other("this project already has a worker"),
@@ -258,9 +258,6 @@ impl Worker {
                 until.push(Instant::now());
             } else {
                 read.extend(program.readable());
-                if program.can_be_opened_again() {
-                    until.push(Instant::now() + LOOK_AGAIN);
-                }
             }
         }
         if let Life::Unclaimed { until: time } = self.life {
@@ -510,13 +507,7 @@ impl Worker {
     fn input(&mut self, server: &mut Server, input: Input) {
         let id = input.program;
         let taken = match self.programs.get_mut(&id) {
-            Some(program) => {
-                if program.can_be_opened_again() {
-                    // It may have opened its terminal since the last look.
-                    read(id, program, Some(server), &mut self.buffer);
-                }
-                program.input(input)
-            }
+            Some(program) => program.input(input),
             None => Err(Dropped {
                 bytes: input.bytes.len() as u64,
                 reason: Reason::NoSuchProgram,
@@ -538,9 +529,7 @@ impl Worker {
             }
             // Before the read, so that the read takes everything that it wrote before its end.
             program.look_for_exit();
-            let now = program.drains()
-                || program.can_be_opened_again()
-                || program.readable().is_some_and(|fd| ready.readable(fd));
+            let now = program.drains() || program.readable().is_some_and(|fd| ready.readable(fd));
             if !now || Worker::is_held(self.server.as_ref(), *id, program) {
                 continue;
             }
