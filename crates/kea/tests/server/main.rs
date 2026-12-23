@@ -2,6 +2,7 @@
 
 mod alone;
 mod arrange;
+mod attach;
 mod client;
 mod crashes;
 mod events;
@@ -9,6 +10,8 @@ mod events;
 mod guard;
 mod screens;
 mod strange;
+mod streams;
+mod typing;
 mod workers;
 
 use std::collections::BTreeSet;

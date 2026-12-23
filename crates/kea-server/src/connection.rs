@@ -1,26 +1,33 @@
-//! One client. Its task reads a request, does it, and writes the answer, one after the other. So a
-//! client that does not read stops only itself, and nothing piles up for it. A command that waits
-//! for a worker runs beside that, and its answer comes when it is done.
+//! One client. Its task reads, does what is asked, and writes, and no part of that waits for
+//! another: a key gets through while output goes out. What the client does not take has a limit:
+//! answers stop the reading of requests, and the streams drop output ([`crate::streams`]). A command
+//! that waits for a worker runs beside that, and its answer comes when it is done.
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    self, Ask, Called, Commands, Event, FromClient, RequestId, encode_answer,
+    self, Ask, Called, Commands, Event, FromClient, PaneName, Piece, RequestId, StreamId, Tell,
+    encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::Position;
-use kea_protocol::worker::Done;
+use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, watch};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::time::{Instant, sleep_until};
 
+use crate::commands;
 use crate::core::{Core, Phase};
 use crate::model::Refusal;
+use crate::streams::{Next, Stream};
 
 /// How long a client has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -30,6 +37,13 @@ const READ: usize = 64 << 10;
 /// So many slow commands of one client run at the same time. Then it is not read.
 const SLOW: usize = 16;
 
+/// So many bytes can wait for a client that does not take its answers. Then it is not read. One
+/// more answer can come on top, and those of the slow commands.
+const MOST_WAITS: usize = 1 << 20;
+
+/// So many terminals can one client show, because each can keep some output for it.
+const MOST_STREAMS: usize = 256;
+
 /// What the client gets without asking.
 enum Subscription {
     None,
@@ -37,18 +51,92 @@ enum Subscription {
     From(Position),
 }
 
+/// What the client can still do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Talks,
+    /// It asks nothing more, but can still take the answers.
+    OnlyListens,
+    /// The server stops. The client gets its last answers, and hears that its streams are over.
+    Closes,
+}
+
 struct Connection {
     core: Arc<Core>,
-    stream: UnixStream,
+    reader: OwnedReadHalf,
     /// What came and is not read yet.
     buffer: Vec<u8>,
+    writer: OwnedWriteHalf,
+    out: Out,
     agreement: Agreement,
+    stage: Stage,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
     slow: Slow,
+    streams: Shows,
 }
 
-type Finished = (RequestId, Result<Called, Refusal>);
+/// What goes to the client next.
+#[derive(Default)]
+struct Out {
+    bytes: Vec<u8>,
+    written: usize,
+}
+
+impl Out {
+    fn waits(&self) -> usize {
+        self.bytes.len() - self.written
+    }
+
+    fn push(&mut self, frame: Vec<u8>) {
+        if self.waits() == 0 {
+            // This also gives the room of a large answer back.
+            (self.bytes, self.written) = (frame, 0);
+        } else {
+            self.bytes.extend(frame);
+        }
+    }
+}
+
+/// The terminals that the client shows.
+#[derive(Default)]
+struct Shows {
+    /// Whose turn it is comes first.
+    turns: VecDeque<Arc<Stream>>,
+    /// The highest number that the client used.
+    last: Option<StreamId>,
+    /// The one that the client typed in last. It has every second turn, so that no echo waits for
+    /// the output of all others, and so that it does not stop them either.
+    typed: Option<StreamId>,
+    typed_had_its_turn: bool,
+    /// Something changed for one of them.
+    wake: Arc<Notify>,
+}
+
+impl Shows {
+    fn find(&self, id: StreamId) -> Option<&Arc<Stream>> {
+        self.turns.iter().find(|stream| stream.id == id)
+    }
+
+    fn take(&mut self, id: StreamId) -> Option<Arc<Stream>> {
+        let at = self.turns.iter().position(|stream| stream.id == id)?;
+        self.turns.remove(at)
+    }
+}
+
+enum Finished {
+    Command(RequestId, Result<Called, Refusal>),
+    /// The pane of a stream can be shown now, or not.
+    Attach(RequestId, Attach, Result<(), Refusal>),
+}
+
+/// What a client wants to show.
+struct Attach {
+    stream: StreamId,
+    pane: PaneName,
+    size: Option<Size>,
+    from: Option<String>,
+}
 
 /// The slow commands of this client. They go on when it goes, so that none is half done.
 struct Slow {
@@ -61,6 +149,7 @@ struct Slow {
 /// next frame starts.
 pub async fn serve(core: Arc<Core>, stream: UnixStream) {
     let (tell, done) = mpsc::channel(SLOW);
+    let (reader, writer) = stream.into_split();
     let mut connection = Connection {
         slow: Slow {
             open: 0,
@@ -69,16 +158,21 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         },
         revisions: core.revisions(),
         core,
-        stream,
+        reader,
         buffer: Vec::new(),
+        writer,
+        out: Out::default(),
         agreement: Agreement::TooOld,
+        stage: Stage::Talks,
         subscription: Subscription::None,
+        streams: Shows::default(),
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
     if matches!(greeted, Ok(Ok(()))) {
         // An error says only that the client is gone or makes no sense. Both end here.
         let _ = connection.talk().await;
     }
+    connection.detach_all();
 }
 
 /// Tells a client that the server has no place for it.
@@ -96,7 +190,7 @@ pub fn turn_away(stream: UnixStream) {
 
 impl Connection {
     async fn greet(&mut self) -> io::Result<()> {
-        let hello = next(&mut self.stream, &mut self.buffer).await?;
+        let hello = next(&mut self.reader, &mut self.buffer).await?;
         let FromClient::Hello(hello) = hello.map_err(refused_hello)? else {
             return Err(io::ErrorKind::InvalidData.into());
         };
@@ -107,137 +201,353 @@ impl Connection {
             machine: self.core.machine.clone(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
         };
-        self.write(hello.encode()).await
+        self.write(hello.encode())
     }
 
     async fn talk(&mut self) -> io::Result<()> {
         loop {
+            // Answers never wait for the output of a terminal, except for one frame.
+            let pause = match self.out.waits() {
+                0 => self.take_turns()?,
+                _ => None,
+            };
+            let (open, waits) = (self.slow.open, self.out.waits());
+            let is_last = self.stage != Stage::Talks;
+            if is_last && open == 0 && waits == 0 && self.streams.turns.is_empty() {
+                return Ok(());
+            }
             let mut revisions = self.revisions.clone();
             let is_subscribed = matches!(self.subscription, Subscription::From(_));
-            let (open, buffer, stream) = (self.slow.open, &mut self.buffer, &mut self.stream);
+            let Connection {
+                core,
+                reader,
+                buffer,
+                writer,
+                out,
+                slow,
+                streams,
+                ..
+            } = self;
+            let reads = !is_last && open < SLOW && waits < MOST_WAITS;
             // Each can be dropped at any moment without losing anything.
-            let core = self.core.clone();
             let message = tokio::select! {
-                message = next(stream, buffer), if open < SLOW => message,
-                Some((id, called)) = self.slow.done.recv(), if open > 0 => {
-                    self.slow.open -= 1;
-                    self.done(id, called).await?;
+                written = writer.write(&out.bytes[out.written..]), if waits > 0 => {
+                    match written? {
+                        0 => return Err(io::ErrorKind::WriteZero.into()),
+                        some => out.written += some,
+                    }
                     continue;
                 }
-                _ = revisions.changed(), if is_subscribed => {
-                    self.tell_changes().await?;
+                message = next(reader, buffer), if reads => message,
+                Some(finished) = slow.done.recv(), if open > 0 => {
+                    slow.open -= 1;
+                    self.finish(finished)?;
                     continue;
                 }
-                () = core.reaches(Phase::Closed), if open == 0 => return Ok(()),
-            };
-            let message = match message {
-                Ok(message) => message,
-                Err(e) => return self.last_answers(e).await,
+                // Several changes while a client is slow come as one.
+                _ = revisions.changed(), if is_subscribed && waits == 0 => {
+                    self.tell_changes()?;
+                    continue;
+                }
+                () = streams.wake.notified() => continue,
+                () = sleep_until(pause.unwrap_or_else(Instant::now)), if pause.is_some() => continue,
+                () = core.reaches(Phase::Closed), if self.stage != Stage::Closes => {
+                    self.stage = Stage::Closes;
+                    for stream in &self.streams.turns {
+                        stream.stop();
+                    }
+                    continue;
+                }
             };
             match message {
-                Err(refused) => self.write(refused.encode()).await?,
-                Ok(FromClient::Hello(_)) => return Err(io::ErrorKind::InvalidData.into()),
-                Ok(FromClient::Notification) => {}
-                Ok(FromClient::Unknown { .. }) => {
-                    let why = "this server does not know this kind of frame";
-                    self.refuse(None, Reason::UnknownMessage, why).await?;
+                Ok(message) => self.hear(message).await?,
+                // A client can say that it asks nothing more, and still wait for answers.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.stage = Stage::OnlyListens;
+                    self.subscription = Subscription::None;
+                    self.detach_all();
                 }
-                Ok(FromClient::Request { id, ask }) => self.answer(id, ask).await?,
+                Err(e) => {
+                    let out = &self.out;
+                    self.writer.write_all(&out.bytes[out.written..]).await?;
+                    return Err(e);
+                }
             }
         }
     }
 
-    /// A client can say that it asks nothing more, and still wait for answers.
-    async fn last_answers(&mut self, e: io::Error) -> io::Result<()> {
-        while e.kind() == io::ErrorKind::UnexpectedEof && self.slow.open > 0 {
-            if let Some((id, called)) = self.slow.done.recv().await {
-                self.slow.open -= 1;
-                self.done(id, called).await?;
+    /// Takes one frame from the streams. When none has one, this can give the moment to ask again.
+    fn take_turns(&mut self) -> io::Result<Option<Instant>> {
+        let typed = self
+            .streams
+            .typed
+            .filter(|_| !self.streams.typed_had_its_turn);
+        let mut pause: Option<Instant> = None;
+        // The one with the first turn is asked again in the round.
+        for turn in 0..=self.streams.turns.len() {
+            let stream = match turn {
+                0 => typed.and_then(|typed| self.streams.find(typed).cloned()),
+                _ => self.streams.turns.pop_front().inspect(|stream| {
+                    self.streams.turns.push_back(stream.clone());
+                }),
+            };
+            let Some(stream) = stream else { continue };
+            match stream.next(&self.core.engine) {
+                Next::Frame(frame) => {
+                    self.streams.typed_had_its_turn = turn == 0;
+                    self.write(frame)?;
+                    return Ok(None);
+                }
+                Next::Nothing(until) => {
+                    pause = [pause, until].into_iter().flatten().min();
+                }
+                Next::Over => self.detach(stream.id),
             }
         }
-        Err(e)
+        self.streams.typed_had_its_turn = false;
+        Ok(pause)
+    }
+
+    async fn hear(&mut self, message: Result<FromClient, Refused<RequestId>>) -> io::Result<()> {
+        match message {
+            Err(refused) => self.write(refused.encode()),
+            Ok(FromClient::Hello(_)) => Err(io::ErrorKind::InvalidData.into()),
+            Ok(FromClient::Tell(tell)) => {
+                self.listen(tell);
+                Ok(())
+            }
+            Ok(FromClient::Input(piece)) => {
+                self.input(piece);
+                Ok(())
+            }
+            Ok(FromClient::Unknown { .. }) => {
+                let why = "this server does not know this kind of frame";
+                self.refuse(None, Reason::UnknownMessage, why)
+            }
+            Ok(FromClient::Request { id, ask }) => self.answer(id, ask).await,
+        }
+    }
+
+    // ---- Streams ----
+
+    fn listen(&mut self, tell: Tell) {
+        match tell {
+            Tell::Taken { stream, bytes } => {
+                if let Some(stream) = self.streams.find(stream) {
+                    stream.taken(bytes);
+                }
+            }
+            Tell::Show { stream } => {
+                if let Some(stream) = self.streams.find(stream) {
+                    self.core.streams.show(stream);
+                }
+            }
+            Tell::Resize { stream, size } => {
+                if let Some(stream) = self.streams.find(stream)
+                    && commands::is_possible(size)
+                {
+                    let wanted = self.core.streams.used(stream, Some(size));
+                    self.resize(&stream.clone(), wanted);
+                }
+            }
+            Tell::Detach { stream } => self.detach(stream),
+            Tell::Unknown => {}
+        }
+    }
+
+    fn input(&mut self, Piece { stream, bytes }: Piece) {
+        let Some(stream) = self.streams.find(stream).cloned() else {
+            return;
+        };
+        if !stream.types(bytes.len()) {
+            return;
+        }
+        self.streams.typed = Some(stream.id);
+        // The size first, so that the program answers the key in it.
+        let wanted = self.core.streams.used(&stream, None);
+        self.resize(&stream, wanted);
+        match self.core.link(&stream.terminal.0) {
+            Some(link) => link.types(bytes, stream),
+            None => stream.passed(bytes.len(), Some(Reason::NoWorker)),
+        }
+    }
+
+    fn resize(&self, stream: &Stream, wanted: Option<Size>) {
+        let (worker, program) = &stream.terminal;
+        if let Some(size) = wanted
+            && let Some(link) = self.core.link(worker)
+        {
+            link.wants_size(*program, size);
+        }
+    }
+
+    fn detach(&mut self, id: StreamId) {
+        if let Some(stream) = self.streams.take(id) {
+            let wanted = self.core.streams.detach(&stream);
+            self.resize(&stream, wanted);
+        }
+    }
+
+    fn detach_all(&mut self) {
+        while let Some(stream) = self.streams.turns.front() {
+            self.detach(stream.id);
+        }
+    }
+
+    fn attach(&mut self, attach: Attach) -> Result<Done, Refusal> {
+        let Attach {
+            stream,
+            pane,
+            size,
+            from,
+        } = attach;
+        let (terminal, ended) = commands::to_show(&self.core, &pane, from.as_deref())?;
+        let wake = self.streams.wake.clone();
+        let stream = Arc::new(Stream::new(stream, terminal, size, wake));
+        let wanted = self.core.streams.attach(&stream, ended)?;
+        self.resize(&stream, wanted);
+        self.streams.turns.push_back(stream);
+        Ok(Done {})
+    }
+
+    /// Whether a stream with this number can begin.
+    fn can_attach(&mut self, stream: StreamId, size: Option<Size>) -> Result<(), Refusal> {
+        let refuse = |reason, why: &str| {
+            let why = why.to_owned();
+            Err(Refusal { reason, why })
+        };
+        if self.streams.last >= Some(stream) {
+            let why = "the number of a new stream must be higher than all before";
+            return refuse(Reason::InvalidParams, why);
+        }
+        if !size.is_none_or(commands::is_possible) {
+            return refuse(Reason::InvalidParams, "a terminal cannot have this size");
+        }
+        if self.streams.turns.len() >= MOST_STREAMS {
+            return refuse(Reason::NoRoom, "one client can show at most 256 terminals");
+        }
+        self.streams.last = Some(stream);
+        Ok(())
+    }
+
+    // ---- Requests ----
+
+    fn finish(&mut self, finished: Finished) -> io::Result<()> {
+        match finished {
+            Finished::Command(id, called) => self.done(id, called),
+            Finished::Attach(id, attach, found) => {
+                let attached = match self.stage {
+                    Stage::Talks => found.and_then(|()| self.attach(attach)),
+                    // Nobody would take its output.
+                    Stage::OnlyListens | Stage::Closes => Err(Refusal {
+                        reason: Reason::Stopped,
+                        why: "the connection ends".to_owned(),
+                    }),
+                };
+                self.done(id, attached)
+            }
+        }
     }
 
     async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {
         if !matches!(self.agreement, Agreement::Agreed { .. }) {
             let why = "the versions of the client and the server do not fit";
-            return self.refuse(Some(id), Reason::Version, why).await;
+            return self.refuse(Some(id), Reason::Version, why);
         }
         let core = self.core.clone();
         match ask {
             Ask::ListCommands {} => {
                 let commands = core.commands();
-                self.done(id, Ok(Commands { commands })).await
+                self.done(id, Ok(Commands { commands }))
             }
-            Ask::DescribeCommand { command } => self.done(id, core.describe(&command)).await,
+            Ask::DescribeCommand { command } => self.done(id, core.describe(&command)),
             Ask::CallCommand { command, args } if core.is_slow(&command) => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
                     let called = core.call(&command, args).await;
                     // The client can be gone.
-                    let _ = tell.send((id, called)).await;
+                    let _ = tell.send(Finished::Command(id, called)).await;
                 });
                 Ok(())
             }
             Ask::CallCommand { command, args } => {
                 let called = core.call(&command, args).await;
-                self.done(id, called).await
+                self.done(id, called)
             }
-            Ask::GetState {} => self.done(id, Ok(core.state())).await,
+            Ask::GetState {} => self.done(id, Ok(core.state())),
             Ask::Subscribe { after } => {
-                self.done(id, Ok(Done {})).await?;
+                self.done(id, Ok(Done {}))?;
                 self.revisions.borrow_and_update();
-                self.tell(after).await
+                self.tell(after)
+            }
+            Ask::Attach {
+                stream,
+                pane,
+                size,
+                from,
+            } => {
+                if let Err(refusal) = self.can_attach(stream, size) {
+                    return self.done(id, Err::<Done, _>(refusal));
+                }
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let found = commands::until_known(&core, &pane).await;
+                    let attach = Attach {
+                        stream,
+                        pane,
+                        size,
+                        from,
+                    };
+                    let _ = tell.send(Finished::Attach(id, attach, found)).await;
+                });
+                Ok(())
             }
             Ask::Unknown => {
                 let why = "this server does not know this method";
-                self.refuse(Some(id), Reason::UnknownMessage, why).await
+                self.refuse(Some(id), Reason::UnknownMessage, why)
             }
         }
     }
 
-    async fn done(
-        &mut self,
-        id: RequestId,
-        result: Result<impl Serialize, Refusal>,
-    ) -> io::Result<()> {
+    fn done(&mut self, id: RequestId, result: Result<impl Serialize, Refusal>) -> io::Result<()> {
         match result {
-            Ok(result) => self.write(encode_answer(&id, &result)).await,
-            Err(Refusal { reason, why }) => self.refuse(Some(id), reason, &why).await,
+            Ok(result) => self.write(encode_answer(&id, &result)),
+            Err(Refusal { reason, why }) => self.refuse(Some(id), reason, &why),
         }
     }
 
-    async fn refuse(&mut self, id: Option<RequestId>, reason: Reason, why: &str) -> io::Result<()> {
+    fn refuse(&mut self, id: Option<RequestId>, reason: Reason, why: &str) -> io::Result<()> {
         let why = why.to_owned();
-        self.write(Refused { id, reason, why }.encode()).await
+        self.write(Refused { id, reason, why }.encode())
     }
 
-    /// Several changes while a client was slow come as one.
-    async fn tell_changes(&mut self) -> io::Result<()> {
+    fn tell_changes(&mut self) -> io::Result<()> {
         self.revisions.borrow_and_update();
         match std::mem::replace(&mut self.subscription, Subscription::None) {
-            Subscription::From(after) => self.tell(Some(after)).await,
+            Subscription::From(after) => self.tell(Some(after)),
             Subscription::None => Ok(()),
         }
     }
 
-    async fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
+    fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
         let changed = self.core.since(after.as_ref());
         self.subscription = Subscription::From(changed.position.clone());
-        self.write(Event::Changed(changed).encode()).await
+        self.write(Event::Changed(changed).encode())
     }
 
-    async fn write(&mut self, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
+    fn write(&mut self, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
         // The state has a limit that keeps every message below its own.
         let frame = frame.map_err(io::Error::other)?;
-        self.stream.write_all(&frame).await
+        self.out.push(frame);
+        Ok(())
     }
 }
 
 /// The next frame, or the refusal of one that makes no sense. An error ends the connection.
 async fn next(
-    stream: &mut UnixStream,
+    reader: &mut OwnedReadHalf,
     buffer: &mut Vec<u8>,
 ) -> io::Result<Result<FromClient, Refused<RequestId>>> {
     loop {
@@ -247,7 +557,7 @@ async fn next(
             return Ok(message);
         }
         buffer.reserve(READ);
-        if stream.read_buf(buffer).await? == 0 {
+        if reader.read_buf(buffer).await? == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
     }

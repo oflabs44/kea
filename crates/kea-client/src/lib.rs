@@ -1,27 +1,24 @@
 //! The other end of the server: finds it, connects, and asks. The command line uses it, and the
 //! app will.
 //!
-//! # What the milestone of the app must change
-//!
-//! A [`Connection`] does one thing at a time: [`Connection::call`] and [`Connection::changed`] both
-//! need all of it. So the app could not follow the changes while a call is open, and a call that is
-//! dropped halfway can cost the connection. The app needs **one task that reads and writes, and a
-//! handle that can be copied**. The task then writes each request whole, also when nobody waits for
-//! its answer any more.
-//!
-//! The protocol does not change for that. Each request has an `id`, answers can come in any order,
-//! and events can come between them.
+//! A [`Connection`] is a handle: one task reads and writes ([`task`]), and every copy of the handle
+//! can ask, follow the changes, and show terminals ([`Stream`]), all at the same time.
 
 mod copy;
 mod profile;
+mod stream;
+mod task;
 
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-pub use kea_protocol::client::{Ask, Called, Changed, Command, Commands, Field, Kind, Role};
-use kea_protocol::client::{Event, FromServer, Hello, RequestId, VERSIONS, read_result};
+pub use kea_protocol::client::{
+    Ask, Called, Changed, Command, Commands, Field, Kind, PaneName, Role,
+};
+use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
@@ -31,35 +28,29 @@ pub use kea_protocol::state::{
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
-pub use kea_protocol::worker::Exit;
+pub use kea_protocol::worker::{Exit, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use profile::{Profile, home};
+pub use stream::{Input, News, Output, Stream};
+use task::{Job, Listener, Shared, Task};
 
 /// How long the server has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
 
-/// A connection to a server that speaks a version that we know.
+/// A connection to a server that speaks a version that we know. It closes with the last copy, and
+/// the last stream of it.
+#[derive(Clone)]
 pub struct Connection {
-    stream: UnixStream,
-    buffer: Vec<u8>,
-    /// The ID of the last request.
-    last: u64,
-    requests: Requests,
-    /// What came while a request waited for its answer. One and not a list: nobody may ever take
-    /// it, and the server cannot see that, because this client reads everything.
-    waiting: Option<Changed>,
+    jobs: mpsc::UnboundedSender<Job>,
+    shared: Arc<Shared>,
 }
 
-/// What the server got of the requests.
-enum Requests {
-    Whole,
-    /// The writing of one began and did not end. The server takes what comes next for the rest
-    /// of it, so nothing can be asked any more.
-    Cut,
-}
+/// The changes of the state, for the one who subscribed.
+pub struct Changes(Connection);
 
 #[derive(Debug)]
 pub enum Error {
@@ -106,8 +97,9 @@ impl<Id> From<Malformed<Id>> for Error {
 }
 
 impl Connection {
+    /// Needs a tokio runtime, which then has the task of the connection.
     pub async fn open(socket: &Path, role: Role) -> Result<Connection, Error> {
-        let stream = UnixStream::connect(socket)
+        let mut stream = UnixStream::connect(socket)
             .await
             .map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound
@@ -116,156 +108,125 @@ impl Connection {
                 | io::ErrorKind::ConnectionReset => Error::NoServer,
                 _ => e.into(),
             })?;
-        let mut connection = Connection {
-            stream,
-            buffer: Vec::new(),
-            last: 0,
-            requests: Requests::Whole,
-            waiting: None,
-        };
         let build = env!("CARGO_PKG_VERSION").to_owned();
         let hello = Hello {
             versions: VERSIONS,
             role,
             build,
         };
+        let hello = hello.encode().map_err(|e| Error::Lost(e.to_string()))?;
         // A server without a place for us says so and closes, maybe before this is written. So
         // what it said counts first.
-        let said = connection.write(hello.encode()).await;
-        let theirs = match tokio::time::timeout(HELLO, connection.next()).await {
+        let said = stream.write_all(&hello).await;
+        let mut buffer = Vec::new();
+        let theirs = match tokio::time::timeout(HELLO, first(&mut stream, &mut buffer)).await {
             Ok(Ok(FromServer::Hello(hello))) => hello.versions,
             Ok(Ok(FromServer::Refused(refused))) => return Err(Error::Refused(refused)),
             Ok(Ok(_)) => return Err(Error::Lost("it did not say hello".to_owned())),
             Ok(Err(Error::Ended(_))) => return Err(Error::NoServer),
-            Ok(Err(e)) => return Err(said.err().unwrap_or(e)),
+            Ok(Err(e)) => return Err(said.err().map_or(e, Error::Ended)),
             Err(_) => return Err(Error::Lost("it does not answer".to_owned())),
         };
         match VERSIONS.agree(theirs) {
-            Agreement::Agreed { .. } => Ok(connection),
-            Agreement::TooOld => Err(Error::ServerTooOld),
-            Agreement::TooNew => Err(Error::ServerTooNew),
+            Agreement::Agreed { .. } => {}
+            Agreement::TooOld => return Err(Error::ServerTooOld),
+            Agreement::TooNew => return Err(Error::ServerTooNew),
         }
+        let (jobs, todo) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared::default());
+        let task = Task::new(stream, buffer, todo, jobs.downgrade(), shared.clone());
+        tokio::spawn(task.run());
+        Ok(Connection { jobs, shared })
     }
 
     /// Every command of the server.
-    pub async fn commands(&mut self) -> Result<Vec<Command>, Error> {
-        let commands: Commands = self.ask(&Ask::ListCommands {}).await?;
+    pub async fn commands(&self) -> Result<Vec<Command>, Error> {
+        let commands: Commands = self.ask(Ask::ListCommands {}).await?;
         Ok(commands.commands)
     }
 
-    /// Do not drop it before it ends, for example with a time limit: when a part of the request
-    /// was written, the connection is of no use, and everything after that is refused with
-    /// [`Error::Lost`]. After a drop, open a new connection. The command can still have been done.
+    /// The command is done also when this is dropped, unless the connection ends first.
     pub async fn call(
-        &mut self,
+        &self,
         command: String,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Called, Error> {
-        self.ask(&Ask::CallCommand { command, args }).await
+        self.ask(Ask::CallCommand { command, args }).await
     }
 
-    /// From now on, [`Connection::changed`] gives each change after this position, and first one
-    /// that says what is now. Without a position, the first one has everything.
-    pub async fn subscribe(&mut self, after: Option<Position>) -> Result<(), Error> {
-        let Done {} = self.ask(&Ask::Subscribe { after }).await?;
-        Ok(())
+    /// From now on, the [`Changes`] give each change after this position, and first one that says
+    /// what is now. Without a position, the first one has everything. Once for each connection:
+    /// two would take the changes from each other.
+    pub async fn subscribe(&self, after: Option<Position>) -> Result<Changes, Error> {
+        let Done {} = self.ask(Ask::Subscribe { after }).await?;
+        Ok(Changes(self.clone()))
     }
 
-    /// Waits for the next change. Several that came during a call are one. It can be dropped at
-    /// any moment without losing one.
-    pub async fn changed(&mut self) -> Result<Changed, Error> {
-        self.check()?;
-        if let Some(changed) = self.waiting.take() {
-            return Ok(changed);
+    /// Shows the terminal of a pane. `size`: that of this client, or nothing for one that only
+    /// looks. `from`: the pane that this program runs in, as in `KEA_PANE`.
+    pub async fn attach(
+        &self,
+        pane: PaneName,
+        size: Option<Size>,
+        from: Option<String>,
+    ) -> Result<Stream, Error> {
+        let (tell_news, news) = mpsc::unbounded_channel();
+        let (tell_taken, taken) = watch::channel(0);
+        let listener = Listener {
+            news: tell_news,
+            taken: tell_taken,
+        };
+        let ask = task::attach(pane, size, from);
+        let open = self.wait(|answer| Job::Attach {
+            ask,
+            listener,
+            answer,
+        });
+        Ok(Stream::new(open.await?, news, taken, self.shared.clone()))
+    }
+
+    async fn ask<T: serde::de::DeserializeOwned>(&self, ask: Ask) -> Result<T, Error> {
+        task::read(self.wait(|answer| Job::Ask(ask, answer)).await?)
+    }
+
+    async fn wait<T>(&self, job: impl FnOnce(task::Answer<T>) -> Job) -> Result<T, Error> {
+        let (answer, answered) = oneshot::channel();
+        if self.jobs.send(job(answer)).is_err() {
+            return Err(self.shared.ended());
         }
+        answered.await.unwrap_or_else(|_| Err(self.shared.ended()))
+    }
+}
+
+impl Changes {
+    /// Waits for the next change. Several that came since the last one are one. It can be dropped
+    /// at any moment without losing one.
+    pub async fn next(&mut self) -> Result<Changed, Error> {
+        let Changes(Connection { jobs, shared }) = self;
         loop {
-            match self.next().await? {
-                FromServer::Event(Event::Changed(changed)) => return Ok(changed),
-                FromServer::Refused(refused) if refused.id.is_none() => {
-                    return Err(Error::Lost(refused.why));
-                }
-                _ => {}
+            if let Some(changed) = shared.changes.take() {
+                return Ok(changed);
             }
+            if jobs.is_closed() {
+                return Err(shared.ended());
+            }
+            shared.changes.came.notified().await;
         }
     }
+}
 
-    async fn ask<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
-        use io::ErrorKind::{BrokenPipe, ConnectionReset};
-        let answer = self.exchange(ask).await;
-        answer.map_err(|error| match error {
-            // The other side was closed before it got all of the request, or with the request
-            // still unread in it. macOS does not tell the second from an end after the reading.
-            Error::Ended(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) => Error::NoServer,
-            error => error,
-        })
-    }
-
-    async fn exchange<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
-        self.check()?;
-        self.last += 1;
-        let asked = RequestId::Number(self.last);
-        self.write(ask.encode(&asked)).await?;
-        loop {
-            match self.next().await? {
-                FromServer::Answer { id, result } if id == asked => {
-                    return Ok(read_result(result)?);
-                }
-                FromServer::Refused(refused) if refused.id.as_ref() == Some(&asked) => {
-                    return Err(Error::Refused(refused));
-                }
-                // The server could not read a message of ours, and does not know which one. It
-                // can be this one, and then no answer comes.
-                FromServer::Refused(refused) if refused.id.is_none() => {
-                    return Err(Error::Lost(refused.why));
-                }
-                FromServer::Event(Event::Changed(changed)) => {
-                    self.waiting = Some(match self.waiting.take() {
-                        Some(before) => copy::join(before, changed),
-                        None => changed,
-                    });
-                }
-                // For an earlier request that nobody waits for any more, or from a newer server.
-                FromServer::Answer { .. }
-                | FromServer::Refused(_)
-                | FromServer::Hello(_)
-                | FromServer::Event(Event::Unknown)
-                | FromServer::Unknown { .. } => {}
-            }
+/// The first message, before there is a task.
+async fn first(stream: &mut UnixStream, buffer: &mut Vec<u8>) -> Result<FromServer, Error> {
+    loop {
+        let split = frame::split(buffer).map_err(|e| Error::Lost(e.to_string()))?;
+        if let Some((frame, len)) = split {
+            let message = FromServer::decode(frame);
+            buffer.drain(..len);
+            return Ok(message?);
         }
-    }
-
-    fn check(&self) -> Result<(), Error> {
-        match self.requests {
-            Requests::Whole => Ok(()),
-            Requests::Cut => {
-                let why = "a request before was not written whole, so a new connection is needed";
-                Err(Error::Lost(why.to_owned()))
-            }
-        }
-    }
-
-    async fn write(&mut self, frame: Result<Vec<u8>, frame::TooLong>) -> Result<(), Error> {
-        let frame = frame.map_err(|e| Error::Lost(e.to_string()))?;
-        // It stays so when this is dropped, or fails.
-        self.requests = Requests::Cut;
-        self.stream.write_all(&frame).await?;
-        self.requests = Requests::Whole;
-        Ok(())
-    }
-
-    async fn next(&mut self) -> Result<FromServer, Error> {
-        loop {
-            let split = frame::split(&self.buffer).map_err(|e| Error::Lost(e.to_string()))?;
-            if let Some((frame, len)) = split {
-                let message = FromServer::decode(frame);
-                self.buffer.drain(..len);
-                return Ok(message?);
-            }
-            self.buffer.reserve(64 << 10);
-            if self.stream.read_buf(&mut self.buffer).await? == 0 {
-                let why = "it closed the connection";
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
-            }
+        if stream.read_buf(buffer).await? == 0 {
+            let why = "it closed the connection";
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
         }
     }
 }

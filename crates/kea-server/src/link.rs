@@ -33,6 +33,7 @@ use crate::ending;
 use crate::engine::{self, News, Room, Terminal};
 use crate::launch;
 use crate::model::{Refusal, readable};
+use crate::streams::Stream;
 use crate::sys;
 
 /// A worker that says nothing for so long, when it should, is silent.
@@ -99,6 +100,8 @@ enum Job {
     Reset(ProgramId, Reply<()>),
     /// A picture of a terminal, for the next server.
     Keep(Kept),
+    /// What a client typed.
+    Type(Vec<u8>, Arc<Stream>),
 }
 
 /// A whole terminal at a place, see [`kea_protocol::worker::State`].
@@ -129,6 +132,10 @@ impl Job {
             Job::Ask(_, reply) | Job::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::Reset(_, reply) => drop(reply.send(Err(trouble))),
             Job::List(reply) => drop(reply.send(Err(trouble))),
+            Job::Type(bytes, stream) => {
+                let Refusal { reason, .. } = trouble.into();
+                stream.passed(bytes.len(), Some(reason));
+            }
             Job::End(..) | Job::Say(_) | Job::Keep(_) => {}
         }
     }
@@ -173,6 +180,18 @@ impl Link {
 
     pub async fn resize(&self, program: ProgramId, size: Size) -> Result<Answer<Unread>, Trouble> {
         self.give(|reply| Job::Resize(program, size, reply)).await
+    }
+
+    /// The same, with nobody who waits for it.
+    pub fn wants_size(&self, program: ProgramId, size: Size) {
+        let (reply, _) = oneshot::channel();
+        let _ = self.0.send(Job::Resize(program, size, reply));
+    }
+
+    pub fn types(&self, bytes: Vec<u8>, stream: Arc<Stream>) {
+        if let Err(mpsc::error::SendError(job)) = self.0.send(Job::Type(bytes, stream)) {
+            job.fail(Trouble::Gone);
+        }
     }
 
     pub async fn reset(&self, program: ProgramId) -> Result<(), Trouble> {
@@ -362,6 +381,7 @@ impl Task {
 
     fn close_screens(&mut self) {
         for program in std::mem::take(&mut self.given).into_keys() {
+            self.core.streams.close(&self.terminal(program));
             self.core.engine.close(self.terminal(program));
         }
     }
@@ -495,12 +515,14 @@ impl Task {
         takes: Takes,
     ) -> Place {
         let (terminal, link) = (self.terminal(program), self.link.clone());
+        self.core.streams.open(terminal.clone());
         self.core.engine.open(terminal, known, takes, link);
         *self.given.entry(program).or_insert(Place(0))
     }
 
     fn close_screen(&mut self, program: ProgramId) {
         if self.given.remove(&program).is_some() {
+            self.core.streams.close(&self.terminal(program));
             self.core.engine.close(self.terminal(program));
         }
     }
@@ -569,10 +591,13 @@ impl Talk<'_> {
                     }
                 }
                 frame = self.conversation.next(), if self.held.is_none() => match frame {
-                    Ok(Heard::Screen(program, news)) => match news.len() {
-                        0 => self.tell_engine(program, news, None),
-                        _ => self.held = Some((program, news)),
-                    },
+                    Ok(Heard::Screen(program, news)) => {
+                        self.tell_streams(program, &news);
+                        match news.len() {
+                            0 => self.tell_engine(program, news, None),
+                            _ => self.held = Some((program, news)),
+                        }
+                    }
                     Ok(said) => {
                         if self.hear(said) {
                             can_go = true;
@@ -615,6 +640,7 @@ impl Talk<'_> {
             }
             Job::Say(said) => return self.say(said).await,
             Job::Keep(kept) => return self.keep(kept).await,
+            Job::Type(bytes, stream) => return self.types(&bytes, &stream).await,
             Job::Reset(program, reply) => {
                 let _ = reply.send(self.reset(program));
                 return Ok(());
@@ -662,13 +688,31 @@ impl Talk<'_> {
             return Err(Trouble::NoWorker("the worker does not have it".to_owned()));
         }
         let (terminal, link) = (self.task.terminal(program), self.task.link.clone());
-        self.task.core.engine.reset(terminal, link);
+        self.task.core.streams.open(terminal.clone());
+        self.task.core.engine.reset(terminal.clone(), link);
+        self.task.core.streams.miss(&terminal, None);
         // One that was off begins at the start, and leaves the old output out.
         if let Entry::Vacant(new) = self.task.given.entry(program) {
             new.insert(Place(0));
             self.watch.push((program, Place(0)));
         }
         Ok(())
+    }
+
+    async fn types(&mut self, bytes: &[u8], stream: &Stream) -> Result<(), End> {
+        let input = Input {
+            program: stream.terminal.1,
+            // It answers nothing.
+            answers: Place(0),
+            bytes,
+        };
+        let written = match input.encode() {
+            Ok(frame) => self.write(&frame).await,
+            // The window is far smaller.
+            Err(_) => Ok(()),
+        };
+        stream.passed(bytes.len(), written.is_err().then_some(Reason::NoWorker));
+        written
     }
 
     /// A late answer can land in a shell as typed text, so this looks at the time last.
@@ -720,6 +764,16 @@ impl Talk<'_> {
         }
     }
 
+    /// Before the engine, so that no client waits for the screens of other terminals.
+    fn tell_streams(&self, program: ProgramId, news: &News) {
+        let (terminal, streams) = (self.task.terminal(program), &self.task.core.streams);
+        match news {
+            News::Output { at, bytes, .. } => streams.output(&terminal, *at, bytes),
+            News::Size(size) => streams.size(&terminal, *size),
+            News::State { at: to, .. } | News::Cut { to } => streams.miss(&terminal, Some(*to)),
+        }
+    }
+
     /// Output that comes for a program without a screen is dropped: its pane is gone.
     fn tell_engine(&mut self, program: ProgramId, news: News, room: Option<Room>) {
         let terminal = self.task.terminal(program);
@@ -736,6 +790,7 @@ impl Talk<'_> {
         let (id, answer) = match said {
             Heard::Ended(program, exit) => {
                 core.learn(|model| model.program_ended(worker, program, exit));
+                core.streams.ended(&self.task.terminal(program), exit);
                 if let Some(ended) = self.programs.get_mut(&program) {
                     *ended = true;
                 }
@@ -746,6 +801,10 @@ impl Talk<'_> {
                 for (_, reply) in told {
                     let _ = reply.send(());
                 }
+                return false;
+            }
+            Heard::Dropped(program, bytes, reason) => {
+                (core.streams).dropped(&self.task.terminal(program), bytes, reason);
                 return false;
             }
             Heard::Screen(..) | Heard::Other => return false,
@@ -817,6 +876,8 @@ enum Heard {
     Refused(Refused),
     Ended(ProgramId, kea_protocol::worker::Exit),
     Screen(ProgramId, News),
+    /// So many bytes of input did not reach the program.
+    Dropped(ProgramId, u64, Reason),
     Other,
 }
 
@@ -838,6 +899,11 @@ impl Conversation {
             FromWorker::Tell(Tell::Cut { program, to, .. }) => {
                 Heard::Screen(program, News::Cut { to })
             }
+            FromWorker::Tell(Tell::InputDropped {
+                program,
+                bytes,
+                reason,
+            }) => Heard::Dropped(program, bytes, reason),
             FromWorker::Output(output) => Heard::Screen(
                 output.program,
                 News::Output {

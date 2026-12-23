@@ -1,0 +1,549 @@
+//! Terminals that clients show: many over one connection, and clients that are slow, gone, or two
+//! at once.
+
+use std::fs;
+use std::time::Duration;
+
+use kea_client::{
+    Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, Stream,
+};
+use kea_protocol::client::{Ask, Event, FromServer, RequestId, StreamId, Tell, WINDOW};
+use kea_protocol::client::{encode_input, encode_output};
+use kea_protocol::frame;
+use kea_term::{Screen, Wrapped};
+use serde_json::json;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::client::{Home, LIMIT, Server, eventually};
+use crate::screens::{home, shows, signal, texts};
+use crate::workers::tab;
+
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let future = async { timeout(LIMIT, future).await.expect("it never ends") };
+    runtime.enable_all().build().unwrap().block_on(future)
+}
+
+pub fn size(cols: u16, rows: u16) -> Size {
+    Size {
+        cols: cols.try_into().unwrap(),
+        rows: rows.try_into().unwrap(),
+        cell_width: 0,
+        cell_height: 0,
+    }
+}
+
+pub async fn open(home: &Home) -> Connection {
+    Connection::open(&home.socket(), Role::App).await.unwrap()
+}
+
+/// A client that draws what comes, as the app will.
+pub struct View {
+    screen: Screen,
+    size: Size,
+    output: Output,
+    pub input: Input,
+    /// How many times it began again.
+    begins: usize,
+}
+
+impl View {
+    pub async fn attach(connection: &Connection, pane: u64, own: Option<Size>) -> View {
+        let pane = PaneName::Id(PaneId(pane));
+        let Stream { output, input } = connection.attach(pane, own, None).await.unwrap();
+        View {
+            screen: Screen::new(80, 24).unwrap(),
+            size: size(80, 24),
+            output,
+            input,
+            begins: 0,
+        }
+    }
+
+    /// Takes the next news, and gives those that draw nothing.
+    pub async fn next(&mut self) -> Option<News> {
+        match self.output.next().await.unwrap() {
+            News::Screen { size, .. } => {
+                self.screen = Screen::new(size.cols.get(), size.rows.get()).unwrap();
+                self.size = size;
+                self.begins += 1;
+            }
+            News::Output(bytes) => drop(self.screen.write(&bytes)),
+            News::Size(size) => {
+                let (cols, rows) = (size.cols.get(), size.rows.get());
+                self.screen.resize(cols, rows, (0, 0)).unwrap();
+                self.size = size;
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    pub fn modes(&self) -> Vec<u8> {
+        self.screen.modes().unwrap()
+    }
+
+    pub fn rows(&self) -> Vec<String> {
+        let mut rows = self.screen.shown(0, Wrapped::Rows).unwrap().screen;
+        rows.retain(|row| !row.is_empty());
+        rows
+    }
+
+    pub async fn until(&mut self, so: impl Fn(&[String]) -> bool) {
+        while !so(&self.rows()) {
+            assert_eq!(self.next().await, None, "{:?}", self.rows());
+        }
+    }
+
+    pub async fn shows(&mut self, text: &str) {
+        self.until(|rows| rows.iter().any(|row| row == text)).await;
+    }
+
+    async fn has_size(&mut self, cols: u16, rows: u16) {
+        while (self.size.cols.get(), self.size.rows.get()) != (cols, rows) {
+            assert_eq!(self.next().await, None);
+        }
+    }
+}
+
+/// The screen as the server has it.
+async fn captured(connection: &Connection, pane: u64) -> Vec<String> {
+    let serde_json::Value::Object(args) = json!({ "pane": pane }) else {
+        unreachable!()
+    };
+    let called = connection.call("pane.capture".to_owned(), args).await;
+    let called = called.unwrap();
+    texts(&called.result["screen"])
+}
+
+/// The picture and what comes after it fit: nothing is missing, and nothing is there twice.
+#[test]
+fn a_picture_goes_on_without_a_gap() {
+    let (home, _server) = home();
+    let script = r#"until [ -e "$0go" ]; do sleep 0.02; done
+        n=0; while [ $n -lt 8000 ]; do seq $((n+1)) $((n+80)); n=$((n+80)); done; sleep 1000"#;
+    let pane = tab(&home, script);
+    block_on(async {
+        let connection = open(&home).await;
+        fs::write(home.path.join("go"), "").unwrap();
+        let mut views = Vec::new();
+        for _ in 0..40 {
+            views.push(View::attach(&connection, pane, None).await);
+            // The first news, or all would begin at the same place.
+            views.last_mut().unwrap().next().await;
+        }
+        for view in &mut views {
+            view.shows("8000").await;
+            let shown = view.screen.shown(10_000, Wrapped::Rows).unwrap();
+            let rows = [shown.before.unwrap(), shown.screen].concat();
+            let numbers = rows.iter().filter(|row| !row.is_empty());
+            let numbers: Vec<u64> = numbers.map(|row| row.parse().unwrap()).collect();
+            let gap = numbers.windows(2).find(|pair| pair[0] + 1 != pair[1]);
+            assert_eq!(gap, None);
+        }
+        assert_eq!(views[0].rows(), captured(&connection, pane).await);
+    });
+}
+
+#[test]
+fn one_connection_types_into_many_panes_and_runs_commands() {
+    let (home, _server) = home();
+    let panes: Vec<_> = (0..20).map(|_| tab(&home, "exec cat")).collect();
+    block_on(async {
+        let connection = open(&home).await;
+        let mut views = Vec::new();
+        for pane in &panes {
+            views.push(View::attach(&connection, *pane, None).await);
+        }
+        for (n, view) in views.iter_mut().enumerate() {
+            view.input.send(format!("I am {n}\r").as_bytes()).await;
+        }
+        assert_eq!(connection.commands().await.unwrap()[0].name, "folder.add");
+        for (n, view) in views.iter_mut().enumerate() {
+            let line = format!("I am {n}");
+            // The echo, and what `cat` wrote.
+            view.until(|rows| rows == [line.clone(), line.clone()])
+                .await;
+        }
+    });
+}
+
+/// More than the windows, in both directions at once.
+#[test]
+fn much_input_goes_through_whole() {
+    const LEN: usize = 600_000;
+    let (home, _server) = home();
+    let script =
+        r#"stty raw -echo; echo > "$0ready"; head -c 600000 | tee "$0got" | tr a b; sleep 9"#;
+    let pane = tab(&home, script);
+    eventually("it is raw", || home.path.join("ready").exists());
+    block_on(async {
+        let connection = open(&home).await;
+        let mut stream = View::attach(&connection, pane, None).await;
+        let text: Vec<u8> = (0..LEN).map(|n| b"abcdefg"[n % 7]).collect();
+        let (mut all, mut b) = (0, false);
+        let View { output, input, .. } = &mut stream;
+        let send = input.send(&text);
+        let read = async {
+            while all < LEN {
+                match output.next().await.unwrap() {
+                    News::Output(bytes) => {
+                        b |= bytes.contains(&b'b');
+                        all += bytes.len();
+                    }
+                    News::Screen { .. } => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        tokio::join!(send, read);
+        assert!(b);
+        let got = home.path.join("got");
+        eventually("all of it is there", || fs::read(&got).unwrap() == text);
+    });
+}
+
+#[test]
+fn a_client_that_sends_too_much_loses_only_that_stream() {
+    let (home, server) = home();
+    let pane = tab(&home, "exec sleep 1000");
+    let mut client = server.client();
+    let attach = |stream| Ask::Attach {
+        stream: StreamId(stream),
+        pane: PaneName::Id(PaneId(pane)),
+        size: None,
+        from: None,
+    };
+    client.ask(&attach(1)).unwrap();
+    // In one frame, so the server cannot have passed a part on.
+    client.send(&encode_input(StreamId(1), &vec![b'x'; WINDOW as usize + 1]).unwrap());
+    loop {
+        match client.next().unwrap() {
+            FromServer::Event(Event::Over { stream, reason, .. }) => {
+                assert_eq!((stream, reason), (StreamId(1), Reason::InvalidRequest));
+                break;
+            }
+            FromServer::Event(Event::Screen { .. }) | FromServer::Output(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    // What still comes for it means nothing, and its number is used up.
+    client.send(&encode_input(StreamId(1), b"x").unwrap());
+    let stream = StreamId(1);
+    for tell in [Tell::Show { stream }, Tell::Detach { stream }] {
+        client.send(&tell.encode().unwrap());
+    }
+    // A frame that only the server sends, and one that is cut.
+    client.send(&encode_output(stream, b"x").unwrap());
+    assert!(matches!(client.next(), Some(FromServer::Refused(_))));
+    client.frame(7, b"abc");
+    assert!(matches!(client.next(), Some(FromServer::Refused(_))));
+    assert_eq!(client.ask(&attach(1)), Err(Reason::InvalidParams));
+    client.ask(&attach(2)).unwrap();
+}
+
+#[test]
+fn what_cannot_be_shown_is_refused() {
+    let (home, _server) = home();
+    let empty = home.call(&["tab", "new", "shop"])["pane"].as_u64().unwrap();
+    let pane = tab(&home, "exec sleep 1000");
+    block_on(async {
+        let connection = open(&home).await;
+        let own = |own: &str| PaneName::Own(own.to_owned());
+        let too_large = Some(size(1001, 24));
+        for (pane, size, reason) in [
+            (PaneName::Id(PaneId(99)), None, Reason::NoSuchPane),
+            (PaneName::Id(PaneId(empty)), None, Reason::NoTerminal),
+            (own("nonsense"), None, Reason::InvalidParams),
+            (own("3@01234567"), None, Reason::OtherKea),
+            (PaneName::Id(PaneId(pane)), too_large, Reason::InvalidParams),
+        ] {
+            match connection.attach(pane.clone(), size, None).await {
+                Err(Error::Refused(refused)) => assert_eq!(refused.reason, reason, "{pane:?}"),
+                Err(e) => panic!("{pane:?}: {e}"),
+                Ok(_) => panic!("{pane:?} is shown"),
+            }
+        }
+    });
+}
+
+// ---- The size ----
+
+const SIZES: &str = r#"trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done"#;
+
+#[test]
+fn the_client_that_used_a_pane_last_gives_the_size() {
+    let (home, _server) = home();
+    let pane = tab(&home, SIZES);
+    block_on(async {
+        let (one, two) = (open(&home).await, open(&home).await);
+        let mut looks = View::attach(&one, pane, None).await;
+        looks.shows("24 80").await;
+        let mut first = View::attach(&one, pane, Some(size(100, 30))).await;
+        first.shows("30 100").await;
+        let mut second = View::attach(&two, pane, Some(size(60, 20))).await;
+        for view in [&mut looks, &mut first, &mut second] {
+            view.has_size(60, 20).await;
+            view.shows("20 60").await;
+        }
+        // Whoever types uses it. One that only looks never gives a size.
+        first.input.send(b"x").await;
+        second.has_size(100, 30).await;
+        looks.input.send(b"x").await;
+        second.input.resize(size(61, 21));
+        first.has_size(61, 21).await;
+        // The one before it takes over, and the last one leaves the size.
+        drop(second);
+        first.has_size(100, 30).await;
+        home.run(&["pane", "set-size", &pane.to_string(), "90", "25"]);
+        first.has_size(90, 25).await;
+        first.input.send(b"x").await;
+        first.has_size(100, 30).await;
+        drop(first);
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(connection_size(&one, pane).await, (100, 30));
+        looks.has_size(100, 30).await;
+    });
+}
+
+async fn connection_size(connection: &Connection, pane: u64) -> (u64, u64) {
+    let serde_json::Value::Object(args) = json!({ "pane": pane }) else {
+        unreachable!()
+    };
+    let found = connection.call("pane.capture".to_owned(), args).await;
+    let found = found.unwrap().result;
+    (
+        found["cols"].as_u64().unwrap(),
+        found["rows"].as_u64().unwrap(),
+    )
+}
+
+// ---- Ends ----
+
+#[test]
+fn the_end_of_a_program_comes_after_its_output() {
+    let (home, _server) = home();
+    let script = r#"until [ -e "$0go" ]; do sleep 0.02; done; seq 5000; echo last; exit 7"#;
+    let pane = tab(&home, script);
+    block_on(async {
+        let connection = open(&home).await;
+        let mut before = View::attach(&connection, pane, None).await;
+        fs::write(home.path.join("go"), "").unwrap();
+        let ended = |view: &View| assert_eq!(view.rows().last().unwrap(), "last");
+        let news = loop {
+            if let Some(news) = before.next().await {
+                break news;
+            }
+        };
+        assert_eq!(news, News::Ended(Exit::Code(7)));
+        ended(&before);
+        // Also for one that comes later.
+        let mut after = View::attach(&connection, pane, None).await;
+        let news = loop {
+            if let Some(news) = after.next().await {
+                break news;
+            }
+        };
+        assert_eq!(news, News::Ended(Exit::Code(7)));
+        ended(&after);
+        // And when the pane goes, the stream is over.
+        home.run(&["pane", "end", &pane.to_string()]);
+        for view in [&mut before, &mut after] {
+            let news = view.next().await;
+            assert!(
+                matches!(
+                    news,
+                    Some(News::Over {
+                        reason: Reason::NoSuchPane,
+                        ..
+                    })
+                ),
+                "{news:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_server_that_ends_says_so_and_a_killed_one_is_lost() {
+    let (home, server) = home();
+    let pane = tab(&home, "exec yes");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("y").await;
+        home.run(&["server", "stop"]);
+        let news = loop {
+            if let Some(news) = view.next().await {
+                break news;
+            }
+        };
+        assert!(
+            matches!(
+                news,
+                News::Over {
+                    reason: Reason::Stopped,
+                    ..
+                }
+            ),
+            "{news:?}"
+        );
+        drop(server);
+
+        let server = home.serve();
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("y").await;
+        server.kill();
+        let error = loop {
+            match view.output.next().await {
+                Ok(_) => {}
+                Err(error) => break error,
+            }
+        };
+        assert!(matches!(error, Error::Ended(_)), "{error:?}");
+        assert!(matches!(connection.commands().await, Err(Error::Ended(_))));
+    });
+}
+
+/// The clients of a server that lives must not notice that its connection to a worker was new.
+#[test]
+fn a_reset_and_a_stopped_worker_leave_a_right_screen() {
+    let (home, _server) = home();
+    let script = r#"echo $PPID > "$0worker"; echo old; exec cat"#;
+    let pane = tab(&home, script);
+    shows(&home, pane, "old");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("old").await;
+        home.run(&["pane", "reset", &pane.to_string()]);
+        view.until(<[_]>::is_empty).await;
+        // Output has times in steps of 250 ms, and what is not surely new is left out.
+        sleep(Duration::from_millis(300)).await;
+        let worker = fs::read_to_string(home.path.join("worker")).unwrap();
+        signal(worker.trim(), "-STOP");
+        view.input.send(b"new\r").await;
+        sleep(Duration::from_millis(100)).await;
+        signal(worker.trim(), "-CONT");
+        view.until(|rows| rows == ["new", "new"]).await;
+        assert_eq!(view.rows(), captured(&connection, pane).await);
+    });
+}
+
+// ---- Slow clients ----
+
+/// The memory of a process that is its own, in KiB.
+#[cfg(target_os = "linux")]
+fn memory(server: &Server) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{}/status", server.process.id())).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    line.unwrap()
+        .trim()
+        .trim_end_matches(" kB")
+        .parse()
+        .unwrap()
+}
+
+/// One that takes nothing, and one that takes 1 KiB in a second, both beside a flood that a good
+/// client also shows.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_client_costs_little_and_gets_the_present_screen() {
+    let (home, server) = home();
+    // Numbers, so that an old screen is seen.
+    let flood = tab(
+        &home,
+        r#"seq 1 100000000 & echo $! > "$0flood"; wait; sleep 1000"#,
+    );
+    let quiet = tab(&home, "exec cat");
+    let attach = |stream| Ask::Attach {
+        stream: StreamId(stream),
+        pane: PaneName::Id(PaneId(flood)),
+        size: None,
+        from: None,
+    };
+    // Everything that this client has takes nothing: also the socket is full then.
+    let mut stopped = server.client();
+    for stream in 1..=4 {
+        let id = RequestId::Number(stream);
+        stopped.send(&attach(stream).encode(&id).unwrap());
+    }
+    let seconds = if std::env::var_os("KEA_TEST_LONG").is_some() {
+        10
+    } else {
+        3
+    };
+    let worst = block_on(async {
+        let slow = open(&home).await;
+        let mut slow = View::attach(&slow, flood, None).await;
+        let good = open(&home).await;
+        let mut fast = View::attach(&good, flood, None).await;
+        let mut typist = View::attach(&good, quiet, None).await;
+        typist.next().await;
+        // The first pictures are made.
+        sleep(Duration::from_millis(500)).await;
+        let before = memory(&server);
+        let until = Instant::now() + Duration::from_secs(seconds);
+        let (mut worst, mut most) = (Duration::ZERO, 0);
+        let mut keys = 0;
+        while Instant::now() < until {
+            if keys % 10 == 0 {
+                // About 1 KiB in a second, in pieces of the server.
+                let _ = timeout(Duration::ZERO, slow.next()).await;
+            }
+            keys += 1;
+            let begin = Instant::now();
+            typist.input.send(b"x").await;
+            let echo = async {
+                loop {
+                    tokio::select! {
+                        news = typist.output.next() => {
+                            if let News::Output(_) = news.unwrap() { break }
+                        }
+                        _ = fast.next() => {}
+                    }
+                }
+            };
+            echo.await;
+            worst = worst.max(begin.elapsed());
+            most = most.max(memory(&server));
+            let rest = sleep(Duration::from_millis(50));
+            tokio::pin!(rest);
+            loop {
+                tokio::select! {
+                    () = &mut rest => break,
+                    _ = fast.next() => {}
+                }
+            }
+        }
+        println!("memory: {before} KiB before, {most} KiB at most; worst key {worst:?}");
+        assert!(most < before + (8 << 10), "{before} KiB, then {most} KiB");
+
+        // The flood ends, and the slow one reads again: at the end it has the present screen, and
+        // it did not get all that was between.
+        let flood_is = fs::read_to_string(home.path.join("flood")).unwrap();
+        signal(flood_is.trim(), "-KILL");
+        sleep(Duration::from_millis(300)).await;
+        let present = captured(&good, flood).await;
+        slow.until(|rows| rows == present).await;
+        assert!(slow.begins >= 2, "it began {} times", slow.begins);
+        worst
+    });
+    assert!(worst < Duration::from_secs(1), "a key took {worst:?}");
+    // The one that never read is still served.
+    let mut screens = 0;
+    while screens < 4 {
+        match frame::read(&mut stopped.stream, &mut Vec::new()).unwrap() {
+            Some(frame) if frame.kind == 6 => {}
+            Some(frame) => match FromServer::decode(frame).unwrap() {
+                FromServer::Event(Event::Screen { .. }) => screens += 1,
+                FromServer::Answer { .. } => {}
+                other => panic!("{other:?}"),
+            },
+            None => panic!("the server closed the connection"),
+        }
+    }
+}

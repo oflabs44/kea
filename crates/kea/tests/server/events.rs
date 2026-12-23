@@ -9,10 +9,11 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::pin::pin;
 use std::process::{Child, ChildStdout, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::task::Poll;
 
 use kea_client::{Connection, Error, Role, StateCopy};
-use kea_protocol::client::{Changed, Event, FromClient, RequestId, encode_answer};
+use kea_protocol::client::{Ask, Changed, Event, FromClient, RequestId, encode_answer};
 use kea_protocol::frame;
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{Position, ProjectId};
@@ -325,33 +326,46 @@ async fn at_once<T>(future: impl Future<Output = T>) -> Option<T> {
     .await
 }
 
+/// Else the server would take what comes next for the rest of it.
 #[test]
-fn a_connection_with_half_a_request_refuses_the_next_one() {
+fn a_request_that_nobody_waits_for_is_still_written_whole() {
     let home = Home::new();
     let socket = home.path.join("socket");
     let listener = UnixListener::bind(&socket).unwrap();
-    // A server that says hello, and then does not read.
+    let (go, wait) = mpsc::channel();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream.write_all(&hello()).unwrap();
-        stream
+        // Far more than the socket holds comes until then.
+        wait.recv().unwrap();
+        let mut next = || {
+            let mut buffer = Vec::new();
+            let frame = frame::read(&mut stream, &mut buffer).unwrap().unwrap();
+            FromClient::decode(frame).unwrap()
+        };
+        assert!(matches!(next(), FromClient::Hello(_)));
+        let FromClient::Request { ask, .. } = next() else {
+            panic!("no request")
+        };
+        assert!(
+            matches!(ask, Ask::CallCommand { args, .. } if args["name"].as_str().unwrap().len() == 3 << 20)
+        );
+        let FromClient::Request { id, .. } = next() else {
+            panic!("no second request")
+        };
+        let answer = encode_answer(&id, &json!({"commands": []})).unwrap();
+        stream.write_all(&answer).unwrap();
     });
     block_on(async {
-        let mut client = Connection::open(&socket, Role::App).await.unwrap();
-        let _stream = server.join().unwrap();
-        // The whole request fits, so only its answer is lost.
-        assert!(at_once(client.commands()).await.is_none());
-        assert!(at_once(client.changed()).await.is_none());
-
+        let client = Connection::open(&socket, Role::App).await.unwrap();
         let mut args = serde_json::Map::new();
         args.insert("name".to_owned(), "x".repeat(3 << 20).into());
         let call = client.call("project.new".to_owned(), args);
         assert!(at_once(call).await.is_none());
-        let next = at_once(client.commands()).await;
-        assert!(matches!(next, Some(Err(Error::Lost(_)))), "{next:?}");
-        let next = at_once(client.changed()).await;
-        assert!(matches!(next, Some(Err(Error::Lost(_)))), "{next:?}");
+        go.send(()).unwrap();
+        assert!(client.commands().await.unwrap().is_empty());
     });
+    server.join().unwrap();
 }
 
 /// Nothing may pile up for a client that never asks for the changes.
@@ -361,8 +375,8 @@ fn changes_during_calls_wait_as_one() {
     let server = home.serve();
     let socket = server.socket.clone();
     block_on(async {
-        let mut client = Connection::open(&socket, Role::App).await.unwrap();
-        client.subscribe(None).await.unwrap();
+        let client = Connection::open(&socket, Role::App).await.unwrap();
+        let mut changes = client.subscribe(None).await.unwrap();
         let mut copy = StateCopy::default();
         let calls = [
             ("project.new", json!({"name": "old"})),
@@ -381,7 +395,7 @@ fn changes_during_calls_wait_as_one() {
         let state = server.client().state();
         let mut events = 0;
         while copy.position() != Some(&state.position) {
-            let changed = client.changed().await.unwrap();
+            let changed = changes.next().await.unwrap();
             let ids: BTreeSet<_> = changed.changed.iter().map(|project| project.id).collect();
             assert_eq!(ids.len(), changed.changed.len(), "each project once");
             copy.apply(changed).unwrap();
@@ -435,15 +449,15 @@ fn a_client_finds_its_answer_by_the_id_and_keeps_the_events() {
         }
     });
     block_on(async {
-        let mut client = Connection::open(&socket, Role::App).await.unwrap();
-        assert!(client.commands().await.unwrap().is_empty());
+        let client = Connection::open(&socket, Role::App).await.unwrap();
+        let mut changes = client.subscribe(None).await.unwrap();
         match client.commands().await {
             Err(Error::Refused(refused)) => assert_eq!(refused.reason, Reason::NoSuchPane),
             other => panic!("{other:?}"),
         }
         // Four came, and they are one now.
-        assert_eq!(client.changed().await.unwrap(), changed(5));
-        assert!(at_once(client.changed()).await.is_none());
+        assert_eq!(changes.next().await.unwrap(), changed(5));
+        assert!(at_once(changes.next()).await.is_none());
         // It may be about this request, whose answer then never comes.
         assert!(matches!(client.commands().await, Err(Error::Lost(_))));
     });

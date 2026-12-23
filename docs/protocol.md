@@ -448,7 +448,7 @@ A client is the app, the command line, or another server. It connects to the Uni
 
 The [frames](#frames) and [messages](#messages) are the same, with these differences:
 
-- Only the kinds 1 (hello) and 2 (message) exist so far. The server refuses another kind with `unknown_message`.
+- The kinds are 1 (hello), 2 (message), 6 (output), and 7 (input), the last two for [streams](#streams). The server refuses another kind with `unknown_message`.
 - **An `id` is a whole number from 0 on, or a string** of at most 128 bytes. The answer has the same one.
 - `params` can be left out when a method needs none.
 - **Answers can come in any order**, and events can come between a request and its answer. A client finds the request of an answer by its `id`. One that needs an order waits for the answer before it asks again.
@@ -480,6 +480,7 @@ The server closes the connection when the first frame is no good hello, when non
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
+| `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 
 **A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
@@ -535,7 +536,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **The text has no characters that do something to a terminal:** no control characters (U+0000 to U+001F, U+007F to U+009F), also in the title, and none that turn the direction of text or end a line (U+061C, U+200E, U+200F, U+2028 to U+202E, U+2066 to U+206F). A screen shows all text from left to right, so with them a reader would see something else than the screen. Those that join emoji and letters stay.
 - **An answer has a limit.** When the rows do not fit, the oldest are left out, and `left_out` says how many.
 - **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about colours, or about the size in pixels, gets no answer yet. A program that asks if the terminal can draw images hears nothing, which means no.
-- **Any program of the same user can read any pane**, until access levels come.
+- **Any program of the same user can read any pane, type into it, and give it another size**, until access levels (See, Read, Control) come. The only limit now is the folder of the profile, which only the user can open.
 - **`pane.reset`** starts an empty screen. Nothing that was written before comes back, also not after a restart or a crash, and `lost` is true. The program is not told. The new screen keeps what the program set: its modes, and how keys are encoded. So a full-screen program draws again when its size changes. When the screen was `off`, or the server ended before the worker had a picture of the new screen, nobody knows these. A program that hears its size by a mode (2048), such as Neovim, may then have to be started again. For a screen that was `off`, a notice says so. The worker times output in pieces of up to 250 ms, so some that comes right after the reset can be left out too.
 
 #### Pictures for the next server
@@ -616,6 +617,72 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
 
+### Streams
+
+A stream shows one terminal to one client: a picture of its screen, and then its output as the program writes it. It also takes input for the program. One connection carries commands, events, and up to 256 streams at the same time.
+
+| Kind | Content | From |
+| --- | --- | --- |
+| 6 | Output: stream (8), bytes | server |
+| 7 | Input: stream (8), bytes | client |
+
+**`stream.attach` begins one.** `stream` is a number that the client chooses, higher than each one before on this connection. `pane` is an ID, or what the program has in `KEA_PANE`. `size` is the client's [size](#from-the-server-to-the-worker); without it, the client only looks. `from` is the `KEA_PANE` of the client itself: when it names the same pane, the answer is `own_pane`, because a terminal that shows itself never stops writing. The other messages have no answer. One for a stream that is over is skipped, because the two can meet on the way.
+
+| From the client | `params` | What |
+| --- | --- | --- |
+| `stream.resize` | `stream`, `size` | The client has a new size |
+| `stream.show` | `stream` | It wants the whole screen again |
+| `stream.taken` | `stream`, `bytes` | All output that it took, from the start of the stream |
+| `stream.detach` | `stream` | It wants no more. The program goes on. |
+
+| From the server | `params` | What |
+| --- | --- | --- |
+| `stream.screen` | `stream`, `size`, `bytes`, `lost` | **An empty terminal of this size begins here**, in the place of all before. The next `bytes` bytes of output are the picture. `lost`: some output is [missing](#screens-of-terminals) in it. |
+| `stream.size` | `stream`, `size` | The output from now on is for this size |
+| `stream.ended` | `stream`, `exit` | The program ended, and this was all its output. The stream goes on: a process that is left can still write. |
+| `stream.taken` | `stream`, `bytes` | All input that the worker has, from the start of the stream |
+| `stream.input_dropped` | `stream`, `bytes`, `reason` | So many bytes did not reach the program |
+| `stream.over` | `stream`, `reason`, `why` | Nothing more comes: `no_such_pane`, `no_screen`, `stopped`, or `invalid_request` when the client broke a limit |
+
+**The first `stream.screen` can take a moment**, when the server still reads what the worker kept.
+
+#### Flow control
+
+- **Each direction of each stream has a window of 64 KiB** (65,536): so many bytes may be on their way that the other side did not take. The sender then waits. `stream.taken` opens the window again. Say it at least after each 16 KiB, and say the sum and not the difference. The picture counts too.
+- **Take bytes when you are done with them,** not when they arrive. That is what tells the server that a client is slow.
+- **A client that sends more input than its window** loses that stream (`invalid_request`), and nothing else.
+- Commands, events, and input never wait for the output of a stream. An output frame of the server has at most 16 KiB, so that nothing waits long behind it. The stream that the client typed into last gets every second turn, and the others share the rest.
+
+#### A client that is too slow
+
+**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. It sees a hole in what scrolled by, and the rows before the screen are in the new picture. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
+
+It stops neither the program, nor another client, nor its own commands. The most memory for one stream is 256 KiB and one picture.
+
+A client that takes nothing at all from its connection gets no answers either: the server then stops [reading its requests](#the-link-to-a-client).
+
+#### Who gives the size
+
+**The client that used the pane last**, among those that gave a size. To use it is to attach, to type, or to change the size. A client that only looks never gives it. When the one that gave it goes, the one before it does. When the last one goes, the pane keeps its size. `pane.set-size` holds until a client uses the pane. All others get `stream.size`, and must draw a terminal that is not as large as theirs.
+
+#### Questions
+
+The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. `kea attach` does so.
+
+#### Input
+
+- Input is bytes, as a terminal sends them. They go to the program in their order, with no change. Which bytes a key has depends on the modes that the program set. They are in the picture and the output.
+- When the program does not read, the worker drops what does not fit, and `input_dropped` says so, with the [reason](#reasons) of the worker. When several clients type into one pane, it goes to the one that used it last, because the worker does not know whose it was.
+- **When the connection ends, nobody knows if the last input arrived.** Do not send it again.
+
+#### `kea attach`
+
+Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`) and small enough to read as an example.
+
+- `Ctrl+Q` twice within half a second detaches, and does not reach the program. A single one reaches it after that time.
+- While another client has another size, it shows a line that says so. A key takes the pane back, and only does that.
+- At every end that it can see (detach, end of the program, a signal, a lost server) it puts the terminal back. Its exit code is 0 after a detach, that of the program (or 128 and the number of the signal), or 125 when Kea could not go on. `kill -9` ends it without that: `reset` helps then.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -659,6 +726,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 113 | `no_such_worker` | About the ID |
 | 114 | `stopped` | The server was stopped before the command was done |
 | 115 | `no_screen` | The server switched the screen of the terminal off |
+| 116 | `own_pane` | A pane cannot be shown inside itself |
 
 ### Choices that can grow
 

@@ -1,0 +1,681 @@
+//! The terminals that clients show. A stream has what one client gets of one terminal: a picture of
+//! its screen, and then its output, as far as the client takes it.
+//!
+//! Nothing here waits. The task of a worker gives the output to each stream before the engine gets
+//! it. The connection of a client takes from its streams what the window of each allows. A stream
+//! whose client is too slow drops what waits, and begins again with a new picture. So its memory has
+//! a limit, and it stops neither the program nor another client.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use kea_protocol::client::{Event, StreamId, TELL_AFTER, WINDOW, encode_output};
+use kea_protocol::frame::TooLong;
+use kea_protocol::rpc::Reason;
+use kea_protocol::worker::{Exit, Place, Size};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use crate::engine::{Engine, Terminal};
+use crate::model::Refusal;
+
+/// The most output that waits for one client, in bytes. More of it would be old when it comes.
+const MOST: usize = 256 << 10;
+/// The most output in one frame, so that an answer or the output of another terminal never waits
+/// long behind it.
+const PIECE: usize = 16 << 10;
+/// The shortest time between two pictures for one client. More often, no person sees it.
+const SELDOM: Duration = Duration::from_millis(50);
+
+/// What a client gets next, in this order.
+enum Item {
+    /// A new screen begins.
+    Screen {
+        size: Size,
+        lost: bool,
+        bytes: u64,
+    },
+    /// What is left of the picture of that screen.
+    Picture(Vec<u8>),
+    Output {
+        at: Place,
+        bytes: Vec<u8>,
+    },
+    Size(Size),
+    Ended(Exit),
+}
+
+impl Item {
+    /// Where output ends.
+    fn end(&self) -> Option<Place> {
+        match self {
+            Item::Output { at, bytes } => Some(Place(at.0 + bytes.len() as u64)),
+            Item::Screen { .. } | Item::Picture(_) | Item::Size(_) | Item::Ended(_) => None,
+        }
+    }
+
+    /// About how much memory it takes. A picture does not count, because there is only one.
+    fn room(&self) -> usize {
+        const ITSELF: usize = 64;
+        ITSELF
+            + match self {
+                Item::Output { bytes, .. } => bytes.len(),
+                Item::Screen { .. } | Item::Picture(_) | Item::Size(_) | Item::Ended(_) => 0,
+            }
+    }
+}
+
+/// What waits for the client.
+#[derive(Default)]
+struct Kept {
+    items: VecDeque<Item>,
+    room: usize,
+}
+
+impl Kept {
+    fn pop(&mut self) -> Option<Item> {
+        let item = self.items.pop_front()?;
+        self.room -= item.room();
+        Some(item)
+    }
+
+    fn push_front(&mut self, item: Item) {
+        self.room += item.room();
+        self.items.push_front(item);
+    }
+
+    /// The end of the last output in it.
+    fn end(&self) -> Option<Place> {
+        self.items.iter().rev().find_map(Item::end)
+    }
+
+    fn push(&mut self, item: Item) {
+        if let Item::Output { at, bytes } = &item {
+            // Many small ones would take far more memory than their bytes.
+            if let Some(Item::Output {
+                at: begin,
+                bytes: before,
+            }) = self.items.back_mut()
+                && begin.0 + before.len() as u64 == at.0
+                && before.len() + bytes.len() <= PIECE
+            {
+                self.room += bytes.len();
+                return before.extend(bytes);
+            }
+        }
+        self.room += item.room();
+        self.items.push_back(item);
+    }
+
+    /// Leaves out what is in a picture of this place.
+    fn after(self, place: Place) -> Kept {
+        let mut kept = Kept::default();
+        for item in self.items {
+            match item {
+                Item::Output { at, mut bytes } => {
+                    let old = place.0.saturating_sub(at.0).min(bytes.len() as u64) as usize;
+                    if old > 0 {
+                        // The sizes before it are in the picture too.
+                        kept.retain(|item| matches!(item, Item::Ended(_)));
+                    }
+                    if old < bytes.len() {
+                        bytes.drain(..old);
+                        let at = Place(at.0 + old as u64);
+                        kept.push(Item::Output { at, bytes });
+                    }
+                }
+                item => kept.push(item),
+            }
+        }
+        kept
+    }
+
+    fn retain(&mut self, stays: impl Fn(&Item) -> bool) {
+        self.items.retain(stays);
+        self.room = self.items.iter().map(Item::room).sum();
+    }
+
+    /// Drops the output. A picture that began still goes out whole, or a slow client would never see
+    /// one. Gives how the program ended, if that was still to tell.
+    fn drop_output(&mut self) -> Option<Exit> {
+        let ended = self.items.iter().find_map(|item| match item {
+            Item::Ended(exit) => Some(*exit),
+            Item::Screen { .. } | Item::Picture(_) | Item::Output { .. } | Item::Size(_) => None,
+        });
+        self.retain(|item| matches!(item, Item::Screen { .. } | Item::Picture(_)));
+        ended
+    }
+}
+
+/// Where a client is.
+///
+/// `Waits` → `Follows` (the picture came) → `Behind` (too much waits, or some output is missing) →
+/// `Waits` (the client took nearly all). Each of them → `Ends` → `Over`.
+enum View {
+    /// The engine makes a picture, which must have the output until `seen`. What comes after that is
+    /// kept.
+    Waits {
+        seen: Place,
+        kept: Kept,
+    },
+    /// It gets the output as it comes.
+    Follows(Kept),
+    /// It gets only the rest of the picture before. The next one must have the output until `seen`.
+    Behind {
+        rest: Kept,
+        seen: Place,
+        ended: Option<Exit>,
+    },
+    /// It gets what is left, and then why nothing more comes.
+    Ends(Kept, Refusal),
+    Over,
+}
+
+struct Inner {
+    view: View,
+    /// The size of the client. `None`: it only looks.
+    size: Option<Size>,
+    /// The last size that it was told, or will be.
+    told: Option<Size>,
+    /// All bytes of output that went to it, and those that it took.
+    sent: u64,
+    taken: u64,
+    /// All bytes of input that came from it, those that the worker got, and those that the client
+    /// knows of.
+    typed: u64,
+    passed: u64,
+    passed_told: u64,
+    /// The bytes that did not reach the program, by reason, and that the client does not know of.
+    dropped: Vec<(Reason, u64)>,
+    /// Not before this moment comes the next picture.
+    rests: Instant,
+}
+
+pub struct Stream {
+    pub id: StreamId,
+    pub terminal: Terminal,
+    inner: Mutex<Inner>,
+    /// Wakes the connection of the client.
+    wake: Arc<Notify>,
+}
+
+/// What the connection does next with a stream.
+pub enum Next {
+    Frame(Result<Vec<u8>, TooLong>),
+    /// There is nothing until something wakes the connection, or until this moment.
+    Nothing(Option<Instant>),
+    /// Nothing comes any more.
+    Over,
+}
+
+impl Stream {
+    pub fn new(id: StreamId, terminal: Terminal, size: Option<Size>, wake: Arc<Notify>) -> Stream {
+        let inner = Inner {
+            view: View::Over,
+            size,
+            told: None,
+            sent: 0,
+            taken: 0,
+            typed: 0,
+            passed: 0,
+            passed_told: 0,
+            dropped: Vec::new(),
+            rests: Instant::now(),
+        };
+        Stream {
+            id,
+            terminal,
+            inner: Mutex::new(inner),
+            wake,
+        }
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // ---- From the connection ----
+
+    pub fn next(self: &Arc<Self>, engine: &Engine) -> Next {
+        let stream = self.id;
+        let inner = &mut *self.inner();
+        // News about its input need not wait for output.
+        if let Some((reason, bytes)) = inner.dropped.pop() {
+            let dropped = Event::InputDropped {
+                stream,
+                bytes,
+                reason,
+            };
+            return Next::Frame(dropped.encode());
+        }
+        if inner.passed - inner.passed_told >= TELL_AFTER {
+            inner.passed_told = inner.passed;
+            let bytes = inner.passed;
+            return Next::Frame(Event::Taken { stream, bytes }.encode());
+        }
+        let on_way = inner.sent - inner.taken;
+        let kept = match &mut inner.view {
+            View::Over => return Next::Over,
+            View::Waits { .. } => return Next::Nothing(None),
+            View::Behind { rest, seen, ended } if rest.items.is_empty() => {
+                if on_way > TELL_AFTER {
+                    return Next::Nothing(None);
+                }
+                if Instant::now() < inner.rests {
+                    return Next::Nothing(Some(inner.rests));
+                }
+                let mut kept = Kept::default();
+                if let Some(exit) = ended.take() {
+                    kept.push(Item::Ended(exit));
+                }
+                engine.show(*seen, self.clone());
+                inner.view = View::Waits { seen: *seen, kept };
+                return Next::Nothing(None);
+            }
+            View::Ends(kept, _) if kept.items.is_empty() => {
+                let View::Ends(_, refusal) = std::mem::replace(&mut inner.view, View::Over) else {
+                    return Next::Over;
+                };
+                let Refusal { reason, why } = refusal;
+                return Next::Frame(
+                    Event::Over {
+                        stream,
+                        reason,
+                        why,
+                    }
+                    .encode(),
+                );
+            }
+            View::Follows(kept) | View::Behind { rest: kept, .. } | View::Ends(kept, _) => kept,
+        };
+        let Some(item) = kept.pop() else {
+            return Next::Nothing(None);
+        };
+        let (bytes, at) = match item {
+            Item::Screen { size, lost, bytes } => {
+                let screen = Event::Screen {
+                    stream,
+                    size,
+                    bytes,
+                    lost,
+                };
+                return Next::Frame(screen.encode());
+            }
+            Item::Size(size) => return Next::Frame(Event::Size { stream, size }.encode()),
+            Item::Ended(exit) => return Next::Frame(Event::Ended { stream, exit }.encode()),
+            Item::Picture(bytes) => (bytes, None),
+            Item::Output { at, bytes } => (bytes, Some(at)),
+        };
+        let len = bytes.len().min(PIECE).min((WINDOW - on_way) as usize);
+        let frame = (len > 0).then(|| encode_output(stream, &bytes[..len]));
+        if len < bytes.len() {
+            let mut bytes = bytes;
+            // From the end, which is cheap also for a large picture.
+            let rest = bytes.split_off(len);
+            kept.push_front(match at {
+                Some(at) => Item::Output {
+                    at: Place(at.0 + len as u64),
+                    bytes: rest,
+                },
+                None => Item::Picture(rest),
+            });
+        }
+        inner.sent += len as u64;
+        frame.map_or(Next::Nothing(None), Next::Frame)
+    }
+
+    /// The client took all output until here.
+    pub fn taken(&self, bytes: u64) {
+        let mut inner = self.inner();
+        inner.taken = bytes.clamp(inner.taken, inner.sent);
+    }
+
+    /// `false`: the client sent more than its window allows, so the stream ends.
+    pub fn types(&self, bytes: usize) -> bool {
+        let mut inner = self.inner();
+        inner.typed += bytes as u64;
+        let fits = inner.typed - inner.passed <= WINDOW;
+        if !fits {
+            let why = "the client sent more input than the window allows".to_owned();
+            let reason = Reason::InvalidRequest;
+            inner.end(Refusal { reason, why });
+        }
+        fits
+    }
+
+    // ---- From the worker ----
+
+    /// Input is with the worker, or it is lost and `dropped` says why.
+    pub fn passed(&self, bytes: usize, dropped: Option<Reason>) {
+        let bytes = bytes as u64;
+        self.inner().passed += bytes;
+        match dropped {
+            Some(reason) => self.dropped(bytes, reason),
+            None => self.wake.notify_one(),
+        }
+    }
+
+    /// The program did not get some input.
+    fn dropped(&self, bytes: u64, reason: Reason) {
+        let mut inner = self.inner();
+        match inner.dropped.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, before)) => *before += bytes,
+            None => inner.dropped.push((reason, bytes)),
+        }
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    fn hear(&self, item: Item) {
+        let mut inner = self.inner();
+        if let Item::Size(size) = item {
+            if inner.told == Some(size) {
+                return;
+            }
+            inner.told = Some(size);
+        }
+        let end = item.end();
+        match &mut inner.view {
+            View::Waits { kept, .. } | View::Follows(kept) => {
+                kept.push(item);
+                if kept.room <= MOST {
+                    drop(inner);
+                    return self.wake.notify_one();
+                }
+                inner.fall_behind(end.unwrap_or(Place(0)));
+            }
+            View::Behind { seen, ended, .. } => {
+                *seen = end.unwrap_or(*seen);
+                if let Item::Ended(exit) = item {
+                    *ended = Some(exit);
+                }
+            }
+            View::Ends(..) | View::Over => return,
+        }
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    fn end(&self, refusal: Refusal) {
+        self.inner().end(refusal);
+        self.wake.notify_one();
+    }
+
+    fn miss(&self, until: Place) {
+        self.inner().fall_behind(until);
+        self.wake.notify_one();
+    }
+
+    // ---- From the engine ----
+
+    /// The picture that this waits for, with all output until `at`.
+    pub fn pictured(&self, at: Place, size: Size, lost: bool, picture: Vec<u8>) {
+        let mut inner = self.inner();
+        // One that it asked for before it fell behind again can be too old.
+        if let View::Waits { seen, kept } = &mut inner.view
+            && at >= *seen
+        {
+            let mut kept = std::mem::take(kept).after(at);
+            if matches!(kept.items.front(), Some(Item::Size(first)) if *first == size) {
+                kept.pop();
+            }
+            let bytes = picture.len() as u64;
+            if bytes > 0 {
+                kept.push_front(Item::Picture(picture));
+            }
+            kept.push_front(Item::Screen { size, lost, bytes });
+            let last = kept.items.iter().rev().find_map(|item| match item {
+                Item::Size(size) | Item::Screen { size, .. } => Some(*size),
+                Item::Picture(_) | Item::Output { .. } | Item::Ended(_) => None,
+            });
+            inner.told = last;
+            inner.view = View::Follows(kept);
+            inner.rests = Instant::now() + SELDOM;
+        }
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    /// There is no picture now, in the middle of a very long sequence. It is asked for again.
+    pub fn not_pictured(&self, at: Place) {
+        let mut inner = self.inner();
+        if let View::Waits { .. } = inner.view {
+            inner.fall_behind(at);
+            inner.rests = Instant::now() + SELDOM;
+        }
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    /// The server stops, and does not hear any more what the client took. So nothing waits for
+    /// that.
+    pub fn stop(&self) {
+        let mut inner = self.inner();
+        inner.fall_behind(Place(0));
+        if let View::Behind { rest, .. } | View::Ends(rest, _) = &mut inner.view {
+            rest.retain(|item| matches!(item, Item::Ended(_)));
+        }
+        drop(inner);
+        self.end(Refusal {
+            reason: Reason::Stopped,
+            why: "the server stops. The program goes on".to_owned(),
+        });
+    }
+
+    pub fn has_no_screen(&self) {
+        self.end(no_screen());
+    }
+}
+
+impl Inner {
+    /// Some output will not come, so the next picture must have all until `seen`.
+    fn fall_behind(&mut self, seen: Place) {
+        self.view = match std::mem::replace(&mut self.view, View::Over) {
+            View::Waits { mut kept, .. } | View::Follows(mut kept) => {
+                let seen = seen.max(kept.end().unwrap_or(seen));
+                let ended = kept.drop_output();
+                View::Behind {
+                    rest: kept,
+                    seen,
+                    ended,
+                }
+            }
+            View::Behind {
+                rest,
+                seen: before,
+                ended,
+            } => View::Behind {
+                rest,
+                seen: seen.max(before),
+                ended,
+            },
+            view @ (View::Ends(..) | View::Over) => view,
+        };
+    }
+
+    fn end(&mut self, refusal: Refusal) {
+        self.view = match std::mem::replace(&mut self.view, View::Over) {
+            View::Follows(kept) => View::Ends(kept, refusal),
+            // The output that waits makes no sense without the picture.
+            View::Waits { mut kept, .. } => {
+                let ended = kept.drop_output();
+                ended
+                    .into_iter()
+                    .for_each(|exit| kept.push(Item::Ended(exit)));
+                View::Ends(kept, refusal)
+            }
+            View::Behind {
+                mut rest, ended, ..
+            } => {
+                ended
+                    .into_iter()
+                    .for_each(|exit| rest.push(Item::Ended(exit)));
+                View::Ends(rest, refusal)
+            }
+            view @ (View::Ends(..) | View::Over) => view,
+        };
+    }
+}
+
+fn no_screen() -> Refusal {
+    Refusal {
+        reason: Reason::NoScreen,
+        why: "the server has no screen of this terminal".to_owned(),
+    }
+}
+
+/// A terminal that the server follows.
+struct Shown {
+    /// How far the streams have its output.
+    end: Place,
+    /// Whoever used it last is at the end, and gives the size.
+    streams: Vec<Arc<Stream>>,
+    /// The size that somebody asked for last.
+    asked: Option<Size>,
+}
+
+/// The streams of all clients. Each call gives, where it says so, the size that the terminal must
+/// have now.
+#[derive(Default)]
+pub struct Streams(Mutex<BTreeMap<Terminal, Shown>>);
+
+impl Streams {
+    fn with<R>(&self, terminal: &Terminal, act: impl FnOnce(&mut Shown) -> R) -> Option<R> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.get_mut(terminal).map(act)
+    }
+
+    /// The server follows a terminal from now on.
+    pub fn open(&self, terminal: Terminal) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(terminal).or_insert(Shown {
+            end: Place(0),
+            streams: Vec::new(),
+            asked: None,
+        });
+    }
+
+    pub fn close(&self, terminal: &Terminal) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let streams = all.remove(terminal).map(|shown| shown.streams);
+        drop(all);
+        for stream in streams.unwrap_or_default() {
+            stream.end(Refusal {
+                reason: Reason::NoSuchPane,
+                why: "the terminal is gone".to_owned(),
+            });
+        }
+    }
+
+    // ---- From the worker ----
+
+    pub fn output(&self, terminal: &Terminal, at: Place, bytes: &[u8]) {
+        self.with(terminal, |shown| {
+            // After a new connection, some comes again.
+            let old = shown.end.0.saturating_sub(at.0).min(bytes.len() as u64);
+            let (at, bytes) = (Place(at.0 + old), &bytes[old as usize..]);
+            if bytes.is_empty() {
+                return;
+            }
+            shown.end = Place(at.0 + bytes.len() as u64);
+            for stream in &shown.streams {
+                let bytes = bytes.to_vec();
+                stream.hear(Item::Output { at, bytes });
+            }
+        });
+    }
+
+    pub fn size(&self, terminal: &Terminal, size: Size) {
+        self.with(terminal, |shown| {
+            (shown.streams.iter()).for_each(|stream| stream.hear(Item::Size(size)));
+        });
+    }
+
+    pub fn ended(&self, terminal: &Terminal, exit: Exit) {
+        self.with(terminal, |shown| {
+            (shown.streams.iter()).for_each(|stream| stream.hear(Item::Ended(exit)));
+        });
+    }
+
+    /// What was shown until now does not lead to what comes. `to`: where the output goes on.
+    pub fn miss(&self, terminal: &Terminal, to: Option<Place>) {
+        self.with(terminal, |shown| {
+            shown.end = to.unwrap_or(shown.end).max(shown.end);
+            (shown.streams.iter()).for_each(|stream| stream.miss(shown.end));
+        });
+    }
+
+    pub fn dropped(&self, terminal: &Terminal, bytes: u64, reason: Reason) {
+        self.with(terminal, |shown| {
+            // The worker cannot tell whose input it was.
+            if let Some(stream) = shown.streams.last() {
+                stream.dropped(bytes, reason);
+            }
+        });
+    }
+
+    // ---- From the clients ----
+
+    /// `ended`: the program ended before.
+    pub fn attach(
+        &self,
+        stream: &Arc<Stream>,
+        ended: Option<Exit>,
+    ) -> Result<Option<Size>, Refusal> {
+        let attached = self.with(&stream.terminal, |shown| {
+            stream.inner().view = View::Behind {
+                rest: Kept::default(),
+                seen: shown.end,
+                ended,
+            };
+            shown.streams.push(stream.clone());
+            shown.wanted()
+        });
+        attached.ok_or_else(no_screen)
+    }
+
+    pub fn detach(&self, stream: &Arc<Stream>) -> Option<Size> {
+        self.with(&stream.terminal, |shown| {
+            shown.streams.retain(|one| !Arc::ptr_eq(one, stream));
+            shown.wanted()
+        })?
+    }
+
+    /// The client typed, or has a new size.
+    pub fn used(&self, stream: &Arc<Stream>, size: Option<Size>) -> Option<Size> {
+        self.with(&stream.terminal, |shown| {
+            if size.is_some() {
+                stream.inner().size = size;
+            }
+            if let Some(at) = shown
+                .streams
+                .iter()
+                .position(|one| Arc::ptr_eq(one, stream))
+            {
+                let stream = shown.streams.remove(at);
+                shown.streams.push(stream);
+            }
+            shown.wanted()
+        })?
+    }
+
+    /// The client wants the whole screen again.
+    pub fn show(&self, stream: &Arc<Stream>) {
+        self.with(&stream.terminal, |shown| stream.miss(shown.end));
+    }
+
+    /// A command set this size. It counts until a client uses the terminal.
+    pub fn asked(&self, terminal: &Terminal, size: Size) {
+        self.with(terminal, |shown| shown.asked = Some(size));
+    }
+}
+
+impl Shown {
+    /// The size of the client that used it last, when it is a new one.
+    fn wanted(&mut self) -> Option<Size> {
+        let mut sizes = self.streams.iter().rev();
+        let size = sizes.find_map(|stream| stream.inner().size)?;
+        (self.asked.replace(size) != Some(size)).then_some(size)
+    }
+}

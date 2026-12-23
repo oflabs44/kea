@@ -5,8 +5,8 @@
 //! never change one after the compatibility promise starts.
 
 use kea_protocol::client::{
-    Called, Command, Commands, Event, FromClient, FromServer, Kind, RequestId, Role, encode_answer,
-    read_result,
+    Called, Command, Commands, Event, FromClient, FromServer, Kind, Piece, RequestId, Role,
+    StreamId, Tell, encode_answer, encode_input, encode_output, read_result,
 };
 use kea_protocol::frame::{Frame, split};
 use kea_protocol::rpc::Reason;
@@ -41,6 +41,7 @@ fn saved_messages_of_version_1_keep_their_bytes() {
         let again = match FromClient::decode(Frame { kind, content }).expect(line) {
             FromClient::Hello(hello) => hello.encode(),
             FromClient::Request { id, ask } => ask.encode(&id),
+            FromClient::Tell(tell) if tell != Tell::Unknown => tell.encode(),
             other => panic!("{line}: {other:?}"),
         };
         assert_eq!(json(again.unwrap()), line);
@@ -50,7 +51,7 @@ fn saved_messages_of_version_1_keep_their_bytes() {
         let again = match FromServer::decode(Frame { kind, content }).expect(line) {
             FromServer::Hello(hello) => json(hello.encode().unwrap()),
             FromServer::Refused(refused) => json(refused.encode().unwrap()),
-            FromServer::Event(event @ Event::Changed(_)) => json(event.encode().unwrap()),
+            FromServer::Event(event) if event != Event::Unknown => json(event.encode().unwrap()),
             FromServer::Answer { id, result } => (answer::<Commands>(&id, &result))
                 .or_else(|| answer::<Command>(&id, &result))
                 .or_else(|| answer::<Called>(&id, &result))
@@ -59,6 +60,54 @@ fn saved_messages_of_version_1_keep_their_bytes() {
             other => panic!("{line}: {other:?}"),
         };
         assert_eq!(again, line);
+    }
+}
+
+#[test]
+fn the_bytes_of_a_stream_have_its_number_in_front() {
+    let piece = Piece {
+        stream: StreamId(258),
+        bytes: b"\x1b[A".to_vec(),
+    };
+    for (kind, frame) in [
+        (6, encode_output(piece.stream, &piece.bytes)),
+        (7, encode_input(piece.stream, &piece.bytes)),
+    ] {
+        let frame = frame.unwrap();
+        assert_eq!(
+            frame,
+            [
+                &[0, 0, 0, 12, kind, 0, 0, 0, 0, 0, 0, 1, 2],
+                &piece.bytes[..]
+            ]
+            .concat()
+        );
+        let (frame, _) = split(&frame).unwrap().unwrap();
+        // Each side takes only what the other one may send.
+        let (from_client, from_server) = (FromClient::decode(frame), FromServer::decode(frame));
+        assert_eq!(
+            from_client == Ok(FromClient::Input(piece.clone())),
+            kind == 7
+        );
+        assert_eq!(
+            from_server == Ok(FromServer::Output(piece.clone())),
+            kind == 6
+        );
+    }
+    let content = &[0; 7];
+    assert!(FromClient::decode(Frame { kind: 7, content }).is_err());
+}
+
+/// It gets no answer, so nobody would hear why.
+#[test]
+fn a_notification_that_makes_no_sense_is_skipped() {
+    for line in [
+        r#"{"jsonrpc":"2.0","method":"stream.resize","params":{"stream":1}}"#,
+        r#"{"jsonrpc":"2.0","method":"stream.fly","params":{"stream":1}}"#,
+    ] {
+        let content = line.as_bytes();
+        let read = FromClient::decode(Frame { kind: 2, content });
+        assert_eq!(read, Ok(FromClient::Tell(Tell::Unknown)));
     }
 }
 

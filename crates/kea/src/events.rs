@@ -15,14 +15,14 @@ use crate::cli::{Failure, clean, folder, program};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
-pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failure> {
+pub async fn follow(connection: Connection, json: bool) -> Result<(), Failure> {
     let cannot_write = |e| Failure::Other(format!("cannot write the output: {e}"));
     let output = Output::new().map_err(cannot_write)?;
-    connection.subscribe(None).await?;
+    let mut changes = connection.subscribe(None).await?;
     let mut copy = StateCopy::default();
     loop {
         let changed = tokio::select! {
-            changed = connection.changed() => changed?,
+            changed = changes.next() => changed?,
             () = output.closed() => return Ok(()),
         };
         let text = if json {
