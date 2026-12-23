@@ -26,8 +26,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::core::Core;
 use crate::ending;
+use crate::launch;
 use crate::model::{Refusal, readable};
-use crate::start::Starting;
 
 /// A worker that says nothing for so long, when it should, is silent.
 const SILENT: Duration = Duration::from_secs(5);
@@ -78,6 +78,8 @@ enum Job {
     Ask(Ask, Reply<Answer<Unread>>),
     /// Waits until the program ended. One that the worker does not have has ended.
     End(ProgramId, oneshot::Sender<()>),
+    /// The IDs of all programs that the worker has.
+    List(Reply<Vec<ProgramId>>),
 }
 
 impl Job {
@@ -86,6 +88,7 @@ impl Job {
         match self {
             Job::Start(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::Ask(_, reply) => drop(reply.send(Err(trouble))),
+            Job::List(reply) => drop(reply.send(Err(trouble))),
             Job::End(..) => {}
         }
     }
@@ -103,6 +106,11 @@ impl Link {
 
     pub async fn ask(&self, ask: Ask) -> Result<Answer<Unread>, Trouble> {
         self.give(|reply| Job::Ask(ask, reply)).await
+    }
+
+    /// Without those whose ID cannot be read.
+    pub async fn programs(&self) -> Result<Vec<ProgramId>, Trouble> {
+        self.give(Job::List).await
     }
 
     async fn give<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, Trouble> {
@@ -219,7 +227,7 @@ impl Task {
 
     /// Says that the worker is silent when it takes longer than `patience`, and goes on waiting.
     /// `starting`: the process of a worker that this server just started.
-    async fn greet(&mut self, starting: Option<Starting>, patience: Duration) -> Greeting {
+    async fn greet(&mut self, starting: Option<launch::Started>, patience: Duration) -> Greeting {
         let core = self.core.clone();
         let id = self.id.clone();
         let mut greeting = std::pin::pin!(async {
@@ -427,6 +435,11 @@ impl Talk<'_> {
                     Some(false) => self.waiting.push((program, reply)),
                     Some(true) | None => drop(reply.send(())),
                 }
+                return Ok(());
+            }
+            Job::List(reply) => {
+                let known = self.programs.keys().filter(|id| id.0 != u64::MAX);
+                let _ = reply.send(Ok(known.copied().collect()));
                 return Ok(());
             }
             Job::Start(start, size, reply) => {

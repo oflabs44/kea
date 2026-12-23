@@ -34,6 +34,8 @@ macro_rules! both_ways {
     };
 }
 
+pub(crate) use both_ways;
+
 both_ways! {
     programs_outlive_the_server
     a_program_that_ends_without_a_server_is_found_ended
@@ -42,6 +44,8 @@ both_ways! {
     a_silent_worker_stops_nobody
     a_worker_of_another_kea_is_left_alone
     closing_keeps_what_runs
+    closing_ends_only_an_idle_shell
+    an_orphan_can_be_ended
     ending_a_pane_kills_after_5_seconds
     ending_a_pane_ends_all_that_it_started
     ending_a_pane_wakes_a_stopped_program
@@ -53,9 +57,9 @@ both_ways! {
 }
 
 /// Counts in a file, for ever.
-const COUNT: &str = r#"n=0; while :; do n=$((n+1)); echo $n > "$0count"; sleep 0.02; done"#;
+pub const COUNT: &str = r#"n=0; while :; do n=$((n+1)); echo $n > "$0count"; sleep 0.02; done"#;
 /// A program that no hang-up ends.
-const STUBBORN: &str = r#"trap "" HUP; echo > "$0stubborn"; while :; do sleep 0.05; done"#;
+pub const STUBBORN: &str = r#"trap "" HUP; echo > "$0stubborn"; while :; do sleep 0.05; done"#;
 
 fn shown(layout: &Layout) -> Vec<&Pane> {
     match layout {
@@ -85,11 +89,11 @@ fn life(client: &mut Client, pane: u64) -> Option<Life> {
     }
 }
 
-fn becomes(client: &mut Client, pane: u64, what: &str, so: impl Fn(Option<Life>) -> bool) {
+pub fn becomes(client: &mut Client, pane: u64, what: &str, so: impl Fn(Option<Life>) -> bool) {
     eventually(what, || so(life(client, pane)));
 }
 
-fn is_running(life: Option<Life>) -> bool {
+pub fn is_running(life: Option<Life>) -> bool {
     matches!(life, Some(Life::Running { .. }))
 }
 
@@ -126,7 +130,7 @@ fn with_program(way: Way, script: &str) -> (Home, Server, u64) {
     (home, server, pane)
 }
 
-fn tab(home: &Home, script: &str) -> u64 {
+pub fn tab(home: &Home, script: &str) -> u64 {
     let tab = home.run(&["tab", "new", "shop", "--", "sh", "-c", script, &home.mark()]);
     tab["pane"].as_u64().unwrap()
 }
@@ -136,12 +140,12 @@ fn count(home: &Home) -> u64 {
     count.ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
 }
 
-fn goes_on(home: &Home) {
+pub fn goes_on(home: &Home) {
     let before = count(home);
     eventually("it counts on", || count(home) > before);
 }
 
-fn exists(home: &Home, file: &str) {
+pub fn exists(home: &Home, file: &str) {
     eventually(file, || home.path.join(file).exists());
 }
 
@@ -286,14 +290,13 @@ fn a_silent_worker_stops_nobody(way: Way) {
         let calls = [
             ("tab.new", json!({"project": "shop"})),
             ("pane.split", json!({"pane": pane})),
-            ("pane.close", json!({"pane": ended})),
             ("pane.end", json!({"pane": pane})),
         ];
         let begin = Instant::now();
         thread::scope(|scope| {
             for (command, mut args) in calls {
                 let mut client = server.client();
-                if command != "pane.close" && command != "pane.end" {
+                if command != "pane.end" {
                     args["app"] = json!("terminal");
                 }
                 scope.spawn(move || {
@@ -308,6 +311,9 @@ fn a_silent_worker_stops_nobody(way: Way) {
     refused(&server);
     worker_becomes(&mut client, |state| *state == WorkerState::Silent);
     refused(&server);
+    // Nobody can say if something runs in it.
+    let closed = home.run(&["pane", "close", &ended.to_string()]);
+    assert_eq!(closed, json!({"closed": "hidden"}));
     // What needs no worker works.
     home.run(&["project", "new", "other"]);
     drop(server);
@@ -376,6 +382,104 @@ fn closing_keeps_what_runs(way: Way) {
     assert!(is_running(life(&mut client, pane)));
     home.run(&["pane", "end", &left.to_string()]);
     assert_eq!(life(&mut client, left), None);
+}
+
+fn closing_ends_only_an_idle_shell(way: Way) {
+    let home = Home::with_workers(way);
+    let server = home.serve();
+    let mut client = server.client();
+    home.run(&["project", "new", "shop"]);
+    // The startup file of the pane's folder stands for what somebody types.
+    fs::write(home.path.join(".bashrc"), ". ./typed").unwrap();
+    let in_front = "PROMPT_COMMAND=\"sh -c 'echo > ready; exec sleep 1000'\"";
+    let loops = "echo > ready; while :; do read -t 1 x; done";
+    let cases: [(&str, &str, &[&str], &str); 7] = [
+        (
+            "prompt",
+            "PROMPT_COMMAND='echo > ready'",
+            &["bash"],
+            "ended",
+        ),
+        (
+            "login",
+            "PROMPT_COMMAND='echo > ready'",
+            &["bash", "-i"],
+            "ended",
+        ),
+        ("front", in_front, &["bash"], "hidden"),
+        ("job", "sleep 1000 & echo > ready", &["bash"], "hidden"),
+        (
+            "stopped",
+            "sleep 1000 & kill -STOP $!; echo > ready",
+            &["bash"],
+            "hidden",
+        ),
+        // It uses only what is in the shell, so nothing but the shell runs.
+        ("script", "", &["bash", "-c", loops], "hidden"),
+        (
+            "other",
+            "",
+            &["sh", "-c", "echo > ready; exec cat"],
+            "hidden",
+        ),
+    ];
+    for (name, typed, program, closes) in cases {
+        let folder = home.path.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("typed"), typed).unwrap();
+        let open = [
+            "tab",
+            "new",
+            "shop",
+            "--folder",
+            folder.to_str().unwrap(),
+            "--",
+        ];
+        let pane = home.run(&[&open[..], program].concat())["pane"]
+            .as_u64()
+            .unwrap();
+        exists(&home, &format!("{name}/ready"));
+        let closed = home.run(&["pane", "close", &pane.to_string()]);
+        assert_eq!(closed, json!({"closed": closes}), "{name}");
+        assert_eq!(
+            life(&mut client, pane).is_none(),
+            closes == "ended",
+            "{name}"
+        );
+    }
+}
+
+fn an_orphan_can_be_ended(way: Way) {
+    let (home, server, _) = with_program(way, STUBBORN);
+    tab(&home, COUNT);
+    exists(&home, "stubborn");
+    let worker = worker(&mut server.client()).id;
+    let end = ["worker", "end", worker.as_str()];
+    assert_eq!(home.fails(&end).1, "in_use");
+    assert_eq!(
+        home.fails(&["worker", "end", "00000000"]).1,
+        "no_such_worker"
+    );
+    server.kill();
+    fs::rename(home.state_file(), home.path.join("away")).unwrap();
+    let server = home.serve();
+    let mut client = server.client();
+    worker_becomes(&mut client, |state| {
+        matches!(state, WorkerState::Orphan { .. })
+    });
+    let process = pid(&mut client).to_string();
+    kill("-STOP", &process);
+    assert_eq!(home.fails(&end).1, "no_answer");
+    worker_becomes(&mut client, |state| *state == WorkerState::Silent);
+    kill("-CONT", &process);
+    worker_becomes(&mut client, |state| {
+        matches!(state, WorkerState::Orphan { .. })
+    });
+    assert_eq!(home.run(&end), json!({"left": []}));
+    eventually("nothing is left", || {
+        client.state().workers.is_empty() && !home.folder().join("w").join(worker.as_str()).exists()
+    });
+    assert_eq!(processes(&home, "sh -c"), 0);
 }
 
 fn ending_a_pane_kills_after_5_seconds(way: Way) {
@@ -522,7 +626,10 @@ fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
     let home = Home::with_workers(way);
     let mut server = home.serve();
     home.run(&["project", "new", "shop"]);
-    let args = json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"]});
+    // With an environment, or each new server would first read the one of the login shell.
+    let env = json!([["PATH", std::env::var("PATH").unwrap()]]);
+    let args =
+        json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"], "env": env});
     let mut found = Vec::new();
     for round in 0..12 {
         send(&server, "tab.new", args.clone());
@@ -696,21 +803,42 @@ fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
 
 /// Such as after an older state file came back.
 #[test]
-fn a_project_whose_worker_has_unknown_programs_stays() {
-    let (home, server, _) = with_program(Way::Session, COUNT);
+fn a_program_without_a_pane_gets_a_hidden_one() {
+    let (home, server, old) = with_program(Way::Session, COUNT);
     server.kill();
-    home.change_state(|state| state["projects"][0]["tabs"] = json!([]));
-    let server = home.serve();
-    let mut client = server.client();
-    eventually("the program is found", || {
-        client.state().workers[0].others.len() == 1
+    home.change_state(|state| {
+        state["projects"][0]["tabs"] = json!([]);
+        state["next_id"] = json!(2);
     });
-    let (_, reason, why) = home.fails(&["project", "remove", "shop"]);
-    assert_eq!(reason, "not_empty");
-    assert!(why.contains("kea worker list"), "{why}");
-    let list = home.kea(&["worker", "list"]).stdout;
-    assert!(String::from_utf8(list).unwrap().contains("command: sh"));
+    let mut found = Vec::new();
+    // The second server has it on disk, and gives no other one.
+    for _ in 0..2 {
+        let server = home.serve();
+        let mut client = server.client();
+        worker_becomes(&mut client, |state| {
+            matches!(state, WorkerState::Running { .. })
+        });
+        let state = client.state();
+        let [hidden] = &state.projects[0].hidden[..] else {
+            panic!("{:?}", state.projects);
+        };
+        assert!(state.workers[0].others.is_empty());
+        assert_ne!(hidden.pane.id.0, old, "a number is never used again");
+        found.push(hidden.pane.id.0);
+        assert!(is_running(life(&mut client, found[0])));
+        // It is on disk with the answer.
+        home.run(&["project", "rename", "1", &format!("shop{}", found.len())]);
+        server.kill();
+    }
+    assert_eq!(found[0], found[1]);
+    let server = home.serve();
     goes_on(&home);
+    let pane = found[0].to_string();
+    home.run(&["pane", "show", &pane]);
+    home.run(&["pane", "end", &pane]);
+    assert!(all(&server.client().state()).is_empty());
+    assert_eq!(processes(&home, "sh -c"), 0);
+    home.run(&["project", "remove", "1"]);
 }
 
 #[test]
@@ -804,13 +932,13 @@ fn workers_outlive_the_service_of_the_server() {
     let started = run.args([env!("CARGO_BIN_EXE_kea"), "serve"]).status();
     assert!(started.unwrap().success());
     eventually("the server", || {
-        home.kea(&["project", "list"]).status.success()
+        home.kea(&["server", "show"]).status.success()
     });
     home.run(&["project", "new", "shop"]);
     let pane = tab(&home, COUNT);
     goes_on(&home);
     manager(&["stop", &unit]);
-    assert_eq!(home.kea(&["project", "list"]).status.code(), Some(3));
+    assert_eq!(home.kea(&["server", "show"]).status.code(), Some(3));
     goes_on(&home);
     let server = home.serve();
     becomes(&mut server.client(), pane, "found", is_running);

@@ -22,7 +22,20 @@ use crate::model::{PaneRef, Percent, ProjectRef, Refusal, refuse};
 
 pub type Object = Map<String, Value>;
 
-type Running = Pin<Box<dyn Future<Output = Result<Object, Refusal>> + Send>>;
+type Running = Pin<Box<dyn Future<Output = Result<Answer<Object>, Refusal>> + Send>>;
+
+/// What a command gives, with what a person should know.
+pub struct Answer<R> {
+    pub result: R,
+    pub notices: Vec<String>,
+}
+
+impl<R> From<R> for Answer<R> {
+    fn from(result: R) -> Answer<R> {
+        let notices = Vec::new();
+        Answer { result, notices }
+    }
+}
 
 type Change = dyn Fn(&mut Draft, Object) -> Result<Object, Refusal> + Send + Sync;
 type Work = dyn Fn(Arc<Core>, Object) -> Result<Running, Refusal> + Send + Sync;
@@ -62,11 +75,15 @@ impl Registry {
         about: &str,
         run: fn(Arc<Core>, A) -> F,
     ) where
-        F: Future<Output = Result<R, Refusal>> + Send + 'static,
+        F: Future<Output = Result<Answer<R>, Refusal>> + Send + 'static,
     {
         let handler = Box::new(move |core, args| -> Result<Running, Refusal> {
             let running = run(core, A::read(args)?);
-            Ok(Box::pin(async move { Ok(running.await?.write()) }))
+            Ok(Box::pin(async move {
+                let Answer { result, notices } = running.await?;
+                let result = result.write();
+                Ok(Answer { result, notices })
+            }))
         });
         self.insert::<A, R>(name, about, Handler::Work(handler));
     }
@@ -319,6 +336,7 @@ arguments! {
     ProjectId => Kind::Project,
     TabId => Kind::Tab,
     PaneId => Kind::Pane,
+    WorkerId => Kind::Text,
     Vec<PaneId> => Kind::List(Box::new(Kind::Pane)),
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),

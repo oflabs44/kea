@@ -107,6 +107,11 @@ fn a_worker_cannot_use_up_the_ids() {
         // Above the one that makes sense, and not above the others.
         let tab = client.get("tab.new", json!({"project": "shop"}), "tab");
         assert!((41..100).contains(&tab), "{tab}");
+        // They have no terminal, so no pane can show them, and the project stays.
+        client.call("tab.close", json!({"tab": tab})).unwrap();
+        let (_, reason, why) = home.fails(&["project", "remove", "shop"]);
+        assert_eq!(reason, "not_empty");
+        assert!(why.contains("kea worker list"), "{why}");
         server.kill();
     }
 }

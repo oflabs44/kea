@@ -109,12 +109,19 @@ async fn signal(link: &Link, program: ProgramId, signal: Signal) -> Result<(), T
 
 /// Every process of the program's session.
 pub async fn running(link: &Link, program: ProgramId) -> Result<Vec<Process>, Trouble> {
+    inspect(link, program).await.map(|found| found.processes)
+}
+
+/// What the program has running.
+pub async fn inspect(link: &Link, program: ProgramId) -> Result<Processes, Trouble> {
+    let nothing = Processes {
+        foreground: None,
+        processes: Vec::new(),
+    };
     match link.ask(Ask::Inspect { program }).await {
-        Ok(answer) => Ok(answer
-            .read::<Processes>()
-            .map_or_else(|_| Vec::new(), |answer| answer.result.processes)),
+        Ok(answer) => Ok(answer.read().map_or(nothing, |answer| answer.result)),
         // The worker cannot say, and nobody else can.
-        Err(Trouble::Refused(_)) => Ok(Vec::new()),
+        Err(Trouble::Refused(_)) => Ok(nothing),
         Err(trouble) => Err(trouble),
     }
 }

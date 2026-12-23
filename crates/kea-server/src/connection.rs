@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
-use crate::core::Core;
+use crate::core::{Core, Phase};
 use crate::model::Refusal;
 
 /// How long a client has for its hello.
@@ -116,6 +116,7 @@ impl Connection {
             let is_subscribed = matches!(self.subscription, Subscription::From(_));
             let (open, buffer, stream) = (self.slow.open, &mut self.buffer, &mut self.stream);
             // Each can be dropped at any moment without losing anything.
+            let core = self.core.clone();
             let message = tokio::select! {
                 message = next(stream, buffer), if open < SLOW => message,
                 Some((id, called)) = self.slow.done.recv(), if open > 0 => {
@@ -127,6 +128,7 @@ impl Connection {
                     self.tell_changes().await?;
                     continue;
                 }
+                () = core.reaches(Phase::Closed), if open == 0 => return Ok(()),
             };
             let message = match message {
                 Ok(message) => message,

@@ -80,6 +80,11 @@ pub enum Reason {
     NoWorker = 110,
     /// The pane belongs to another Kea.
     OtherKea = 111,
+    /// The worker has a project, so its panes say what ends.
+    InUse = 112,
+    NoSuchWorker = 113,
+    /// The server was stopped before the command was done.
+    Stopped = 114,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -88,7 +93,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 30] = [
+    const ALL: [Reason; 33] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -119,6 +124,9 @@ impl Reason {
         Reason::NoAnswer,
         Reason::NoWorker,
         Reason::OtherKea,
+        Reason::InUse,
+        Reason::NoSuchWorker,
+        Reason::Stopped,
     ];
 
     fn from_code(code: i64) -> Reason {

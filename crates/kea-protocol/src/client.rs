@@ -171,6 +171,9 @@ pub struct Called {
     pub saved: bool,
     /// The fields that its description names.
     pub result: Map<String, Value>,
+    /// What a person should know, and what changes nothing of the result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 // ---- Commands ----

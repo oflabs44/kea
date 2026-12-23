@@ -32,6 +32,21 @@ pub fn keep_descriptors_from_children() -> io::Result<()> {
     Ok(())
 }
 
+pub fn user() -> u32 {
+    // SAFETY: It takes nothing, and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Kills every process of the group that this one leads.
+pub fn kill_group(leader: u32) {
+    if let Ok(leader) = i32::try_from(leader)
+        && leader > 1
+    {
+        // SAFETY: It only sends a signal.
+        unsafe { libc::kill(-leader, libc::SIGKILL) };
+    }
+}
+
 /// The shell in the user's record.
 pub fn login_shell() -> Option<OsString> {
     // SAFETY: `passwd` is plain data for which zeros are valid.

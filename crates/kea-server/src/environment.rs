@@ -10,6 +10,9 @@ use kea_protocol::text::{Environment, Text};
 use crate::registry::own_pane;
 use crate::sys;
 
+/// What Kea's terminals are.
+pub const TERM: &str = "xterm-256color";
+
 /// Whether a variable belongs to the terminal, multiplexer, or service that asked, and would tell
 /// the new program that it runs there. Adapted from Kea v1 (`src/pty.rs`, see `NOTICE.md`), with
 /// what systemd sets (`systemd.exec(5)`).
@@ -71,18 +74,19 @@ fn foreign(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }
 
-/// The one of whoever asks, or else the one of this server.
-pub fn base(given: Option<Environment>) -> Environment {
-    given.unwrap_or_else(|| {
-        let own = env::vars_os().map(|(name, value)| (name.into(), value.into()));
-        Environment(own.collect())
-    })
+/// The one of this server, without what belongs to its terminal or service.
+pub fn own() -> Environment {
+    let own = env::vars_os().map(|(name, value)| (name.into(), value.into()));
+    Environment(own.filter(|(name, _)| !is_foreign(name)).collect())
+}
+
+fn is_foreign(name: &Text) -> bool {
+    matches!(name, Text::Utf8(name) if foreign(name))
 }
 
 pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &WorkerId) -> Environment {
-    let is_foreign = |name: &Text| matches!(name, Text::Utf8(name) if foreign(name));
     let ours = [
-        ("TERM", "xterm-256color".to_owned()),
+        ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),
         ("TERM_PROGRAM", "kea".to_owned()),
         ("KEA_PROFILE", profile.to_owned()),

@@ -10,6 +10,7 @@ use kea_client::{
     Axis, Command, Connection, Content, Environment, Error, Exit, Field, Kind, Layout, Life, Pane,
     Profile, Project, Reason, Role, Terminal, Text,
 };
+use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
 
 /// The options that every command has. No argument of a command can have one of these names.
@@ -136,13 +137,19 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
         wanted,
     } = invocation;
     let socket = profile.socket().map_err(Failure::Other)?;
-    let connection = match Connection::open(&socket, Role::CommandLine).await {
-        Err(Error::NoServer) => Err(Failure::NoServer(format!(
-            "no server runs for the profile '{0}'. Start one with: kea serve --profile {0}",
+    let mut connection = Connection::open(&socket, Role::CommandLine).await;
+    let mut outcome = Outcome::RunsAlready;
+    if matches!(connection, Err(Error::NoServer)) && starts_server(&wanted) {
+        outcome = start_server(&profile).await?;
+        connection = Connection::open(&socket, Role::CommandLine).await;
+    }
+    let connection = connection.map_err(|error| match error {
+        Error::NoServer => Failure::NoServer(format!(
+            "no server runs for the profile '{0}'. Start one with: kea server start --profile {0}",
             profile.name()
-        ))),
-        connection => connection.map_err(Failure::from),
-    };
+        )),
+        error => error.into(),
+    });
     let words = match wanted {
         Wanted::Call(words) => words,
         Wanted::Help(text) => return help(text, json, connection).await,
@@ -152,6 +159,14 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
         }
     };
     let mut connection = connection?;
+    if is_server(&words, "start") {
+        let started = outcome == Outcome::Started;
+        return Ok(match (json, started) {
+            (true, _) => format!("{}\n", json!({ "started": started })),
+            (false, true) => "The server runs now.\n".to_owned(),
+            (false, false) => "The server runs already.\n".to_owned(),
+        });
+    }
     let commands = connection.commands().await?;
     let (command, words) = match find(&commands, &words)? {
         Found::Command(command, words) => (command, words),
@@ -174,12 +189,42 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
         let warning = "kea: done, but the server cannot write its state to disk now";
         let _ = writeln!(io::stderr(), "{warning}");
     }
+    for notice in &called.notices {
+        let _ = writeln!(io::stderr(), "kea: {}", clean(notice));
+    }
     let mut text = String::new();
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
         false => show_result(&mut text, command, called.result),
     }
     Ok(text)
+}
+
+/// Whether a command starts a server when none runs. Not one that only looks at the server or ends
+/// it. And not `events`: a script that runs it again and again would undo each `server stop`.
+fn starts_server(wanted: &Wanted) -> bool {
+    match wanted {
+        Wanted::Help(_) | Wanted::Events => false,
+        Wanted::Call(words) => {
+            let own = words.iter().take_while(|word| *word != "--");
+            !own.clone().any(is_help) && !["show", "stop"].iter().any(|name| is_server(words, name))
+        }
+    }
+}
+
+/// `server start` is known here and not by the server, which cannot start itself.
+fn is_server(words: &[OsString], verb: &str) -> bool {
+    match words {
+        [one] => one.to_str() == Some(&format!("server.{verb}")),
+        [server, second] => server == "server" && second == verb,
+        _ => false,
+    }
+}
+
+async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
+    let config = crate::server(profile, Begun::ByHand).map_err(Failure::Other)?;
+    (kea_server::start(&config).await)
+        .map_err(|why| Failure::NoServer(format!("the server did not start: {why}")))
 }
 
 enum Found<'a, 'w> {

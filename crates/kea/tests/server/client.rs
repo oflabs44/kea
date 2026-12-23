@@ -211,6 +211,11 @@ impl Home {
         (out.status.code().unwrap(), text("reason"), text("message"))
     }
 
+    /// Of a server that runs already.
+    pub fn client(&self) -> Client {
+        connect(&self.socket()).greeted(VERSIONS)
+    }
+
     pub fn serve(&self) -> Server {
         let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
         kea.arg("serve");

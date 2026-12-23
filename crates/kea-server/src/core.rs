@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command};
@@ -12,11 +13,13 @@ use kea_protocol::state::{Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
 use tokio::sync::watch;
 
+use crate::Begun;
 use crate::commands;
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
+use crate::login::Login;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
-use crate::registry::{Handler, Object, Registry};
+use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 
 /// What a command works on: a copy of the state, which becomes the state when it is done.
@@ -26,11 +29,26 @@ pub struct Draft {
     pub home: Text,
 }
 
+/// The life of the server.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    Serving,
+    /// Somebody wants it to stop.
+    Stopping,
+    /// Nobody can connect any more. What still waits gets its last answer.
+    Closed,
+}
+
 pub struct Core {
     pub machine: MachineId,
     pub starter: Starter,
+    pub begun: Begun,
+    pub login: Login,
+    /// Whether somebody was told what a logout does to the programs.
+    pub told_lingering: AtomicBool,
+    phase: watch::Sender<Phase>,
     registry: Registry,
-    home: Text,
+    pub home: PathBuf,
     run: String,
     /// Never held over an `.await`.
     current: Mutex<Current>,
@@ -66,14 +84,18 @@ enum Limit {
 }
 
 impl Core {
-    pub fn new(loaded: Loaded, starter: Starter, home: PathBuf) -> io::Result<Core> {
+    pub fn new(loaded: Loaded, starter: Starter, home: PathBuf, begun: Begun) -> io::Result<Core> {
         let Loaded { revision, model } = loaded;
         Ok(Core {
             saver: Saver::start(&starter.folder, revision)?,
             machine: starter.machine.clone(),
             starter,
             registry: commands::all(),
-            home: home.into_os_string().into(),
+            begun,
+            login: Login::default(),
+            told_lingering: AtomicBool::new(false),
+            phase: watch::Sender::new(Phase::Serving),
+            home,
             run: file::random()?,
             revision: watch::Sender::new(revision),
             current: Mutex::new(Current {
@@ -114,11 +136,23 @@ impl Core {
     /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
     /// nothing waits for nothing. Do not drop it halfway when the command is slow.
     pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
-        let (revision, effect, result) = match self.registry.handler(command)? {
-            Handler::Change(run) => self.change(|draft| run(draft, args))?,
+        let (revision, effect, Answer { result, notices }) = match self.registry.handler(command)? {
+            Handler::Change(run) => {
+                let (revision, effect, result) = self.change(|draft| run(draft, args))?;
+                (revision, effect, Answer::from(result))
+            }
             Handler::Work(run) => {
-                let result = run(self.clone(), args)?.await?;
-                (self.current().to_save, Effect::Changed, result)
+                let answer = tokio::select! {
+                    // First, for the command that stops the server.
+                    biased;
+                    answer = run(self.clone(), args)? => answer?,
+                    () = self.reaches(Phase::Closed) => {
+                        let why = "the server was stopped before this was done. What began goes \
+                                   on, also the end of a pane, when a server runs again";
+                        return refuse(Reason::Stopped, why);
+                    }
+                };
+                (self.current().to_save, Effect::Changed, answer)
             }
         };
         let saved = match effect {
@@ -134,7 +168,22 @@ impl Core {
             revision,
             saved,
             result,
+            notices,
         })
+    }
+
+    pub fn enter(&self, phase: Phase) {
+        self.phase.send_if_modified(|now| {
+            let is_later = phase > *now;
+            *now = phase.max(*now);
+            is_later
+        });
+    }
+
+    /// Waits until the server is there, or further.
+    pub async fn reaches(&self, phase: Phase) {
+        // The sender is in `self`.
+        let _ = self.phase.subscribe().wait_for(|now| *now >= phase).await;
     }
 
     /// Waits until a revision is on disk or cannot be written, and says which.
@@ -184,7 +233,7 @@ impl Core {
         let mut current = self.current();
         let mut draft = Draft {
             model: current.model.clone(),
-            home: self.home.clone(),
+            home: self.home.clone().into_os_string().into(),
         };
         let result = change(&mut draft)?;
         let mut model = draft.model;

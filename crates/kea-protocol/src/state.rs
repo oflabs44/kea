@@ -178,6 +178,9 @@ pub struct Terminal {
     pub program: ProgramId,
     /// Without its arguments: they can hold secrets, and each change would send them again.
     pub command: Text,
+    /// Whether it is a shell that somebody types into, and no script. Only such a one can be idle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
     pub state: Life,
 }
 
