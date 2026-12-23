@@ -128,7 +128,7 @@ A machine can have more than one address, such as one in the home network and on
 
 **Framing.** A length, a kind, and the content: a JSON message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 
-**Channels.** One connection carries many streams. Each stream has its own flow control: the sender may have at most 64 KB on its way that the other side did not take yet. So one noisy terminal cannot block the others or the commands. Without this, typing over a relay took 14 times longer (trial 2).
+**Channels.** One connection carries many streams. Each stream has its own flow control: the sender may have at most 64 KB on its way that the other side did not take yet. So one noisy terminal cannot block the others or the commands. Without this, typing over a relay took 14 times longer (trial 2). The bytes of the pane that the person types in go before the bytes of other panes.
 
 | Part | What it does |
 | --- | --- |
@@ -282,7 +282,7 @@ The Claude Code integration of `kea-v1` (its IDE server and its hooks) becomes a
 - If you close the Mac, the PC goes on.
 - One server belongs to one person. Several people on one server is out of scope.
 
-**Typing delay.** The leader and hints are local. Text goes to the server and back. Kea may add at most 2 ms at the median and 5 ms at p95 to plain SSH, typed at the same moment on the same network, also next to a noisy terminal. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
+**Typing delay.** The leader and hints are local. Text goes to the server and back. On a quiet connection, Kea may add at most 2 ms at the median and 5 ms at p95 (the slowest 5 of 100 keys) to plain SSH, typed at the same moment on the same network. Next to a very noisy terminal the goal is 4 ms and 10 ms for now, and milestone B must lower it: the bytes of the pane that the person types in go before the bytes of other panes. Record 2 says how to measure it. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
 
 ### Servers that talk to each other
 

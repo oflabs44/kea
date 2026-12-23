@@ -26,7 +26,7 @@ Small throwaway trials, in `trials/`, not the product. Each ends with a short re
 
 The workspace, the protocol, the server, the worker, and the `kea` command line. Projects, tabs, panes, folders, hidden panes, and terminals. State on disk. Events. Status reports from programs. Connection over SSH.
 
-From the trials: the first worker has the rehearsal, the way back, and the exit code "unknown", because they cannot be added later. A machine can have several addresses.
+From the trials: the first worker has the rehearsal, the way back, and the exit code "unknown", because they cannot be added later. A machine can have several addresses. The bytes of the pane that the person types in go first, and the typing delay next to a noisy terminal is measured again, with server and worker as two processes.
 
 **You can try:** start Claude in a project on the PC with `kea`, close everything, and attach to it from the Mac's terminal.
 

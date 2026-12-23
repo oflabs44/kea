@@ -2,7 +2,7 @@
 
 Code: branch `trial-2-typing-delay`, folder `trials/2-typing-delay` (see `README.md` in this folder).
 
-Status: **one number open.** Everything is measured between the Mac and the PC, except the slowest keys (p95). A second, short Mac run gives that number. What waits for it is marked **(second Mac run)**.
+Status: measured between the Mac and the PC, in two runs. Accepted with the pull request that added this record. The limit holds for a quiet connection. Next to a very noisy terminal it does not hold yet: there is a weaker goal for now, and milestone B has the task to lower it.
 
 ## Question
 
@@ -86,10 +86,37 @@ lab-tty pairs kea - floor    n=300  median    +0.02  p5     -0.02  p95    +0.22 
 - **Keys in turns do not work.** We tried that first (A, then B about 100 ms later). Two equal floors then differed by 53 to 69 ms at p95, because the two keys do not meet the same pause.
 - **Its limit:** when the network delays each packet by a random time of its own, two equal floors differ too (6 ms at p95 in our test). Kea looked worse there (14 ms), although it was equal to the floor when typed alone. We think its answer leaves a little later and waits behind the other two. So this measure can make Kea look slower than it is.
 
-**(second Mac run)** The lines `pairs` and `pairs-noise` for home and Tailscale go here:
+**The second Mac run**, typed at the same moment, on Wi-Fi at home. Tailscale went through the relay the whole time. Only the differences are shown; `again - floor` is chance alone.
 
 ```text
+quiet
+home       again - floor         n=300  median    +0.02  p5     -0.15  p95    +0.19 ms
+home       kea - floor           n=300  median    +1.60  p5     -0.04  p95    +3.32 ms
+Tailscale  again - floor         n=300  median    +0.02  p5     -2.06  p95    +2.06 ms
+Tailscale  kea - floor           n=300  median    +0.12  p5     -0.08  p95    +4.54 ms
+
+next to a very noisy terminal, window 64 KB
+home       again - floor         n=300  median    +0.03  p5     -0.20  p95    +0.27 ms
+home       kea - floor           n=300  median    +2.97  p5     +0.02  p95    +6.44 ms
+home       kea - floor, again    n=300  median    +3.25  p5     +0.02  p95    +6.70 ms
+Tailscale  again - floor         n=300  median    +0.02  p5     -2.97  p95    +3.22 ms
+Tailscale  kea - floor           n=300  median    +0.21  p5     -0.11  p95   +10.60 ms
+
+next to a very noisy terminal, window 16 KB
+home       kea - floor           n=300  median    +2.10  p5     -0.04  p95    +6.38 ms
+Tailscale  kea - floor           n=300  median    +0.17  p5     -0.11  p95    +8.78 ms
+
+with Rex as a third way
+home       kea - floor           n=100  median    +1.60  p5     -0.08  p95    +4.15 ms
+home       rex - floor           n=100  median    +2.68  p5     +0.39  p95    +5.92 ms
+Tailscale  kea - floor           n=100  median    +0.21  p5     -0.07  p95    +6.67 ms
+Tailscale  rex - floor           n=100  median    +1.24  p5     +0.19  p95    +8.34 ms
 ```
+
+- **Quiet: Kea is inside 2 ms at the median and 5 ms at p95**, on both paths.
+- **Next to a very noisy terminal it is not.** At home: about 3 ms at the median and 6.5 ms at p95, in two runs. Over Tailscale: 10.6 ms at p95, where chance alone is about 3.
+- **A smaller window is not the answer.** 16 KB helps only a little, so the window is not the main cause of what is left. What a small window costs for large output was not measured.
+- **Kea is nearer to plain SSH than Rex**, on both paths, at the median and at p95. With three ways at once and 100 keys, one value of Kea was over 5 ms (6.67 over Tailscale). We count it as neither a pass nor a fail.
 
 **The simulated networks** agree with the real ones: Kea was within 0.3 ms of the floor with 2 ms and with 72 ms each way, and Rex within 1 ms.
 
@@ -116,10 +143,10 @@ Recommendation:
 
 1. **The limit for milestone C is a difference, typed at the same moment as plain SSH on the same network.** So it can be measured on a network with spikes. Plain SSH runs twice, to show the part that is chance.
    - **Median: at most 2 ms** more than plain SSH.
-   - **p95: at most 5 ms** more than the p95 of the two plain SSH ways against each other. **(second Mac run: confirm or change the 5)**
-   - Both also next to a very noisy terminal, with plain SSH on the same busy network. **(second Mac run)**
+   - **p95: at most 5 ms** more than plain SSH. Chance alone was 0.2 ms at home and 2 ms over the relay.
+   - **Next to a very noisy terminal: a goal of 4 ms at the median and 10 ms at p95 for now.** The stricter limit failed there. The run over Tailscale was slightly over the goal too (10.6 ms). Milestone B has the task to lower this: send the bytes of the pane that the person types in before the bytes of other panes, on both sides, and measure again. That idea is not tested.
 2. **Typing prediction stays later.** Kea's part is under 1 ms, so a faster path cannot help. At home, the median of 6 ms does not need it. Over Tailscale, 45 to 54 ms is the network, and a direct address (below) removes most of that at home. Prediction would also hide the spikes of the Wi-Fi. Look at it again after the first full day of work in milestone C.
-3. **SSH stays the only remote path**, with three conditions: a window of 64 KB for each stream from the first day, a check that the other side is alive, and one connection for each machine.
+3. **SSH stays the only remote path**, with three conditions: a window of 64 KB for each stream from the first day (keep it until milestone B measured large output too), a check that the other side is alive, and one connection for each machine.
 
 ## What it costs
 
@@ -156,9 +183,9 @@ New:
 
 > **Typing delay (to prove).** The leader and hints are local. Text goes to the server and back. Milestone A measures this and sets a limit. If it is too slow on a bad network, showing typed text before the answer comes is a later step, for terminals first.
 
-New **(second Mac run: the 5)**:
+New:
 
-> **Typing delay.** The leader and hints are local. Text goes to the server and back. Kea may add at most 2 ms at the median and 5 ms at p95 to plain SSH, typed at the same moment on the same network, also next to a noisy terminal. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
+> **Typing delay.** The leader and hints are local. Text goes to the server and back. On a quiet connection, Kea may add at most 2 ms at the median and 5 ms at p95 (the slowest 5 of 100 keys) to plain SSH, typed at the same moment on the same network. Next to a very noisy terminal the goal is 4 ms and 10 ms for now, and milestone B must lower it: the bytes of the pane that the person types in go before the bytes of other panes. Record 2 says how to measure it. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
 
 ## Not checked
 
