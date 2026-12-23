@@ -1,6 +1,18 @@
 //! The other end of the server: finds it, connects, and asks. The command line uses it, and the
 //! app will.
+//!
+//! # What the milestone of the app must change
+//!
+//! A [`Connection`] does one thing at a time: [`Connection::call`] and [`Connection::changed`] both
+//! need all of it. So the app could not follow the changes while a call is open, and a call that is
+//! dropped halfway can cost the connection. The app needs **one task that reads and writes, and a
+//! handle that can be copied**. The task then writes each request whole, also when nobody waits for
+//! its answer any more.
+//!
+//! The protocol does not change for that. Each request has an `id`, answers can come in any order,
+//! and events can come between them.
 
+mod copy;
 mod profile;
 
 use std::fmt;
@@ -8,16 +20,20 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-pub use kea_protocol::client::{Ask, Called, Command, Commands, Field, Kind, Role};
-use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS, read_result};
+pub use kea_protocol::client::{Ask, Called, Changed, Command, Commands, Field, Kind, Role};
+use kea_protocol::client::{Event, FromServer, Hello, RequestId, VERSIONS, read_result};
 use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
-pub use kea_protocol::state::{Axis, Content, Layout, Pane, Project};
+pub use kea_protocol::state::{
+    Axis, Content, Layout, Pane, PaneId, Position, Project, ProjectId, TabId,
+};
 pub use kea_protocol::text::Text;
+use kea_protocol::worker::Done;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+pub use copy::StateCopy;
 pub use profile::{Profile, home};
 
 /// How long the server has for its hello.
@@ -27,7 +43,20 @@ const HELLO: Duration = Duration::from_secs(5);
 pub struct Connection {
     stream: UnixStream,
     buffer: Vec<u8>,
+    /// The ID of the last request.
     last: u64,
+    requests: Requests,
+    /// What came while a request waited for its answer. One and not a list: nobody may ever take
+    /// it, and the server cannot see that, because this client reads everything.
+    waiting: Option<Changed>,
+}
+
+/// What the server got of the requests.
+enum Requests {
+    Whole,
+    /// The writing of one began and did not end. The server takes what comes next for the rest
+    /// of it, so nothing can be asked any more.
+    Cut,
 }
 
 #[derive(Debug)]
@@ -82,6 +111,8 @@ impl Connection {
             stream,
             buffer: Vec::new(),
             last: 0,
+            requests: Requests::Whole,
+            waiting: None,
         };
         let build = env!("CARGO_PKG_VERSION").to_owned();
         let hello = Hello {
@@ -112,6 +143,9 @@ impl Connection {
         Ok(commands.commands)
     }
 
+    /// Do not drop it before it ends, for example with a time limit: when a part of the request
+    /// was written, the connection is of no use, and everything after that is refused with
+    /// [`Error::Lost`]. After a drop, open a new connection. The command can still have been done.
     pub async fn call(
         &mut self,
         command: String,
@@ -120,7 +154,33 @@ impl Connection {
         self.ask(&Ask::CallCommand { command, args }).await
     }
 
+    /// From now on, [`Connection::changed`] gives each change after this position, and first one
+    /// that says what is now. Without a position, the first one has everything.
+    pub async fn subscribe(&mut self, after: Option<Position>) -> Result<(), Error> {
+        let Done {} = self.ask(&Ask::Subscribe { after }).await?;
+        Ok(())
+    }
+
+    /// Waits for the next change. Several that came during a call are one. It can be dropped at
+    /// any moment without losing one.
+    pub async fn changed(&mut self) -> Result<Changed, Error> {
+        self.check()?;
+        if let Some(changed) = self.waiting.take() {
+            return Ok(changed);
+        }
+        loop {
+            match self.next().await? {
+                FromServer::Event(Event::Changed(changed)) => return Ok(changed),
+                FromServer::Refused(refused) if refused.id.is_none() => {
+                    return Err(Error::Lost(refused.why));
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn ask<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
+        self.check()?;
         self.last += 1;
         let asked = RequestId::Number(self.last);
         self.write(ask.encode(&asked)).await?;
@@ -129,16 +189,47 @@ impl Connection {
                 FromServer::Answer { id, result } if id == asked => {
                     return Ok(read_result(result)?);
                 }
-                // Only one request is ever open, so it is about this one, also without an ID.
-                FromServer::Refused(refused) => return Err(Error::Refused(refused)),
-                _ => {}
+                FromServer::Refused(refused) if refused.id.as_ref() == Some(&asked) => {
+                    return Err(Error::Refused(refused));
+                }
+                // The server could not read a message of ours, and does not know which one. It
+                // can be this one, and then no answer comes.
+                FromServer::Refused(refused) if refused.id.is_none() => {
+                    return Err(Error::Lost(refused.why));
+                }
+                FromServer::Event(Event::Changed(changed)) => {
+                    self.waiting = Some(match self.waiting.take() {
+                        Some(before) => copy::join(before, changed),
+                        None => changed,
+                    });
+                }
+                // For an earlier request that nobody waits for any more, or from a newer server.
+                FromServer::Answer { .. }
+                | FromServer::Refused(_)
+                | FromServer::Hello(_)
+                | FromServer::Event(Event::Unknown)
+                | FromServer::Unknown { .. } => {}
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        match self.requests {
+            Requests::Whole => Ok(()),
+            Requests::Cut => {
+                let why = "a request before was not written whole, so a new connection is needed";
+                Err(Error::Lost(why.to_owned()))
             }
         }
     }
 
     async fn write(&mut self, frame: Result<Vec<u8>, frame::TooLong>) -> Result<(), Error> {
         let frame = frame.map_err(|e| Error::Lost(e.to_string()))?;
-        Ok(self.stream.write_all(&frame).await?)
+        // It stays so when this is dropped, or fails.
+        self.requests = Requests::Cut;
+        self.stream.write_all(&frame).await?;
+        self.requests = Requests::Whole;
+        Ok(())
     }
 
     async fn next(&mut self) -> Result<FromServer, Error> {

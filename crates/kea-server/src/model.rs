@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Axis, Content, Layout, Pane, PaneId, Part, Project, ProjectId, Tab, TabId,
+    Axis, Content, Direction, HiddenPane, Layout, Pane, PaneId, Part, Project, ProjectId, Tab,
+    TabId, Was,
 };
 use kea_protocol::text::Text;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
-/// The smallest part that a new split makes: 1 percent.
+/// The smallest part that a split or a resize makes: 1 percent.
 const SMALLEST: u16 = 100;
 /// The most splits inside each other. JSON readers have a limit too: 128 levels for `serde_json`,
 /// and a split takes four.
@@ -50,30 +51,29 @@ pub enum ProjectRef {
     Name(String),
 }
 
-/// Where a new pane goes, seen from the one that is split.
-#[derive(Clone, Copy)]
-pub enum Direction {
-    Right,
-    Left,
-    Up,
-    Down,
+fn axis_of(direction: Direction) -> Axis {
+    match direction {
+        Direction::Right | Direction::Left => Axis::Row,
+        Direction::Up | Direction::Down => Axis::Column,
+    }
 }
 
-impl Direction {
-    fn axis(self) -> Axis {
-        match self {
-            Direction::Right | Direction::Left => Axis::Row,
-            Direction::Up | Direction::Down => Axis::Column,
-        }
+/// The two in the order of the split, when `new` is on that side of `old`.
+fn in_order<T>(direction: Direction, old: T, new: T) -> [T; 2] {
+    match direction {
+        Direction::Right | Direction::Down => [old, new],
+        Direction::Left | Direction::Up => [new, old],
     }
+}
 
-    /// The two in the order of the split.
-    fn order<T>(self, old: T, new: T) -> [T; 2] {
-        match self {
-            Direction::Right | Direction::Down => [old, new],
-            Direction::Left | Direction::Up => [new, old],
-        }
-    }
+/// A part of a split, in the unit of [`Part::share`].
+#[derive(Clone, Copy)]
+pub struct Percent(pub u16);
+
+/// Where a pane is: the place of its project, and its place in there.
+enum Place {
+    Tab(usize, usize),
+    Hidden(usize, usize),
 }
 
 /// Cheap to copy, because only the projects that change are copied whole.
@@ -144,16 +144,42 @@ impl Model {
         Ok((id, pane_id))
     }
 
-    /// The pane, and the places of its project and of its tab.
-    fn find(&self, pane: PaneId) -> Result<(usize, usize, &Pane), Refusal> {
+    fn find(&self, id: PaneId) -> Result<(Place, &Pane), Refusal> {
         for (at, project) in self.projects.iter().enumerate() {
             for (tab_at, tab) in project.tabs.iter().enumerate() {
-                if let Some(pane) = panes(&tab.layout).into_iter().find(|p| p.id == pane) {
-                    return Ok((at, tab_at, pane));
+                if let Some(pane) = panes(&tab.layout).into_iter().find(|p| p.id == id) {
+                    return Ok((Place::Tab(at, tab_at), pane));
                 }
             }
+            if let Some(hidden_at) = project.hidden.iter().position(|p| p.pane.id == id) {
+                let pane = &project.hidden[hidden_at].pane;
+                return Ok((Place::Hidden(at, hidden_at), pane));
+            }
         }
-        refuse(Reason::NoSuchPane, "no tab shows a pane with this ID")
+        refuse(Reason::NoSuchPane, "there is no such pane")
+    }
+
+    /// A pane that a tab shows, and the places of its project and of its tab.
+    fn find_shown(&self, id: PaneId) -> Result<(usize, usize, &Pane), Refusal> {
+        match self.find(id)? {
+            (Place::Tab(at, tab_at), pane) => Ok((at, tab_at, pane)),
+            (Place::Hidden(..), _) => refuse(Reason::Hidden, format!("pane {} is hidden", id.0)),
+        }
+    }
+
+    /// The places of the tab's project and of the tab.
+    fn find_tab(&self, id: TabId) -> Result<(usize, usize), Refusal> {
+        for (at, project) in self.projects.iter().enumerate() {
+            if let Some(tab_at) = project.tabs.iter().position(|tab| tab.id == id) {
+                return Ok((at, tab_at));
+            }
+        }
+        refuse(Reason::NoSuchTab, "there is no such tab")
+    }
+
+    pub fn tab(&mut self, id: TabId) -> Result<&mut Tab, Refusal> {
+        let (at, tab_at) = self.find_tab(id)?;
+        Ok(&mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at])
     }
 
     /// `folder`: the one of the pane that is split when `None`.
@@ -163,7 +189,7 @@ impl Model {
         direction: Direction,
         folder: Option<Text>,
     ) -> Result<PaneId, Refusal> {
-        let (at, tab_at, old) = self.find(pane)?;
+        let (at, tab_at, old) = self.find_shown(pane)?;
         let folder = folder.unwrap_or_else(|| old.folder.clone());
         let new = self.new_pane(folder);
         let id = new.id;
@@ -174,18 +200,123 @@ impl Model {
 
     /// Closes a pane by the rule for what is in it.
     pub fn close(&mut self, pane: PaneId) -> Result<Closed, Refusal> {
-        let (at, tab_at, old) = self.find(pane)?;
-        let closed = match old.content {
-            Content::Empty => Closed::Ended,
-            Content::Unknown(_) => return unknown_content(),
-        };
-        let tabs = &mut Arc::make_mut(&mut self.projects[at]).tabs;
-        let tab = tabs.remove(tab_at);
-        // A tab goes with its last pane.
-        if let Some(layout) = without(tab.layout, pane) {
-            tabs.insert(tab_at, Tab { layout, ..tab });
-        }
+        let (_, _, old) = self.find_shown(pane)?;
+        let closed = closing(&old.content)?;
+        self.take_out(&[(pane, closed)])?;
         Ok(closed)
+    }
+
+    /// Closes each pane of a tab by the rule for what is in it, and with the last one the tab.
+    pub fn close_tab(&mut self, tab: TabId) -> Result<Vec<(PaneId, Closed)>, Refusal> {
+        let (at, tab_at) = self.find_tab(tab)?;
+        let closed: Vec<_> = (panes(&self.projects[at].tabs[tab_at].layout).into_iter())
+            .map(|pane| Ok((pane.id, closing(&pane.content)?)))
+            .collect::<Result<_, Refusal>>()?;
+        self.take_out(&closed)?;
+        Ok(closed)
+    }
+
+    pub fn hide(&mut self, pane: PaneId) -> Result<(), Refusal> {
+        self.take_out(&[(pane, Closed::Hidden)])
+    }
+
+    /// Ends a pane, wherever it is.
+    pub fn end(&mut self, pane: PaneId) -> Result<(), Refusal> {
+        match self.find(pane)?.0 {
+            Place::Tab(..) => self.take_out(&[(pane, Closed::Ended)]),
+            Place::Hidden(at, hidden_at) => {
+                Arc::make_mut(&mut self.projects[at])
+                    .hidden
+                    .remove(hidden_at);
+                Ok(())
+            }
+        }
+    }
+
+    /// Takes panes out of their tabs. A tab goes with its last pane.
+    fn take_out(&mut self, leaving: &[(PaneId, Closed)]) -> Result<(), Refusal> {
+        for (id, closed) in leaving {
+            let (at, tab_at, pane) = self.find_shown(*id)?;
+            let pane = pane.clone();
+            let project = Arc::make_mut(&mut self.projects[at]);
+            let tab = project.tabs.remove(tab_at);
+            let was = place(&tab, *id);
+            if let Some(layout) = without(tab.layout, *id) {
+                project.tabs.insert(tab_at, Tab { layout, ..tab });
+            }
+            match closed {
+                Closed::Ended => {}
+                Closed::Hidden => project.hidden.push(HiddenPane { pane, was }),
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings a hidden pane back: beside a pane of its project, or else where it was, or else in a
+    /// new tab. Gives the tab that it is in.
+    pub fn show(
+        &mut self,
+        pane: PaneId,
+        beside: Option<(PaneId, Direction)>,
+    ) -> Result<TabId, Refusal> {
+        let (Place::Hidden(at, hidden_at), _) = self.find(pane)? else {
+            return refuse(Reason::NotHidden, "the pane is already in a tab");
+        };
+        let Some((beside, direction)) = beside else {
+            let project = Arc::make_mut(&mut self.projects[at]);
+            let HiddenPane { pane, was } = project.hidden.remove(hidden_at);
+            if let Some(was) = was
+                && let Some(tab_at) = project.tabs.iter().position(|tab| tab.id == was.tab)
+            {
+                let tab = project.tabs.remove(tab_at);
+                let layout = put_back(tab.layout, pane, &was);
+                project.tabs.insert(tab_at, Tab { layout, ..tab });
+                return Ok(was.tab);
+            }
+            let id = TabId(self.id());
+            let project = Arc::make_mut(&mut self.projects[at]);
+            let layout = Layout::Pane(pane);
+            let name = None;
+            project.tabs.push(Tab { id, name, layout });
+            return Ok(id);
+        };
+        let (beside_at, tab_at, _) = self.find_shown(beside)?;
+        // What runs in a pane belongs to its project.
+        if beside_at != at {
+            let why = "the two panes are in different projects";
+            return refuse(Reason::InvalidParams, why);
+        }
+        let project = Arc::make_mut(&mut self.projects[at]);
+        let shown = project.hidden.remove(hidden_at).pane;
+        let tab = &mut project.tabs[tab_at];
+        split(&mut tab.layout, beside, direction, shown)?;
+        Ok(tab.id)
+    }
+
+    /// Forgets where the hidden panes were, for a state that is too large with it.
+    pub fn forget_places(&mut self) {
+        for project in &mut self.projects {
+            if project.hidden.iter().any(|hidden| hidden.was.is_some()) {
+                let hidden = &mut Arc::make_mut(project).hidden;
+                hidden.iter_mut().for_each(|hidden| hidden.was = None);
+            }
+        }
+    }
+
+    /// Moves the border on one side of a pane outwards, so that the pane grows. Gives how far.
+    pub fn resize(
+        &mut self,
+        pane: PaneId,
+        direction: Direction,
+        by: Percent,
+    ) -> Result<Percent, Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        match resize(layout, pane, direction, by.0) {
+            None => refuse(Reason::NoRoom, "the pane is at that edge of its tab"),
+            Some(0) => refuse(Reason::NoRoom, "what is on that side is at its smallest"),
+            Some(moved) => Ok(Percent(moved)),
+        }
     }
 
     /// All rules for the state.
@@ -226,7 +357,7 @@ impl Model {
                 fine &= is_new(tab.id.0);
             }
             let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
-            for pane in shown.chain(&project.hidden) {
+            for pane in shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)) {
                 check_folder(&pane.folder)?;
                 if let Content::Unknown(_) = pane.content {
                     return unknown_content();
@@ -242,10 +373,20 @@ impl Model {
 }
 
 /// What closing a pane did.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
     /// The pane is gone.
     Ended,
+    /// The pane is in no tab any more, and what runs in it goes on.
+    Hidden,
+}
+
+/// The one rule for what closing a pane does: what is in it decides.
+fn closing(content: &Content) -> Result<Closed, Refusal> {
+    match content {
+        Content::Empty => Ok(Closed::Ended),
+        Content::Unknown(_) => unknown_content(),
+    }
 }
 
 fn unknown_content<T>() -> Result<T, Refusal> {
@@ -300,6 +441,10 @@ pub fn panes(layout: &Layout) -> Vec<&Pane> {
     }
 }
 
+fn has(layout: &Layout, id: PaneId) -> bool {
+    panes(layout).iter().any(|pane| pane.id == id)
+}
+
 /// Puts `new` beside the pane `old`, which gives it half of its space.
 fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> Result<(), Refusal> {
     let is_old = |layout: &Layout| matches!(layout, Layout::Pane(pane) if pane.id == old);
@@ -308,16 +453,14 @@ fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> R
             share: WHOLE / 2,
             layout,
         };
-        let axis = direction.axis();
+        let axis = axis_of(direction);
         // Only to take the pane out: the next line replaces it.
         let nothing = Layout::Split {
             axis,
             parts: Vec::new(),
         };
         let before = std::mem::replace(layout, nothing);
-        let parts = direction
-            .order(part(before), part(Layout::Pane(new)))
-            .into();
+        let parts = in_order(direction, part(before), part(Layout::Pane(new))).into();
         *layout = Layout::Split { axis, parts };
         return Ok(());
     }
@@ -326,7 +469,7 @@ fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> R
     };
     let beside = parts.iter().position(|part| is_old(&part.layout));
     match beside {
-        Some(at) if *axis == direction.axis() => {
+        Some(at) if *axis == axis_of(direction) => {
             let before = parts.remove(at);
             let share = before.share / 2;
             if share < SMALLEST {
@@ -337,17 +480,38 @@ fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> R
                 layout: before.layout,
             };
             let layout = Layout::Pane(new);
-            parts.splice(at..at, direction.order(half, Part { share, layout }));
+            parts.splice(at..at, in_order(direction, half, Part { share, layout }));
             Ok(())
         }
-        _ => {
-            let has = |part: &&mut Part| panes(&part.layout).iter().any(|pane| pane.id == old);
-            match parts.iter_mut().find(has) {
-                Some(part) => split(&mut part.layout, old, direction, new),
-                None => Ok(()),
-            }
-        }
+        _ => match parts.iter_mut().find(|part| has(&part.layout, old)) {
+            Some(part) => split(&mut part.layout, old, direction, new),
+            None => Ok(()),
+        },
     }
+}
+
+/// Moves the nearest border on that side of the pane, and says by how much. The part behind the
+/// border keeps [`SMALLEST`]. `None`: there is no border, only the edge of the tab.
+fn resize(layout: &mut Layout, pane: PaneId, direction: Direction, by: u16) -> Option<u16> {
+    let Layout::Split { axis, parts } = layout else {
+        return None;
+    };
+    let at = parts.iter().position(|part| has(&part.layout, pane))?;
+    if let Some(moved) = resize(&mut parts[at].layout, pane, direction, by) {
+        return Some(moved);
+    }
+    if *axis != axis_of(direction) {
+        return None;
+    }
+    let behind = match direction {
+        Direction::Right | Direction::Down => at + 1,
+        Direction::Left | Direction::Up => at.checked_sub(1)?,
+    };
+    let gives = parts.get_mut(behind)?;
+    let moved = by.min(gives.share.saturating_sub(SMALLEST));
+    gives.share -= moved;
+    parts[at].share += moved;
+    Some(moved)
 }
 
 /// The layout without a pane, whose space goes to the one before it, or else after it. `None`:
@@ -372,8 +536,12 @@ fn without(layout: Layout, gone: PaneId) -> Option<Layout> {
     if kept.len() < 2 {
         return kept.pop().map(|part| part.layout);
     }
-    // A part that lost its own split can now have one along this axis: its parts come up.
-    let parts = kept.into_iter().flat_map(|part| match part.layout {
+    Some(flat(axis, kept))
+}
+
+/// A split of parts that can have a split along the same axis: the parts of that one come up.
+fn flat(axis: Axis, parts: Vec<Part>) -> Layout {
+    let parts = parts.into_iter().flat_map(|part| match part.layout {
         Layout::Split { axis: inner, parts } if inner == axis => scaled(parts, part.share),
         layout => vec![Part { layout, ..part }],
     });
@@ -390,14 +558,93 @@ fn without(layout: Layout, gone: PaneId) -> Option<Layout> {
             parts[at].share = 1;
         }
     }
-    Some(Layout::Split { axis, parts })
+    Layout::Split { axis, parts }
 }
 
-/// The parts of a split, which together get `whole` in place of [`WHOLE`].
+/// Where a pane is in its tab. `None`: it is alone, and the tab goes with it.
+fn place(tab: &Tab, pane: PaneId) -> Option<Was> {
+    let mut layout = &tab.layout;
+    loop {
+        let Layout::Split { axis, parts } = layout else {
+            return None;
+        };
+        let at = parts.iter().position(|part| has(&part.layout, pane))?;
+        if let Layout::Split { .. } = parts[at].layout {
+            layout = &parts[at].layout;
+            continue;
+        }
+        // The one that gets its space: see `without`.
+        let (beside, direction) = match (at.checked_sub(1), axis) {
+            (Some(before), Axis::Row) => (before, Direction::Right),
+            (Some(before), Axis::Column) => (before, Direction::Down),
+            (None, Axis::Row) => (1, Direction::Left),
+            (None, Axis::Column) => (1, Direction::Up),
+        };
+        let beside = parts.get(beside)?;
+        let own = u32::from(parts[at].share);
+        let both = own + u32::from(beside.share);
+        let panes = panes(&beside.layout);
+        return Some(Was {
+            tab: tab.id,
+            beside: [panes.first()?.id, panes.last()?.id],
+            direction,
+            share: ((own * u32::from(WHOLE) + both / 2) / both) as u16,
+        });
+    }
+}
+
+/// The layout with a pane back where it was. When nothing is left of what was beside it, it goes
+/// to the edge of the tab on the same side.
+fn put_back(layout: Layout, pane: Pane, was: &Was) -> Layout {
+    // It can come from a file that somebody changed.
+    let share = was.share.clamp(1, WHOLE - 1);
+    let layout_of = |beside: Layout| {
+        let beside = Part {
+            share: WHOLE - share,
+            layout: beside,
+        };
+        let layout = Layout::Pane(pane);
+        let parts = in_order(was.direction, beside, Part { share, layout });
+        flat(axis_of(was.direction), parts.into())
+    };
+    change_around(layout, &was.beside, layout_of)
+}
+
+/// Changes the smallest part of a layout that has all of these panes that are still there. That
+/// can be some parts of a split together, when a split of their own came up into it.
+fn change_around(layout: Layout, ids: &[PaneId], change: impl FnOnce(Layout) -> Layout) -> Layout {
+    let (axis, mut parts) = match layout {
+        Layout::Pane(_) => return change(layout),
+        Layout::Split { axis, parts } => (axis, parts),
+    };
+    let has_one = |part: &Part| ids.iter().any(|id| has(&part.layout, *id));
+    let first = parts.iter().position(has_one).unwrap_or(0);
+    let last = parts.iter().rposition(has_one).unwrap_or(parts.len() - 1);
+    if first == last {
+        let Part { share, layout } = parts.remove(first);
+        let layout = change_around(layout, ids, change);
+        parts.insert(first, Part { share, layout });
+    } else if last - first + 1 == parts.len() {
+        return change(Layout::Split { axis, parts });
+    } else {
+        let some: Vec<Part> = parts.drain(first..=last).collect();
+        let share = some.iter().map(|part| part.share).sum();
+        let parts_of_it = scaled(some, WHOLE);
+        let layout = change(Layout::Split {
+            axis,
+            parts: parts_of_it,
+        });
+        parts.insert(first, Part { share, layout });
+    }
+    flat(axis, parts)
+}
+
+/// The parts of a split, which together get `whole`.
 fn scaled(mut parts: Vec<Part>, whole: u16) -> Vec<Part> {
+    let before: u32 = parts.iter().map(|part| u32::from(part.share)).sum();
     let mut left = whole;
     for part in &mut parts {
-        let share = u32::from(part.share) * u32::from(whole) / u32::from(WHOLE);
+        let share = u32::from(part.share) * u32::from(whole) / before.max(1);
         part.share = share as u16;
         left -= part.share;
     }
@@ -432,6 +679,56 @@ mod tests {
         });
         let parts = parts.into();
         Layout::Split { axis, parts }
+    }
+
+    /// Nothing that a command can make hides on close yet, so this gives the answers itself.
+    #[test]
+    fn a_closed_tab_leaves_the_panes_that_hide() {
+        let side = halves(Axis::Column, [pane(4), pane(5)]);
+        let tab = |id, layout| Tab {
+            id: TabId(id),
+            name: None,
+            layout,
+        };
+        let mut model = Model {
+            next_id: 8,
+            projects: vec![Arc::new(Project {
+                id: ProjectId(1),
+                name: "shop".to_owned(),
+                folders: Vec::new(),
+                tabs: vec![tab(2, halves(Axis::Row, [pane(3), side])), tab(6, pane(7))],
+                hidden: Vec::new(),
+            })],
+        };
+        let answers = [
+            (PaneId(3), Closed::Hidden),
+            (PaneId(4), Closed::Ended),
+            (PaneId(5), Closed::Hidden),
+        ];
+        assert!(model.take_out(&answers).is_ok() && model.check().is_ok());
+        let project = &model.projects[0];
+        let hidden: Vec<_> = project
+            .hidden
+            .iter()
+            .map(|hidden| hidden.pane.id.0)
+            .collect();
+        assert_eq!(hidden, [3, 5]);
+        assert_eq!(project.tabs, [tab(6, pane(7))]);
+    }
+
+    /// Such a tab must still be allowed, or its panes could not be closed.
+    #[test]
+    fn a_close_leaves_a_share_for_each_of_many_small_parts() {
+        let parts = (1..=6000).map(|n| Part {
+            share: if n == 1 { WHOLE - 5999 } else { 1 },
+            layout: pane(10 + n),
+        });
+        let parts = parts.collect();
+        let axis = Axis::Row;
+        let side = halves(Axis::Column, [pane(10), Layout::Split { axis, parts }]);
+        let layout = without(halves(Axis::Row, [pane(9), side]), PaneId(10)).unwrap();
+        assert_eq!(panes(&layout).len(), 6001);
+        assert!(check_layout(&layout, DEEPEST).is_ok());
     }
 
     /// No command gets there, because a tab has far fewer panes. It must end all the same: a loop

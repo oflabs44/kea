@@ -13,7 +13,7 @@ kea-client.workspace = true
 kea-server.workspace = true
 kea-worker.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [dev-dependencies]
 kea-protocol.workspace = true

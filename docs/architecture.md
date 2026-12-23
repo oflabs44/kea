@@ -178,6 +178,7 @@ A machine can have more than one address, such as one in the home network and on
 | `kea split -- claude` | A new pane with a program |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
+| `kea events` | Prints each change as it comes |
 | `kea serve` | Runs the server |
 | `kea pr list` | A plugin's command, under the plugin's name |
 

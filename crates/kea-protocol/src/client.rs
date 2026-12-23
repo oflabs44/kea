@@ -204,6 +204,8 @@ pub enum Kind {
     Tab,
     /// The ID of a pane.
     Pane,
+    /// A number above 0 and up to 100, in steps of 0.01.
+    Percent,
     /// One of these texts.
     Choice(Vec<String>),
     /// A project of the state, with its tabs and panes.

@@ -62,14 +62,18 @@ pub enum Reason {
     /// No command has this name.
     UnknownCommand = 100,
     NoSuchProject = 101,
-    /// No tab shows a pane with this ID.
     NoSuchPane = 102,
     /// Another project has this name.
     NameTaken = 103,
     /// The project still has panes.
     NotEmpty = 104,
-    /// A split would be too small or too deep, or the server holds too much.
+    /// A pane would be too small, a split too deep, or the server holds too much.
     NoRoom = 105,
+    NoSuchTab = 106,
+    /// The pane is hidden, and this needs one in a tab.
+    Hidden = 107,
+    /// The pane is in a tab, and this needs a hidden one.
+    NotHidden = 108,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -78,7 +82,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 24] = [
+    const ALL: [Reason; 27] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -103,6 +107,9 @@ impl Reason {
         Reason::NameTaken,
         Reason::NotEmpty,
         Reason::NoRoom,
+        Reason::NoSuchTab,
+        Reason::Hidden,
+        Reason::NotHidden,
     ];
 
     fn from_code(code: i64) -> Reason {
