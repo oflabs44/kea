@@ -13,6 +13,7 @@ mod ending;
 mod environment;
 mod file;
 mod launch;
+mod launchd;
 mod link;
 mod login;
 mod model;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 pub use background::{Outcome, start};
+pub use launchd::{START_JOB, start_job};
 
 use crate::core::{Core, Phase};
 use crate::start::Starter;
@@ -66,17 +68,25 @@ pub enum Begun {
     ByHand,
     /// A command needed it: as a service of the user's systemd.
     Systemd,
+    /// The same, with a job of launchd.
+    Launchd,
     /// The same, as a process in a session of its own.
     Session,
 }
 
 impl Begun {
-    pub const ALL: [Begun; 3] = [Begun::ByHand, Begun::Systemd, Begun::Session];
+    pub const ALL: [Begun; 4] = [
+        Begun::ByHand,
+        Begun::Systemd,
+        Begun::Launchd,
+        Begun::Session,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Begun::ByHand => "by_hand",
             Begun::Systemd => "systemd",
+            Begun::Launchd => "launchd",
             Begun::Session => "session",
         }
     }
@@ -104,6 +114,7 @@ pub fn run(config: Config) -> io::Result<()> {
     let machine = file::machine(&folder)?;
     let state = file::load(&folder)?;
     let socket = folder.join("socket");
+    let left = launchd::left(&folder, &profile);
     let starter = Starter {
         folder,
         profile,
@@ -120,10 +131,11 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         let reads = core.clone();
         tokio::spawn(async move {
-            reads.login.get(&reads.home).await;
+            reads.login.get(&reads.home, reads.begun).await;
         });
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));

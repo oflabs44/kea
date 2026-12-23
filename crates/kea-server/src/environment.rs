@@ -8,7 +8,22 @@ use kea_protocol::state::{PaneId, WorkerId};
 use kea_protocol::text::{Environment, Text};
 
 use crate::registry::own_pane;
-use crate::sys;
+use crate::{Begun, sys};
+
+/// What a server needs to find its folder, the user's shell, and the system's tools. Everything
+/// else of whoever starts it is not its business: it lives longer.
+pub const NEEDED: [&str; 10] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "LANG",
+    "TMPDIR",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
 
 /// What Kea's terminals are.
 pub const TERM: &str = "xterm-256color";
@@ -74,9 +89,15 @@ fn foreign(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }
 
-/// The one of this server, without what belongs to its terminal or service.
-pub fn own() -> Environment {
-    let own = env::vars_os().map(|(name, value)| (name.into(), value.into()));
+/// What the login shell starts from: the one of this server, without what belongs to its terminal
+/// or service. A `kea serve` by hand has all of the shell that ran it, such as the keys of an agent.
+/// Only what a server that starts by itself gets from there counts.
+pub fn own(begun: Begun) -> Environment {
+    let own = env::vars_os().filter(|(name, _)| match begun {
+        Begun::ByHand => NEEDED.iter().any(|needed| name == needed),
+        Begun::Systemd | Begun::Launchd | Begun::Session => true,
+    });
+    let own = own.map(|(name, value)| (name.into(), value.into()));
     Environment(own.filter(|(name, _)| !is_foreign(name)).collect())
 }
 

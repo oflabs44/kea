@@ -3,17 +3,17 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use crate::sys;
+use crate::{launchd, sys};
 
-/// How long the user manager has. It answers in some ms.
+/// How long the user manager or launchd has. It answers in some ms.
 const MANAGER: Duration = Duration::from_secs(5);
 /// The pause between two questions about a unit that does not listen yet.
 const LOOK: Duration = Duration::from_millis(200);
@@ -26,9 +26,25 @@ const VERBATIM: u32 = 254;
 pub enum Way {
     /// The user's systemd starts it, as a service of its own.
     Systemd,
+    /// The launchd of the user at the screen starts it, with a job that runs once.
+    Launchd,
     /// This process starts it, as a child in a session of its own.
-    Session,
+    Session {
+        /// Why none of the others, for a person.
+        why: &'static str,
+    },
 }
+
+const NO_SYSTEMD: Way = Way::Session {
+    why: "this user has no systemd",
+};
+const OLD_SYSTEMD: Way = Way::Session {
+    why: "the systemd of this user is older than version 250",
+};
+/// No app owns the group of whoever starts it then, such as a connection over SSH.
+const NO_SCREEN: Way = Way::Session {
+    why: "nobody is logged in at the screen of this Mac as this user",
+};
 
 /// What the system does with the user's services at the last logout.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,8 +62,12 @@ pub enum Lingering {
 pub struct Launch<'a> {
     pub binary: &'a OsStr,
     pub args: &'a [&'a OsStr],
-    /// The name of the service. No other one may have it, also none that ended.
-    pub unit: String,
+    pub profile: &'a str,
+    /// The folder of the profile.
+    pub folder: &'a Path,
+    pub what: What,
+    /// It makes the name of the service. No other start may have it, also none that ended.
+    pub id: &'a str,
     /// The variables of this process that it gets too. It gets no others from here, because they
     /// can hold secrets.
     pub env: &'a [&'a str],
@@ -55,26 +75,37 @@ pub struct Launch<'a> {
     pub errors: PathBuf,
 }
 
+#[derive(Clone, Copy)]
+pub enum What {
+    Server,
+    Worker,
+}
+
 /// What was just started, to know at once when it ends before it listens.
 pub enum Started {
     Unit(String),
+    /// Its error file, which it has locked.
+    Job(File),
     Child(tokio::process::Child),
 }
 
 /// Asked at each start, because a user manager can come and go. When there is one, and it does not
 /// work, that is an error: a child would be in the unit of this process, and end with it.
 pub async fn way() -> Result<Way, String> {
-    if !cfg!(target_os = "linux") {
-        return Ok(Way::Session);
+    if cfg!(target_os = "macos") {
+        return Ok(match launchd::has_screen().await? {
+            true => Way::Launchd,
+            false => NO_SCREEN,
+        });
     }
     Ok(match version().await? {
         Some(version) if version >= OLDEST => Way::Systemd,
-        // No systemd, none for this user, or an old one.
-        Some(_) | None => Way::Session,
+        Some(_) => OLD_SYSTEMD,
+        None => NO_SYSTEMD,
     })
 }
 
-/// The version of the user's systemd.
+/// The version of the user's systemd. `None`: no systemd, or none for this user.
 async fn version() -> Result<Option<u32>, String> {
     let mut ask = Command::new("systemctl");
     ask.args(["--user", "show", "-P", "Version"]);
@@ -93,7 +124,7 @@ async fn version() -> Result<Option<u32>, String> {
 
 /// Kea only reads this, and never changes it.
 pub async fn lingering(way: Way) -> Lingering {
-    if way == Way::Session {
+    if way != Way::Systemd {
         return Lingering::NotNeeded;
     }
     let mut ask = Command::new("loginctl");
@@ -110,13 +141,37 @@ impl Launch<'_> {
     pub async fn start(self, way: Way) -> Result<Started, String> {
         match way {
             Way::Systemd => self.unit().await,
-            Way::Session => self.child().map_err(|e| format!("cannot start it: {e}")),
+            Way::Launchd => launchd::start(self).await,
+            Way::Session { .. } => self.child().map_err(|e| format!("cannot start it: {e}")),
         }
     }
 
+    fn unit_name(&self) -> String {
+        match self.what {
+            What::Server => format!("kea-{}-server-{}", self.profile, self.id),
+            What::Worker => format!("kea-{}-{}", self.profile, self.id),
+        }
+    }
+
+    /// The name of the job of launchd. A profile has only letters, digits, and `-`.
+    pub fn label(&self) -> String {
+        let what = match self.what {
+            What::Server => "server",
+            What::Worker => "worker",
+        };
+        format!("{}{what}.{}", labels(self.profile), self.id)
+    }
+
+    /// The variables that it gets, with their values.
+    pub fn given(&self) -> impl Iterator<Item = (&str, OsString)> {
+        let names = self.env.iter();
+        names.filter_map(|name| Some((*name, env::var_os(name)?)))
+    }
+
     async fn unit(self) -> Result<Started, String> {
+        let unit = self.unit_name();
         let mut run = Command::new("systemd-run");
-        run.args(["--user", "--quiet", "--collect", "--unit", &self.unit]);
+        run.args(["--user", "--quiet", "--collect", "--unit", &unit]);
         // Done when the binary runs, and an error when it cannot.
         run.arg("--property=Type=exec");
         // One program that takes too much memory must not end the others.
@@ -145,7 +200,7 @@ impl Launch<'_> {
             run.arg("--").args(words().map(|word| escaped(word)));
         }
         match output(run).await {
-            Ok(out) if out.status.success() => Ok(Started::Unit(self.unit)),
+            Ok(out) if out.status.success() => Ok(Started::Unit(unit)),
             Ok(out) => {
                 let why = String::from_utf8_lossy(&out.stderr);
                 Err(format!("systemd cannot start it: {}", why.trim()))
@@ -161,17 +216,31 @@ impl Launch<'_> {
         let errors = (open.write(true).create(true).truncate(true))
             .mode(0o600)
             .open(&self.errors)?;
-        let mut command = Command::new(self.binary);
-        // Nothing of this process: whoever reads its output would wait for the new one too.
-        command.args(self.args).current_dir("/").env_clear();
-        let given = self.env.iter();
-        command.envs(given.filter_map(|name| Some((name, env::var_os(name)?))));
-        command.stdin(Stdio::null()).stdout(Stdio::null());
-        command.stderr(errors);
-        sys::lead_a_session(&mut command);
+        let command = detached(self.binary, self.args, self.given(), errors);
         let child = tokio::process::Command::from(command).spawn()?;
         Ok(Started::Child(child))
     }
+}
+
+/// How the label of each job of a profile begins.
+pub fn labels(profile: &str) -> String {
+    format!("kea.{profile}.")
+}
+
+/// A process in a session of its own, with only these variables. It gets nothing of this process:
+/// whoever reads its output would wait for the new one too.
+pub fn detached<N: AsRef<OsStr>>(
+    binary: &OsStr,
+    args: &[impl AsRef<OsStr>],
+    env: impl Iterator<Item = (N, OsString)>,
+    errors: File,
+) -> Command {
+    let mut command = Command::new(binary);
+    command.args(args).current_dir("/").env_clear().envs(env);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command.stderr(errors);
+    sys::lead_a_session(&mut command);
+    command
 }
 
 impl Started {
@@ -187,6 +256,7 @@ impl Started {
                     }
                 }
             }
+            Started::Job(errors) => launchd::is_over(errors).await,
             Started::Child(mut child) => {
                 if child.wait().await.is_err() {
                     std::future::pending().await
@@ -204,7 +274,7 @@ async fn is_over(unit: &str) -> bool {
     state.is_ok_and(|state| matches!(state.trim_ascii(), b"inactive" | b"failed"))
 }
 
-async fn output(command: Command) -> io::Result<Output> {
+pub async fn output(command: Command) -> io::Result<Output> {
     let mut command = tokio::process::Command::from(command);
     command.stdin(Stdio::null()).kill_on_drop(true);
     tokio::time::timeout(MANAGER, command.output())

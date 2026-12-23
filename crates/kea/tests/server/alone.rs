@@ -78,6 +78,7 @@ fn ten_commands_at_once_get_one_server(way: Way) {
     assert_eq!(servers(&home), 1);
     let begun = match way {
         Way::Systemd => "systemd",
+        Way::Launchd => "launchd",
         Way::Session => "session",
     };
     assert_eq!(shown(&home)["begun"], begun);
@@ -337,6 +338,143 @@ fn a_stopped_server_leaves_the_programs(way: Way) {
     });
 }
 
+// ---- launchd ----
+
+/// What the job of launchd does, which works on each system.
+#[test]
+fn a_job_starts_its_program_and_ends() {
+    let home = Home::with_workers(Way::Session);
+    let (job, errors) = (home.path.join("job.plist"), home.path.join("error"));
+    let start = |program: &str, args: &[&str]| {
+        fs::write(&job, "a job").unwrap();
+        // One that an older process can still have open.
+        fs::write(&errors, "old").unwrap();
+        let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+        kea.arg("start-job").args([&job, &errors]);
+        let out = kea.arg(program).args(args).env("KEA_JOB_MINE", "a b");
+        // This would wait for a program that has the output too.
+        let out = out.output().unwrap();
+        let left = fs::read(&job).unwrap();
+        assert!(left.is_empty(), "this tells that it is done");
+        out.status.success()
+    };
+    let locked = || fs::File::open(&errors).unwrap().try_lock().is_err();
+
+    let script = r#"env > "$0env_"; echo $$ > "$0pid"; mv "$0env_" "$0env"; exec sleep 1000"#;
+    assert!(start("/bin/sh", &["-c", script, &home.mark()]));
+    exists(&home, "env");
+    let env = fs::read_to_string(home.path.join("env")).unwrap();
+    assert!(env.lines().any(|line| line == "MINE=a b"), "{env}");
+    assert!(!env.contains("HOME=") && !env.contains("KEA_"), "{env}");
+    let pid = fs::read_to_string(home.path.join("pid")).unwrap();
+    let mut look = Command::new("ps");
+    let group = look.args(["-o", "pgid=", "-p", pid.trim()]).output();
+    let group = String::from_utf8(group.unwrap().stdout).unwrap();
+    assert_eq!(group.trim(), pid.trim(), "it leads a group of its own");
+    assert!(locked(), "this tells that it runs");
+    assert!(
+        Command::new("kill")
+            .arg(pid.trim())
+            .status()
+            .unwrap()
+            .success()
+    );
+    eventually("it is over", || !locked());
+
+    assert!(!start("/no/such/program", &[]));
+    let said = fs::read_to_string(&errors).unwrap();
+    assert!(said.contains("cannot run /no/such/program"), "{said}");
+    assert!(!locked());
+}
+
+/// macOS can end the whole group (its "coalition") of an app that is quit. This is the alarm when
+/// a new macOS no longer gives a job of launchd a group of its own.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_server_and_each_worker_have_a_group_of_their_own() {
+    use std::io::Write;
+
+    use kea_protocol::state::WorkerState;
+
+    fn group(pid: u32) -> u64 {
+        // `PROC_PIDCOALITIONINFO`, which `libc` does not have.
+        let (flavor, mut found) = (20, [0_u64; 5]);
+        let size = size_of_val(&found) as libc::c_int;
+        let place = found.as_mut_ptr().cast();
+        #[expect(unsafe_code, reason = "the standard library cannot ask this")]
+        // SAFETY: It writes at most `size` bytes to `found`, which lives until the call is done.
+        let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, flavor, 0, place, size) };
+        assert_eq!(got, size, "{pid}: {}", std::io::Error::last_os_error());
+        found[0]
+    }
+    if !Way::Launchd.works() {
+        return;
+    }
+    let (home, kea) = home(Way::Launchd);
+    fs::write(home.path.join(".bash_profile"), "export FROM_LOGIN=1\n").unwrap();
+    let mut start = home.command(&kea);
+    start.args(["server", "start"]).env("SHELL", "/bin/bash");
+    let out = start.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let server = shown(&home);
+    assert_eq!(
+        (&server["begun"], &server["workers"]),
+        (&json!("launchd"), &json!("launchd"))
+    );
+    let server = server["process"].as_str().unwrap().parse().unwrap();
+
+    let mut client = home.client();
+    let mut panes = Vec::new();
+    for name in ["one", "two"] {
+        home.run(&["project", "new", name]);
+        let script = r#"env > "$0$1_"; echo $$ > "$0$1pid"; mv "$0$1_" "$0$1"; exec sleep 1000"#;
+        // Without an environment, so it gets the one of the login shell.
+        let program = json!(["sh", "-c", script, home.mark(), name]);
+        let args = json!({"project": name, "app": "terminal", "program": program});
+        panes.push(client.get("tab.new", args, "pane"));
+        exists(&home, name);
+        let env = fs::read_to_string(home.path.join(name)).unwrap();
+        assert!(env.contains("FROM_LOGIN=1"), "{env}");
+        assert!(!env.contains("KEA_JOB_") && !env.contains("XPC_"), "{env}");
+    }
+    let workers = client.state().workers;
+    let workers = workers.iter().map(|worker| match worker.state {
+        WorkerState::Running { pid } => pid,
+        _ => panic!("{worker:?}"),
+    });
+    let of_workers: Vec<_> = workers.map(group).collect();
+    let (of_test, of_server) = (group(std::process::id()), group(server));
+    let said = format!("groups: this test {of_test}, server {of_server}, workers {of_workers:?}");
+    // Not `println!`, which the test harness keeps to itself. On a line of its own.
+    let line = format!("\n{said}\n");
+    std::io::stderr().write_all(line.as_bytes()).unwrap();
+    for name in ["one", "two"] {
+        let pid = fs::read_to_string(home.path.join(format!("{name}pid"))).unwrap();
+        let of_program = group(pid.trim().parse().unwrap());
+        assert!(
+            of_workers.contains(&of_program),
+            "a program is with its worker, and not in {of_program}. {said}"
+        );
+    }
+    let mut groups = [&of_workers[..], &[of_test, of_server]].concat();
+    groups.sort_unstable();
+    groups.dedup();
+    assert_eq!(groups.len(), 4, "two are equal. {said}");
+
+    let nothing_is_left = || {
+        assert_eq!(home.jobs(), [""; 0]);
+        let files = fs::read_dir(home.folder().join("jobs")).unwrap();
+        assert_eq!(files.count(), 0);
+    };
+    nothing_is_left();
+    for pane in panes {
+        home.run(&["pane", "end", &pane.to_string()]);
+    }
+    eventually("the workers end", || client.state().workers.is_empty());
+    home.run(&["server", "stop"]);
+    nothing_is_left();
+}
+
 // ---- The login environment ----
 
 /// A home whose login shell reads this file.
@@ -346,10 +484,17 @@ fn home_with_login(startup: &str) -> Home {
     home
 }
 
+/// By hand, in a shell that has a variable of its own.
 fn serve(home: &Home) -> crate::client::Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
     serve.arg("serve").env("SHELL", "/bin/bash").env("OWN", "1");
     crate::client::Server::start(serve, home.socket())
+}
+
+/// Whether it began with the few variables that the server takes from the shell that ran it.
+fn begins_with_the_few(home: &Home, env: &str) -> bool {
+    let has = |line: &str| env.lines().any(|has| has == line);
+    has(&format!("HOME={}", home.path.display())) && !has("OWN=1")
 }
 
 /// Starts two programs at the same time, and gives the environments that they have.
@@ -381,10 +526,8 @@ fn a_program_gets_the_environment_of_the_login_shell() {
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
         assert!(env.contains("SECRET=two\nlines-7261\n"), "{env}");
-        assert!(
-            env.contains("PATH=/mine:") && env.contains("OWN=1"),
-            "{env}"
-        );
+        assert!(env.contains("PATH=/mine:"), "{env}");
+        assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.lines().any(|line| line == "A=1"), "{env}");
     }
     assert_eq!(shown(&home)["environment"], "login");
@@ -523,7 +666,8 @@ fn a_login_shell_that_hangs_costs_5_seconds_once() {
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
-        assert!(env.contains("OWN=1") && !env.contains("7261"), "{env}");
+        assert!(begins_with_the_few(&home, &env), "{env}");
+        assert!(!env.contains("7261"), "{env}");
     }
     assert!(begin.elapsed() >= Duration::from_secs(4), "it was read");
     eventually("the shell is gone", || is_gone(&home));
@@ -590,7 +734,8 @@ fn an_environment_is_whole_or_not_taken() {
                 home.run(&["project", "new", "shop"]);
                 let [env, _] = environments(&home, &server);
                 let has = |line: &str| env.lines().any(|has| has == line);
-                assert!(has("OWN=1") && !has("EVIL=1"), "{startup}: {env}");
+                assert!(begins_with_the_few(&home, &env), "{startup}: {env}");
+                assert!(!has("EVIL=1"), "{startup}: {env}");
                 assert_eq!(has("MINE=1"), why.is_none(), "{startup}: {env}");
                 let shown = shown(&home);
                 match why {

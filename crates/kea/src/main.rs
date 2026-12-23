@@ -100,6 +100,8 @@ enum Invocation {
     /// Takes the place of the worker that hands over on this descriptor.
     TakeOver(i32),
     Serve(kea_server::Config),
+    /// Only launchd runs this, for Kea itself.
+    StartJob(Vec<OsString>),
     Command(cli::Invocation),
 }
 
@@ -117,6 +119,9 @@ fn main() -> ExitCode {
         Ok(Invocation::Worker(config)) => return done("worker", kea_worker::run(config)),
         Ok(Invocation::TakeOver(from)) => return done("worker", kea_worker::take_over(from)),
         Ok(Invocation::Serve(config)) => return done("serve", kea_server::run(config)),
+        Ok(Invocation::StartJob(args)) => {
+            return done(kea_server::START_JOB, kea_server::start_job(&args));
+        }
         Ok(Invocation::Command(command)) => return cli::run(command),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
@@ -138,6 +143,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     let is_word = |next: &OsString| !next.as_encoded_bytes().starts_with(b"-");
     if first == "worker" && !args.peek().is_some_and(is_word) {
         return worker(args);
+    }
+    if first == kea_server::START_JOB {
+        return Ok(Invocation::StartJob(args.collect()));
     }
     let cli::Arguments { options, words } = cli::split(std::iter::once(first).chain(args))?;
     let first = words.first().ok_or("a command is missing")?;

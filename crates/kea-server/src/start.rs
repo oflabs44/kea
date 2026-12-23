@@ -11,7 +11,7 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::state::{ProjectId, WorkerId};
 
 use crate::is_locked;
-use crate::launch::{self, Launch, Started};
+use crate::launch::{self, Launch, Started, What};
 
 /// Where the folders of the workers are, in the folder of the profile. Short, for the path of the
 /// socket.
@@ -71,7 +71,10 @@ impl Starter {
         let launch = Launch {
             binary: self.binary.as_os_str(),
             args: &args,
-            unit: format!("kea-{}-{}", self.profile, id.as_str()),
+            profile: &self.profile,
+            folder: &self.folder,
+            what: What::Worker,
+            id: id.as_str(),
             // The worker needs none, and each program comes with its own.
             env: &[],
             errors: folder.join(ERRORS),

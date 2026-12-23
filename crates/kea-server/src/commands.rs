@@ -110,6 +110,7 @@ pub fn all() -> Registry {
 /// How workers start here.
 enum WorkersAre {
     Systemd,
+    Launchd,
     Session,
     Unknown,
 }
@@ -125,8 +126,8 @@ choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     App { Terminal = "terminal", Empty = "empty" }
     Closed { Ended = "ended", Hidden = "hidden" }
-    Begun { ByHand = "by_hand", Systemd = "systemd", Session = "session" }
-    WorkersAre { Systemd = "systemd", Session = "session", Unknown = "unknown" }
+    Begun { ByHand = "by_hand", Systemd = "systemd", Launchd = "launchd", Session = "session" }
+    WorkersAre { Systemd = "systemd", Launchd = "launchd", Session = "session", Unknown = "unknown" }
     Lingering { On = "on", Off = "off", NotNeeded = "not_needed", Unknown = "unknown" }
     EnvironmentIs { NotRead = "not_read", Login = "login", Own = "own" }
 }
@@ -311,10 +312,12 @@ fields! {
         profile: String,
         /// The folder with its state, and `server.log` when it started by itself
         folder: Text,
-        /// How it was started: with `kea serve`, or by itself as a service of systemd or as a process in a session of its own
+        /// How it was started: with `kea serve`, or by itself as a service of systemd, with a job of launchd, or as a process in a session of its own
         begun: Begun,
-        /// How the workers start: as services of systemd, or as processes in sessions of their own
+        /// How the workers start: as services of systemd, with jobs of launchd, or as processes in sessions of their own
         workers: WorkersAre,
+        /// Why neither systemd nor launchd starts them
+        workers_why: Option<String>,
         /// Whether programs go on after you log out. When it is off: `loginctl enable-linger`
         lingering: Lingering,
         /// What programs get: the environment of the login shell, which is read when the server starts, or the server's own
@@ -451,7 +454,7 @@ async fn open<R>(
             .act(|draft| place(draft, None))
             .map(|(_, new)| new.into());
     }
-    let login = core.login.get(&core.home).await;
+    let login = core.login.get(&core.home, core.begun).await;
     let env = environment::with(login, env.unwrap_or_default());
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
@@ -810,15 +813,16 @@ async fn worker_end(core: Arc<Core>, args: WorkerEnd) -> Result<Answer<EndedWork
 }
 
 async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>, Refusal> {
-    let (workers, lingering) = match launch::way().await {
+    let (workers, workers_why, lingering) = match launch::way().await {
         Ok(way) => {
-            let workers = match way {
-                Way::Systemd => WorkersAre::Systemd,
-                Way::Session => WorkersAre::Session,
+            let (workers, why) = match way {
+                Way::Systemd => (WorkersAre::Systemd, None),
+                Way::Launchd => (WorkersAre::Launchd, None),
+                Way::Session { why } => (WorkersAre::Session, Some(why.to_owned())),
             };
-            (workers, launch::lingering(way).await)
+            (workers, why, launch::lingering(way).await)
         }
-        Err(_) => (WorkersAre::Unknown, Lingering::Unknown),
+        Err(why) => (WorkersAre::Unknown, Some(why), Lingering::Unknown),
     };
     let (environment, why) = match core.login.found() {
         None => (EnvironmentIs::NotRead, None),
@@ -835,6 +839,7 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
         folder: core.starter.folder.clone().into_os_string().into(),
         begun: core.begun,
         workers,
+        workers_why,
         lingering,
         environment,
         why,

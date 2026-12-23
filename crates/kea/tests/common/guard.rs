@@ -2,12 +2,14 @@
 
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Waits until its input ends, which also happens when the process of the tests is killed. Then it
 /// ends each worker with its programs, also those that ignore a hang-up, and all else that has the
 /// mark in its arguments. Again until nothing is found: a program that starts others all the time
-/// can win a round.
+/// can win a round. Then no job of launchd runs any more, and it takes those off the list that a
+/// killed server left.
 ///
 /// When the tests were killed, it looks for [`RUN`] too, where the system shows the environment of
 /// a process (Linux). A worker that was updated has no path in its arguments any more.
@@ -23,6 +25,11 @@ while [ $rounds -lt 50 ]; do
         for program in $(pgrep -P $worker); do kill -s KILL -- -$program; done
     done
     pkill -KILL -f "$MARK" || break
+done
+for job in "$JOBS"/*.plist; do
+    [ -e "$job" ] || continue
+    label=${job##*/}
+    launchctl bootout "gui/$(id -u)/${label%.plist}"
 done
 [ "$said" = done ] && exit
 rounds=0
@@ -51,13 +58,17 @@ pub struct Guard(Child);
 
 impl Guard {
     /// `mark`: a pattern for what only the processes of this test have in their arguments. `units`:
-    /// a pattern for the services of its workers, or nothing.
-    pub fn new(mark: &str, units: &str) -> Guard {
+    /// a pattern for the services of its workers, or nothing. `jobs`: the folder of the job files
+    /// for launchd, or nothing.
+    pub fn new(mark: &str, units: &str, jobs: &Path) -> Guard {
         let mut guard = Command::new("sh");
         // Not in its arguments, or it would find itself. And in a group of its own, because Ctrl+C
         // goes to the whole group of the tests.
         guard.args(["-c", SCRIPT]).process_group(0);
-        guard.env("MARK", mark).env("UNITS", units);
+        guard
+            .env("MARK", mark)
+            .env("UNITS", units)
+            .env("JOBS", jobs);
         guard.env("TESTS", run());
         guard.stdin(Stdio::piped()).stdout(Stdio::null());
         Guard(guard.stderr(Stdio::null()).spawn().unwrap())

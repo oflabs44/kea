@@ -14,7 +14,7 @@ use kea_protocol::text::{Environment, Text};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
-use crate::{environment, sys};
+use crate::{Begun, environment, sys};
 
 /// Startup files can take their time, or wait for an answer that never comes.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -52,9 +52,9 @@ pub enum Found {
 }
 
 impl Login {
-    pub async fn get(&self, home: &Path) -> &Environment {
+    pub async fn get(&self, home: &Path, begun: Begun) -> &Environment {
         let read = async || {
-            let own = environment::own();
+            let own = environment::own(begun);
             match tokio::time::timeout(LIMIT, read(&own, home)).await {
                 Ok(Ok(login)) => Found::Login(login),
                 Ok(Err(why)) => Found::Own(own, why),

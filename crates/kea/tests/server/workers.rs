@@ -1,5 +1,5 @@
 //! Programs in panes, and the workers that hold them: a real server, real workers, and real
-//! programs. Each test runs with systemd and without it.
+//! programs. Each test runs with systemd or launchd, and without it.
 
 use std::fs;
 use std::process::{Command, Output};
@@ -21,6 +21,16 @@ macro_rules! both_ways {
             fn $test() {
                 if super::Way::Systemd.works() {
                     super::$test(super::Way::Systemd);
+                }
+            })*
+        }
+
+        #[cfg(target_os = "macos")]
+        mod launchd {
+            $(#[test]
+            fn $test() {
+                if super::Way::Launchd.works() {
+                    super::$test(super::Way::Launchd);
                 }
             })*
         }
@@ -733,38 +743,34 @@ fn nothing_starts_or_ends_before_it_is_on_disk() {
     assert_eq!(all(&client.state()).len(), 1);
 }
 
-/// Asks for a command, and does not wait for its answer.
-fn send(server: &Server, command: &str, args: serde_json::Value) {
+/// Asks for a command, and does not wait for its answer. It can still come on the connection.
+fn send(server: &Server, command: &str, args: serde_json::Value) -> Client {
     use kea_protocol::client::{Ask, RequestId};
     let command = command.to_owned();
     let args = args.as_object().unwrap().clone();
     let ask = Ask::CallCommand { command, args };
-    (server.client()).send(&ask.encode(&RequestId::Number(1)).unwrap());
+    let mut client = server.client();
+    client.send(&ask.encode(&RequestId::Number(1)).unwrap());
+    client
 }
 
 fn a_server_that_is_killed_while_it_ends_a_pane_finishes_it(way: Way) {
     let (home, server, pane) = with_program(way, STUBBORN);
     exists(&home, "stubborn");
     let mut client = server.client();
-    thread::scope(|scope| {
-        let mut other = server.client();
-        // Its connection ends with the server.
-        let call = scope.spawn(move || {
-            let hook =
-                std::panic::AssertUnwindSafe(|| other.call("pane.end", json!({"pane": pane})));
-            std::panic::catch_unwind(hook).is_err()
-        });
-        becomes(&mut client, pane, "ending", |life| {
-            life == Some(Life::Ending)
-        });
-        // Only what is on disk outlives it.
-        eventually("the wish is on disk", || {
-            let state = fs::read_to_string(home.state_file()).unwrap();
-            state.contains(r#""state":"ending""#)
-        });
-        kill("-KILL", &server.process.id().to_string());
-        assert!(call.join().unwrap());
+    let mut other = send(&server, "pane.end", json!({"pane": pane}));
+    becomes(&mut client, pane, "ending", |life| {
+        life == Some(Life::Ending)
     });
+    // Only what is on disk outlives it.
+    eventually("the wish is on disk", || {
+        let state = fs::read_to_string(home.state_file()).unwrap();
+        state.contains(r#""state":"ending""#)
+    });
+    kill("-KILL", &server.process.id().to_string());
+    // The connection ends with the server, and nobody was told that it is done.
+    let told = other.next();
+    assert!(told.is_none(), "{told:?}");
     assert_eq!(processes(&home, "stubborn"), 1);
     drop(server);
     let server = home.serve();
@@ -819,6 +825,11 @@ fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
         processes(&home, "worker --state") == server.client().state().workers.len()
     });
     assert!(tab(&home, "exec sleep 1000") > 0);
+    // Also not those of the killed servers.
+    #[cfg(target_os = "macos")]
+    eventually("launchd has no job of this profile", || {
+        home.jobs().is_empty()
+    });
 }
 
 fn a_program_knows_its_pane(way: Way) {
@@ -947,8 +958,10 @@ fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
     let begin = Instant::now();
     let args = json!({"project": "shop", "app": "terminal", "program": ["sh"]});
     assert_eq!(client.call("tab.new", args).unwrap_err(), Reason::NoWorker);
-    // Far below the time that a worker has until it listens.
-    assert!(begin.elapsed() < Duration::from_secs(4));
+    // Without waiting until a worker is silent. Only for launchd nobody tells that `false` is no
+    // `kea`, and it has 5 seconds.
+    let most = if way == Way::Launchd { 9 } else { 4 };
+    assert!(begin.elapsed() < Duration::from_secs(most));
     let state = client.state();
     assert!(all(&state).is_empty() && state.workers.is_empty());
 }
@@ -996,13 +1009,15 @@ fn a_program_without_a_pane_gets_a_hidden_one() {
 #[test]
 fn a_program_gets_nothing_that_belongs_to_the_server() {
     let home = Home::with_workers(Way::Session);
-    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
-    // Of a terminal, an editor, and a service. The last two are the user's own.
+    // Of a terminal, an editor, and a service. A startup file can set them too.
     let foreign = ["VTE_VERSION", "NVIM", "LISTEN_FDS", "STATE_DIRECTORY"];
-    for name in foreign.iter().chain(&["LISTEN_PORT", "MINE"]) {
-        serve.env(name, "1");
-    }
-    serve.arg("serve");
+    let sets = foreign.iter().chain(&["LISTEN_PORT"]);
+    let startup: String = sets.map(|name| format!("export {name}=1\n")).collect();
+    fs::write(home.path.join(".bash_profile"), startup).unwrap();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("SHELL", "/bin/bash");
+    // Of the shell that ran `kea serve`, such as a key of an agent.
+    serve.env("MINE", "1");
     let server = Server::start(serve, home.socket());
     home.run(&["project", "new", "shop"]);
     let script = r#"env > "$0env_"; mv "$0env_" "$0env"; sleep 1000"#;
@@ -1012,10 +1027,10 @@ fn a_program_gets_nothing_that_belongs_to_the_server() {
     exists(&home, "env");
     let env = fs::read_to_string(home.path.join("env")).unwrap();
     let has = |name: &str| env.lines().any(|line| line == format!("{name}=1"));
-    for name in foreign {
+    for name in foreign.iter().chain(&["MINE"]) {
         assert!(!has(name), "{name}");
     }
-    assert!(has("LISTEN_PORT") && has("MINE"));
+    assert!(has("LISTEN_PORT"), "the user's own: {env}");
 }
 
 /// A worker keeps what it gets for its whole life.
