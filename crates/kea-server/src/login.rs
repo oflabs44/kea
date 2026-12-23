@@ -104,6 +104,8 @@ async fn read(own: &Environment, home: &Path) -> Result<Environment, String> {
             return Err("the login shell says too much".to_owned());
         }
         looked = said.len();
+        // Or others would wait for all of what is there to read.
+        tokio::task::yield_now().await;
         if stdout.read_buf(&mut said).await.map_err(cannot)? == 0 {
             return Err("the login shell ended without its environment".to_owned());
         }
