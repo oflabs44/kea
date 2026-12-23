@@ -570,13 +570,12 @@ fn a_slow_server_gets_every_byte_before_the_end() {
     }
 }
 
-/// 5 seconds. macOS drops what nobody read for 0.6 seconds after the last process closed the
-/// terminal.
-#[test]
-fn a_program_that_ends_while_it_is_held_loses_nothing() {
-    // Writes until the worker does not read any more. The last of it is then still in the system.
-    const FILL: &str = "
+/// Python: writes until the worker does not read any more, notes how much that was in the first
+/// file, and ends with 3. The last of it is then still in the system. With a second file, it waits
+/// for that first.
+const FILL: &str = "
 import os, sys, time
+while sys.argv[2:] and not os.path.exists(sys.argv[2]): time.sleep(0.01)
 os.set_blocking(1, False)
 count, last = 0, time.monotonic()
 while time.monotonic() < last + 0.3:
@@ -586,6 +585,11 @@ with open(sys.argv[1] + '-', 'w') as file: file.write(str(count))
 os.rename(sys.argv[1] + '-', sys.argv[1])
 os._exit(3)
 ";
+
+/// 5 seconds. macOS drops what nobody read for 0.6 seconds after the last process closed the
+/// terminal.
+#[test]
+fn a_program_that_ends_while_it_is_held_loses_nothing() {
     for plain in [false, true] {
         let worker = Worker::new();
         let (mut server, _) = worker.serve();
@@ -1077,6 +1081,13 @@ fn a_program_gets_no_file_of_the_worker() {
     server.start(1, &["cat"]).unwrap();
     server.start_plain(2, &["true"]).unwrap();
     let _guest = worker.connect();
+    new_programs_get_no_file(&mut server, 3, 4);
+    update::good(server);
+    new_programs_get_no_file(&mut worker.serve().0, 5, 6);
+}
+
+/// Starts two that say what they have open: one in a terminal, and one without.
+fn new_programs_get_no_file(server: &mut Server, terminal: u64, plain: u64) {
     // Asks for each number, so that no folder has to be open to list them.
     let list = "
 import fcntl
@@ -1086,18 +1097,13 @@ def is_open(fd):
 print([fd for fd in range(1024) if is_open(fd)])
 ";
     let list = ["python3", "-c", list];
-    let gets_none = |server: &mut Server, terminal, plain| {
-        server.start(terminal, &list).unwrap();
-        server.start_plain(plain, &list).unwrap();
-        for id in [terminal, plain] {
-            server.watch(id, 0).unwrap();
-            let files = server.read_until(id, "]");
-            assert_eq!(files.trim_end(), "[0, 1, 2]");
-        }
-    };
-    gets_none(&mut server, 3, 4);
-    update::good(server);
-    gets_none(&mut worker.serve().0, 5, 6);
+    server.start(terminal, &list).unwrap();
+    server.start_plain(plain, &list).unwrap();
+    for id in [terminal, plain] {
+        server.watch(id, 0).unwrap();
+        let files = server.read_until(id, "]");
+        assert_eq!(files.trim_end(), "[0, 1, 2]");
+    }
 }
 
 #[test]

@@ -483,10 +483,13 @@ pub fn started(pid: u32) -> io::Result<Option<u64>> {
 pub fn started(pid: u32) -> io::Result<Option<u64>> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = size_of::<libc::proc_bsdinfo>() as c_int;
+    // One that ends is hidden while it waits until its output is read, and that can be long. This
+    // finds it too. It still counts as running, as for `exit_of`.
+    const ALSO_ENDING: u64 = 1;
     // SAFETY: Writes at most `size` bytes to a local, for which every value is valid.
     let (len, info) = unsafe {
         let to = info.as_mut_ptr().cast();
-        let len = libc::proc_pidinfo(pid as c_int, libc::PROC_PIDTBSDINFO, 0, to, size);
+        let len = libc::proc_pidinfo(pid as c_int, libc::PROC_PIDTBSDINFO, ALSO_ENDING, to, size);
         (len, info.assume_init())
     };
     if len == size {

@@ -321,7 +321,7 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 | Linux | macOS |
 | --- | --- |
-| field 22 of `/proc/<pid>/stat`, in steps of 10 ms | `proc_pidinfo` with `PROC_PIDTBSDINFO`, in µs |
+| field 22 of `/proc/<pid>/stat`, in steps of 10 ms | `proc_pidinfo` with `PROC_PIDTBSDINFO`, in µs. Its argument is 1, so that it also finds a program that ends and waits until its output is read. |
 
 - The worker checks it right before each signal, and right after it made a list. A program without this time is never proven.
 - **A gap stays:** between the check and the signal, the program can end and its ID go to another process. It is a very short time, and the IDs would have to come round in it. On Linux, `pidfd_send_signal` can close it later.
@@ -373,7 +373,7 @@ The frames of this document, with other messages, in this order:
 The binary answers with `ready`: each program with the end of its output. Then comes `go`, with the process ID of the copy, which the new worker collects.
 
 - `theirs` is the program's side of its terminal, and null for a plain program. It is open at every moment of an update, or macOS could drop output that waits: [see here](#what-watch-sends).
-- `listener`, `lock`, `output`, and `theirs` are the numbers of descriptors that stay open. **Nothing else stays open.** The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
+- `listener`, `lock`, `output`, and `theirs` are the numbers of descriptors that stay open. **Nothing else stays open.** Once the binary has them, it marks everything that it has open as close-on-exec, also what it was not told about, so no program gets any of it. The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
 - `since` is the time when the worker stopped reading: [the time of output](#the-time-of-output) that waited.
 - `tie` is `"child"`, or `{"adopted":{"started":…}}` after a way back: [the proof](#whose-process-id-is-it), or null when the program had ended by then.
 - A program that ended, and still has output in the system, is read to its end first. So each one runs or is ended.

@@ -21,7 +21,7 @@ use kea_protocol::worker::{
 };
 
 use crate::client::{Got, MACHINE, Server, Worker, children, eventually, hello, kill, size};
-use crate::{SHELL, answered};
+use crate::{FILL, SHELL, answered, new_programs_get_no_file};
 
 const NEW: &str = env!("CARGO_BIN_EXE_kea");
 
@@ -360,6 +360,89 @@ fn output_that_waited_for_an_update_has_its_old_time() {
     assert!(new.time.0 >= late.time.0 + 600, "{late:?} {new:?}");
 }
 
+/// Nobody reads a program during an update. macOS drops what waits when nobody has the program's
+/// side of the terminal open, so at each moment one of the workers must have it.
+#[test]
+fn a_program_that_ends_around_an_update_loses_nothing() {
+    std::thread::scope(|all| {
+        for when in ["before", "rehearsal", "take-over", "way back"] {
+            for plain in [false, true] {
+                all.spawn(move || ends_around_an_update(when, plain));
+            }
+        }
+    });
+}
+
+fn ends_around_an_update(when: &str, plain: bool) {
+    let what = format!("{when}, plain: {plain}");
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    let path = |name: &str| worker.folder.join(name).display().to_string();
+    let (now, go, done) = (path("now"), path("go"), path("done"));
+    let wait = format!(": > '{now}'; until [ -e '{go}' ]; do sleep 0.02; done");
+    let fails = format!("{wait}; kill -KILL $$");
+    // Not in the shell, which would collect the program: in the take-over it is its child.
+    let alone = format!(
+        "exec python3 -c \"
+import os, sys, time
+open('{now}', 'w').close()
+while not os.path.exists('{go}'): time.sleep(0.02)
+os.execv(sys.argv[1], sys.argv[1:])
+\" '{NEW}' \"$@\""
+    );
+    let slow = match when {
+        "take-over" => script(&worker, "slow", ":", &alone),
+        "way back" => script(&worker, "slow", ":", &fails),
+        _ => script(&worker, "slow", &wait, ":"),
+    };
+    let mut fill = vec!["python3", "-c", FILL, &done];
+    if when != "before" {
+        fill.push(&now);
+    }
+    match plain {
+        true => server.start_plain(1, &fill).unwrap(),
+        false => server.start(1, &fill).unwrap(),
+    };
+    let wrote = || eventually("it wrote all", || Path::new(&done).exists());
+    if when == "before" {
+        // This server takes nothing, so the program is held.
+        let (program, from) = (ProgramId(1), Place(0));
+        server.request(Ask::Watch { program, from });
+        wrote();
+    }
+    server.request(become_(&slow));
+    eventually("nobody reads", || Path::new(&now).exists());
+    wrote();
+    // Not to wait for something: this is how long nobody reads.
+    std::thread::sleep(Duration::from_secs(1));
+    fs::write(&go, "").unwrap();
+
+    let back = when == "way back";
+    if back {
+        let reason = server.until(|got| match got {
+            Got::Refused(refused) => Some(refused.reason),
+            _ => None,
+        });
+        assert_eq!(reason, Reason::WayBack, "{what}");
+    }
+    over(&mut server);
+    let written: u64 = fs::read_to_string(&done).unwrap().parse().unwrap();
+    let exit = if back { Exit::Unknown } else { Exit::Code(3) };
+    let mut program = None;
+    eventually("it ended", || {
+        let programs = match back {
+            true => worker.serve_copy().1,
+            false => worker.serve().1,
+        };
+        let ended = programs[0].state != ProgramState::Running;
+        program = programs.into_iter().next();
+        ended
+    });
+    let program = program.unwrap();
+    let got = (program.state, program.end.0);
+    assert_eq!(got, (ProgramState::Ended(exit), written), "{what}");
+}
+
 // ---- Binaries that are bad ----
 
 /// The message that a new binary says when it has everything, with a wrong place.
@@ -566,6 +649,7 @@ fn hand_over(
     let lock = File::open(folder).unwrap();
     let (output, _program) = std::io::pipe().unwrap();
     let output = OwnedFd::from(output);
+    let unknown = File::open("/dev/null").unwrap();
     let (mut ours, theirs) = UnixStream::pair().unwrap();
     ours.set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();
@@ -575,6 +659,8 @@ fn hand_over(
         lock.as_raw_fd(),
         output.as_raw_fd(),
         theirs.as_raw_fd(),
+        // The new binary is not told about this one.
+        unknown.as_raw_fd(),
     ];
     let mut kea = Command::new(NEW);
     kea.args(["worker", "--hand-over", &kept[3].to_string()]);
@@ -688,6 +774,18 @@ fn a_new_binary_skips_what_it_does_not_know_and_refuses_what_it_cannot_read() {
         bytes: b"x",
     };
     assert_eq!(offer(|_| {}, &hole.encode().unwrap()), None);
+}
+
+#[test]
+fn a_program_gets_no_file_that_the_new_binary_was_not_told_about() {
+    let around = old();
+    let folder = around.folder.join("other");
+    let (process, mut ours, answer) = hand_over(&folder, std::process::id(), |_| {}, &[]);
+    assert!(answer.is_some());
+    let worker = Worker { process, folder };
+    let go = handover::Tell::Go { copy: 1 }.encode().unwrap();
+    std::io::Write::write_all(&mut ours, &go).unwrap();
+    new_programs_get_no_file(&mut worker.serve().0, 1, 2);
 }
 
 /// A process that is gone when the test ends, also when that fails.

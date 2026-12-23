@@ -197,6 +197,8 @@ fn say(to: &UnixStream, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {
 pub fn take_over(from: i32) -> io::Result<()> {
     let from = UnixStream::from(sys::take(from)?);
     let mut worker = receive(&from)?;
+    // Not before: `sys::take` knows by this flag what was handed over.
+    sys::keep_open_files()?;
     let programs = worker.ends();
     say(&from, Tell::Ready { programs }.encode())?;
     let mut buffer = Vec::new();
