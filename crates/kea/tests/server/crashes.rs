@@ -325,11 +325,14 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
             "{refused}"
         );
     }
-    // The last one of two holds, although each is sent twice.
+    // The second of two comes before the first is sent again, which then does not happen.
     set("70", "15");
+    sleep(Duration::from_millis(100));
     set("60", "10");
     sleep(Duration::from_millis(500));
     assert!(has(60, 10));
+    let told = screen(&home, pane);
+    assert_eq!(told.iter().filter(|row| *row == "15 70").count(), 1);
     server.kill();
     let _server = home.serve();
     assert!(has(60, 10));

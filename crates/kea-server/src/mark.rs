@@ -84,7 +84,7 @@ impl Guard {
         let (calls, clock) = (Calls::default(), sys::ThreadClock::of_this_thread()?);
         let watched = calls.clone();
         let watch = thread::Builder::new().name("screens watch".to_owned());
-        let watch = watch.spawn(move || watch_over(&watched, &clock))?;
+        let watch = watch.spawn(move || watch_over(&watched, &clock, LIMIT))?;
         Ok(Guard {
             mark,
             calls,
@@ -135,7 +135,7 @@ impl Guard {
 /// Ends the server when one call takes too long. Only the time on a processor counts, so it can be
 /// that the server stands still, or the machine sleeps. A call that waits for something without a
 /// processor is not found.
-fn watch_over(calls: &Calls, clock: &sys::ThreadClock) {
+fn watch_over(calls: &Calls, clock: &sys::ThreadClock, limit: Duration) {
     loop {
         let call = calls.now();
         if call.is_multiple_of(2) {
@@ -146,7 +146,7 @@ fn watch_over(calls: &Calls, clock: &sys::ThreadClock) {
         }
         let begin = clock.busy();
         while calls.now() == call {
-            if clock.busy().saturating_sub(begin) > LIMIT {
+            if clock.busy().saturating_sub(begin) > limit {
                 // The mark says for the next server which terminal it was.
                 std::process::abort();
             }
@@ -187,6 +187,21 @@ fn find(all: &[u8], part: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As when the server is stopped, or the machine sleeps, in the middle of a call.
+    #[test]
+    fn a_call_that_stands_still_is_not_one_that_never_ends() {
+        let (calls, clock) = (
+            Calls::default(),
+            sys::ThreadClock::of_this_thread().unwrap(),
+        );
+        let watched = calls.clone();
+        calls.turn();
+        // It ends this process when it is wrong.
+        thread::spawn(move || watch_over(&watched, &clock, LOOK));
+        thread::sleep(LOOK * 6);
+        calls.turn();
+    }
 
     #[test]
     fn a_mark_is_there_only_while_something_works() {

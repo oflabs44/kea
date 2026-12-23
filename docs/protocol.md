@@ -520,7 +520,9 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
 - **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end, and so does an [idle shell](#is-the-shell-idle). When the worker does not answer, they hide.
 - **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Only when the disk takes nothing, the program ends all the same, and a server that dies then has forgotten the wish. Two clients can end the same pane, and both get an answer when it is gone.
-- **A terminal has 80 columns and 24 rows** until a client can show it.
+- **A terminal has 80 columns and 24 rows** until somebody sets another size.
+- **`pane.set-size`** sets the size of a terminal: at most 1000 columns and 500 rows, or it is refused with `invalid_params`. The program is told, and the screen follows when the output for the old size is read. After the program ended, it is refused with `ended`.
+- **The server sends each new size to the worker twice**, the second time 200 ms after the first was done, if nobody asked for another one meanwhile. A shell that draws its prompt at that moment can put the old size back (bash 3.2, the one of macOS, in about 1 of 100 resizes). The worker cannot see that, so the server always does it. When the size held, the system does nothing. The price: when a program sets another size itself in these 200 ms (`stty cols 100`), it is lost.
 
 ### Screens of terminals
 
@@ -532,6 +534,42 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **An answer has a limit.** When the rows do not fit, the oldest are left out, and `left_out` says how many.
 - **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about colours, or about the size in pixels, gets no answer yet. A program that asks if the terminal can draw images hears nothing, which means no.
 - **Any program of the same user can read any pane**, until access levels come.
+- **`pane.reset`** starts an empty screen. Nothing that was written before comes back, also not after a restart, and `lost` is true. The program is not told. A full-screen program draws again when its size changes. The worker times output in pieces of up to 250 ms, so some that comes right after the reset can be left out too.
+
+#### Pictures for the next server
+
+A worker keeps the last 8 MiB of output. So the server gives it a picture of the screen (the frame [State](#from-the-server-to-the-worker)) after each 4 MiB of new output, and the worker drops what is before it. A new server begins with the picture, and reads the output after it.
+
+- **At most one each second for a terminal,** and it rests 20 times as long as the last picture took. In a flood of more than 8 MiB between two pictures, a server that is killed leaves a gap, and `lost` is true. A flood that ended has its picture after about a second.
+- **A picture is plain terminal output.** It has both screens, up to 10,000 rows before them, colours, the cursor, modes, the scroll region, the title, and the start of a sequence that is not finished. **Lost on purpose:** images, the marks of shell prompts, a cursor that a program saved with `ESC 7`, and what the alternate screen had before the program left it. `lost` is not in it either: the next server says nothing of output that was missing before the picture.
+- **One that does not fit in a frame** (16 MiB) is made again without the rows before the screen, so they are gone after a restart. If that is too large too, the worker keeps the picture before. In the middle of a sequence that is longer than 1 MiB there is none.
+- **No question is answered from a picture**, or from the output that a new server catches up with.
+
+| 80 columns, 24 rows, and 10,000 rows before | Size | To make | To read |
+| --- | --- | --- | --- |
+| Plain rows | 0.8 MB | 4 ms | 5 ms |
+| A colour for each cell, whole | 23 MB, too large | 140 ms | |
+| The same, only the screen | 0.06 MB | 0.4 ms | |
+
+The worker keeps one picture for each terminal in its memory, in place of the output before it.
+
+#### When the terminal engine crashes
+
+The library ends the whole server when it finds a mistake of its own. The next server would read the same output and end too. So before each piece of work, the server writes to `screen-at-work` for which terminal it is, and clears that after it. A server that starts and finds the mark counts a death for that terminal. The count is in the `screen` of the [terminal](#the-state), and on disk before the library gets anything.
+
+| Death, at most 10 minutes after the one before | `screen` | The next server |
+| --- | --- | --- |
+| 1 | `{"once":{"died":…}}` | Reads everything again |
+| 2 | `{"twice":{"died":…}}` | Takes the picture, or an empty screen when there is none, and skips all output until now. `lost` is true. When the worker has a new picture, this becomes `{"recovered":{"died":…}}`, and servers read normally |
+| 3 | `"off"` | Has no screen. The program goes on, but its questions get no answer, and its worker drops old output by itself |
+
+- **While it is `off`**, `pane.capture` is refused with `no_screen`, and says how to get a screen back: `pane.reset`. `screen` is then `"reset"` until the worker has a picture of the new one, and after that the field is gone.
+- **A later death is a first one again.** `died` is on the clock of [the time of output](#the-time-of-output).
+- **`kill -9` counts too**, when it comes while the server works on a screen, because nobody can tell the two apart. In a flood that is likely. Three of them within minutes switch the screen off, and `pane.reset` brings it back.
+- **When the disk cannot save the count**, the screen is off, so that nothing can go on for ever.
+- **A call that never ends** ends the server too, when it used 10 seconds of processor time. The longest honest one that we measured took 0.6 seconds. Only the time on a processor counts, so a server that was stopped or a machine that slept goes on. A call that waits without using a processor is not found.
+- **Nobody starts the server again by itself.** The next command does. Until then, no program gets an answer, and the programs go on.
+- The environment variables `KEA_TEST_SCREEN_ABORTS` and `KEA_TEST_SCREEN_HANGS` name bytes on which a server crashes or hangs. They are only for tests.
 
 #### Output that costs too much
 
@@ -553,7 +591,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, and [others later](#choices-that-can-grow) |
-| Terminal | `program`: its ID on the link to the worker, `command`, `state`, and `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out |
+| Terminal | `program`: its ID on the link to the worker, `command`, `state`, `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out, and `screen`: [what is wrong with its screen](#when-the-terminal-engine-crashes), left out when nothing is |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
@@ -616,6 +654,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 112 | `in_use` | A project has the worker, so it ends with its panes |
 | 113 | `no_such_worker` | About the ID |
 | 114 | `stopped` | The server was stopped before the command was done |
+| 115 | `no_screen` | The server switched the screen of the terminal off |
 
 ### Choices that can grow
 
@@ -630,7 +669,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
 
-**The others are closed**, because nobody could draw or read what is around a new value: the `state` of a terminal and of a worker, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 

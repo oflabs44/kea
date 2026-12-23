@@ -793,7 +793,9 @@ impl Talk<'_> {
                 // A shell that is just drawing its prompt can put the old size back, as bash 3.2
                 // does, the one of macOS. The worker cannot tell. When the size held, the system
                 // does nothing.
-                if answer.is_ok() {
+                let is_newest = !(self.open.values())
+                    .any(|open| matches!(open.reply, Pending::Resize(id, ..) if id == program));
+                if answer.is_ok() && is_newest {
                     self.again.push((Instant::now() + HOLDS, program, size));
                 }
                 let _ = reply.send(answer);
