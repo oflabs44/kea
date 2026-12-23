@@ -11,12 +11,12 @@ use std::process::{Command, Stdio};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
 use kea_protocol::worker::{
-    self as wire, Exit, Input, Place, Processes, ProgramId, ProgramState, Signal, Size, Start,
-    Target, Time,
+    self as wire, Exit, Input, Place, Process, Processes, ProgramId, ProgramState, Signal, Size,
+    Start, Target, Time,
 };
 
 use crate::log::{Log, Saved};
-use crate::sys::{self, Receiver, Session};
+use crate::sys::{self, OpenFiles, Receiver, Session};
 
 /// The most output that is read from one program before the others get their turn, in bytes.
 const TURN: usize = 64 << 10;
@@ -41,6 +41,12 @@ pub fn no(reason: Reason, why: impl Into<String>) -> No {
 
 fn system(e: &io::Error) -> No {
     no(Reason::System, e.to_string())
+}
+
+/// Input that does not reach the program: how much, in bytes, and why.
+pub struct Dropped {
+    pub bytes: u64,
+    pub reason: Reason,
 }
 
 pub struct Program {
@@ -105,8 +111,8 @@ enum Life {
 }
 
 impl Program {
-    /// Starts a program: in a terminal of this size, or without one.
-    pub fn start(start: Start, size: Option<Size>) -> Result<Program, No> {
+    /// Starts a program: in a terminal of this size, or without one. `files` is for the program.
+    pub fn start(start: Start, size: Option<Size>, files: OpenFiles) -> Result<Program, No> {
         let (command, folder) = (start.command.clone(), start.folder.clone());
         let to = OsString::from(start.folder);
         let to = Path::new(&to);
@@ -137,7 +143,8 @@ impl Program {
         };
         let (output, theirs, stdin) = pipes().map_err(|e| system(&e))?;
         if !sys::has_room_after(output.as_raw_fd()) {
-            return Err(no(Reason::System, "this worker has too many programs"));
+            let why = "this project has too many programs: its worker cannot open more files";
+            return Err(no(Reason::System, why));
         }
         let stdout = theirs.try_clone().map_err(|e| system(&e))?;
         run.stdin(stdin).stdout(stdout).stderr(theirs);
@@ -149,7 +156,7 @@ impl Program {
             }
             None => (Kind::Plain, Session::WithoutTerminal),
         };
-        let pid = sys::spawn(&mut run, session).map_err(|e| not_started(&e, to))?;
+        let pid = sys::spawn(&mut run, session, files).map_err(|e| not_started(&e, to))?;
         Ok(Program {
             pid,
             command,
@@ -208,10 +215,11 @@ impl Program {
         }
     }
 
-    /// Whether the program must be read now, also when nothing says that output is there: only an
-    /// empty terminal says that all output of an ended program came.
+    /// Whether the program must be read now, also when nothing says that output is there. Only an
+    /// empty terminal says that all output of an ended program came, or that the worker has caught
+    /// up after a hold.
     pub fn drains(&self) -> bool {
-        matches!(self.life, Life::Draining { .. })
+        matches!(self.life, Life::Draining { .. }) || matches!(self.pace, Pace::Behind { .. })
     }
 
     /// Whether to look now and then if somebody opened the terminal again: nothing says so.
@@ -299,40 +307,58 @@ impl Program {
 
     /// Takes the input whole, or nothing of it. That it answers something is noted in the same
     /// step, so that a later server never answers twice.
-    pub fn input(&mut self, new: Input) -> Result<(), Reason> {
+    pub fn input(&mut self, new: Input) -> Result<(), Dropped> {
+        let bytes = new.bytes.len() as u64;
+        let dropped = |reason| Err(Dropped { bytes, reason });
         let Kind::Terminal { answered, input } = &mut self.kind else {
-            return Err(Reason::NoTerminal);
+            return dropped(Reason::NoTerminal);
         };
         let Life::Running = self.life else {
-            return Err(Reason::Ended);
+            return dropped(Reason::Ended);
         };
         if new.answers > self.log.end() {
-            return Err(Reason::NoSuchPlace);
+            return dropped(Reason::NoSuchPlace);
         }
         if input.len() >= INPUT {
-            return Err(Reason::InputFull);
+            return dropped(Reason::InputFull);
+        }
+        if self.source == Source::HungUp {
+            return dropped(Reason::NoTerminal);
         }
         *answered = new.answers.max(*answered);
         input.extend(new.bytes);
-        self.write();
-        Ok(())
+        self.write()
     }
 
-    /// Gives the program the input that waits, as far as it takes it.
-    pub fn write(&mut self) {
+    /// Gives the program the input that waits, as far as it takes it. All of the rest is dropped
+    /// when no process has the terminal open, because nobody will ever read it. Linux gives no
+    /// error then.
+    pub fn write(&mut self) -> Result<(), Dropped> {
         let Kind::Terminal { input, .. } = &mut self.kind else {
-            return;
+            return Ok(());
         };
         while !input.is_empty() {
-            match self.output.write(input.as_slices().0) {
-                Ok(0) => return,
+            let written = match self.source {
+                Source::Open => self.output.write(input.as_slices().0),
+                Source::HungUp => Err(ErrorKind::BrokenPipe.into()),
+            };
+            match written {
+                Ok(0) => break,
                 Ok(n) => drop(input.drain(..n)),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                // No process has the terminal open, so nobody will ever read it.
-                Err(_) => input.clear(),
+                Err(_) => {
+                    let bytes = input.len() as u64;
+                    input.clear();
+                    let reason = match self.life {
+                        Life::Running => Reason::NoTerminal,
+                        Life::Draining { .. } | Life::Ended { .. } => Reason::Ended,
+                    };
+                    return Err(Dropped { bytes, reason });
+                }
             }
         }
+        Ok(())
     }
 
     pub fn resize(&mut self, size: Size) -> Result<(), No> {
@@ -360,18 +386,29 @@ impl Program {
                 return Err(no(Reason::NoTerminal, "the program has no terminal"));
             }
             Target::Foreground | Target::Program if over => return Err(ended()),
-            Target::Foreground => match sys::foreground(&self.output) {
-                Some(group) => sys::signal(Receiver::Group(group), signal),
-                None => Ok(()),
-            },
+            Target::Foreground => sys::session(self.pid).and_then(|all| {
+                self.foreground(&all)
+                    .map_or(Ok(()), |group| sys::signal(Receiver::Group(group), signal))
+            }),
             Target::Program => sys::signal(Receiver::Process(self.pid), signal),
             Target::Session => self.signal_session(signal),
         };
         sent.map_err(|e| system(&e))
     }
 
+    /// The group in the foreground of the terminal, if one of these processes of the session is in
+    /// it. A system can still name a group whose processes are all gone, and by then the number
+    /// can belong to a stranger.
+    fn foreground(&self, session: &[Process]) -> Option<u32> {
+        sys::foreground(&self.output)
+            .filter(|group| session.iter().any(|process| process.group == *group))
+    }
+
     /// Signals every process of the session, and looks again until there is no new one. An error
     /// only when no process could get it: one of another user, such as `sudo`, cannot.
+    ///
+    /// Between the list and the signal is a very short time in which a process can end and its
+    /// number go to a stranger. On Linux, a `pidfd` can close this gap later.
     fn signal_session(&self, signal: Signal) -> io::Result<()> {
         /// A program that starts others all the time must not hold up the worker.
         const MOST_LOOKS: usize = 20;
@@ -401,7 +438,7 @@ impl Program {
     pub fn inspect(&self) -> Result<Processes, No> {
         let mut processes = sys::session(self.pid).map_err(|e| system(&e))?;
         let foreground = match (&self.kind, self.life) {
-            (Kind::Terminal { .. }, Life::Running) => sys::foreground(&self.output),
+            (Kind::Terminal { .. }, Life::Running) => self.foreground(&processes),
             _ => None,
         };
         if !matches!(self.life, Life::Running) {

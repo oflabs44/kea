@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -43,7 +45,7 @@ pub fn kill(signal: &str, pid: u32) -> bool {
 
 pub struct Worker {
     pub process: Child,
-    /// Short, because the path of a socket has at most 104 bytes on macOS.
+    /// Its state folder. Short, because the path of a socket has at most 104 bytes on macOS.
     pub folder: PathBuf,
 }
 
@@ -55,17 +57,22 @@ impl Worker {
     /// `kea` is the binary, or something that becomes it with the arguments that it gets.
     pub fn with(kea: Command) -> Worker {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let folder = PathBuf::from(format!("/tmp/kea-w{}-{count}", std::process::id()));
-        fs::create_dir(&folder).unwrap();
-        fs::create_dir(folder.join("state")).unwrap();
-        let process = Worker::command(kea, &folder, "socket").spawn().unwrap();
+        // A run that was stopped can have left a folder with the same process ID.
+        let folder = loop {
+            let count = COUNT.fetch_add(1, Ordering::Relaxed);
+            let folder = PathBuf::from(format!("/tmp/kea-w{}-{count}", std::process::id()));
+            match fs::create_dir(&folder) {
+                Ok(()) => break folder,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", folder.display()),
+            }
+        };
+        let process = Worker::command(kea, &folder).spawn().unwrap();
         Worker { process, folder }
     }
 
-    pub fn command(mut kea: Command, folder: &std::path::Path, socket: &str) -> Command {
-        kea.arg("worker").arg("--socket").arg(folder.join(socket));
-        kea.arg("--state").arg(folder.join("state"));
+    pub fn command(mut kea: Command, state: &Path) -> Command {
+        kea.arg("worker").arg("--state").arg(state);
         kea.args(["--project", "shop", "--machine", MACHINE]);
         kea
     }
@@ -89,6 +96,7 @@ impl Worker {
             later: VecDeque::new(),
             ends: BTreeMap::new(),
             last: 0,
+            why: String::new(),
         }
     }
 
@@ -98,6 +106,16 @@ impl Worker {
         server.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
         let programs = server.greeted(self.process.id());
         (server, programs)
+    }
+
+    /// Waits until the worker did everything that it was sent before this. It lets connections in
+    /// first in each turn, so the second one is let in after the whole turn of the first.
+    pub fn takes_a_turn(&self) {
+        for _ in 0..2 {
+            let mut guest = self.connect();
+            guest.send(vec![0; 4]);
+            assert!(matches!(guest.next(), Got::Over));
+        }
     }
 
     /// Waits until it ended by itself, as it should.
@@ -117,9 +135,7 @@ impl Drop for Worker {
         // Its programs lose their terminals, and end.
         let _ = self.process.kill();
         let _ = self.process.wait();
-        let _ = fs::remove_file(self.socket());
-        let _ = fs::remove_dir(self.folder.join("state"));
-        let _ = fs::remove_dir(&self.folder);
+        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -144,6 +160,8 @@ pub struct Server {
     /// Each program that ended. It can come before anybody waits for it.
     ends: BTreeMap<u64, (Exit, u64)>,
     last: u64,
+    /// The text of the last refusal.
+    pub why: String,
 }
 
 /// One frame from the worker.
@@ -225,6 +243,32 @@ impl Server {
         }
     }
 
+    /// How many bytes came and were not read yet.
+    pub fn unread(&self) -> usize {
+        let mut count: libc::c_int = 0;
+        #[expect(unsafe_code, reason = "the standard library cannot ask this")]
+        // SAFETY: Writes one number to a local.
+        let done = unsafe { libc::ioctl(self.stream.as_raw_fd(), libc::FIONREAD, &mut count) };
+        assert_eq!(done, 0);
+        count as usize
+    }
+
+    /// Asks for more room for what the worker did not read yet. The system can give less.
+    pub fn ask_for_room(&self, bytes: libc::c_int) {
+        let len = size_of_val(&bytes) as libc::socklen_t;
+        let (fd, value) = (self.stream.as_raw_fd(), (&raw const bytes).cast());
+        #[expect(unsafe_code, reason = "the standard library cannot ask this")]
+        // SAFETY: Reads one number from a local.
+        unsafe {
+            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, value, len)
+        };
+    }
+
+    /// Everything that came while it waited for an answer.
+    pub fn kept(&mut self) -> Vec<Got> {
+        self.later.drain(..).collect()
+    }
+
     /// The next frame.
     pub fn next(&mut self) -> Got {
         self.later.pop_front().unwrap_or_else(|| self.receive())
@@ -262,7 +306,10 @@ impl Server {
         loop {
             match self.receive() {
                 Got::Answer(answer) if answer.id == wanted => return Ok(answer),
-                Got::Refused(refused) if refused.id == Some(wanted) => return Err(refused.reason),
+                Got::Refused(refused) if refused.id == Some(wanted) => {
+                    self.why = refused.why;
+                    return Err(refused.reason);
+                }
                 Got::Over => panic!("the connection ended"),
                 other => self.later.push_back(other),
             }
@@ -411,17 +458,29 @@ pub fn size(cols: u16, rows: u16) -> Size {
     }
 }
 
+/// The `PATH` of the tests, with the folder of the real `python3` in front. The one on the `PATH`
+/// can be a shim, as from mise, which does not work without the user's own `HOME`.
+static PATH: LazyLock<String> = LazyLock::new(|| {
+    let ask = ["-c", "import sys; print(sys.executable)"];
+    let python = Command::new("python3").args(ask).output().unwrap();
+    let python = PathBuf::from(String::from_utf8(python.stdout).unwrap().trim_end());
+    let folder = python.parent().expect("python3 says where it is");
+    format!("{}:{}", folder.display(), std::env::var("PATH").unwrap())
+});
+
 /// With a small environment of its own, and a prompt that is easy to wait for.
 pub fn start(program: u64, command: &[&str]) -> Start {
     let text = |text: &str| Text::Utf8(text.to_owned());
-    let path = std::env::var("PATH").unwrap();
     Start {
         program: ProgramId(program),
         command: text(command[0]),
         args: command[1..].iter().map(|arg| text(arg)).collect(),
         folder: text("/"),
         env: Environment(vec![
-            (text("PATH"), text(&path)),
+            (text("PATH"), text(&PATH)),
+            // Not the user's, and an empty `HISTFILE` keeps bash from writing there.
+            (text("HOME"), text("/tmp")),
+            (text("HISTFILE"), text("")),
             (text("TERM"), text("dumb")),
             (text("PS1"), text("ready> ")),
         ]),

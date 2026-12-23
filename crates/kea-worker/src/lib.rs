@@ -24,10 +24,9 @@ pub use worker::run;
 
 /// What the server says when it starts a worker.
 pub struct Config {
-    /// Where the worker listens. What a dead worker left there is replaced.
-    pub socket: PathBuf,
-    /// The folder of this project's worker. It must exist. A lock on it, held as long as the
-    /// worker lives, keeps a second worker away.
+    /// The folder of this project's worker. It must exist. The worker listens on `socket` in it,
+    /// and replaces what a dead worker left there. A lock on the folder, held as long as the worker
+    /// lives, keeps a second worker away.
     pub state: PathBuf,
     /// The server's name for the project.
     pub project: String,

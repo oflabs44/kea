@@ -16,8 +16,7 @@ use crate::log::Watch;
 /// sleeps then too.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The most that is read at once, in bytes. More than a socket holds, so that one call takes
-/// everything that already came.
+/// About the most that is read at once, in bytes.
 const AT_ONCE: usize = 1 << 20;
 
 /// What is kept of the memory for a large frame, in bytes.
@@ -59,6 +58,11 @@ impl Stream {
             }
         }
         Line::Open
+    }
+
+    /// Whether the inbox has something to do: a whole frame, or one that makes no sense.
+    pub fn has_frame(&self) -> bool {
+        !matches!(frame::split(&self.inbox), Ok(None))
     }
 
     /// Drops the first `used` bytes of the inbox: whole frames that are done.
@@ -119,14 +123,35 @@ pub enum Link {
     Unfit,
 }
 
+/// What the server did not take yet.
+pub enum Out {
+    Nothing,
+    Waiting {
+        /// Never empty.
+        bytes: VecDeque<u8>,
+        /// When the server last took something, or when the first of this came.
+        since: Instant,
+    },
+}
+
+impl Out {
+    pub fn len(&self) -> usize {
+        match self {
+            Out::Nothing => 0,
+            Out::Waiting { bytes, .. } => bytes.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Out::Nothing)
+    }
+}
+
 /// The one server.
 pub struct Server {
     pub stream: Stream,
     pub link: Link,
-    /// What it did not take yet.
-    pub out: VecDeque<u8>,
-    /// When it last took something, or nothing waited for it.
-    taken: Instant,
+    pub out: Out,
     pub watches: BTreeMap<ProgramId, Watch>,
     /// Programs that ended, and it was not told so yet: it first gets their output.
     pub untold: BTreeSet<ProgramId>,
@@ -142,8 +167,7 @@ impl Server {
                 Agreement::Agreed { .. } => Link::Agreed,
                 Agreement::TooOld | Agreement::TooNew => Link::Unfit,
             },
-            out: VecDeque::new(),
-            taken: Instant::now(),
+            out: Out::Nothing,
             watches: BTreeMap::new(),
             untold: BTreeSet::new(),
             turn: ProgramId(0),
@@ -153,22 +177,28 @@ impl Server {
     /// Puts a frame behind what waits already. One that is too long is left out: only a list of
     /// some thousand programs or processes could be.
     pub fn say(&mut self, frame: Result<Vec<u8>, TooLong>) {
-        if let Ok(frame) = frame {
-            self.out.extend(frame);
+        let Ok(frame) = frame else { return };
+        match &mut self.out {
+            Out::Waiting { bytes, .. } => bytes.extend(frame),
+            Out::Nothing => {
+                let (bytes, since) = (frame.into(), Instant::now());
+                self.out = Out::Waiting { bytes, since };
+            }
         }
     }
 
     /// Gives it what waits, as far as it takes it.
     pub fn flush(&mut self) -> Line {
-        while !self.out.is_empty() {
-            match self.stream.socket.write(self.out.as_slices().0) {
+        while let Out::Waiting { bytes, since } = &mut self.out {
+            match self.stream.socket.write(bytes.as_slices().0) {
                 Ok(0) => return Line::Over,
+                Ok(n) if n == bytes.len() => self.out = Out::Nothing,
                 Ok(n) => {
-                    self.out.drain(..n);
-                    self.taken = Instant::now();
+                    bytes.drain(..n);
+                    *since = Instant::now();
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    return match self.taken.elapsed() < PATIENCE {
+                    return match since.elapsed() < PATIENCE {
                         true => Line::Open,
                         false => Line::Over,
                     };
@@ -177,13 +207,14 @@ impl Server {
                 Err(_) => return Line::Over,
             }
         }
-        self.taken = Instant::now();
-        self.out.shrink_to(KEEP);
         Line::Open
     }
 
     /// When it is too slow, if it takes nothing until then.
     pub fn until(&self) -> Option<Instant> {
-        (!self.out.is_empty()).then(|| self.taken + PATIENCE)
+        match self.out {
+            Out::Nothing => None,
+            Out::Waiting { since, .. } => Some(since + PATIENCE),
+        }
     }
 }

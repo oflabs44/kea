@@ -26,12 +26,12 @@ const WORKER_HELP: &str = "\
 Holds the programs of one project and their output, so that they go on without
 the server. The Kea server starts it, and tests do. It is not for a person.
 
-Usage: kea worker --socket <path> --state <folder> --project <name> --machine <id>
+Usage: kea worker --state <folder> --project <name> --machine <id>
 
 Options:
-  --socket <path>   Where it listens. Only this user can connect
-  --state <folder>  The folder of this project's worker. It must exist. A lock on
-                    it keeps a second worker away
+  --state <folder>  The folder of this project's worker. It must exist. The worker
+                    listens on 'socket' in it, where only this user can connect.
+                    A lock on the folder keeps a second worker away
   --project <name>  The server's name for the project
   --machine <id>    The server it belongs to: 32 hexadecimal digits, lower case
   -h, --help        Show this help
@@ -87,11 +87,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
 }
 
 fn worker(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
-    let (mut socket, mut state, mut project, mut machine) = (None, None, None, None);
+    let (mut state, mut project, mut machine) = (None, None, None);
     while let Some(option) = args.next() {
         let place = match option.to_str() {
             Some("-h" | "--help") => return Ok(Invocation::Say(WORKER_HELP.to_owned())),
-            Some("--socket") => &mut socket,
             Some("--state") => &mut state,
             Some("--project") => &mut project,
             Some("--machine") => &mut machine,
@@ -108,7 +107,6 @@ fn worker(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String
     };
     let machine = text(need(machine, "--machine")?, "--machine")?;
     Ok(Invocation::Worker(Config {
-        socket: PathBuf::from(need(socket, "--socket")?),
         state: PathBuf::from(need(state, "--state")?),
         project: text(need(project, "--project")?, "--project")?,
         machine: MachineId::try_from(machine)?,

@@ -118,6 +118,14 @@ fn fits(fd: RawFd) -> bool {
     (0..libc::FD_SETSIZE as RawFd).contains(&fd)
 }
 
+/// How many bytes came on this socket and were not read yet.
+pub fn unread(socket: &impl AsRawFd) -> usize {
+    let mut count: c_int = 0;
+    // SAFETY: Writes one number to a local. On an error it stays 0.
+    unsafe { libc::ioctl(socket.as_raw_fd(), libc::FIONREAD, &mut count) };
+    usize::try_from(count).unwrap_or(0)
+}
+
 /// Whether a program can keep this descriptor, so that some stay free for connections and for the
 /// next start. The system gives the lowest free number, so the number says how many there are.
 pub fn has_room_after(fd: RawFd) -> bool {
@@ -131,6 +139,33 @@ pub fn has_room_after(fd: RawFd) -> bool {
         }
     };
     (fd as libc::rlim_t) < limit.min(libc::FD_SETSIZE as _).saturating_sub(SPARE)
+}
+
+/// How many files a process may have open: the soft and the hard limit.
+#[derive(Clone, Copy)]
+pub struct OpenFiles(libc::rlimit);
+
+impl OpenFiles {
+    /// Lets this process open as many files as [`Waiter::wait`] can wait for, or as many as the
+    /// hard limit allows. macOS starts with 256. Gives the limits from before, for the programs.
+    pub fn raise() -> io::Result<OpenFiles> {
+        let mut limits = MaybeUninit::<libc::rlimit>::uninit();
+        // SAFETY: `getrlimit` fills the struct when it gives no error, and `setrlimit` reads one.
+        unsafe {
+            check(libc::getrlimit(libc::RLIMIT_NOFILE, limits.as_mut_ptr()))?;
+            let before = limits.assume_init();
+            // Far below `OPEN_MAX`, above which macOS refuses a soft limit.
+            let most = before.rlim_max.min(libc::FD_SETSIZE as _);
+            if before.rlim_cur < most {
+                let raised = libc::rlimit {
+                    rlim_cur: most,
+                    ..before
+                };
+                check(libc::setrlimit(libc::RLIMIT_NOFILE, &raised))?;
+            }
+            Ok(OpenFiles(before))
+        }
+    }
 }
 
 /// The clock of the protocol: the same for all processes, and it goes on while the machine sleeps.
@@ -245,11 +280,13 @@ pub enum Session {
     WithoutTerminal,
 }
 
-/// Starts `command` in a new session, with every signal as usual.
-pub fn spawn(command: &mut Command, session: Session) -> io::Result<u32> {
+/// Starts `command` in a new session, with every signal as usual, and with these limits: a program
+/// must see the ones that it would have without the worker.
+pub fn spawn(command: &mut Command, session: Session, files: OpenFiles) -> io::Result<u32> {
     let prepare = move || {
         // SAFETY: Between `fork` and `exec` only functions are called that are allowed there, on
-        // this process alone.
+        // this process alone. `setrlimit` is not in the list of POSIX, but on both systems it is
+        // only a system call.
         unsafe {
             // A server that was started with `nohup` ignores `SIGHUP`, and a program would inherit
             // that from it through the worker. Then nothing could close its pane. The two that
@@ -260,6 +297,7 @@ pub fn spawn(command: &mut Command, session: Session) -> io::Result<u32> {
             let mut none = std::mem::zeroed();
             libc::sigemptyset(&mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &none, ptr::null_mut());
+            check(libc::setrlimit(libc::RLIMIT_NOFILE, &files.0))?;
             check(libc::setsid())?;
             if let Session::WithTerminal = session {
                 check(libc::ioctl(0, libc::TIOCSCTTY as _, 0))?;
@@ -379,23 +417,29 @@ pub fn session(session: u32) -> io::Result<Vec<Process>> {
 
     // From `sys/proc_info.h`; the `libc` crate does not have it.
     const PROC_ALL_PIDS: u32 = 1;
+    // `proc_listpids` says 0 for an error, and there is always a process.
+    let listed = |bytes: c_int| match usize::try_from(bytes) {
+        Ok(0) | Err(_) => Err(io::Error::last_os_error()),
+        Ok(bytes) => Ok(bytes),
+    };
     let size = size_of::<pid_t>();
     // SAFETY: Without a buffer, it only says how many bytes it needs.
-    let bytes = check(unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, ptr::null_mut(), 0) })?;
+    let bytes = listed(unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, ptr::null_mut(), 0) })?;
     // Room for processes that start before the next call.
-    let mut pids: Vec<pid_t> = vec![0; bytes as usize / size + 64];
+    let mut pids: Vec<pid_t> = vec![0; bytes / size + 64];
     // SAFETY: Writes at most the length of the buffer, and says how much.
-    let bytes = check(unsafe {
+    let bytes = listed(unsafe {
         let len = (pids.len() * size) as c_int;
         libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), len)
     })?;
-    pids.truncate(bytes as usize / size);
+    pids.truncate(bytes / size);
 
     let mut found = Vec::new();
     for pid in pids.into_iter().filter(|pid| *pid > 0) {
         let mut name = vec![0_u8; 256];
         // SAFETY: Only asks about a process, which can be gone: then the answer is an error, or no
-        // name. `proc_name` writes at most the length of the buffer.
+        // name. One of another user, such as `sudo`, has no name either, and stays in the list.
+        // `proc_name` writes at most the length of the buffer.
         let (group, len) = unsafe {
             if libc::getsid(pid) != session as pid_t {
                 continue;

@@ -6,8 +6,8 @@ use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::os::unix::net::{SocketAddr, UnixListener};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kea_protocol::frame::{self, Frame};
@@ -19,20 +19,29 @@ use kea_protocol::worker::{
 };
 
 use crate::Config;
-use crate::connection::{Greeting, Guest, Line, Link, Server};
+use crate::connection::{Greeting, Guest, Line, Link, Out, Server};
 use crate::log::{Next, Saved, Watch};
-use crate::program::{No, Program, no};
-use crate::sys::{self, Ready, Waiter};
+use crate::program::{Dropped, No, Program, no};
+use crate::sys::{self, OpenFiles, Ready, Waiter};
 
 /// So much output may wait for the server in the worker's memory, in bytes. Not more, because what
 /// waits here cannot be overtaken by an answer.
 const OUT: usize = 256 << 10;
 
+/// When so much waits for the server, the worker does not read what it says, in bytes. Answers have
+/// no other limit. Above the largest state, so that a server that takes what it gets never sees it.
+const MOST_OUT: usize = 32 << 20;
+
+/// So long the worker does what the server says before the programs get their turn. A frame that
+/// began is done to its end.
+const TURN: Duration = Duration::from_millis(10);
+
 /// A program waits when its watcher is so far behind in its log, in bytes. Far below the limit of
 /// the log, which must never drop what a watcher did not get.
 const BEHIND: u64 = 256 << 10;
 
-/// So many connections may be open that said no hello yet. More wait in the system.
+/// So many connections may be open that said no hello yet. Then the oldest goes, so that silent
+/// ones cannot keep a server out.
 const GUESTS: usize = 8;
 
 /// So long a new worker waits for its first server. A server connects at once, and one that comes
@@ -72,6 +81,8 @@ struct Worker {
     _lock: File,
     project: String,
     machine: MachineId,
+    /// How many files a program may open.
+    files: OpenFiles,
     life: Life,
     guests: Vec<Guest>,
     server: Option<Server>,
@@ -83,7 +94,6 @@ struct Worker {
 /// Is the worker of a project, until its last program is forgotten.
 pub fn run(config: Config) -> io::Result<()> {
     let Config {
-        socket,
         state,
         project,
         machine,
@@ -93,11 +103,13 @@ pub fn run(config: Config) -> io::Result<()> {
         TryLockError::WouldBlock => io::Error::other("this project already has a worker"),
         TryLockError::Error(e) => e,
     })?;
+    let socket = state.join("socket");
+    let address = address(&socket)?;
     // The lock says for sure that no worker lives, so its socket can go. Nothing else can.
     if fs::symlink_metadata(&socket).is_ok_and(|file| file.file_type().is_socket()) {
         fs::remove_file(&socket)?;
     }
-    let listener = sys::private(|| UnixListener::bind(&socket))?;
+    let listener = sys::private(|| UnixListener::bind_addr(&address))?;
     listener.set_nonblocking(true)?;
     let mut worker = Worker {
         waiter: Waiter::new()?,
@@ -106,6 +118,7 @@ pub fn run(config: Config) -> io::Result<()> {
         _lock: lock,
         project,
         machine,
+        files: OpenFiles::raise()?,
         life: Life::Unclaimed {
             until: Instant::now() + UNCLAIMED,
         },
@@ -126,6 +139,38 @@ pub fn run(config: Config) -> io::Result<()> {
     Ok(())
 }
 
+/// The system has room for about 100 bytes, less on macOS than on Linux.
+fn address(socket: &Path) -> io::Result<SocketAddr> {
+    SocketAddr::from_pathname(socket).map_err(|_| {
+        io::Error::other(format!(
+            "the path of the state folder is too long for a socket in it: {}",
+            socket.display()
+        ))
+    })
+}
+
+/// Reads a program, and notes for the server when it ended in this.
+fn read(id: ProgramId, program: &mut Program, server: Option<&mut Server>, buffer: &mut [u8]) {
+    let before = program.ended().is_some();
+    program.read(buffer);
+    if !before
+        && program.ended().is_some()
+        && let Some(server) = server
+    {
+        server.untold.insert(id);
+    }
+}
+
+fn say_dropped(server: &mut Server, program: ProgramId, dropped: Dropped) {
+    let Dropped { bytes, reason } = dropped;
+    let tell = Tell::InputDropped {
+        program,
+        bytes,
+        reason,
+    };
+    server.say(tell.encode());
+}
+
 impl Worker {
     fn is_over(&self) -> bool {
         let alone = self.server.is_none() && self.guests.is_empty();
@@ -143,19 +188,28 @@ impl Worker {
             .is_some_and(|watch| program.log().end().0 - watch.at.0 >= BEHIND)
     }
 
+    /// Whether the worker does what the server says now. It waits when too much waits for the
+    /// server, and hears nothing after the last program is forgotten.
+    fn hears(&self, server: &Server) -> bool {
+        self.life != Life::Ending && server.out.len() < MOST_OUT
+    }
+
     fn wait(&mut self) -> io::Result<Ready> {
         let (mut read, mut write) = (Vec::new(), Vec::new());
         let mut until = Vec::new();
-        if self.guests.len() < GUESTS {
-            read.push(self.listener.as_raw_fd());
-        }
+        read.push(self.listener.as_raw_fd());
         for guest in &self.guests {
             read.push(guest.stream.socket.as_raw_fd());
             until.push(guest.until);
         }
         if let Some(server) = &self.server {
             let socket = server.stream.socket.as_raw_fd();
-            read.push(socket);
+            if self.hears(server) {
+                read.push(socket);
+                if server.stream.has_frame() {
+                    until.push(Instant::now());
+                }
+            }
             if let Some(time) = server.until() {
                 write.push(socket);
                 until.push(time);
@@ -186,9 +240,10 @@ impl Worker {
 
     /// Lets new connections in, and makes one with a good hello the server.
     fn greet(&mut self) {
-        while self.guests.len() < GUESTS
-            && let Ok((socket, _)) = self.listener.accept()
-        {
+        for _ in 0..GUESTS {
+            let Ok((socket, _)) = self.listener.accept() else {
+                break;
+            };
             self.guests.extend(Guest::new(socket));
         }
         for mut guest in std::mem::take(&mut self.guests) {
@@ -198,6 +253,9 @@ impl Worker {
                 Greeting::Bad => {}
             }
         }
+        // Only now, so that none goes whose hello is here. The oldest are in front.
+        let excess = self.guests.len().saturating_sub(GUESTS);
+        self.guests.drain(..excess);
     }
 
     /// The new server takes the place of the old one, which is finished first. So the list has
@@ -230,10 +288,28 @@ impl Worker {
         self.server = Some(server);
     }
 
-    /// Does what already came on this connection, and closes it.
+    /// Does everything that already came on this connection, and closes it. Not what comes from now
+    /// on: a server that goes on sending must not hold up the programs.
     fn finish(&mut self, mut server: Server) {
-        server.stream.receive(&mut self.buffer);
-        self.handle(&mut server);
+        let mut left = sys::unread(&server.stream.socket);
+        loop {
+            if !server.stream.has_frame() {
+                if left == 0 {
+                    return;
+                }
+                let before = server.stream.inbox.len();
+                server.stream.receive(&mut self.buffer);
+                match server.stream.inbox.len() - before {
+                    0 => return,
+                    came => left = left.saturating_sub(came),
+                }
+            }
+            if self.handle(&mut server) == Then::Close || self.life == Life::Ending {
+                return;
+            }
+            // Nobody takes the answers any more.
+            server.out = Out::Nothing;
+        }
     }
 
     /// Does what the server says.
@@ -241,22 +317,31 @@ impl Worker {
         let Some(mut server) = self.server.take() else {
             return;
         };
-        let line = server.stream.receive(&mut self.buffer);
-        if self.handle(&mut server) == Then::GoOn && line == Line::Open {
-            self.server = Some(server);
+        if self.hears(&server) {
+            // What came before goes first, so the inbox does not grow.
+            if !server.stream.has_frame() && server.stream.receive(&mut self.buffer) == Line::Over {
+                return self.finish(server);
+            }
+            if self.handle(&mut server) == Then::Close {
+                return;
+            }
         }
+        self.server = Some(server);
     }
 
-    /// Handles every whole frame in the inbox.
+    /// Handles the whole frames in the inbox, for one [`TURN`]. The rest stays there.
     fn handle(&mut self, server: &mut Server) -> Then {
         let inbox = std::mem::take(&mut server.stream.inbox);
         let (mut used, mut then) = (0, Then::GoOn);
-        // What comes after the last program is forgotten gets no answer.
-        while then == Then::GoOn && self.life != Life::Ending {
+        let until = Instant::now() + TURN;
+        while then == Then::GoOn && self.hears(server) {
             match frame::split(&inbox[used..]) {
                 Ok(Some((frame, len))) => {
                     used += len;
                     then = self.frame(server, frame);
+                    if Instant::now() >= until {
+                        break;
+                    }
                 }
                 Ok(None) => break,
                 Err(_) => then = Then::Close,
@@ -327,10 +412,7 @@ impl Worker {
                 let program = self.programs.get_mut(&id).ok_or_else(no_such_program)?;
                 if !held {
                     // What it wrote for the old size goes in first.
-                    program.read(&mut self.buffer);
-                    if program.ended().is_some() {
-                        server.untold.insert(id);
-                    }
+                    read(id, program, Some(server), &mut self.buffer);
                 }
                 program.resize(size)?;
             }
@@ -382,7 +464,7 @@ impl Worker {
         if self.programs.contains_key(&program) {
             return Err(no(Reason::IdInUse, "a program with this ID exists"));
         }
-        let started = Program::start(start, size)?;
+        let started = Program::start(start, size, self.files)?;
         let result = Started { pid: started.pid() };
         self.programs.insert(program, started);
         self.life = Life::Working;
@@ -391,20 +473,22 @@ impl Worker {
     }
 
     fn input(&mut self, server: &mut Server, input: Input) {
-        let taken = match self.programs.get_mut(&input.program) {
-            Some(program) => program.input(input),
-            None => Err(Reason::NoSuchProgram),
-        };
-        if let Err(reason) = taken {
-            let (program, bytes) = (input.program, input.bytes.len() as u64);
-            server.say(
-                Tell::InputDropped {
-                    program,
-                    bytes,
-                    reason,
+        let id = input.program;
+        let taken = match self.programs.get_mut(&id) {
+            Some(program) => {
+                if program.can_be_opened_again() {
+                    // It may have opened its terminal since the last look.
+                    read(id, program, Some(server), &mut self.buffer);
                 }
-                .encode(),
-            );
+                program.input(input)
+            }
+            None => Err(Dropped {
+                bytes: input.bytes.len() as u64,
+                reason: Reason::NoSuchProgram,
+            }),
+        };
+        if let Err(dropped) = taken {
+            say_dropped(server, id, dropped);
         }
     }
 
@@ -412,7 +496,11 @@ impl Worker {
 
     fn run_programs(&mut self, ready: &Ready) {
         for (id, program) in &mut self.programs {
-            program.write();
+            if let Err(dropped) = program.write()
+                && let Some(server) = &mut self.server
+            {
+                say_dropped(server, *id, dropped);
+            }
             // Before the read, so that the read takes everything that it wrote before its end.
             program.look_for_exit();
             let now = program.drains()
@@ -421,14 +509,7 @@ impl Worker {
             if !now || Worker::is_held(self.server.as_ref(), *id, program) {
                 continue;
             }
-            let before = program.ended().is_some();
-            program.read(&mut self.buffer);
-            if !before
-                && program.ended().is_some()
-                && let Some(server) = &mut self.server
-            {
-                server.untold.insert(*id);
-            }
+            read(*id, program, self.server.as_mut(), &mut self.buffer);
         }
     }
 

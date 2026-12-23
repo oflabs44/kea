@@ -5,7 +5,9 @@
 
 mod client;
 
-use std::process::Command;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use client::{Got, MACHINE, Output, Server, Worker, eventually, hello, kill, size, start};
@@ -27,6 +29,24 @@ fn answered(program: &kea_protocol::worker::Program) -> u64 {
         Kind::Plain => panic!("a plain program answers nothing"),
     }
 }
+
+/// Python: `now()` is the time on the clock of the protocol, in ms.
+const CLOCK: &str = "
+import time
+clock = getattr(time, 'CLOCK_BOOTTIME', None) or time.CLOCK_MONOTONIC_RAW
+now = lambda: time.clock_gettime_ns(clock) // 1000000
+";
+
+/// The real binary, started by a shell that does this first.
+fn kea_after(first: &str) -> Command {
+    let mut sh = Command::new("sh");
+    let script = format!("{first}; exec \"$0\" \"$@\"");
+    sh.args(["-c", &script, env!("CARGO_BIN_EXE_kea")]);
+    sh
+}
+
+/// A frame of 5 bytes that no worker knows. Its answer is about 30 times as long.
+const UNKNOWN: [u8; 5] = [0, 0, 0, 1, b'?'];
 
 const SHELL: &[&str] = &["bash", "--norc", "--noprofile", "-i"];
 
@@ -62,6 +82,47 @@ fn what_an_old_server_asked_is_in_the_list_of_the_next() {
             old.until(|got| matches!(got, Got::Over).then_some(()));
         }
     }
+}
+
+#[test]
+fn a_new_server_misses_nothing_of_a_lot_that_was_unread() {
+    let worker = Worker::new();
+    let (mut old, _) = worker.serve();
+    old.start(1, &["cat"]).unwrap();
+    old.ask_for_room(8 << 20);
+    kill("-STOP", worker.process.id());
+    // Something long that does nothing: a state of a program that is not there.
+    let len = 60_000_u32.to_be_bytes();
+    let long = [&len[..], &[5], &[0; 7], &[9], &[0; 8], &[0, 80, 0, 24]].concat();
+    let long = [long, vec![0; 4], vec![b'x'; 60_000 - 25]].concat();
+    old.stream.set_nonblocking(true).unwrap();
+    for _ in 0..50 {
+        match old.stream.write(&long) {
+            Ok(n) if n == long.len() => {}
+            Err(e) if e.kind() != ErrorKind::WouldBlock => panic!("{e}"),
+            _ => {
+                kill("-CONT", worker.process.id());
+                eprintln!("not tested: this system has no room for 3 MB on a connection");
+                return;
+            }
+        }
+    }
+    let (start, size) = (start(2, &["cat"]), size(80, 24));
+    old.request(Ask::Start { start, size });
+    let mut new = worker.connect();
+    new.send(hello(VERSIONS, Role::Server, MACHINE).encode().unwrap());
+    kill("-CONT", worker.process.id());
+    assert_eq!(new.greeted(worker.process.id()).len(), 2);
+}
+
+#[test]
+fn silent_connections_do_not_keep_a_server_out() {
+    let worker = Worker::new();
+    // At 8 for each 5 seconds, a server would wait longer than the tests do.
+    let silent: Vec<_> = (0..64).map(|_| worker.connect()).collect();
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    drop(silent);
 }
 
 #[test]
@@ -163,6 +224,109 @@ fn a_frame_that_is_not_known_is_refused_and_the_connection_goes_on() {
     server.start(1, &["cat"]).unwrap();
 }
 
+/// 5 seconds.
+#[test]
+fn a_server_that_takes_no_answers_is_not_read_for_ever() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    // The answers to 1.2 MB are 32 MiB. A little more is on its way.
+    let (many, mut sent) = (UNKNOWN.repeat(1000), 0);
+    while server.stream.write_all(&many).is_ok() {
+        sent += many.len();
+        assert!(sent < 3_500_000, "the worker takes everything");
+    }
+    assert_eq!(worker.serve().1.len(), 1);
+}
+
+#[test]
+fn a_server_that_is_late_gets_all_its_answers() {
+    const COUNT: usize = 400_000;
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.send(UNKNOWN.to_vec());
+    eventually("the answer", || server.unread() > 0);
+    worker.takes_a_turn();
+    let one = server.unread();
+    let mut stream = server.stream.try_clone().unwrap();
+    let sends = std::thread::spawn(move || stream.write_all(&UNKNOWN.repeat(COUNT)).unwrap());
+    // Not to wait for something: until the worker has as much as it takes.
+    std::thread::sleep(Duration::from_secs(2));
+    let (mut left, mut piece) = (one * (COUNT + 1), vec![0; 1 << 20]);
+    while left > 0 {
+        let n = server.stream.read(&mut piece).unwrap();
+        assert!(n > 0, "the connection ended, and {left} bytes are missing");
+        left -= n;
+    }
+    sends.join().unwrap();
+    server.start(1, &["cat"]).unwrap();
+}
+
+/// 6 seconds.
+#[test]
+fn a_server_has_5_seconds_from_when_something_waits_for_it() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.send(UNKNOWN.to_vec());
+    eventually("the answer", || server.unread() > 0);
+    worker.takes_a_turn();
+    let one = server.unread();
+
+    // So many answers fit into a connection. With one more, the first one waits in the worker.
+    let (mut full, _other) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    let answer = vec![0; one];
+    let mut fit = 0;
+    while full.write(&answer).is_ok_and(|n| n == one) {
+        fit += 1;
+    }
+    for count in 2..=fit {
+        server.send(UNKNOWN.to_vec());
+        eventually("the next answer", || server.unread() == count * one);
+    }
+    // Not to wait for something: nothing happens for longer than the 5 seconds.
+    std::thread::sleep(Duration::from_millis(5500));
+    server.send(UNKNOWN.to_vec());
+    worker.takes_a_turn();
+    for _ in 0..=fit {
+        let got = server.next();
+        assert!(matches!(got, Got::Refused(_)), "{got:?}");
+    }
+    server.start(1, &["cat"]).unwrap();
+}
+
+#[test]
+fn a_program_is_not_kept_waiting_by_many_requests() {
+    const COUNT: u64 = 500;
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "while :; do echo tick; sleep 0.005; done");
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "tick");
+    let program = ProgramId(1);
+    let ask = |id| Request {
+        id,
+        ask: Ask::Inspect { program },
+    };
+    let all: Vec<u8> = (1000..1000 + COUNT)
+        .flat_map(|id| ask(id).encode().unwrap())
+        .collect();
+    server.send(all);
+    let (mut answers, mut between) = (0, 0);
+    while answers < COUNT {
+        match server.next() {
+            Got::Answer(answer) if answer.id >= 1000 => answers += 1,
+            Got::Output(_) if answers > 0 => between += 1,
+            Got::Over => panic!("the connection ended"),
+            _ => {}
+        }
+    }
+    assert!(
+        between >= 5,
+        "{between} pieces of output between the answers"
+    );
+}
+
 // ---- The life of a worker ----
 
 #[test]
@@ -216,13 +380,14 @@ fn a_project_has_one_worker() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
     let kea = Command::new(env!("CARGO_BIN_EXE_kea"));
-    let second = Worker::command(kea, &worker.folder, "second").output();
+    let second = Worker::command(kea, &worker.folder).output();
     let second = second.unwrap();
     assert_eq!(second.status.code(), Some(1));
     let why = String::from_utf8(second.stderr).unwrap();
     assert!(why.contains("already has a worker"), "{why}");
-    assert!(!worker.folder.join("second").exists());
     server.start(1, &["cat"]).unwrap();
+    // The first one still has its socket.
+    assert_eq!(worker.serve().1.len(), 1);
 }
 
 #[test]
@@ -234,13 +399,23 @@ fn the_socket_of_a_dead_worker_is_replaced_and_only_this_user_can_connect() {
     worker.process.wait().unwrap();
     assert!(worker.socket().exists());
     let kea = Command::new(env!("CARGO_BIN_EXE_kea"));
-    worker.process = Worker::command(kea, &worker.folder, "socket")
-        .spawn()
-        .unwrap();
+    worker.process = Worker::command(kea, &worker.folder).spawn().unwrap();
     let (_server, programs) = worker.serve();
     assert!(programs.is_empty());
     let mode = worker.socket().metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+#[test]
+fn a_path_that_is_too_long_for_a_socket_is_an_error_that_says_so() {
+    let worker = Worker::new();
+    let long = worker.folder.join("x".repeat(120));
+    std::fs::create_dir(&long).unwrap();
+    let kea = Command::new(env!("CARGO_BIN_EXE_kea"));
+    let output = Worker::command(kea, &long).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(why.contains("too long for a socket"), "{why}");
 }
 
 // ---- Output ----
@@ -441,15 +616,55 @@ fn output_of_different_times_is_not_in_one_frame() {
     assert!(frames[1].time.0 + 250 <= frames[2].time.0);
 }
 
+/// A server does not answer a question that is older than 1 second. So the first one after a lot of
+/// output must not look old.
+#[test]
+fn new_output_after_a_program_was_held_has_a_new_time() {
+    const MUCH: usize = 3_000_000;
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    let then = "
+import sys
+print(end='x' * 3000000, flush=True)
+sys.stdin.readline()
+print(f'{now()};', flush=True)
+time.sleep(1000)
+";
+    // Without echo, so that the time is the first output after the pause.
+    let script = "stty -echo; exec python3 -c \"$0\"";
+    let command = ["sh", "-c", script, &[CLOCK, then].concat()];
+    server.start(1, &command).unwrap();
+    eventually("all of it is in the log", || {
+        let programs;
+        (server, programs) = worker.serve();
+        programs[0].end.0 >= MUCH as u64
+    });
+    // More than a connection holds, so the worker is behind when the turn is over.
+    let (program, from) = (ProgramId(1), Place(0));
+    server.request(Ask::Watch { program, from });
+    worker.takes_a_turn();
+    while server.output().end() < MUCH as u64 {}
+    // Not to wait for something: the program is quiet.
+    std::thread::sleep(Duration::from_secs(1));
+    server.type_in(1, "\n");
+    let output = server.output();
+    let written = String::from_utf8(output.bytes).unwrap();
+    let written: u64 = written.split(';').next().unwrap().parse().unwrap();
+    let said = output.time.0;
+    assert!(
+        said + 250 >= written,
+        "written at {written}, and said {said}"
+    );
+}
+
 /// 4 seconds.
 #[test]
 fn output_that_waited_for_the_server_has_its_old_time() {
     // Writes the time on the protocol's clock, again and again, whenever the terminal has room.
     const STAMPS: &str = "
-import os, time
-clock = getattr(time, 'CLOCK_BOOTTIME', None) or time.CLOCK_MONOTONIC_RAW
+import os
 os.set_blocking(1, False)
-stamp = lambda: b'%063d;' % (time.clock_gettime_ns(clock) // 1000000)
+stamp = lambda: b'%063d;' % now()
 rest = stamp()
 while True:
     try: rest = rest[os.write(1, rest):] or stamp()
@@ -460,7 +675,8 @@ while True:
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
     server.sh(1, "read x; printf '?'; cat");
-    server.start(2, &["python3", "-c", STAMPS]).unwrap();
+    let stamps = [CLOCK, STAMPS].concat();
+    server.start(2, &["python3", "-c", &stamps]).unwrap();
     for id in [1, 2] {
         server.watch(id, 0).unwrap();
     }
@@ -559,19 +775,90 @@ fn a_shell_can_be_typed_into_and_gets_its_size() {
 }
 
 #[test]
+fn a_new_size_comes_after_what_was_written_for_the_old_one() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    let path = |name: &str| worker.folder.join(name);
+    let (go, done) = (path("go"), path("done"));
+    let script = format!(
+        "until [ -e {} ]; do sleep 0.01; done; printf old; : > {}; cat",
+        go.display(),
+        done.display()
+    );
+    server.sh(1, &script);
+    server.watch(1, 0).unwrap();
+    // The output and the request are both there when the worker looks.
+    kill("-STOP", worker.process.id());
+    std::fs::write(go, "").unwrap();
+    eventually("the output is written", || done.exists());
+    let (program, wide) = (ProgramId(1), size(100, 30));
+    server.request(Ask::Resize {
+        program,
+        size: wide,
+    });
+    kill("-CONT", worker.process.id());
+    let place = server.until(|got| match got {
+        Got::Tell(Tell::Size { at, size, .. }) if *size == wide => Some(at.0),
+        _ => None,
+    });
+    assert_eq!(place, 3);
+}
+
+#[test]
+fn of_two_sizes_at_one_place_only_the_last_counts() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "stty -echo; printf a; read x; printf b; cat");
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "a");
+    server.resize(1, size(100, 30)).unwrap();
+    server.resize(1, size(120, 40)).unwrap();
+    server.type_in(1, "\n");
+    server.read_until(1, "b");
+    let (mut server, programs) = worker.serve();
+    assert!(matches!(programs[0].kind, Kind::Terminal { size: now, .. } if now == size(120, 40)));
+    server.watch(1, 0).unwrap();
+    let got = [(); 4].map(|()| match server.next() {
+        Got::Tell(Tell::Size { at, size, .. }) => format!("size {} {}", at.0, size.cols),
+        Got::Output(output) => format!("output {} {}", output.at, output.bytes.len()),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(got, ["size 0 80", "output 0 1", "size 1 120", "output 1 1"]);
+}
+
+/// How much input for this program was dropped, and why.
+fn dropped(server: &mut Server, wanted: u64) -> (u64, Reason) {
+    server.until(|got| match got {
+        Got::Tell(Tell::InputDropped {
+            program,
+            bytes,
+            reason,
+        }) if program.0 == wanted => Some((*bytes, *reason)),
+        _ => None,
+    })
+}
+
+#[test]
+fn input_for_a_program_that_closed_its_terminal_is_dropped() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    let done = worker.folder.join("done");
+    let script = format!(
+        "exec </dev/null >/dev/null 2>&1; : > {}; sleep 1000",
+        done.display()
+    );
+    server.sh(1, &script);
+    eventually("it closed its terminal", || done.exists());
+    worker.takes_a_turn();
+    server.type_in(1, "abc");
+    assert_eq!(dropped(&mut server, 1), (3, Reason::NoTerminal));
+    server.signal(1, Target::Session, Signal::Kill).unwrap();
+}
+
+#[test]
 fn input_that_cannot_reach_the_program_is_dropped_whole() {
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let dropped = |server: &mut Server, wanted: u64| {
-        server.until(|got| match got {
-            Got::Tell(Tell::InputDropped {
-                program,
-                bytes,
-                reason,
-            }) if program.0 == wanted => Some((*bytes, *reason)),
-            _ => None,
-        })
-    };
     server.sh(1, "stty -echo; printf hi; cat");
     server.watch(1, 0).unwrap();
     server.read_until(1, "hi");
@@ -648,10 +935,7 @@ fn a_start_that_does_not_work_says_why() {
 #[test]
 fn a_program_gets_its_environment_and_usual_signals_and_nothing_else() {
     // A server that was started with `nohup`.
-    let mut nohup = Command::new("sh");
-    let kea = env!("CARGO_BIN_EXE_kea");
-    nohup.args(["-c", "trap '' HUP; exec \"$0\" \"$@\"", kea]);
-    let worker = Worker::with(nohup);
+    let worker = Worker::with(kea_after("trap '' HUP"));
     let (mut server, _) = worker.serve();
     let mut start = start(1, &["/usr/bin/env"]);
     start.env = Environment(vec![(Text::Utf8("A".into()), Text::Utf8("b c".into()))]);
@@ -663,6 +947,109 @@ fn a_program_gets_its_environment_and_usual_signals_and_nothing_else() {
     server.start(2, &["sleep", "1000"]).unwrap();
     server.signal(2, Target::Program, Signal::Hup).unwrap();
     assert_eq!(server.ended(2).0, Exit::Signal(1));
+}
+
+#[test]
+fn a_program_gets_no_file_of_the_worker() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.start(1, &["cat"]).unwrap();
+    server.start_plain(2, &["true"]).unwrap();
+    let _guest = worker.connect();
+    // Asks for each number, so that no folder has to be open to list them.
+    let list = "
+import fcntl
+def is_open(fd):
+    try: return fcntl.fcntl(fd, fcntl.F_GETFD) >= 0
+    except OSError: return False
+print([fd for fd in range(1024) if is_open(fd)])
+";
+    let list = ["python3", "-c", list];
+    server.start(3, &list).unwrap();
+    server.start_plain(4, &list).unwrap();
+    for id in [3, 4] {
+        server.watch(id, 0).unwrap();
+        let files = server.read_until(id, "]");
+        assert_eq!(files.trim_end(), "[0, 1, 2]");
+    }
+}
+
+#[test]
+fn a_worker_uses_what_the_system_allows_and_its_programs_get_what_is_usual() {
+    let worker = Worker::with(kea_after("ulimit -Sn 40"));
+    let (mut server, _) = worker.serve();
+    for id in 1..=50 {
+        server.start(id, &["cat"]).unwrap();
+    }
+    server.start_plain(51, &["sh", "-c", "ulimit -n"]).unwrap();
+    server.watch(51, 0).unwrap();
+    assert_eq!(server.read_until(51, "\n"), "40\n");
+}
+
+#[test]
+fn too_many_programs_are_refused_and_the_others_go_on() {
+    let worker = Worker::with(kea_after("ulimit -n 40"));
+    let (mut server, _) = worker.serve();
+    let mut count = 0;
+    let refused = loop {
+        match server.start(count, &["cat"]) {
+            Ok(_) => count += 1,
+            Err(reason) => break reason,
+        }
+        assert!(count < 40);
+    };
+    assert_eq!(refused, Reason::System);
+    assert!(server.why.contains("too many programs"), "{}", server.why);
+    let (mut server, programs) = worker.serve();
+    assert_eq!(programs.len() as u64, count);
+    server.signal(0, Target::Program, Signal::Kill).unwrap();
+    server.ended(0);
+    server.forget(0).unwrap();
+    server.start(count, &["cat"]).unwrap();
+}
+
+#[test]
+fn nothing_secret_is_in_an_error_or_printed() {
+    const SECRET: &str = "hunter2";
+    let mut kea = Command::new(env!("CARGO_BIN_EXE_kea"));
+    kea.stderr(Stdio::piped());
+    let mut worker = Worker::with(kea);
+    let (mut server, _) = worker.serve();
+    let text = |text: &str| Text::Utf8(text.into());
+    let mut said = String::new();
+    let long = "x".repeat(3 << 20);
+    for (command, folder, arg) in [
+        ("no-such", "/", ""),
+        ("cat", "/no/such", ""),
+        ("cat", "not/absolute", ""),
+        ("cat", "/", &long[..]),
+        ("cat", "/", ""),
+    ] {
+        let mut start = start(1, &[command, SECRET, arg]);
+        start.folder = text(folder);
+        start.env.0.push((text("TOKEN"), text(SECRET)));
+        let size = size(80, 24);
+        if server.ask(Ask::Start { start, size }).is_err() {
+            said += &server.why;
+        }
+    }
+    let json = r#"{"jsonrpc":"2.0","id":99,"method":"start_plain","params":{"env":"hunter2"}}"#;
+    let len = (json.len() as u32 + 1).to_be_bytes();
+    server.send([&len[..], &[2], json.as_bytes()].concat());
+    said += &server.until(|got| match got {
+        Got::Refused(refused) => Some(refused.why.clone()),
+        _ => None,
+    });
+    server.type_in(1, SECRET);
+    server.type_in(9, SECRET);
+    dropped(&mut server, 9);
+
+    worker.process.kill().unwrap();
+    let mut printed = String::new();
+    let stderr = worker.process.stderr.as_mut().unwrap();
+    stderr.read_to_string(&mut printed).unwrap();
+    assert!(!said.is_empty() && !said.contains(SECRET), "{said}");
+    assert_eq!(printed, "");
 }
 
 #[test]
@@ -759,6 +1146,98 @@ fn a_signal_reaches_its_target() {
     server.signal(2, Target::Program, Signal::Kill).unwrap();
     assert_eq!(server.ended(2).0, Exit::Signal(9));
     server.signal(2, Target::Session, Signal::Kill).unwrap();
+}
+
+#[test]
+fn a_group_in_front_whose_processes_are_gone_gets_no_signal() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    // Puts a child in front, and does not come back to the front when that ended. Its number is
+    // free then, and could go to any process of the user.
+    let script = "
+import os, time
+child = os.fork()
+if child == 0:
+    time.sleep(1000)
+os.setpgid(child, child)
+os.tcsetpgrp(0, child)
+print('in front', flush=True)
+while not os.path.exists(os.environ['GO']): time.sleep(0.01)
+os.kill(child, 9)
+os.waitpid(child, 0)
+print('gone', flush=True)
+time.sleep(1000)
+";
+    let go = worker.folder.join("go");
+    let mut start = start(1, &["python3", "-c", script]);
+    let text = |text: &str| Text::Utf8(text.into());
+    (start.env.0).push((text("GO"), text(go.to_str().unwrap())));
+    let size = size(80, 24);
+    server.ask(Ask::Start { start, size }).unwrap();
+    server.watch(1, 0).unwrap();
+    server.read_until(1, "in front");
+    let (foreground, all) = server.inspect(1);
+    assert!(all.iter().any(|(pid, _)| Some(*pid) == foreground));
+
+    std::fs::write(go, "").unwrap();
+    server.read_until(1, "gone");
+    let (foreground, all) = server.inspect(1);
+    assert_eq!((foreground, all.len()), (None, 1));
+    // That it reaches nobody cannot be seen here: no test can choose the number of a stranger.
+    server.signal(1, Target::Foreground, Signal::Kill).unwrap();
+    assert_eq!(server.inspect(1).1.len(), 1);
+}
+
+#[test]
+fn a_signal_to_the_session_also_reaches_what_starts_because_of_it() {
+    // The new process is there a moment after the first look. The worker can be faster, but not
+    // each time. If it looks only once, it never finds it.
+    let script = "
+import os, signal, time
+def term(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    if os.fork() == 0: time.sleep(1000)
+    print('born', flush=True)
+signal.signal(signal.SIGTERM, term)
+print('up', flush=True)
+time.sleep(1000)
+";
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    let reached = (1..=20).any(|id| {
+        server.start(id, &["python3", "-c", script]).unwrap();
+        server.watch(id, 0).unwrap();
+        server.read_until(id, "up");
+        server.signal(id, Target::Session, Signal::Term).unwrap();
+        server.read_until(id, "born");
+        let until = Instant::now() + Duration::from_millis(300);
+        let mut alone = false;
+        while !alone && Instant::now() < until {
+            alone = server.inspect(id).1.len() == 1;
+        }
+        server.signal(id, Target::Session, Signal::Kill).unwrap();
+        alone
+    });
+    assert!(reached);
+}
+
+#[test]
+fn an_end_is_told_once() {
+    let worker = Worker::new();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "exit 3");
+    server.start_plain(2, &["true"]).unwrap();
+    for id in [1, 2] {
+        server.ended(id);
+    }
+    for _ in 0..2 {
+        assert_eq!(server.resize(1, size(9, 9)), Err(Reason::Ended));
+        assert_eq!(server.resize(2, size(9, 9)), Err(Reason::NoTerminal));
+    }
+    // What the last request caused comes before this answer.
+    server.inspect(1);
+    let again = server.kept();
+    assert!(again.is_empty(), "{again:?}");
 }
 
 /// On the Mac, this shows if `getsid` works for the others when the shell has ended.

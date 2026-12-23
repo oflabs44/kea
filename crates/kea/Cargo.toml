@@ -13,3 +13,4 @@ kea-worker.workspace = true
 
 [dev-dependencies]
 kea-protocol.workspace = true
+libc.workspace = true

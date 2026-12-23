@@ -6,6 +6,8 @@ What goes over a connection, for someone who writes one side of it in any langua
 
 Examples of every message, as they are on the wire: `crates/kea-protocol/tests/protocol/`.
 
+A worker listens on the Unix socket `socket` in its state folder. The lock on that folder also protects the socket, so two workers can never take each other's. The path of a socket has a limit of the system (107 bytes on Linux, 103 on macOS). With a longer one, the worker does not start, and says so.
+
 ## Frames
 
 | Bytes | What |
@@ -74,7 +76,7 @@ Each side sends one hello, before anything else. The side that connected starts.
 
 The hello has its own kind of frame and is not a JSON-RPC request: both sides send one, nobody answers it, and it must be readable for ever, also if the messages change.
 
-**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`, or when no whole hello came in 5 seconds.
+**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`, or when no whole hello came in 5 seconds. Only 8 connections can wait without a hello: one more closes the oldest, so that silent ones cannot keep a server out.
 
 The hello does not say what each side can do. On this link, refusals do that job. Such a field is for the link to a client.
 
@@ -120,14 +122,14 @@ When the connection ends before the answer, the next list of programs says if a 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
 - `folder`: an absolute path, or the start is refused with `invalid_params`.
-- The number of programs has a limit, because the system limits the open files of a process: about 1000 on Linux and 240 on macOS. A start above it is refused with `system`.
+- The number of programs has a limit, because the system limits the open files of a process: about 1000, or fewer when the hard limit of the system is lower. A start above it is refused with `system`. The worker raises only its own soft limit. A program gets the limits that the worker was started with.
 - `env`: pairs of name and value. A name is not empty and has no `=`, or the start is refused with `invalid_params`: the sender leaves such a variable out. See [The environment](#the-environment).
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
 
 The worker knows no notifications from the server, and skips each one.
 
-**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. Input has no number and no other answer, because each key is one.
+**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program closes its terminal while input still waits for it, one `input_dropped` has the bytes of all that waited. Input has no number and no other answer, because each key is one.
 
 **State (kind 5)** is a picture of the whole terminal at a place, written as plain terminal output. The worker keeps it, drops the output before that place, and never reads it. It ignores one that is older than what it has, for a place that its output does not have, or for a program that is unknown or plain. There is no answer. A state has no time, because the server never answers a question in it.
 
@@ -149,7 +151,7 @@ The answers to requests, and these notifications:
 | `size` | `program`, `at`, `size` | The output from this place on is for this size |
 | `cut` | `program`, `from`, `to` | The output between these places is lost |
 | `ended` | `program`, `exit`, `end` | The program ended, and all that it wrote is before `end` |
-| `input_dropped` | `program`, `bytes`, `reason` | One frame of input did not reach the program: `input_full`, `ended`, `no_terminal`, `no_such_place`, or `no_such_program` |
+| `input_dropped` | `program`, `bytes`, `reason` | Input did not reach the program: `input_full`, `ended`, `no_terminal`, `no_such_place`, or `no_such_program` |
 
 - `project` is the server's name for the project, which it gave when it started the worker.
 - `reason` is the name of a [reason](#reasons).
@@ -227,7 +229,7 @@ A refusal has one of these. The numbers below zero are from the standard, which 
 | 3 | `id_in_use` | About the ID |
 | 4 | `running` | `forget` for a program that runs |
 | 5 | `ended` | The program ended |
-| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program |
+| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program. Also input for a program that closed its terminal. |
 | 7 | `no_such_place` | `watch` from a place after the end of the output, or input that `answers` one |
 | 8 | `folder` | The folder cannot be entered |
 | 9 | `command` | The command cannot be started |
@@ -294,6 +296,7 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 | `program` | Only the process that the worker started | Asking Neovim to end, without its language servers |
 | `session` | Every process in the program's session. The worker looks again until it finds no new one. | Closing a pane |
 
+- **`foreground` is a group only while a process of the session is in it.** Linux still names a group whose processes are all gone, and its number can then belong to a stranger. `inspect` gives null for it, and a signal reaches nobody.
 - After the program ended, `foreground` and `program` are refused with `ended`. `session` works until `forget`.
 - A signal to a `foreground` or `session` that has no process counts as done, with the result `{}`.
 - **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it sends `kill` to the `session`. Then `forget`.
@@ -312,6 +315,12 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 - **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again.
 - **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
+- **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
+- **Many requests at once** do not stop the programs: after about 10 ms of requests, the programs get their turn. Only what an old connection still holds when it closes is done in one go.
+
+### Known limits
+
+- **A folder on a dead network mount can stop a worker**, and so the output of all programs of the project, until the system gives up: a `start` waits until the system has entered the folder and started the command. To solve before remote folders.
 
 ## What a new version may do
 
