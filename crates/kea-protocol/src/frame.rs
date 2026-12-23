@@ -16,6 +16,11 @@ use serde::de::DeserializeOwned;
 /// with room to spare; a larger number is more likely garbage than a message.
 pub const MAX_FRAME: usize = 16 << 20;
 
+/// The largest content of a hello or a message. The most that usual systems take for the arguments
+/// and environment of a program together is 2 MiB (Linux; macOS 1 MiB), and JSON needs more bytes
+/// for some. Not more, because JSON can take many times its size in memory.
+pub const MAX_JSON: usize = 4 << 20;
+
 /// The bytes of the length in front of a frame.
 const HEAD: usize = 4;
 
@@ -105,10 +110,21 @@ pub(crate) fn encode(kind: u8, parts: &[&[u8]]) -> Result<Vec<u8>, TooLong> {
 
 pub(crate) fn encode_json(kind: u8, message: &impl Serialize) -> Result<Vec<u8>, TooLong> {
     let json = serde_json::to_vec(message).expect("messages have only string keys");
+    if json.len() > MAX_JSON {
+        return Err(TooLong {
+            len: 1 + json.len(),
+        });
+    }
     encode(kind, &[&json])
 }
 
 pub(crate) fn decode_json<T: DeserializeOwned>(content: &[u8]) -> Result<T, Malformed> {
+    if content.len() > MAX_JSON {
+        return Err(Malformed {
+            request: None,
+            why: format!("a message of {} bytes is too long", content.len()),
+        });
+    }
     serde_json::from_slice(content).map_err(|e| Malformed {
         request: None,
         // Not the error's own text: it repeats the value that it did not expect.

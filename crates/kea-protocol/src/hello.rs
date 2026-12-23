@@ -1,6 +1,7 @@
 //! The first frame of each side of every connection, and what two of them mean together.
 //!
-//! The form of a hello never changes, or two versions could not find out that they do not fit.
+//! The fields of a hello never change or go away, or two versions could not find out that they do
+//! not fit. A new one is optional.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,7 @@ pub(crate) const KIND: u8 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub versions: Versions,
+    #[serde(flatten)]
     pub role: Role,
     pub machine: MachineId,
     /// The version of the program, such as `0.1.0`. Only to show it: nothing is decided from it.
@@ -25,12 +27,16 @@ impl Hello {
     }
 }
 
-/// Who says hello.
+/// Who says hello, with the fields that only this role has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "role", rename_all = "snake_case")]
 pub enum Role {
     Server,
-    Worker,
+    Worker {
+        /// Its process. The socket cannot say it: after a failed update, it still names the
+        /// process that is gone.
+        pid: u32,
+    },
     /// A role from a newer version.
     #[serde(other)]
     Unknown,

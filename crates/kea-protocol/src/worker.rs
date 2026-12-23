@@ -6,7 +6,8 @@
 use std::fmt;
 use std::num::NonZeroU16;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, Hello, Versions};
@@ -30,6 +31,11 @@ pub struct ProgramId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Place(pub u64);
+
+/// A time in ms, on the clock of this machine that also counts while it sleeps: `CLOCK_BOOTTIME` on
+/// Linux, `CLOCK_MONOTONIC_RAW` on macOS. Not the one of [`std::time::Instant`], which stops then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Time(pub u64);
 
 /// The size of a terminal in cells, and of a cell in pixels (0: not known).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,8 +101,7 @@ pub enum Ask {
     /// Forgets a program that ended, with its output. Answer: [`Tell::Done`].
     Forget { program: ProgramId },
     /// Becomes this binary and keeps the programs. When it works, the connection ends with no
-    /// answer. This message never changes, because it is the way out for two versions that do not
-    /// fit.
+    /// answer. Its fields never change, because it is the way out for two versions that do not fit.
     Become { binary: Text },
     /// A message from a newer server. Refuse it with [`Reason::UnknownMessage`].
     #[serde(other)]
@@ -104,7 +109,7 @@ pub enum Ask {
 }
 
 /// Everything that a program gets, except its terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
     /// The ID of the new program.
     pub program: ProgramId,
@@ -175,7 +180,7 @@ pub enum Tell {
     Programs {
         /// The server's name for the project, which it gave when it started the worker.
         project: String,
-        programs: Vec<Program>,
+        programs: Vec<Listed>,
     },
 
     /// The program runs, as this process.
@@ -211,7 +216,7 @@ pub enum Tell {
         from: Place,
         to: Place,
     },
-    /// The program ended, and its output had come to this place.
+    /// The program ended. Everything that it wrote is before `end`.
     Ended {
         program: ProgramId,
         exit: Exit,
@@ -228,17 +233,43 @@ pub enum Tell {
     Unknown,
 }
 
-/// A program, in the list of all.
+/// One entry in the list of all programs. Each is read by itself, so that one from a newer worker
+/// does not hide the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Listed {
+    Program(Program),
+    /// There is a program, and this version cannot read what the worker says about it.
+    Unreadable {
+        /// `None`: not even its ID could be read.
+        program: Option<ProgramId>,
+    },
+}
+
+impl<'de> Deserialize<'de> for Listed {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Listed, D::Error> {
+        let entry = Value::deserialize(from)?;
+        Ok(match Program::deserialize(&entry) {
+            Ok(program) => Listed::Program(program),
+            Err(_) => Listed::Unreadable {
+                program: entry.get("program").and_then(Value::as_u64).map(ProgramId),
+            },
+        })
+    }
+}
+
+/// A program that this version can read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Program {
     pub program: ProgramId,
     pub pid: u32,
+    /// As in its [`Start`], to show a person what it is when nothing else is known about it.
+    pub command: Text,
+    pub folder: Text,
     pub kind: Kind,
     pub state: ProgramState,
     /// The end of its output so far.
     pub end: Place,
-    /// How old its latest output is, from old to new.
-    pub ages: Vec<Age>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,13 +302,6 @@ pub enum Exit {
     /// Nobody could see how: the program ended after an update of its worker failed, when the
     /// worker was no longer its parent.
     Unknown,
-}
-
-/// The output before a place is at least this old.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Age {
-    pub before: Place,
-    pub ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +345,9 @@ pub enum Reason {
     /// The new binary failed to take over, and the old one went on. The worker can no longer see
     /// how its programs end.
     WayBack,
+    /// The worker went back from a failed update, and cannot prove that the process ID is still
+    /// the one of its program.
+    Unproven,
     /// The system said no.
     System,
     /// A reason from a newer worker.
@@ -334,6 +361,8 @@ pub struct Output<'a> {
     pub program: ProgramId,
     /// The place of the first byte.
     pub at: Place,
+    /// When the worker read the first byte, or stopped reading, if the output had to wait.
+    pub time: Time,
     pub bytes: &'a [u8],
 }
 
@@ -349,7 +378,20 @@ pub struct State<'a> {
     pub bytes: &'a [u8],
 }
 
-// What a program reads and writes can be a password, so `Debug` prints only how much it is.
+// Arguments, and what a program reads and writes, can be a password, so `Debug` prints only how
+// much it is.
+
+impl fmt::Debug for Start {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Start")
+            .field("program", &self.program)
+            .field("command", &self.command)
+            .field("args", &self.args.len())
+            .field("folder", &self.folder)
+            .field("env", &self.env)
+            .finish()
+    }
+}
 
 impl fmt::Debug for Input<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -366,6 +408,7 @@ impl fmt::Debug for Output<'_> {
         f.debug_struct("Output")
             .field("program", &self.program)
             .field("at", &self.at)
+            .field("time", &self.time)
             .field("len", &self.bytes.len())
             .finish()
     }
@@ -398,13 +441,15 @@ impl Tell {
 
 impl Input<'_> {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        encode_placed(INPUT, self.program, self.answers, self.bytes)
+        let (program, answers) = (self.program.0.to_be_bytes(), self.answers.0.to_be_bytes());
+        frame::encode(INPUT, &[&program, &answers, self.bytes])
     }
 }
 
 impl Output<'_> {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        encode_placed(OUTPUT, self.program, self.at, self.bytes)
+        let numbers = [self.program.0, self.at.0, self.time.0].map(u64::to_be_bytes);
+        frame::encode(OUTPUT, &[numbers.as_flattened(), self.bytes])
     }
 }
 
@@ -435,8 +480,14 @@ impl<'a> FromWorker<'a> {
             hello::KIND => FromWorker::Hello(frame::decode_json(content)?),
             MESSAGE => FromWorker::Tell(frame::decode_json(content)?),
             OUTPUT => {
-                let (program, at, bytes) = decode_placed(content)?;
-                FromWorker::Output(Output { program, at, bytes })
+                let (program, at, mut rest) = decode_placed(content)?;
+                let time = Time(u64::from_be_bytes(take(&mut rest)?));
+                FromWorker::Output(Output {
+                    program,
+                    at,
+                    time,
+                    bytes: rest,
+                })
             }
             STATE => FromWorker::State(State::decode(content)?),
             kind => FromWorker::Unknown { kind },
@@ -457,16 +508,6 @@ fn decode_request(content: &[u8]) -> Result<Request, Malformed> {
             .map(|Number { request }| request),
         ..malformed
     })
-}
-
-fn encode_placed(
-    kind: u8,
-    program: ProgramId,
-    place: Place,
-    bytes: &[u8],
-) -> Result<Vec<u8>, TooLong> {
-    let (program, place) = (program.0.to_be_bytes(), place.0.to_be_bytes());
-    frame::encode(kind, &[&program, &place, bytes])
 }
 
 fn decode_placed(content: &[u8]) -> Result<(ProgramId, Place, &[u8]), Malformed> {

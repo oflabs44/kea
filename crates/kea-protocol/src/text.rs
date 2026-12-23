@@ -7,12 +7,43 @@ use std::os::unix::ffi::OsStringExt;
 use serde::{Deserialize, Serialize};
 
 /// A path, an argument, or a name, which need not be UTF-8: in JSON a string, or an array of
-/// bytes when it is not UTF-8. From Kea v1 (`crates/serve/src/protocol.rs`, see `NOTICE.md`).
+/// bytes when it is not UTF-8. One with a zero byte is not read, because the system cannot pass
+/// it. From Kea v1 (`crates/serve/src/protocol.rs`, see `NOTICE.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, try_from = "Unchecked")]
 pub enum Text {
     Utf8(String),
     Bytes(Vec<u8>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Unchecked {
+    Utf8(String),
+    Bytes(Vec<u8>),
+}
+
+impl TryFrom<Unchecked> for Text {
+    type Error = &'static str;
+
+    fn try_from(from: Unchecked) -> Result<Text, Self::Error> {
+        let text = match from {
+            Unchecked::Utf8(text) => Text::Utf8(text),
+            Unchecked::Bytes(text) => Text::Bytes(text),
+        };
+        (!text.as_bytes().contains(&0))
+            .then_some(text)
+            .ok_or("a text has a zero byte")
+    }
+}
+
+impl Text {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Text::Utf8(text) => text.as_bytes(),
+            Text::Bytes(text) => text,
+        }
+    }
 }
 
 impl From<OsString> for Text {
@@ -34,16 +65,24 @@ impl From<Text> for OsString {
 }
 
 /// The whole environment of a program: names and values, in order. It can hold secrets, so
-/// `Debug` prints only the names. Never log it.
+/// `Debug` prints only how many there are. Never log it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "Vec<(Text, Text)>")]
 pub struct Environment(pub Vec<(Text, Text)>);
+
+impl TryFrom<Vec<(Text, Text)>> for Environment {
+    type Error = &'static str;
+
+    fn try_from(pairs: Vec<(Text, Text)>) -> Result<Environment, Self::Error> {
+        let is_name = |name: &Text| !name.as_bytes().is_empty() && !name.as_bytes().contains(&b'=');
+        (pairs.iter().all(|(name, _)| is_name(name)))
+            .then_some(Environment(pairs))
+            .ok_or("a variable has no name, or a `=` in it")
+    }
+}
 
 impl fmt::Debug for Environment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Environment")?;
-        f.debug_list()
-            .entries(self.0.iter().map(|(name, _)| name))
-            .finish()
+        write!(f, "Environment of {} variables", self.0.len())
     }
 }

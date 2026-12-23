@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 
 use kea_protocol::frame::{FrameError, MAX_FRAME, TooLong, read, split};
-use kea_protocol::worker::{Output, Place, ProgramId};
+use kea_protocol::worker::{Output, Place, ProgramId, Time};
 
 fn frame(kind: u8, content: &[u8]) -> Vec<u8> {
     let len = u32::try_from(content.len() + 1).unwrap();
@@ -77,11 +77,17 @@ fn a_cut_frame_is_an_error_and_takes_no_memory_for_what_did_not_come() {
 
 #[test]
 fn the_largest_frame_goes_through_and_a_larger_one_is_not_sent() {
-    // A kind, a program, and a place come before the bytes.
-    let most = vec![b'x'; MAX_FRAME - 17];
+    // A kind, a program, a place, and a time come before the bytes.
+    let most = vec![b'x'; MAX_FRAME - 25];
     let output = |bytes| {
-        let (program, at) = (ProgramId(1), Place(0));
-        Output { program, at, bytes }.encode()
+        let (program, at, time) = (ProgramId(1), Place(0), Time(0));
+        Output {
+            program,
+            at,
+            time,
+            bytes,
+        }
+        .encode()
     };
     let bytes = output(&most).unwrap();
     assert_eq!(split(&bytes).unwrap().unwrap().1, bytes.len());

@@ -5,9 +5,9 @@
 //! promise starts (`docs/protocol.md`). A line is the kind of a frame, and its content: JSON, or
 //! `hex` and bytes.
 
-use kea_protocol::frame::{Frame, Malformed, TooLong, split};
+use kea_protocol::frame::{Frame, MAX_JSON, Malformed, TooLong, split};
 use kea_protocol::hello::{Agreement, Hello, Role, Versions};
-use kea_protocol::worker::{Ask, FromServer, FromWorker, Reason, Request, Tell};
+use kea_protocol::worker::{Ask, FromServer, FromWorker, Listed, ProgramId, Reason, Request, Tell};
 
 fn saved(file: &str) -> impl Iterator<Item = (&str, Vec<u8>)> {
     file.lines().map(|line| {
@@ -158,23 +158,106 @@ fn a_message_that_makes_no_sense_is_refused_by_its_number_if_it_has_one() {
 }
 
 #[test]
-fn no_value_of_an_environment_is_ever_printed() {
+fn a_program_that_cannot_be_read_does_not_hide_the_others() {
+    let program = |id: &str, kind: &str, state: &str| {
+        format!(
+            r#"{{"program":{id},"pid":1,"command":"a","folder":"/","kind":{kind},"state":{state},"end":0}}"#
+        )
+    };
+    let entries = [
+        program("7", r#""plain""#, r#""running""#),
+        program("8", r#"{"picture":{"dpi":96}}"#, r#""running""#),
+        program("9", r#""plain""#, r#"{"asleep":{"since":4}}"#),
+        program(r#""ten""#, r#""plain""#, r#""running""#),
+        "null".into(),
+        program("12", r#""plain""#, r#""running""#),
+    ];
+    let list = entries.join(",");
+    let json = format!(r#"{{"tell":"programs","project":"shop","programs":[{list}]}}"#);
+    let Ok(FromWorker::Tell(Tell::Programs { programs, .. })) = from_worker(2, json.as_bytes())
+    else {
+        panic!("the list is not read");
+    };
+    let got = programs.iter().map(|listed| match listed {
+        Listed::Program(program) => Ok(program.program.0),
+        Listed::Unreadable { program } => Err(program.map(|ProgramId(id)| id)),
+    });
+    let expected = [
+        Ok(7),
+        Err(Some(8)),
+        Err(Some(9)),
+        Err(None),
+        Err(None),
+        Ok(12),
+    ];
+    assert_eq!(got.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_start_that_the_system_cannot_pass_is_refused() {
+    let start = |command: &str, args: &str, folder: &str, env: &str| {
+        let json = format!(
+            r#"{{"request":9,"ask":"start_plain","program":7,"command":{command},"args":{args},"folder":{folder},"env":{env}}}"#
+        );
+        from_server(2, json.as_bytes()).map(|_| ())
+    };
+    let (a, zero) = (r#""a""#, r#""a\u0000b""#);
+    // A value may be empty, and may have `=` in it.
+    assert_eq!(start(a, "[]", a, r#"[["A",""],["B","c=d"]]"#), Ok(()));
+    let bad = [
+        start(a, "[]", a, r#"[["","x"]]"#),
+        start(a, "[]", a, r#"[["A","x"],["TOKEN=hunter2",""]]"#),
+        start(a, "[]", a, r#"[[[65,61],"x"]]"#),
+        start(a, "[]", a, &format!(r#"[[{zero},"x"]]"#)),
+        start(a, "[]", a, &format!(r#"[["A",{zero}]]"#)),
+        start(a, "[]", a, r#"[["A",[255,0]]]"#),
+        start(a, &format!("[{zero}]"), a, "[]"),
+        start(zero, "[]", a, "[]"),
+        start(a, "[]", zero, "[]"),
+    ];
+    for (n, start) in bad.into_iter().enumerate() {
+        assert_eq!(start.expect_err(&n.to_string()).request, Some(9), "{n}");
+    }
+}
+
+#[test]
+fn a_message_has_a_lower_limit_than_a_state() {
+    let refused = |why: usize| Tell::Refused {
+        request: None,
+        reason: Reason::System,
+        why: "x".repeat(why),
+    };
+    let around = refused(0).encode().unwrap().len() - 5;
+    let largest = refused(MAX_JSON - around).encode().unwrap();
+    assert!(FromWorker::decode(whole(&largest)).is_ok());
+    let more = refused(MAX_JSON - around + 1).encode();
+    assert_eq!(more, Err(TooLong { len: MAX_JSON + 2 }));
+
+    let more = [whole(&largest).content, b" "].concat();
+    assert!(from_worker(2, &more).is_err());
+    assert!(from_worker(5, &more).is_ok());
+}
+
+#[test]
+fn no_argument_and_nothing_of_an_environment_is_ever_printed() {
     let start = |env: &str| {
         format!(
-            r#"{{"request":1,"ask":"start_plain","program":7,"command":"a","args":[],"folder":"/","env":{env}}}"#
+            r#"{{"request":1,"ask":"start_plain","program":7,"command":"a","args":["--key=hunter2"],"folder":"/","env":{env}}}"#
         )
     };
     let good = start(r#"[["TOKEN","hunter2"]]"#);
     let printed = format!("{:?}", from_server(2, good.as_bytes()).unwrap());
-    assert!(printed.contains("TOKEN"), "{printed}");
-    assert!(!printed.contains("hunter2"), "{printed}");
+    for secret in ["TOKEN", "hunter2", "key"] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
 
-    // A client that sends it in another form, and one that puts it in the wrong field.
+    // A client that sends it in another form, or as a name, or in the wrong field.
     let program = good.replace(r#""program":7"#, r#""program":"hunter2""#);
     let cut = &good[..good.len() - 4];
     for bad in [
         &start(r#""hunter2""#),
         &start(r#"{"TOKEN":"hunter2"}"#),
+        &start(r#"[["TOKEN=hunter2",""]]"#),
         &program,
         cut,
     ] {
@@ -229,9 +312,11 @@ fn a_hello_is_checked() {
     assert_eq!(Versions::new(1, 1).agree(versions), Agreement::TooNew);
 
     assert_eq!(
-        hello(r#"{"version":1,"oldest":2}"#, "worker", &machine),
+        hello(r#"{"version":1,"oldest":2}"#, "server", &machine),
         None
     );
-    assert_eq!(hello(new, "worker", "pc"), None);
-    assert_eq!(hello(new, "worker", &machine.to_uppercase()), None);
+    assert_eq!(hello(new, "server", "pc"), None);
+    assert_eq!(hello(new, "server", &machine.to_uppercase()), None);
+    // A worker without its `pid`.
+    assert_eq!(hello(new, "worker", &machine), None);
 }
