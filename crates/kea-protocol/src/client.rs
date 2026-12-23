@@ -215,6 +215,10 @@ pub enum Kind {
     Pane,
     /// A number above 0 and up to 100, in steps of 0.01.
     Percent,
+    /// A whole number from 0 on.
+    Number,
+    /// True or false. A person types only its name, for true.
+    Flag,
     /// One of these texts.
     Choice(Vec<String>),
     /// A project of the state, with its tabs and panes.
@@ -227,6 +231,8 @@ pub enum Kind {
     Environment,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
+    /// Rows of a terminal: a list of texts. For a person, they are the whole result.
+    Rows,
     List(Box<Kind>),
     /// A type from a newer server, as it came. Only what has this type cannot be used.
     #[serde(untagged)]

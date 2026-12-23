@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Process, Size, Start};
+use kea_term::Wrapped;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -23,8 +25,8 @@ use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::Found;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
-use crate::registry::{Answer, Registry, choices, fields};
-use crate::{ending, environment, file, shell};
+use crate::registry::{Answer, Registry, Rows, choices, fields};
+use crate::{ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -83,6 +85,12 @@ pub fn all() -> Registry {
         "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
         pane_resize,
     );
+    all.add_work(
+        "pane.capture",
+        "Print the screen of a terminal, as text",
+        pane_capture,
+    );
+    all.short("pane.capture", "capture");
     all.add(
         "worker.list",
         "Show the processes that hold the programs of the projects",
@@ -341,6 +349,151 @@ fields! {
     }
 }
 
+fields! {
+    struct PaneCapture {
+        /// The pane. It can be hidden, and its program can have ended
+        pane: PaneRef,
+        /// Also so many rows from before the screen. The server keeps about 10,000
+        lines: Option<u64>,
+        /// Join the rows of a line that was too long for one
+        unwrap: Option<bool>,
+    }
+
+    struct Captured {
+        /// The rows before the screen, the oldest first. While a full-screen program runs, those of the normal screen that it covers
+        lines: Rows,
+        /// The screen, from top to bottom
+        screen: Rows,
+        /// The columns of the terminal
+        cols: u64,
+        /// The rows of the terminal
+        rows: u64,
+        /// The row of the cursor, from 1. Not there when the program hides it
+        cursor_row: Option<u64>,
+        /// The column of the cursor, from 1
+        cursor_col: Option<u64>,
+        /// The title that the program gave
+        title: Option<String>,
+        /// Whether a full-screen program, such as an editor, has the screen
+        alternate: bool,
+        /// Whether some output never came to the server, so that the text can be wrong
+        lost: bool,
+        /// How many of the oldest rows had no place in the answer
+        left_out: u64,
+    }
+}
+
+/// The most text in one answer, as JSON. Below the limit of a message.
+const MOST_TEXT: usize = MAX_JSON / 4 * 3;
+
+/// Reads the screen as it is when all output is in it that the server has now.
+async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captured>, Refusal> {
+    let how = engine::How {
+        before: args.lines.map_or(0, |lines| lines as usize),
+        wrapped: match args.unwrap {
+            Some(true) => Wrapped::Joined,
+            Some(false) | None => Wrapped::Rows,
+        },
+    };
+    let Ok(read) = timeout(PATIENCE, read(&core, &args.pane, how)).await else {
+        let why = "the server does not have all output of this terminal yet";
+        return refuse(Reason::NoAnswer, why);
+    };
+    let engine::Capture { shown, lost } = read?;
+    let room = |rows: &[String]| rows.iter().map(|row| room_of(row)).sum::<usize>();
+    let Some(mut left) = MOST_TEXT.checked_sub(room(&shown.screen)) else {
+        return refuse(Reason::NoRoom, "the text of the screen is too long");
+    };
+    let mut lines = shown.before;
+    // From the newest, as many as fit.
+    let fit = lines.iter().rev().take_while(|row| {
+        let rest = left.checked_sub(room_of(row));
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    });
+    let left_out = lines.len() - fit.count();
+    lines.drain(..left_out);
+    let mut notices = Vec::new();
+    if lost {
+        notices.push("some output never came to the server, so the text can be wrong".to_owned());
+    }
+    if left_out > 0 {
+        notices.push(format!(
+            "the oldest {left_out} rows had no place in the answer"
+        ));
+    }
+    let cursor = |at: Option<u16>| at.map(|at| u64::from(at) + 1);
+    let result = Captured {
+        lines: Rows(lines),
+        screen: Rows(shown.screen),
+        cols: shown.cols.into(),
+        rows: shown.rows.into(),
+        cursor_row: cursor(shown.cursor.map(|(row, _)| row)),
+        cursor_col: cursor(shown.cursor.map(|(_, col)| col)),
+        title: Some(shown.title).filter(|title| !title.is_empty()),
+        alternate: shown.alternate,
+        lost,
+        left_out: left_out as u64,
+    };
+    Ok(Answer { result, notices })
+}
+
+/// Waits for the worker, and until the screen has caught up.
+async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::Capture, Refusal> {
+    let (worker, program) = core.look(|model| terminal(model, pane))?;
+    let connects = |worker: &Worker| worker.state == WorkerState::Connecting;
+    let found = |model: &Model| {
+        let mut workers = model.workers.iter();
+        !workers.any(|known| known.id == worker && connects(known))
+    };
+    core.until(found).await;
+    // The worker can have news.
+    core.look(|model| terminal(model, pane))?;
+    let read = core.engine.read((worker, program), how).await;
+    read.or_else(|why| refuse(Reason::System, why))
+}
+
+/// The program of a pane, when its screen can be there.
+fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+    let (pane, worker) = model.look(model.resolve(pane)?)?;
+    let Content::Terminal(terminal) = &pane.content else {
+        return refuse(Reason::NoTerminal, "the pane has no terminal");
+    };
+    match (terminal.state, worker) {
+        (Life::Lost, _) | (_, None) => {
+            let why = "the worker of this program is gone, and the screen with it";
+            refuse(Reason::NoWorker, why)
+        }
+        (_, Some(worker)) => {
+            model.usable(worker)?;
+            Ok((worker.clone(), terminal.program))
+        }
+    }
+}
+
+/// The bytes of a text in a list, as JSON.
+fn room_of(text: &str) -> usize {
+    let escaped = text.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
+    // Two quotes and a comma. The text of a terminal has no control characters.
+    text.len() + escaped + 3
+}
+
+/// How long a read waits for a terminal, after a restart most of all. As long as every command waits
+/// for a worker.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How large a terminal is until a client shows it. The worker keeps each size with the output that
+/// was for it, so a later one takes nothing away.
+pub fn first_size() -> Size {
+    let (cols, rows) = (NonZeroU16::MIN, NonZeroU16::MIN);
+    Size {
+        cols: cols.saturating_add(79),
+        rows: rows.saturating_add(23),
+        cell_width: 0,
+        cell_height: 0,
+    }
+}
+
 fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusal> {
     let folders = args.folder.into_iter().collect();
     let project = draft.model.new_project(args.name, folders);
@@ -405,18 +558,6 @@ fn folder_remove(draft: &mut Draft, args: FolderRemove) -> Result<Nothing, Refus
     };
     project.folders.remove(at);
     Ok(Nothing {})
-}
-
-/// How large a terminal is until a client shows it. The worker keeps each size with the output that
-/// was for it, so a later one takes nothing away.
-fn first_size() -> Size {
-    let (cols, rows) = (NonZeroU16::MIN, NonZeroU16::MIN);
-    Size {
-        cols: cols.saturating_add(79),
-        rows: rows.saturating_add(23),
-        cell_width: 0,
-        cell_height: 0,
-    }
 }
 
 /// So often a program is given to a worker. A worker can go away just then, because its last

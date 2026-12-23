@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 use crate::Begun;
 use crate::commands;
+use crate::engine::Engine;
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
@@ -44,6 +45,8 @@ pub struct Core {
     pub starter: Starter,
     pub begun: Begun,
     pub login: Login,
+    /// The screens of all terminals.
+    pub engine: Engine,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
     phase: watch::Sender<Phase>,
@@ -93,6 +96,7 @@ impl Core {
             registry: commands::all(),
             begun,
             login: Login::default(),
+            engine: Engine::start()?,
             told_lingering: AtomicBool::new(false),
             phase: watch::Sender::new(Phase::Serving),
             home,

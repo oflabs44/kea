@@ -4,6 +4,8 @@
 //! The task tells the state what the worker says, also when nobody waits for it any more. Nothing
 //! is ever sent twice. When it is not clear what the worker did, a new connection tells: it begins
 //! with the list of all programs.
+//!
+//! It also watches each program that has a pane, and gives what it writes to the [`engine`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,18 +18,20 @@ use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{ProjectId, WorkerId, WorkerState};
 use kea_protocol::worker::{
-    Answer, Ask, FromWorker, Listed, ProgramId, ProgramState, Request, Size, Start, Started, Tell,
-    Unread, VERSIONS,
+    Answer, Ask, FromWorker, Input, Kind, Listed, Place, ProgramId, ProgramState, Request, Size,
+    Start, Started, Tell, Time, Unread, VERSIONS,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::core::Core;
 use crate::ending;
+use crate::engine::{self, News, Room, Terminal};
 use crate::launch;
 use crate::model::{Refusal, readable};
+use crate::sys;
 
 /// A worker that says nothing for so long, when it should, is silent.
 const SILENT: Duration = Duration::from_secs(5);
@@ -41,6 +45,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
 /// How often the task looks at a worker that belongs to another server.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// The most output of one worker that waits for the engine, in bytes. Then its connection waits.
+const WAITS: usize = 256 << 10;
 
 /// Why a job is not done.
 #[derive(Debug)]
@@ -80,6 +86,18 @@ enum Job {
     End(ProgramId, oneshot::Sender<()>),
     /// The IDs of all programs that the worker has.
     List(Reply<Vec<ProgramId>>),
+    /// What the terminal of a program says to it.
+    Say(Said),
+}
+
+/// Bytes for a program, from its terminal.
+pub struct Said {
+    pub program: ProgramId,
+    /// They answer the questions before this place.
+    pub answers: Place,
+    /// When the program asked.
+    pub asked: Time,
+    pub bytes: Vec<u8>,
 }
 
 impl Job {
@@ -89,7 +107,7 @@ impl Job {
             Job::Start(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::Ask(_, reply) => drop(reply.send(Err(trouble))),
             Job::List(reply) => drop(reply.send(Err(trouble))),
-            Job::End(..) => {}
+            Job::End(..) | Job::Say(_) => {}
         }
     }
 }
@@ -120,6 +138,11 @@ impl Link {
         answer.await.unwrap_or(Err(Trouble::Gone))
     }
 
+    pub fn say(&self, said: Said) {
+        // Without a worker, nobody asks any more.
+        let _ = self.0.send(Job::Say(said));
+    }
+
     /// `false`: the connection ended first.
     pub async fn ended(&self, program: ProgramId) -> bool {
         let (reply, ended) = oneshot::channel();
@@ -138,14 +161,18 @@ pub enum Origin {
 
 pub fn connect(core: Arc<Core>, id: WorkerId, origin: Origin) -> Link {
     let (give, jobs) = mpsc::unbounded_channel();
+    let link = Link(give);
     let task = Task {
         core,
         id,
         jobs,
+        link: link.clone(),
         unclear: BTreeMap::new(),
+        given: BTreeMap::new(),
+        room: Arc::new(Semaphore::new(WAITS)),
     };
     tokio::spawn(task.run(origin));
-    Link(give)
+    link
 }
 
 struct Task {
@@ -154,6 +181,12 @@ struct Task {
     jobs: mpsc::UnboundedReceiver<Job>,
     /// Starts whose connection ended before the answer. The next list says if they happened.
     unclear: BTreeMap<ProgramId, Reply<()>>,
+    /// For the engine, which answers over it.
+    link: Link,
+    /// The programs that have a screen, and how far the engine got their output, also from the
+    /// connections before.
+    given: BTreeMap<ProgramId, Place>,
+    room: Arc<Semaphore>,
 }
 
 /// How a try to talk to a worker went.
@@ -277,8 +310,19 @@ impl Task {
 
     fn gone(mut self, trouble: impl Fn() -> Trouble) {
         self.core.learn(|model| model.worker_gone(&self.id));
+        self.close_screens();
         self.core.starter.clean(&self.id);
         self.fail_all(trouble);
+    }
+
+    fn close_screens(&mut self) {
+        for program in std::mem::take(&mut self.given).into_keys() {
+            self.core.engine.close(self.terminal(program));
+        }
+    }
+
+    fn terminal(&self, program: ProgramId) -> Terminal {
+        (self.id.clone(), program)
     }
 
     /// The state must already say that the worker is no longer there.
@@ -295,6 +339,7 @@ impl Task {
     /// The worker ends by itself, because it has no program and no server.
     async fn released(mut self) {
         self.core.learn(|model| model.worker_released(&self.id));
+        self.close_screens();
         self.fail_all(|| Trouble::Gone);
         let until = Instant::now() + SILENT;
         while self.core.starter.lives(&self.id) {
@@ -315,9 +360,17 @@ impl Task {
         is_new: bool,
     ) -> End {
         let mut programs = BTreeMap::new();
+        let mut terminals = Vec::new();
         for entry in &listed {
             match entry {
                 Listed::Program(program) => {
+                    if let Kind::Terminal { size, .. } = program.kind {
+                        let known = engine::Known {
+                            size,
+                            end: program.end,
+                        };
+                        terminals.push((program.program, known));
+                    }
                     let ended = matches!(program.state, ProgramState::Ended(_));
                     programs.insert(program.program, ended);
                 }
@@ -335,11 +388,24 @@ impl Task {
                 )),
             });
         }
-        let ending = (self.core).learn(|model| model.worker_has(&self.id, pid, listed));
+        // In one step, so that whoever sees that the worker runs can read every screen.
+        let (core, id) = (self.core.clone(), self.id.clone());
+        let mut watch = Vec::new();
+        let ending = core.learn(|model| {
+            let ending = model.worker_has(&id, pid, listed);
+            // What no pane has cannot be read either.
+            terminals.retain(|(program, _)| model.has_pane(&id, *program));
+            for (program, known) in terminals {
+                watch.push((program, self.open_screen(program, Some(known))));
+            }
+            ending
+        });
         for program in ending.unwrap_or_default() {
             tokio::spawn(ending::finish(self.core.clone(), self.id.clone(), program));
         }
         let mut talk = Talk {
+            watch,
+            held: None,
             task: self,
             conversation,
             last: 0,
@@ -357,6 +423,7 @@ impl Task {
                 (Pending::Start(_, reply), End::Silent) => {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
+                (Pending::Watch(_), _) => {}
                 (Pending::Ask(reply) | Pending::Forget(_, reply), End::Silent) => {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
@@ -366,6 +433,20 @@ impl Task {
             }
         }
         end
+    }
+
+    /// Makes the screen of a program, or tells the engine about a new connection. Gives the place
+    /// from where on it needs the output.
+    fn open_screen(&mut self, program: ProgramId, known: Option<engine::Known>) -> Place {
+        let link = self.link.clone();
+        self.core.engine.open(self.terminal(program), known, link);
+        *self.given.entry(program).or_insert(Place(0))
+    }
+
+    fn close_screen(&mut self, program: ProgramId) {
+        if self.given.remove(&program).is_some() {
+            self.core.engine.close(self.terminal(program));
+        }
     }
 }
 
@@ -379,6 +460,7 @@ enum Pending {
     Start(ProgramId, Reply<()>),
     Forget(ProgramId, Reply<Answer<Unread>>),
     Ask(Reply<Answer<Unread>>),
+    Watch(ProgramId),
 }
 
 struct Talk<'a> {
@@ -391,6 +473,10 @@ struct Talk<'a> {
     programs: BTreeMap<ProgramId, bool>,
     /// Who waits for the end of a program.
     waiting: Vec<(ProgramId, oneshot::Sender<()>)>,
+    /// The programs to watch, and from where on.
+    watch: Vec<(ProgramId, Place)>,
+    /// Output that waits until the engine has room. Nothing more is read until then.
+    held: Option<(ProgramId, News)>,
 }
 
 impl Talk<'_> {
@@ -398,6 +484,12 @@ impl Talk<'_> {
         // The first job of a new worker is still to come.
         let mut can_go = !is_new;
         loop {
+            while let Some((program, from)) = self.watch.pop() {
+                let watch = Ask::Watch { program, from };
+                if let Err(end) = self.ask(watch, Pending::Watch(program)).await {
+                    return end;
+                }
+            }
             if can_go && self.programs.is_empty() && self.open.is_empty() {
                 return End::Released;
             }
@@ -407,8 +499,19 @@ impl Talk<'_> {
                 .filter(|open| matches!(open.reply, Pending::Forget(..)))
                 .count();
             let hears = forgets == 0 || forgets < self.programs.len();
+            let held = self.held.as_ref().map_or(0, |(_, news)| news.len());
+            let room = self.task.room.clone();
             tokio::select! {
-                frame = self.conversation.next() => match frame {
+                Ok(room) = room.acquire_many_owned(held as u32), if self.held.is_some() => {
+                    if let Some((program, news)) = self.held.take() {
+                        self.tell_engine(program, news, Some(room));
+                    }
+                }
+                frame = self.conversation.next(), if self.held.is_none() => match frame {
+                    Ok(Heard::Screen(program, news)) => match news.len() {
+                        0 => self.tell_engine(program, news, None),
+                        _ => self.held = Some((program, news)),
+                    },
                     Ok(said) => {
                         if self.hear(said) {
                             can_go = true;
@@ -442,6 +545,7 @@ impl Talk<'_> {
                 let _ = reply.send(Ok(known.copied().collect()));
                 return Ok(());
             }
+            Job::Say(said) => return self.say(said).await,
             Job::Start(start, size, reply) => {
                 let program = start.program;
                 let start = *start;
@@ -452,6 +556,24 @@ impl Talk<'_> {
             }
             Job::Ask(ask, reply) => (ask, Pending::Ask(reply)),
         };
+        self.ask(ask, reply).await
+    }
+
+    /// A late answer can land in a shell as typed text, so this looks at the time last.
+    async fn say(&mut self, said: Said) -> Result<(), End> {
+        let input = Input {
+            program: said.program,
+            answers: said.answers,
+            bytes: &said.bytes,
+        };
+        match input.encode() {
+            Ok(frame) if engine::is_fresh(said.asked, sys::now()) => self.write(&frame).await,
+            // One that is too long for a frame answers more than any program can read.
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+
+    async fn ask(&mut self, ask: Ask, reply: Pending) -> Result<(), End> {
         self.last += 1;
         let id = self.last;
         let frame = match (Request { id, ask }).encode() {
@@ -467,26 +589,40 @@ impl Talk<'_> {
                     Pending::Ask(reply) | Pending::Forget(_, reply) => {
                         drop(reply.send(Err(trouble)));
                     }
+                    Pending::Watch(_) => {}
                 }
                 return Ok(());
             }
         };
         let since = Instant::now();
         self.open.insert(id, Open { since, reply });
+        self.write(&frame).await
+    }
+
+    async fn write(&mut self, frame: &[u8]) -> Result<(), End> {
         // A stopped worker takes nothing, and a start can be larger than what waits in between.
-        match timeout(SILENT, self.conversation.stream.write_all(&frame)).await {
+        match timeout(SILENT, self.conversation.stream.write_all(frame)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(End::Over),
             Err(_) => Err(End::Silent),
         }
     }
 
+    /// Output that comes for a program without a screen is dropped: its pane is gone.
+    fn tell_engine(&mut self, program: ProgramId, news: News, room: Option<Room>) {
+        let terminal = self.task.terminal(program);
+        if let Some(given) = self.task.given.get_mut(&program) {
+            *given = news.after(*given);
+            self.task.core.engine.tell(terminal, news, room);
+        }
+    }
+
     /// Whether it was an answer. The state gets the news before whoever asked.
-    fn hear(&mut self, said: Said) -> bool {
-        let core = &self.task.core;
-        let worker = &self.task.id;
+    fn hear(&mut self, said: Heard) -> bool {
+        let core = &self.task.core.clone();
+        let worker = &self.task.id.clone();
         let (id, answer) = match said {
-            Said::Ended(program, exit) => {
+            Heard::Ended(program, exit) => {
                 core.learn(|model| model.program_ended(worker, program, exit));
                 if let Some(ended) = self.programs.get_mut(&program) {
                     *ended = true;
@@ -500,14 +636,14 @@ impl Talk<'_> {
                 }
                 return false;
             }
-            Said::Other => return false,
-            Said::Answer(answer) => (answer.id, Ok(answer)),
-            Said::Refused(Refused {
+            Heard::Screen(..) | Heard::Other => return false,
+            Heard::Answer(answer) => (answer.id, Ok(answer)),
+            Heard::Refused(Refused {
                 id: Some(id),
                 reason,
                 why,
             }) => (id, Err(Trouble::Refused(Refusal { reason, why }))),
-            Said::Refused(Refused { id: None, .. }) => return false,
+            Heard::Refused(Refused { id: None, .. }) => return false,
         };
         let Some(Open { reply, .. }) = self.open.remove(&id) else {
             return false;
@@ -521,6 +657,9 @@ impl Talk<'_> {
                         .map_or(0, |started| started.result.pid);
                     self.programs.insert(program, false);
                     core.learn(|model| model.program_started(worker, program, pid));
+                    // Before whoever asked knows of it, so that its screen can be read at once.
+                    let from = self.task.open_screen(program, None);
+                    self.watch.push((program, from));
                 });
                 let _ = reply.send(started);
             }
@@ -533,10 +672,14 @@ impl Talk<'_> {
                 if answer.is_ok() || is_unknown {
                     self.programs.remove(&program);
                     core.learn(|model| model.program_forgotten(worker, program));
+                    self.task.close_screen(program);
                 }
                 let _ = reply.send(answer);
             }
             Pending::Ask(reply) => drop(reply.send(answer)),
+            // Nothing of it will come.
+            Pending::Watch(program) if answer.is_err() => self.task.close_screen(program),
+            Pending::Watch(_) => {}
         }
         true
     }
@@ -545,10 +688,11 @@ impl Talk<'_> {
 // ---- The connection ----
 
 /// What matters of a frame.
-enum Said {
+enum Heard {
     Answer(Answer<Unread>),
     Refused(Refused),
     Ended(ProgramId, kea_protocol::worker::Exit),
+    Screen(ProgramId, News),
     Other,
 }
 
@@ -559,12 +703,34 @@ struct Conversation {
 
 impl Conversation {
     /// Can be dropped at any moment without losing anything.
-    async fn next(&mut self) -> io::Result<Said> {
+    async fn next(&mut self) -> io::Result<Heard> {
         self.read(|said| match said {
-            FromWorker::Answer(answer) => Said::Answer(answer),
-            FromWorker::Refused(refused) => Said::Refused(refused),
-            FromWorker::Tell(Tell::Ended { program, exit, .. }) => Said::Ended(program, exit),
-            _ => Said::Other,
+            FromWorker::Answer(answer) => Heard::Answer(answer),
+            FromWorker::Refused(refused) => Heard::Refused(refused),
+            FromWorker::Tell(Tell::Ended { program, exit, .. }) => Heard::Ended(program, exit),
+            FromWorker::Tell(Tell::Size { program, size, .. }) => {
+                Heard::Screen(program, News::Size(size))
+            }
+            FromWorker::Tell(Tell::Cut { program, to, .. }) => {
+                Heard::Screen(program, News::Cut { to })
+            }
+            FromWorker::Output(output) => Heard::Screen(
+                output.program,
+                News::Output {
+                    at: output.at,
+                    time: output.time,
+                    bytes: output.bytes.to_vec(),
+                },
+            ),
+            FromWorker::State(state) => Heard::Screen(
+                state.program,
+                News::State {
+                    at: state.at,
+                    size: state.size,
+                    bytes: state.bytes.to_vec(),
+                },
+            ),
+            FromWorker::Hello(_) | FromWorker::Tell(_) | FromWorker::Unknown { .. } => Heard::Other,
         })
         .await
     }

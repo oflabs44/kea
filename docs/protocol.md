@@ -236,7 +236,7 @@ A refusal has one of these. The numbers below zero are from the standard, which 
 | 3 | `id_in_use` | About the ID |
 | 4 | `running` | `forget` for a program that runs |
 | 5 | `ended` | The program ended |
-| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program |
+| 6 | `no_terminal` | `resize`, input, or the signal target `foreground`, for a plain program. For a client: the pane has no terminal |
 | 7 | `no_such_place` | `watch` from a place after the end of the output, or input that `answers` one |
 | 8 | `folder` | The folder cannot be entered |
 | 9 | `command` | The command cannot be started |
@@ -481,7 +481,7 @@ The server closes the connection when the first frame is no good hello, when non
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -520,7 +520,17 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
 - **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end, and so does an [idle shell](#is-the-shell-idle). When the worker does not answer, they hide.
 - **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Only when the disk takes nothing, the program ends all the same, and a server that dies then has forgotten the wish. Two clients can end the same pane, and both get an answer when it is gone.
-- **A terminal has 80 columns and 24 rows** until a client can show it. Its output is kept by the worker. A question that the program asks its terminal gets no answer yet.
+- **A terminal has 80 columns and 24 rows** until a client can show it.
+
+### Screens of terminals
+
+- **The server has the screen of each terminal in a pane**, also of a hidden one and of a program that has ended. It makes them from the output that the workers keep, so they are there again after a restart. Each has up to 10,000 rows from before the screen, or fewer when they are wide and full of colours.
+- **`pane.capture`** reads one as text. It has all output that the server got before. After a restart, it waits until the server has read what the worker kept. When that takes more than 5 seconds, or the worker says nothing, it is refused with `no_answer`. A pane without a terminal is refused with `no_terminal`, and one whose worker is gone with `no_worker`.
+- **A full-screen program**, such as an editor, has a screen of its own, and `alternate` is then true. `screen` is that one, and `lines` are the rows of the normal screen behind it. They come back when the program ends.
+- **`lost`** is true when some output never came to the server, because the worker had to drop it while no server was there. The text can then be wrong until the program draws all of it again.
+- **An answer has a limit.** When the rows do not fit, the oldest are left out, and `left_out` says how many.
+- **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about colours, or about the size in pixels, gets no answer yet. A program that asks if the terminal can draw images hears nothing, which means no.
+- **Any program of the same user can read any pane**, until access levels come.
 
 ### The state
 
@@ -577,7 +587,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 
 ### Reasons on this link
 
-These come next to the first four of the [list](#reasons), `version`, and `system`.
+These come next to the first four of the [list](#reasons), `version`, `no_terminal`, and `system`.
 
 | `code` | `reason` | Why |
 | --- | --- | --- |

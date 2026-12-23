@@ -265,6 +265,7 @@ name = "kea-server"
 version = "0.1.0"
 dependencies = [
  "kea-protocol",
+ "kea-term",
  "libc",
  "serde",
  "serde_json",

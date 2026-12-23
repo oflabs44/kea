@@ -4,6 +4,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+use kea_protocol::worker::Time;
+
 /// How many files this process can have open at the same time.
 pub fn most_open_files() -> io::Result<u64> {
     let mut limit = libc::rlimit {
@@ -35,6 +37,21 @@ pub fn keep_descriptors_from_children() -> io::Result<()> {
 pub fn user() -> u32 {
     // SAFETY: It takes nothing, and cannot fail.
     unsafe { libc::getuid() }
+}
+
+/// The clock of the worker's protocol, as `now` in the worker has it.
+pub fn now() -> Time {
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: Writes to a local. It cannot fail: both systems have the clock.
+    unsafe { libc::clock_gettime(CLOCK, &mut time) };
+    Time(time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
 }
 
 /// The shell in the user's record.
