@@ -269,7 +269,11 @@ fn what_cannot_be_shown_is_refused() {
 
 // ---- The size ----
 
-const SIZES: &str = r#"trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done"#;
+/// It asks again and again. A trap on `WINCH` is not enough: bash can lose a signal that comes while
+/// it still runs the trap of the one before, also without Kea.
+pub const SIZES: &str = r#"while :; do
+    now=$(stty size); [ "$now" = "$old" ] || echo "$now"; old=$now; sleep 0.05
+done"#;
 
 #[test]
 fn the_client_that_used_a_pane_last_gives_the_size() {

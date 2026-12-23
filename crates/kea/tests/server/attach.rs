@@ -8,7 +8,7 @@ use tokio::time::sleep;
 
 use crate::client::{Home, eventually};
 use crate::screens::{capture, home, screen, shows, signal, texts};
-use crate::streams::{View, block_on, open, size};
+use crate::streams::{SIZES, View, block_on, open, size};
 use crate::workers::tab;
 
 /// `Ctrl+Q` twice.
@@ -142,8 +142,7 @@ fn screen_has(home: &Home, pane: u64, begin: &str) -> bool {
 fn an_attached_pane_follows_the_terminal() {
     let (home, _server) = home();
     let kea = home.own_kea();
-    let sizes = r#"trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done"#;
-    let inner = tab(&home, sizes);
+    let inner = tab(&home, SIZES);
     let outer = attaches(&home, &kea, inner);
     shows(&home, outer, "24 80");
     block_on(async {
@@ -156,15 +155,15 @@ fn an_attached_pane_follows_the_terminal() {
         person.shows(elsewhere).await;
         // The key that takes it back does not reach the program.
         person.input.send(b"x").await;
+        // Its output can come some ms before the picture that removes the message.
         person
-            .until(|rows| rows.last().is_some_and(|row| row == "22 70"))
+            .until(|rows| {
+                rows.last().is_some_and(|row| row == "22 70")
+                    && !rows.iter().any(|row| row == elsewhere)
+            })
             .await;
-        assert!(
-            !person
-                .rows()
-                .iter()
-                .any(|row| row == elsewhere || row.contains('x'))
-        );
+        let rows = person.rows();
+        assert!(!rows.iter().any(|row| row.contains('x')), "{rows:?}");
         drop(other);
         person.input.send(DETACH).await;
         person.shows("code 0").await;

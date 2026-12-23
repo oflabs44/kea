@@ -31,6 +31,7 @@ fn an_agent_runs_a_program_alone() {
     let script = format!(
         r#"pane=$({KEA} split --json -- sh -c 'printf "name? "; read name; echo "hello $name"; exit 7' | tr -cd 0-9)
         {{
+            until {KEA} capture $pane | grep -q name; do sleep 0.05; done
             {KEA} pane send $pane "Ada L." --enter
             {KEA} wait $pane --timeout 20s; echo "code $?"
             {KEA} capture $pane
@@ -140,13 +141,15 @@ fn what_cannot_be_typed_is_refused() {
             connection.call("pane.send".to_owned(), args)
         };
         let text = "x".repeat(100_000);
-        for _ in 0..10 {
-            send(&text).await.unwrap();
-        }
-        // The first one goes over the limit, whole. Only the one behind it is refused.
-        let (last, late) = tokio::join!(send(&text), send("y"));
-        assert!(last.is_ok(), "it arrived");
-        let refused = late.expect_err("there is no room").to_string();
+        // How much fits differs, because the system takes some too. The one that goes over the
+        // limit arrives whole. Only the one behind it is refused.
+        let refused = loop {
+            let (big, behind) = tokio::join!(send(&text), send("y"));
+            assert!(big.is_ok(), "it arrived");
+            if let Err(refused) = behind {
+                break refused.to_string();
+            }
+        };
         assert!(refused.contains("does not read"), "{refused}");
     });
     // One that ended.
