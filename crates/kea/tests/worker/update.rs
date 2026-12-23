@@ -568,11 +568,11 @@ fn a_binary_that_is_slow_for_ever_is_refused_at_the_limit() {
                             server.sh(2, "seq 1 300000; exec cat");
                             server.watch(2, 0).unwrap();
                             server.read_until(2, "300000");
-                            "while head -c 100000 <&\"$from\" >/dev/null; do sleep 2; done".into()
+                            "while [ \"$(head -c 100000 <&$from | wc -c)\" -gt 0 ]; do sleep 2; done".into()
                         }
                         // The start of a long answer, and then byte after byte.
                         "says a little" => "printf '\\0\\0\\1\\0\\2' >&\"$from\"; \
-                             while sleep 2; do printf x >&\"$from\"; done"
+                             while sleep 2 && printf x >&\"$from\"; do :; done"
                             .into(),
                         _ => format!("while {}; do :; done", say_unknown(&worker)),
                     };
