@@ -137,6 +137,19 @@ impl Screen {
         // SAFETY: Both handles are valid.
         let set = unsafe { ffi::ghostty_key_encoder_set_from_terminal(encoder, self.terminal.0) };
         let pressed = check("ghostty_key_encoder_set_from_terminal", set).and_then(|()| {
+            // `alt` here is the word of a command, never the Option key of a Mac. Without this, the
+            // library on macOS takes it for the key that types special characters, and `alt+x`
+            // loses its escape.
+            let alt = ffi::OptionAsAlt::TRUE;
+            // SAFETY: The encoder is valid, and the value is of the type that this option takes
+            // and lives for the call.
+            check("ghostty_key_encoder_set", unsafe {
+                ffi::ghostty_key_encoder_set(
+                    encoder,
+                    ffi::KeyEncoderOption::MACOS_OPTION_AS_ALT,
+                    (&raw const alt).cast(),
+                )
+            })?;
             for key in keys {
                 // Only programs that ask for it hear of the release.
                 for action in [ffi::KeyAction::PRESS, ffi::KeyAction::RELEASE] {
