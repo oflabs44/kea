@@ -135,10 +135,7 @@ pub fn run(config: Config) -> io::Result<()> {
         core.find_workers()?;
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
-        let reads = core.clone();
-        tokio::spawn(async move {
-            reads.login.get(&reads.home, reads.begun).await;
-        });
+        core.login.refresh();
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));
         loop {

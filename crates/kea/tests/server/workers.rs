@@ -599,6 +599,8 @@ fn a_shell_that_gets_work_while_its_pane_closes_goes_on() {
         });
         fs::write(home.path.join("late/go"), "").unwrap();
         exists(&home, "late/busy");
+        // Until `sleep` runs, the shell still looks idle.
+        eventually("it works", || processes_of(pid) > 1);
         // It goes on, fails with a pipe, and then makes a real file.
         fs::remove_file(&new).unwrap();
         drop(full);
