@@ -10,7 +10,7 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 
 ## Build and run
 
-You need [mise](https://mise.jdx.dev). It installs the Rust, Zig, and `just` versions that `mise.toml` pins. The first build downloads the source of Ghostty's terminal library and builds it, which takes about a minute more.
+You need [mise](https://mise.jdx.dev). It installs the Rust, Zig, and `just` versions that `mise.toml` pins. The first build downloads the source of Ghostty's terminal library and builds it with Zig, which takes one to four minutes more. Zig downloads five packages for it (uucode, Highway, Wuffs, translate_c, and aro), checks them by the hashes in the library's `build.zig.zon` files, and keeps them in `~/.cache/zig`, outside this folder.
 
 ```sh
 mise trust && mise install

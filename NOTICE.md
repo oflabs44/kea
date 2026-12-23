@@ -37,11 +37,12 @@ SOFTWARE.
 
 # In the program
 
-`crates/kea-term` builds libghostty-vt into Kea. Its source is not in this repository: the build downloads it and checks its SHA-256.
+`crates/kea-term` builds libghostty-vt into Kea. Its source is not in this repository: the build downloads it and checks its SHA-256. Zig, which builds it, downloads uucode, Wuffs, and Highway, and two tools that only the build uses (translate_c and aro). It checks them by the hashes in the library's `build.zig.zon` files, and keeps them in `~/.cache/zig`.
 
 | What | Licence |
 | --- | --- |
 | [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0 | MIT, Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors |
+| [Zig](https://ziglang.org) 0.17.1, whose runtime (`compiler_rt`) and standard library are in libghostty-vt | MIT, Copyright (c) Zig contributors |
 | [libghostty-vt-sys](https://github.com/uzaaft/libghostty-rs), its Rust bindings | MIT, Copyright (c) 2026 Uzair Aftab, Leah Amelia Chen |
 | [uucode](https://github.com/jacobsandlund/uucode), in libghostty-vt | MIT, Copyright (c) 2026 Jacob Sandlund. It has data of Unicode, Inc. ([Unicode License](https://www.unicode.org/license.txt)) and code of Bjoern Hoehrmann (MIT) |
 | [simdutf](https://github.com/simdutf/simdutf), in libghostty-vt | MIT or Apache 2.0, Copyright 2021 The simdutf authors |

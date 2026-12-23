@@ -30,7 +30,8 @@ kea-term.path = "crates/kea-term"
 kea-worker.path = "crates/kea-worker"
 libc = "0.2.192"
 # Ghostty's terminal, by its C API. `vendored` downloads the source of libghostty-vt 1.1.0 at the
-# first build, checks its SHA-256, and builds it with Zig (`mise.toml`). Nothing comes at run time.
+# first build, checks its SHA-256, and builds it with Zig (`mise.toml`). Zig downloads five more
+# packages to `~/.cache/zig` and checks their hashes (`NOTICE.md`). Nothing comes at run time.
 libghostty-vt-sys = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", default-features = false, features = ["vendored"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
