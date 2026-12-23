@@ -230,6 +230,7 @@ impl Home {
             .arg0(self.path.join(name))
             .env("HOME", &self.path)
             .env("XDG_STATE_HOME", self.path.join(self.state))
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
             .current_dir(&self.path)

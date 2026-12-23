@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::frame::{self, Malformed, TooLong};
 
 /// The kind of its frame.
-pub(crate) const KIND: u8 = 2;
+pub const KIND: u8 = 2;
 
 const VERSION: &str = "2.0";
 

@@ -30,6 +30,7 @@ The pane takes the size of this terminal. When another client uses the pane, it
 gets the size of that one, and this shows nothing until you press a key here.
 
 Options:
+  --on <machine>    A pane of another machine: see 'kea --help'
   --profile <name>  Which Kea: see 'kea --help'
   -h, --help        Show this help
 
@@ -60,11 +61,14 @@ enum End {
     NoTerminal,
 }
 
-/// What the words after `attach` say.
-pub fn read(words: &[OsString]) -> Result<PaneName, String> {
+/// What the words after `attach` say. `is_far`: the pane is on another machine.
+pub fn read(words: &[OsString], is_far: bool) -> Result<PaneName, String> {
     let usage = |why: String| format!("{why}\nUsage: kea attach <pane>");
     let own = std::env::var("KEA_PANE");
     match words {
+        [] if is_far => Err(usage(
+            "<pane> is missing: with '--on' it is one of the other machine".to_owned(),
+        )),
         [] => own
             .map(PaneName::Own)
             .map_err(|_| usage("<pane> is missing, and this is not a pane of Kea".to_owned())),
@@ -83,8 +87,8 @@ pub fn read(words: &[OsString]) -> Result<PaneName, String> {
 }
 
 /// Before anything is done, such as the start of a server.
-pub fn check(words: &[OsString]) -> Result<(), Failure> {
-    read(words).map_err(Failure::Usage)?;
+pub fn check(words: &[OsString], is_far: bool) -> Result<(), Failure> {
+    read(words, is_far).map_err(Failure::Usage)?;
     match tty::is_there() {
         true => Ok(()),
         false => Err(Failure::Usage(

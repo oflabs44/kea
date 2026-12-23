@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use kea_protocol::client::{Ask, Changed, Event, FromServer, Piece, RequestId, StreamId, Tell};
 use kea_protocol::client::{encode_input, read_result};
@@ -15,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use crate::ssh::Ssh;
 use crate::stream::{News, Open};
 use crate::{Error, copy};
 
@@ -127,8 +129,21 @@ struct Asked {
     waiting: Waiting,
 }
 
+/// What is at the other end of the socket.
+pub enum Carrier {
+    /// The server.
+    Socket,
+    /// A program that passes everything on.
+    Ssh(Ssh),
+}
+
+/// How long the last words may take when nobody has a handle any more. It reads nothing then, so the
+/// other side can wait for that, for ever.
+const LAST: Duration = Duration::from_secs(1);
+
 pub struct Task {
     stream: UnixStream,
+    carrier: Carrier,
     buffer: Vec<u8>,
     out: Vec<u8>,
     /// How much of `out` is written.
@@ -148,6 +163,7 @@ pub struct Task {
 impl Task {
     pub fn new(
         stream: UnixStream,
+        carrier: Carrier,
         buffer: Vec<u8>,
         jobs: mpsc::UnboundedReceiver<Job>,
         handle: mpsc::WeakUnboundedSender<Job>,
@@ -155,6 +171,7 @@ impl Task {
     ) -> Task {
         Task {
             stream,
+            carrier,
             buffer,
             out: Vec::new(),
             written: 0,
@@ -173,12 +190,26 @@ impl Task {
             // Nobody has a handle.
             return;
         };
+        let end = match &mut self.carrier {
+            Carrier::Socket => end,
+            Carrier::Ssh(ssh) => {
+                ssh.ended().await;
+                match (end, ssh.said()) {
+                    (End::Io(kind, why), said) if !said.is_empty() => {
+                        End::Io(kind, format!("{why}. ssh says: {said}"))
+                    }
+                    (end, _) => end,
+                }
+            }
+        };
         for asked in self.asked.into_values() {
             use io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
             // The other side was closed before it got all of the request, or with the request
             // still unread in it. macOS does not tell the second from an end after the reading.
             // When something was written after it, that can be what was not read.
-            let not_read = matches!(end, End::Io(BrokenPipe | ConnectionReset | NotConnected, _));
+            // `ssh` can have read it and passed it on, so there it says nothing.
+            let not_read = matches!(self.carrier, Carrier::Socket)
+                && matches!(end, End::Io(BrokenPipe | ConnectionReset | NotConnected, _));
             asked
                 .waiting
                 .fail(match not_read && asked.end == self.total {
@@ -240,7 +271,8 @@ impl Task {
                     Some(job) => self.act(job),
                     None if waits => {
                         // The last words of the handles, such as the end of a stream.
-                        let _ = writer.write_all(&self.out[self.written..]).await;
+                        let last = writer.write_all(&self.out[self.written..]);
+                        let _ = tokio::time::timeout(LAST, last).await;
                         return Ok(());
                     }
                     None => return Ok(()),
