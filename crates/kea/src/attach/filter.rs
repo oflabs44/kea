@@ -105,10 +105,12 @@ impl Filter {
             },
             State::Latin => {
                 self.to(State::Text);
-                // Some terminals take U+009B as the start of a sequence.
-                if !matches!(byte, 0x80..=0x9f) {
-                    out.push(0xc2);
-                    self.byte(byte, out);
+                match byte {
+                    0xa0..=0xbf => out.extend([0xc2, byte]),
+                    // Some terminals take U+009B as the start of a sequence.
+                    0x80..=0x9f => {}
+                    // It never goes out alone: what comes after a dropped sequence could join it.
+                    byte => self.byte(byte, out),
                 }
             }
             State::Escape | State::Csi | State::Dcs if byte == ESC => {
@@ -320,6 +322,23 @@ mod tests {
         }
         assert_eq!(whole, bytes, "{text:?}");
         String::from_utf8(whole).unwrap()
+    }
+
+    #[test]
+    fn half_a_character_joins_nothing() {
+        for bytes in [
+            &b"\xc2\x1b\x9b6n"[..],
+            b"\xc2\x1b[\x9b6n",
+            b"\xc2\x05\x9b6n",
+            b"\xc2\x1b[c\x9b6n",
+        ] {
+            let mut out = Vec::new();
+            Filter::default().pass(bytes, &mut out);
+            assert!(
+                !out.contains(&0xc2) && out.ends_with(b"6n"),
+                "{bytes:?}: {out:?}"
+            );
+        }
     }
 
     #[test]
