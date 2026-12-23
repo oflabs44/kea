@@ -436,7 +436,7 @@ impl<T: Serialize> Answer<T> {
 
 impl Tell {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
-        rpc::encode_call(None, self)
+        rpc::encode_call(None::<u64>, self)
     }
 }
 
@@ -492,7 +492,7 @@ impl<'a> FromWorker<'a> {
         Ok(match kind {
             hello::KIND => FromWorker::Hello(frame::decode_json(content)?),
             rpc::KIND => match rpc::decode(content)? {
-                Message::Notification(call) => FromWorker::Tell(call.read(None)?),
+                Message::Notification(call) => FromWorker::Tell(call.read(None::<u64>)?),
                 Message::Result { id, result } => FromWorker::Answer(Answer {
                     id,
                     result: Unread(result),
