@@ -1,6 +1,6 @@
 # 4. Workers outlive the server
 
-Status: proven on Linux (systemd 262) and macOS 27.2.1, also the way back after a failed update.
+Status: proven on Linux (systemd 262) and macOS 27.2.1, also the way back after a failed update. Accepted with the pull request that added this record. Code: branch `trial-4-worker-survives`, folder `trials/4-worker-survives` (see `README.md` in this folder).
 
 ## Question
 
@@ -194,7 +194,7 @@ Version 2 of the protocol has a new optional field (how old the output is) and a
 
 "Without a terminal" had to be a new message. As an optional field, an old worker would skip it and start Neovim the wrong way.
 
-## Decision (recommended)
+## Decision
 
 1. **Linux:** a transient user service for each worker, with `Type=exec`, `OOMPolicy=continue`, `ExitType=cgroup`. Without a systemd user manager: a child with `setsid`.
 2. **macOS:** a child with `setsid`, because launchd ends a job by its process group.
@@ -205,7 +205,7 @@ Version 2 of the protocol has a new optional field (how old the output is) and a
 7. **Update a worker with `exec`**, only when it is needed, and always with the rehearsal and the way back.
 8. **The worker answers no questions**, also not the fixed ones.
 
-**The frozen protocol**
+**The first protocol**
 
 - To the worker: *hello*; *start* a program in a terminal; *start* one without a terminal; *watch* from a place in the output; *input*, with "this answers the questions before place N"; *resize*; *signal*; *keep this state* for place N; *forget* an ended program; *become this binary*.
 - From the worker: *hello* with all programs (process, kind, size, running or ended or ended without a known exit code, end of the output, answered up to, how old the output is); *started*; *output*, *size*, or *state* at a place; *output was cut* from here to there; *ended*; *refused*.
@@ -260,11 +260,9 @@ Section 5, new, after "Versions differ in daily use":
 > - A server never ends a worker because of its version. It shows a worker that it cannot use.
 > - Each change is tested with an old worker binary and a new server, and the other way round.
 
-There is no "(to prove)" in these parts to remove.
-
 ## Not checked
 
-- macOS: the harder cases of `more.py` and `open.py`, and if launchd's "light resource limits" reach a worker. The rehearsal and the way back ran there and passed: five bad binaries did no harm, and a good update with 20 terminals paused the worker for 71 to 169 ms.
+- macOS: the harder cases (orphans, a full log, a memory kill, real programs without answers, an old worker with a new server), and if launchd's "light resource limits" reach a worker. The rehearsal and the way back ran there and passed: five bad binaries did no harm, and a good update with 20 terminals paused the worker for 71 to 169 ms.
 - A real logout and a reboot. For Linux, what we say comes from systemd's manual. For macOS, the manual does not say what a logout does to a worker in its own session.
 - A new worker binary that takes over well and has a bug that shows later.
 - Claude Code in real work, with long output.

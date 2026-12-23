@@ -54,7 +54,7 @@ From the trials: the typing limit is measured at the same moment as plain SSH on
 
 Neovim, drawn natively, one per folder, with Kea's layout. The shared leader with your own mappings in the hints. Command line, messages, completion, hover cards. Much of this comes from `kea-v1`.
 
-From the trials: the safe way to attach to Neovim (never without multigrid), and a hidden tab that is drawn on request.
+From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
@@ -79,7 +79,7 @@ Servers as clients of each other, messages between panes with a receipt, the thr
 
 **You can try:** an orchestrator on the Mac asks one on the PC for its state and gets the answer.
 
-**Done when:** an agent with the default level cannot read a screen or type on the other machine, and a message to a sleeping machine is reported as not delivered.
+**Done when:** an agent with the default level cannot read a screen or type on the other machine through Kea, and a message to a sleeping machine is reported as not delivered.
 
 ## G. Your daily tool
 

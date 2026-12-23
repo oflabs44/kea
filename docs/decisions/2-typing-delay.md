@@ -162,6 +162,8 @@ New **(second Mac run: the 5)**:
 
 ## Not checked
 
+- The server and the worker were one process here, without a terminal engine. Trial 4 separates them, so milestone B must measure again.
+
 - 1Password when it is locked, in a new terminal tab, and after a long sleep.
 - A direct Tailscale connection, a cable, and a Mac away from home.
 - Several addresses for one machine. That is only a proposal.

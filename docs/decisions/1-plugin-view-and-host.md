@@ -1,6 +1,6 @@
 # 1. The view engine and the plugin host
 
-Trial 1 of milestone A, 2026-12-23, on the PC (Linux 7.3, Node 26.15.0, Rune at kea-v1's revision), with the sandbox also run on the Mac (macOS 27.2.1, Node 26.15.1). Status: **Oladayo decided on 2026-12-23 that the host is Node and that Kea brings its own. How a view is written is for Oladayo to decide. The rest is recommended.** Code: branch `trial-1-plugin-reload`, folder `trials/1-plugin-reload` (see `README.md` in this folder).
+Trial 1 of milestone A, 2026-12-23, on the PC (Linux 7.3, Node 26.15.0, Rune at kea-v1's revision), with the sandbox also run on the Mac (macOS 27.2.1, Node 26.15.1). Status: **Oladayo decided on 2026-12-23 that the host is Node and that Kea brings its own. The rest, also how a view is written, was recommended by the trial and accepted with the pull request that added this record.** Code: branch `trial-1-plugin-reload`, folder `trials/1-plugin-reload` (see `README.md` in this folder).
 
 ## Question
 
@@ -126,7 +126,7 @@ Memory is Pss: shared pages count once. Four sets of V8 memory flags saved at mo
 1. **View engine: `rune-psychoscript`**, with Kea's own swap, 50 ms per call, 4 ms per round, 16 MB. Text fields belong to the app, not to the script.
 2. **How a view is written: TSX as Rune has it, without hooks** (recommended). State is a variable at the top of the file, and two functions hand it over at a reload. The agents did equally well both ways, so hooks bring a cost and no gain that we could measure. `useState` can come later without breaking a view, if real plugins need state inside many components.
 3. **Plugin host: Node, one process per plugin, with both layers.** The cage is per process, so shared processes would share permissions and crashes.
-4. **Node 26, and Kea brings it** (decided by Oladayo: "yes lets bring our own node"). 26 is the first long-term version whose switches stop the network: with 22.24 and 24.22 the plugin reached it. Kea downloads one pinned version from nodejs.org into its own folder at the first plugin, checks it against a checksum that is built into Kea, and never looks at the PATH. A new Kea release brings a new Node. Each release of Kea checks its pinned version against Node's security releases, so nobody has to remember it. The cost: Kea must release when Node has a security fix.
+4. **Node 26, and Kea brings it** (decided by Oladayo: "yes lets bring our own node"). 26 is the first long-term version whose switches stop the network: with 22.24 and 24.22 the plugin reached it. Kea downloads one pinned version from nodejs.org into its own folder at the first plugin, checks it against a checksum that is built into Kea, and never looks at the PATH. A new Kea release brings a new Node. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. The cost: Kea must release when Node has a security fix.
 
    | Way | Why or why not |
    | --- | --- |

@@ -1,6 +1,6 @@
 # 3. How an editor pane maps to a Neovim window
 
-Status: recommended by trial 3 on 2026-12-23. Oladayo decides. Code: branch `trial-3-editor-layout`, folder `trials/3-editor-layout` (see `README.md` in this folder).
+Status: recommended by trial 3 on 2026-12-23. Accepted with the pull request that added this record. Code: branch `trial-3-editor-layout`, folder `trials/3-editor-layout` (see `README.md` in this folder).
 
 ## Question
 
@@ -69,7 +69,7 @@ A dead server, edits with no UI, and a new UI *with* `ext_multigrid` are safe.
 
 **1. One editor pane shows one normal Neovim window, and Kea sets the size of its grid.** Neovim keeps a layout of its own that nobody sees. Kea reads it once for each new window, to learn where it belongs. Nothing else in Kea uses it.
 
-**2. One Kea tab with editor panes has one Neovim tab page**, in each Neovim it uses. So `:only`, `:windo`, `:help`, and diffs stay in their Kea tab. Neovim draws only its current tab page by itself, so **the server asks it to draw a hidden one**: when an agent reads it, and, while another client looks at it, after each change on the screen and at most once per frame. The size of a hidden grid is set in one `nvim_call_atomic`, which makes its tab page current for a moment.
+**2. One Kea tab with editor panes has one Neovim tab page**, in each Neovim it uses. So `:only`, `:windo`, `:help`, and diffs stay in their Kea tab. Neovim draws only its current tab page by itself, so **the server asks it to draw a hidden one**: when an agent reads it, and on a timer only while a client shows that tab. The size of a hidden grid is set in one `nvim_call_atomic`, which makes its tab page current for a moment.
 
 **3. The bridge has two directions.**
 - *Neovim splits and closes; Kea follows.* This covers `:split`, `:new`, `:q`, `:close`, `:only`, `Ctrl+W s v n c o q ^`, and every plugin. After each window event the bridge sends the whole picture, not the event, so a lost event does no harm. Kea adds new windows first, then closes the ones that went.
