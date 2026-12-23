@@ -28,6 +28,8 @@ The workspace, the protocol, the server, the worker, and the `kea` command line.
 
 From the trials: the first worker has the rehearsal, the way back, and the exit code "unknown", because they cannot be added later. A machine can have several addresses. The bytes of the pane that the person types in go first, and the typing delay next to a noisy terminal is measured again, with server and worker as two processes.
 
+From the command line (decided by Oladayo on 23 December 2026): a command that needs a pane takes the one that it runs in, and `kea split -- claude` opens a program beside it. `kea pane end` gives programs 5 seconds after the hang-up, and then kills all that is left in the pane.
+
 **You can try:** start Claude in a project on the PC with `kea`, close everything, and attach to it from the Mac's terminal.
 
 **Done when:**

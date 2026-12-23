@@ -90,7 +90,7 @@ A running shell or Claude Code ends when the owner of its terminal ends. So:
 - The worker starts Neovim without a terminal and keeps it alive, but does not read its messages. Neovim listens on a socket of its own, and the server attaches to that.
 - On Linux, the server starts each worker as a transient systemd user service of its own. On macOS, it starts each worker as a child in a session of its own (`setsid`), because launchd ends a job's whole process group.
 - On Linux, the user's services must be allowed to run after logout (lingering). Kea checks this and tells the user. It does not change it. Without a systemd user manager, a worker starts as on macOS.
-- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered.
+- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered. The folder also has `machine`, which says which Kea this is, and `w/<worker>/`, one folder for each worker. `machine` is apart from the saved state, so when that is lost, the running workers still belong to this server.
 
 Pi Roam also has one process per conversation, but its server stops the workers when it closes, because they can start again from a store. A terminal cannot, so Kea's workers outlive the server.
 
@@ -175,12 +175,22 @@ A machine can have more than one address, such as one in the home network and on
 | --- | --- |
 | `kea` | Opens the app |
 | `kea .`, `kea src/main.rs` | Opens a folder or a file |
-| `kea split -- claude` | A new pane with a program |
+| `kea split -- claude` | A new pane with a program, on the right of the one that you are in. `split` is short for `pane split` |
+| `kea pane split 3 up -- claude` | The same beside pane 3, above it |
+| `kea tab new shop -- npm test` | A new tab with a program |
+| `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
+| `kea worker list` | The processes that hold the programs |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
 | `kea events` | Prints each change as it comes |
 | `kea serve` | Runs the server |
 | `kea pr list` | A plugin's command, under the plugin's name |
+
+**A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
+
+**What comes after `--` is a program** and its arguments, word for word. No shell reads them.
+
+Until access levels come, every program of the same user can use every command.
 
 A known command wins over a file with that name. `kea ./split` opens the file. Every command has `--json`.
 
