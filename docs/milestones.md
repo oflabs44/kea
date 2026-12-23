@@ -20,9 +20,13 @@ Small throwaway trials, in `trials/`, not the product. Each ends with a short re
 
 **Done when:** the four records are written, and `docs/architecture.md` has no "(to prove)" left.
 
+**Done.** The records: [1, the view engine and the plugin host](decisions/1-plugin-view-and-host.md), [2, typing delay](decisions/2-typing-delay.md), [3, how an editor pane maps to a Neovim window](decisions/3-editor-layout.md), [4, workers outlive the server](decisions/4-workers-outlive-server.md).
+
 ## B. The server, without a window
 
 The workspace, the protocol, the server, the worker, and the `kea` command line. Projects, tabs, panes, folders, hidden panes, and terminals. State on disk. Events. Status reports from programs. Connection over SSH.
+
+From the trials: the first worker has the rehearsal, the way back, and the exit code "unknown", because they cannot be added later. A machine can have several addresses.
 
 **You can try:** start Claude in a project on the PC with `kea`, close everything, and attach to it from the Mac's terminal.
 
@@ -36,6 +40,8 @@ The workspace, the protocol, the server, the worker, and the `kea` command line.
 
 The Rune window: machines and projects in a sidebar, tabs, panes, native terminals, floating panes, hidden panes. The leader, the hints, the command panel. Settings and themes that apply when saved.
 
+From the trials: the typing limit is measured at the same moment as plain SSH on the same network.
+
 **You can try:** a day of terminal and agent work in Kea in place of Rex, on the Mac, with projects on the PC.
 
 **Done when:**
@@ -48,6 +54,8 @@ The Rune window: machines and projects in a sidebar, tabs, panes, native termina
 
 Neovim, drawn natively, one per folder, with Kea's layout. The shared leader with your own mappings in the hints. Command line, messages, completion, hover cards. Much of this comes from `kea-v1`.
 
+From the trials: the safe way to attach to Neovim (never without multigrid), and a hidden tab that is drawn on request.
+
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
 **Done when:** your own Neovim setup works in it, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
@@ -55,6 +63,8 @@ Neovim, drawn natively, one per folder, with Kea's layout. The shared leader wit
 ## E. Plugins
 
 The plugin host, the manifest, permissions, live reload, views in the three places, and the ready parts (code, diff, lists). `kea skill` teaches an agent to write one. Two real plugins prove it: the Claude Code integration, and a pull request watcher.
+
+From the trials: Node brought by Kea, the two layers around a plugin, the scheduled check for Node's security releases, and the open point about a program such as `gh` that needs its sign-in.
 
 **You can try:** tell an agent in a pane what you want, and watch the plugin appear.
 

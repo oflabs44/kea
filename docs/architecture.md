@@ -1,6 +1,6 @@
 # Kea: architecture
 
-Status: agreed with Oladayo on 2026-12-23, before any code. The four trials of milestone A settled the parts that were open then. Their records are `docs/decisions/1` to `4`.
+Status: agreed with Oladayo on 2026-12-23, before any code. The four trials of milestone A settled the parts that were open then. Their results were accepted with the pull request that added the four records, `docs/decisions/1` to `4`.
 When a decision changes, change this file in the same commit and add a short record in `docs/decisions/`.
 
 ## 1. What Kea is
@@ -11,7 +11,7 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 - **Kea gives the place and the tools. The agent brings the brain.** Kea is not an agent harness.
 - **Everything a person can do, an agent can do**, through the same commands.
 - **It does not matter which agent you run.** Claude Code, Pi, Codex, and a plain shell are equal.
-- **It does not matter where the work runs.** A session on another machine feels like a local one.
+- **It does not matter where the work runs.** A project on another machine feels like a local one.
 - **It does not look like a terminal emulator.** The editor is Neovim, drawn natively.
 
 ### What Kea never does
@@ -150,7 +150,7 @@ A machine can have more than one address, such as one in the home network and on
 - A server never ends a worker because of its version. It shows a worker that it cannot use.
 - Each change is tested with an old worker binary and a new server, and the other way round.
 
-**What crosses the network for a terminal** is the program's output, and the app has its own terminal state to draw from. The server keeps a second one, which answers the program and serves a client that comes later. What it saves for later is plain terminal output, which any version of the engine can read.
+**What crosses the network for a terminal** is the program's output, and the app has its own terminal state to draw from. The server keeps a second one, which serves a client that comes later. Only the server answers a program's questions. The app's state only draws, or a program would get two answers. What it saves for later is plain terminal output, which any version of the engine can read.
 
 **Size with several clients:** a pane has one size, set by the client that used it last.
 
@@ -255,7 +255,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
 - A view is **TSX with Rune's own elements**, with no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
 - The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors.
-- **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. Each release of Kea checks its pinned version against Node's security releases, so a fix in Node brings a new Kea. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
+- **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
 - Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
 
 **Loading.** Kea watches the plugin folders. It checks a changed plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it.
@@ -264,6 +264,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - Plugins never run in a worker or in the server's process. Each has a process of its own.
 - The manifest says what it needs: network, files, running programs, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
 - Network, files, and programs are enforced by the sandbox. Where there is no sandbox, Kea says that they are only a promise. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
+- **Open for milestone E:** an allowed program runs inside the sandbox too, so it cannot read its own sign-in. A pull request watcher that runs `gh` would find no login there. The first idea: the person allows a named program "with its sign-in", Kea runs it outside the sandbox with the arguments the plugin gives, and shows this permission as full trust for that program.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
