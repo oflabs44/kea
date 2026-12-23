@@ -150,8 +150,8 @@ impl Screen {
         pressed.map(|()| out)
     }
 
-    /// What a program gets when somebody pastes this text. Control characters become spaces, and
-    /// the end of a line is Enter for a program that does not know of pastes.
+    /// What a program gets when somebody pastes this text. Control characters become spaces, but for
+    /// the tab, and the end of a line is Enter for a program that does not know of pastes.
     pub fn paste(&self, text: &str) -> Result<Vec<u8>, Error> {
         let mut mode = ffi::TerminalModeConfig {
             mode: 2004,
@@ -162,7 +162,9 @@ impl Screen {
             let to = (&raw mut mode).cast::<c_void>();
             ffi::ghostty_terminal_get(self.terminal.0, ffi::TerminalData::MODE, to)
         })?;
-        let mut text = text.as_bytes().to_vec();
+        // The library lets some control characters through, and they are keys: U+0010 is Ctrl+P.
+        let is_key = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
+        let mut text = text.replace(is_key, " ").into_bytes();
         // The brackets take 12 bytes, and nothing else gets longer.
         let mut out = vec![0; text.len() + 32];
         let mut len = 0;
@@ -286,6 +288,25 @@ mod tests {
             b"\x1b[200~a\nb  [201~\x1b[201~"
         );
         assert_eq!(screen.paste("").unwrap(), b"\x1b[200~\x1b[201~");
+    }
+
+    #[test]
+    fn no_control_character_in_a_paste_presses_a_key() {
+        for (modes, begin, end) in [("", "", ""), ("\x1b[?2004h", "\x1b[200~", "\x1b[201~")] {
+            let mut screen = Screen::new(80, 24).unwrap();
+            screen.write(modes.as_bytes());
+            for c in ('\0'..='\u{9f}').filter(|c| c.is_control()) {
+                let left = match c {
+                    '\t' | '\r' => c,
+                    '\n' if modes.is_empty() => '\r',
+                    '\n' => c,
+                    _ => ' ',
+                };
+                let pasted = screen.paste(&format!("a{c}b")).unwrap();
+                let wanted = format!("{begin}a{left}b{end}");
+                assert_eq!(String::from_utf8(pasted).unwrap(), wanted, "{c:?}");
+            }
+        }
     }
 
     #[test]

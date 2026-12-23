@@ -97,7 +97,7 @@ pub fn all() -> Registry {
     all.add_work(
         "pane.send",
         "Paste text into a terminal, as if somebody did it there. `--enter` presses Enter after it. \
-         For other keys: `pane press`",
+         `-` as the text reads it from the standard input. For other keys: `pane press`",
         pane_send,
     );
     all.add_work(

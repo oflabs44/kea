@@ -3,7 +3,7 @@
 //! server that it would start, which is this same program. So a wrong word starts none.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -544,6 +544,12 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word)?;
     }
+    // The system limits the length of an argument, on Linux to 128 KiB.
+    if command.name == "pane.send"
+        && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+    {
+        *text = json!(piped()?);
+    }
     for word in positions {
         let text = word.to_str().unwrap_or_default();
         let choice = command.args.iter().find(|field| {
@@ -556,6 +562,20 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         }
     }
     Ok(Parsed::Args(args))
+}
+
+/// The text on the standard input, without the end of its last line, as a shell gives the output of a
+/// command. The server says how long it can be.
+fn piped() -> Result<String, String> {
+    const MOST: u64 = 1 << 20;
+    let mut text = Vec::new();
+    let read = io::stdin().lock().take(MOST).read_to_end(&mut text);
+    read.map_err(|e| format!("cannot read the text from the standard input: {e}"))?;
+    let mut text = String::from_utf8(text).map_err(|_| "'text' is not UTF-8")?;
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    Ok(text)
 }
 
 fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> String {

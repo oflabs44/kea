@@ -120,6 +120,30 @@ fn text_and_keys_come_as_the_program_wants_them() {
     heard("modes", wanted);
 }
 
+/// More than one argument can have.
+#[test]
+fn a_long_text_comes_from_the_standard_input() {
+    let (home, _server) = home();
+    let pane = hears(&home, "long", "").to_string();
+    let send = |text: &[u8]| {
+        fs::write(home.path.join("text"), text).unwrap();
+        let mut kea = home.command(KEA);
+        kea.args(["pane", "send", &pane, "-", "--enter"]);
+        kea.stdin(fs::File::open(home.path.join("text")).unwrap());
+        kea.output().unwrap()
+    };
+    let text = "0123456789".repeat(20_000);
+    let out = send(format!("{text}\n").as_bytes());
+    assert_eq!(code(&out), 0, "{out:?}");
+    let heard = || fs::read_to_string(home.path.join("long")).unwrap_or_default();
+    eventually("all of it", || heard().len() > text.len());
+    assert!(heard() == format!("{text}\r"));
+    let out = send(b"\xff");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not UTF-8"));
+    // Too long is refused, and not cut.
+    assert_eq!(code(&send(&vec![b'x'; 2 << 20])), 1);
+}
+
 #[test]
 fn what_cannot_be_typed_is_refused() {
     let (home, _server) = home();

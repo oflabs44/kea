@@ -613,7 +613,7 @@ enum Pending {
     ResizeAgain,
     Watch(ProgramId),
     /// Nothing answers input. But the worker handles what it hears in order, and says at once when
-    /// it drops some. So the answer to a question behind it proves that it was taken.
+    /// it drops some. So any answer to a question behind it proves that it was taken.
     Sent(Sent, Reply<()>),
 }
 
@@ -1041,8 +1041,10 @@ impl Talk<'_> {
                 let _ = reply.send(answer);
             }
             Pending::Ask(reply) => drop(reply.send(answer)),
+            // Also when the question behind the input is refused: the worker took the input before it.
+            // Whoever hears that it failed would send it twice.
             Pending::Sent(Sent { dropped: None, .. }, reply) => {
-                let _ = reply.send(answer.map(drop));
+                let _ = reply.send(Ok(()));
             }
             Pending::Sent(
                 Sent {
