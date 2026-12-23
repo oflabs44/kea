@@ -567,7 +567,7 @@ The library ends the whole server when it finds a mistake of its own. The next s
 - **A later death is a first one again.** `died` is on the clock of [the time of output](#the-time-of-output).
 - **`kill -9` counts too**, when it comes while the server works on a screen, because nobody can tell the two apart. In a flood that is likely. Three of them within minutes switch the screen off, and `pane.reset` brings it back.
 - **When the disk cannot save the count**, the screen is off, so that nothing can go on for ever.
-- **A call that never ends** ends the server too, when it used 10 seconds of processor time. The longest honest one that we measured took 0.6 seconds. Only the time on a processor counts, so a server that was stopped or a machine that slept goes on. A call that waits without using a processor is not found.
+- **A call that never ends** ends the server too, when it used 10 seconds of processor time. The longest honest one that we measured, at the sizes that are allowed, took 0.35 seconds. Only the time on a processor counts, so a server that was stopped or a machine that slept goes on. A call that waits without using a processor is not found.
 - **Nobody starts the server again by itself.** The next command does. Until then, no program gets an answer, and the programs go on.
 - The environment variables `KEA_TEST_SCREEN_ABORTS` and `KEA_TEST_SCREEN_HANGS` name bytes on which a server crashes or hangs. They are only for tests.
 
