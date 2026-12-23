@@ -11,7 +11,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A first run builds libghostty-vt, which took 8 minutes of 14 here. Later runs take it from the cache.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,6 +21,9 @@ jobs:
         with:
           # It would not hold the Rust toolchain, which rustup keeps in a folder of its own.
           cache: false
+      # Keeps the built dependencies, also the native library of kea-term. After mise, so that its key has the
+      # version of Rust.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The tests start workers as services of the user, and fail when there is no systemd for them.
       - name: Start the systemd of this user
         run: |

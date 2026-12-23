@@ -385,6 +385,15 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             .iter()
             .find(|field| field.name == name && is_typed(field)))
         .ok_or_else(|| format!("unknown option '--{name}'"))?;
+        if field.kind == Kind::Flag {
+            if joined.is_some() {
+                return Err(format!("'--{name}' takes no value"));
+            }
+            if args.insert(field.name.clone(), json!(true)).is_some() {
+                return Err(format!("'{name}' is there twice"));
+            }
+            continue;
+        }
         let value = joined.as_ref().or_else(|| words.next());
         let value = value.ok_or_else(|| format!("'--{name}' needs a value"))?;
         set(&mut args, field, value)?;
@@ -496,7 +505,7 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
             .ok_or("is not a number"),
         // What a program has in `KEA_PANE`. Only the server knows if it is right.
         Kind::Pane if text.contains('@') => Ok(json!(text)),
-        Kind::Tab | Kind::Pane => number().ok_or("is not a number"),
+        Kind::Tab | Kind::Pane | Kind::Number => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
         }
@@ -533,6 +542,10 @@ fn usage(command: &Command) -> String {
         }
     }
     for Field { name, kind, .. } in optional {
+        if *kind == Kind::Flag {
+            usage += &format!(" [--{name}]");
+            continue;
+        }
         usage += &format!(" [--{name} <{}>]", kind_name(kind));
     }
     if command.args.iter().any(|field| field.kind == Kind::Program) {
@@ -549,6 +562,9 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Tab => "tab".to_owned(),
         Kind::Pane => "pane".to_owned(),
         Kind::Percent => "percent".to_owned(),
+        Kind::Number => "number".to_owned(),
+        Kind::Flag => "true|false".to_owned(),
+        Kind::Rows => "rows".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
@@ -610,6 +626,10 @@ fn list(commands: &[&Command]) -> String {
 
 /// The types that have a form of their own, and everything else by its shape.
 fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
+    if command.result.iter().any(|field| field.kind == Kind::Rows) {
+        *text += &rows(command, &result);
+        return;
+    }
     for Field { name, kind, .. } in &command.result {
         // A project from a newer server that this program cannot read is shown by its shape.
         let form = match (kind, result.get(name)) {
@@ -630,6 +650,23 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
         }
     }
     show_fields(text, 0, &result);
+}
+
+/// The rows of a terminal as they are, so that they can go into a file or another program. Without
+/// the empty ones at the end.
+fn rows(command: &Command, result: &Map<String, Value>) -> String {
+    let fields = command.result.iter().filter(|f| f.kind == Kind::Rows);
+    let rows = fields.filter_map(|field| result.get(&field.name)?.as_array());
+    let mut text = String::new();
+    for row in rows.flatten().filter_map(Value::as_str) {
+        // A server takes them out, but this goes to a terminal, and the server can be an older one.
+        text.extend(row.chars().filter(|c| !c.is_control()));
+        text.push('\n');
+    }
+    match text.trim_end_matches('\n') {
+        "" => String::new(),
+        rows => format!("{rows}\n"),
+    }
 }
 
 /// One line for each project.
@@ -856,5 +893,23 @@ fn show(text: &mut String, indent: usize, value: &Value) {
         }
         Value::String(value) => *text += &format!(" {}\n", clean(value)),
         value => *text += &format!(" {value}\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server of today sends none, so nothing from outside can test this.
+    #[test]
+    fn no_row_of_a_server_moves_the_cursor_of_a_reader() {
+        let command = serde_json::json!({
+            "name": "pane.capture", "about": "", "args": [],
+            "result": [{"name": "screen", "about": "", "type": "rows", "optional": false}],
+        });
+        let command = serde_json::from_value(command).unwrap();
+        let result = serde_json::json!({"screen": ["a\u{1b}[2Jb\u{9b}1mc\u{7f}", "", "漢", ""]});
+        let text = rows(&command, result.as_object().unwrap());
+        assert_eq!(text, "a[2Jb1mc\n\n漢\n");
     }
 }

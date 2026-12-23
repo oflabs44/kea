@@ -6,6 +6,7 @@ mod client;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+mod screens;
 mod strange;
 mod workers;
 

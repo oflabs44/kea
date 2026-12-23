@@ -19,3 +19,4 @@
 2 {"jsonrpc":"2.0","id":15,"error":{"code":112,"message":"a project has it","data":{"reason":"in_use"}}}
 2 {"jsonrpc":"2.0","id":16,"error":{"code":113,"message":"no such worker","data":{"reason":"no_such_worker"}}}
 2 {"jsonrpc":"2.0","id":17,"error":{"code":114,"message":"stopped","data":{"reason":"stopped"}}}
+2 {"jsonrpc":"2.0","id":18,"result":{"name":"pane.capture","short":"capture","about":"Print the screen","args":[{"name":"lines","about":"How many","type":"number","optional":true},{"name":"unwrap","about":"Join them","type":"flag","optional":true}],"result":[{"name":"screen","about":"The screen","type":"rows","optional":false}]}}

@@ -94,6 +94,8 @@ A running shell or Claude Code ends when the owner of its terminal ends. So:
 - On Linux, the user's services must be allowed to run after logout (lingering). Kea checks this and tells the user. It does not change it. Without a systemd user manager, or on a Mac where the user is not logged in at the screen, a worker starts as a child of the server in a session of its own. `kea server show` says which way is used.
 - At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered. The folder also has `machine`, which says which Kea this is, and `w/<worker>/`, one folder for each worker. `machine` is apart from the saved state, so when that is lost, the running workers still belong to this server.
 
+**What the screens cost.** The server has one for each terminal: about 2 MB when it is empty, 7 MB with 10,000 plain rows of 80 columns, and about 16 MB at most for the rows before the screen. There is no limit for all of them together. They take turns on one thread, and a program whose output costs far more than normal [loses some of it on its screen](protocol.md#output-that-costs-too-much), so that it stops no other.
+
 Pi Roam also has one process per conversation, but its server stops the workers when it closes, because they can start again from a store. A terminal cannot, so Kea's workers outlive the server.
 
 ### Two programs
@@ -184,6 +186,7 @@ A machine can have more than one address, such as one in the home network and on
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |
+| `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea events` | Prints each change as it comes |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |

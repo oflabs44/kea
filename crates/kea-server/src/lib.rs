@@ -4,12 +4,14 @@
 //! - Each connection has a task of its own, which only waits for its own client.
 //! - Each worker has a task of its own too, which is the only one that waits for it.
 //! - One thread writes the state to disk.
+//! - One thread has the screens of all terminals ([`engine`]).
 
 mod background;
 mod commands;
 mod connection;
 mod core;
 mod ending;
+mod engine;
 mod environment;
 mod file;
 mod launch;
