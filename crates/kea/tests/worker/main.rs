@@ -301,11 +301,12 @@ fn watch_gives_the_state_the_cut_the_size_and_the_output_in_order() {
 
     server.start_plain(2, &["echo", "plain"]).unwrap();
     server.watch(2, 0).unwrap();
-    let got = server.next();
-    let Got::Output(output) = got else {
-        panic!("a plain program has no size: {got:?}");
-    };
-    assert_eq!((output.at, &output.bytes[..]), (0, &b"plain\n"[..]));
+    let output = server.until(|got| match got {
+        Got::Output(output) => Some((output.at, output.bytes.clone())),
+        Got::Tell(Tell::Size { .. }) => panic!("a plain program has no size"),
+        _ => None,
+    });
+    assert_eq!(output, (0, b"plain\n".to_vec()));
 }
 
 #[test]
@@ -403,17 +404,25 @@ fn a_server_that_takes_nothing_is_closed_and_the_program_goes_on() {
 
 #[test]
 fn programs_take_turns() {
+    const LONG: u64 = 4 << 20;
     let worker = Worker::new();
     let (mut server, _) = worker.serve();
-    let mut ends = [0; 3];
     for id in 0..3 {
-        server.start(id, &["yes"]).unwrap();
+        server.sh(id, &letters(LONG, 'x'));
+    }
+    for id in 0..3 {
+        server.ended(id);
+    }
+    for id in 0..3 {
         server.watch(id, 0).unwrap();
     }
-    while ends.iter().any(|end| *end < 1 << 20) {
+    // Each has more to say than there is room for. When the first is done, the others are not far.
+    let mut ends = [0; 3];
+    while ends.iter().all(|end| *end < LONG) {
         let output = server.output();
         ends[output.program.0 as usize] = output.end();
     }
+    assert!(ends.iter().all(|end| *end > LONG / 2), "{ends:?}");
 }
 
 // ---- The time of output ----

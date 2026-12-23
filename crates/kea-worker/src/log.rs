@@ -109,6 +109,12 @@ impl Log {
         if (self.times.back()).is_none_or(|(_, last)| time.0 >= last.0 + STEP) {
             self.times.push_back((self.end(), time));
         }
+        let need = self.bytes.len() + bytes.len();
+        if need > self.bytes.capacity() {
+            // Twice as much, as it would by itself, but not above the limit.
+            let more = (need * 2).min(LIMIT) - self.bytes.len();
+            self.bytes.reserve_exact(more);
+        }
         self.bytes.extend(bytes);
     }
 

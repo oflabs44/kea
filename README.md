@@ -18,6 +18,15 @@ mise exec -- cargo run -p kea -- --help
 mise run check   # every check that CI runs
 ```
 
+To try a worker, the process that keeps programs running, start one and connect to it from a second terminal. It shows a shell, and you type whole lines. End the second command with `Ctrl+C` and run it again: the shell goes on.
+
+```sh
+mkdir -p /tmp/kea-try && mise exec -- cargo run -p kea -- worker --socket /tmp/kea-try/socket --state /tmp/kea-try --project try --machine 00112233445566778899aabbccddeeff
+mise exec -- cargo run -p kea --example try-worker -- /tmp/kea-try/socket 00112233445566778899aabbccddeeff
+```
+
+The worker ends after 10 seconds if nothing connects, and when the shell ends (`exit`).
+
 ## Status
 
 Milestone A, the four trials, is done: see [the decisions](docs/decisions/). Milestone B, the server without a window, is in progress. The earlier version is in the repository `kea-v1`.

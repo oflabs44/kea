@@ -74,7 +74,7 @@ Each side sends one hello, before anything else. The side that connected starts.
 
 The hello has its own kind of frame and is not a JSON-RPC request: both sides send one, nobody answers it, and it must be readable for ever, also if the messages change.
 
-**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`.
+**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`, or when no whole hello came in 5 seconds.
 
 The hello does not say what each side can do. On this link, refusals do that job. Such a field is for the link to a client.
 
@@ -88,7 +88,7 @@ The hello does not say what each side can do. On this link, refusals do that job
 
 - The numbers count for one link. A change between client and server does not make a worker old.
 - **A version alone never makes a server end a worker.** The server shows a worker that it cannot use.
-- When they do not fit, the worker keeps the connection, sends no `programs`, and refuses everything with `version`, except `become`. So a new server can still update a worker that is too old for it.
+- When they do not fit, the worker keeps the connection, sends no `programs`, and refuses everything with `version`, also input and a state, except `become`. So a new server can still update a worker that is too old for it.
 - **Frozen in every version:** the length and the kind of a frame, and the fields of the hello, the request `become`, and an error with its codes, both with their JSON-RPC envelope. None of them ever changes or goes away. A new optional field is allowed. Without this, two versions that do not fit could not find that out, or solve it.
 
 ### One server at a time
@@ -119,7 +119,8 @@ When the connection ends before the answer, the next list of programs says if a 
 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
-- `folder`: an absolute path.
+- `folder`: an absolute path, or the start is refused with `invalid_params`.
+- The number of programs has a limit, because the system limits the open files of a process: about 1000 on Linux and 240 on macOS. A start above it is refused with `system`.
 - `env`: pairs of name and value. A name is not empty and has no `=`, or the start is refused with `invalid_params`: the sender leaves such a variable out. See [The environment](#the-environment).
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
@@ -136,7 +137,7 @@ The worker knows no notifications from the server, and skips each one.
 
 After `become`, the server sends nothing until the next hello, or until a refusal that is not `way_back`. It keeps typed keys until then, because what waits in a connection that ends is lost.
 
-**End of a worker:** a new worker waits for its first program. If it has none when its server connection closes, and no new server took its place, it ends. This does not count for a `become`. When its last program is forgotten, it sends the result of that `forget` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
+**End of a worker:** a new worker waits 10 seconds for its first server, and then for its first program. If no server comes, or if it has no program when its server connection closes and no new server took its place, it ends. A server that comes too late starts a new one: nothing is lost. This does not count for a `become`. When its last program is forgotten, it sends the result of that `forget` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
 
 ## From the worker to the server
 
@@ -155,7 +156,7 @@ The answers to requests, and these notifications:
 - A worker sends no requests in this version.
 - An answer that makes no sense, such as one with a result and an error, still ends the request with its `id`. The server then does not know if it was done, as when the connection ends.
 - `size`, `cut`, output, and state go only to a server that watches the program, in the order of the output. `ended` and `input_dropped` can come at any time after the list.
-- **`ended` comes after the last output.** The worker says it, and puts it in `state`, only after it took in everything that the terminal or pipe held when the program ended. `end` is the place after that. A server that watches gets all output before `end` first. More can follow when another process still has the terminal open.
+- **`ended` comes after the last output.** The worker says it, and puts it in `state`, only after it took in everything that the terminal or pipe held when the program ended. `end` is the place after that. A server that watches gets all output before `end` first. More can follow when another process still has the terminal open. Between the end of the process and `ended`, the program is still `running` in the list and for `forget`, but input and `resize` are already refused with `ended`.
 - The programs come after the hello and not in it, so that a server can always read the hello, also when a newer worker describes its programs in another way.
 
 ### What `watch` sends
@@ -165,7 +166,7 @@ A second `watch` for a program replaces the first. The worker does this, in this
 1. It sends the result `{}`: after the last frame of the old watch, and before the first of the new one.
 2. If the output at `from` is gone and there is a state for a later place, it sends the state and goes on from there.
 3. If the output at the place where it is now is gone too, it sends `cut` from there to the start of the log, and goes on from there.
-4. For a terminal, it sends `size`: before the first output, and again after each `cut`. A plain program has no size.
+4. For a terminal, it sends `size`: before the first output, also after a state, and again after each `cut`. It does not wait for output to do so. A plain program has no size.
 5. It sends the output, with a new `size` where it changed.
 
 **A program waits while its watcher is slow.** The worker then stops reading, and the terminal fills. A full log drops its oldest output, but never what a connected watcher did not get yet. So output is lost only when nobody watches the program, also after the worker closed a connection that took nothing for 5 seconds.
@@ -174,7 +175,7 @@ A second `watch` for a program replaces the first. The worker does this, in this
 
 The server does not answer a question that is older than 1 second, because a late answer can land in a shell as typed text. So each output frame has a time, in ms: **when the worker read its first byte.**
 
-- A frame does not mix output that the worker read more than 250 ms apart.
+- A frame does not mix output that the worker read more than 250 ms apart. The worker keeps one time for such a piece, and a frame that starts inside it has the time of the piece. So a time can be up to 250 ms before the read, and never after it.
 - **Output that waited because the worker did not read** (a slow server, `become`) gets the time when the worker stopped reading, until the worker has caught up. It can be that old, and nobody knows better.
 - The log keeps the times, also through `become` and a way back. Old output that a new server gets has its old time.
 
@@ -263,7 +264,7 @@ We ran bash, zsh, and fish on Linux. A program in the foreground has a group of 
 - A process in the session need not be a job: a helper of the prompt looks the same. The pane is then hidden and not closed, which loses nothing. The names are there so that the server can learn about such helpers.
 - A program that made a session of its own (`setsid`) is not in the list. Closing the terminal does not end it either.
 
-After the program ended, `inspect` lists what is left of its session, without the program itself, and `foreground` is null.
+After the program ended, `inspect` lists what is left of its session, without the program itself, and `foreground` is null. A process that ended, and that its parent did not collect yet, is never in the list.
 
 **For a plain program**, `inspect` gives the same list, and `foreground` is always null. So the server can see language servers that outlive their Neovim.
 
