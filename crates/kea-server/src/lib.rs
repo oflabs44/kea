@@ -13,6 +13,7 @@ mod ending;
 mod environment;
 mod file;
 mod launch;
+mod launchd;
 mod link;
 mod login;
 mod model;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 pub use background::{Outcome, start};
+pub use launchd::{START_JOB, start_job};
 
 use crate::core::{Core, Phase};
 use crate::start::Starter;
@@ -66,17 +68,25 @@ pub enum Begun {
     ByHand,
     /// A command needed it: as a service of the user's systemd.
     Systemd,
+    /// The same, with a job of launchd.
+    Launchd,
     /// The same, as a process in a session of its own.
     Session,
 }
 
 impl Begun {
-    pub const ALL: [Begun; 3] = [Begun::ByHand, Begun::Systemd, Begun::Session];
+    pub const ALL: [Begun; 4] = [
+        Begun::ByHand,
+        Begun::Systemd,
+        Begun::Launchd,
+        Begun::Session,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Begun::ByHand => "by_hand",
             Begun::Systemd => "systemd",
+            Begun::Launchd => "launchd",
             Begun::Session => "session",
         }
     }

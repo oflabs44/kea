@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout_at};
 
-use crate::launch::{self, Launch, Way};
+use crate::launch::{self, Launch, Way, What};
 use crate::{Begun, Config, file, private_folder};
 
 /// How long all of it may take, also the wait for somebody else who starts it.
@@ -62,7 +62,8 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
     let way = launch::way().await?;
     let begun = match way {
         Way::Systemd => Begun::Systemd,
-        Way::Session => Begun::Session,
+        Way::Launchd => Begun::Launchd,
+        Way::Session { .. } => Begun::Session,
     };
     let random = file::random().map_err(|e| e.to_string())?;
     let log = folder.join(LOG);
@@ -75,8 +76,10 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
             "--begun".as_ref(),
             begun.name().as_ref(),
         ],
-        // Not the same name each time: systemd can still be ending the one before.
-        unit: format!("kea-{}-server-{}", config.profile, &random[..8]),
+        profile: &config.profile,
+        what: What::Server,
+        // Not the same each time: systemd can still be ending the one before.
+        id: &random[..8],
         env: &ENV,
         errors: log.clone(),
     };

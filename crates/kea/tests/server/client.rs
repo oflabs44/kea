@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -34,34 +35,46 @@ pub struct Home {
 }
 
 /// How the server of a home starts workers.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code, reason = "each system has its own")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
     /// As services of the user's systemd.
     Systemd,
-    /// As children, as on macOS. The server gets no way to reach a systemd.
+    /// With jobs of launchd.
+    Launchd,
+    /// As children. The server gets no way to reach a systemd or launchd.
     Session,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code, reason = "each system has its own")]
 impl Way {
-    /// Whether this can be tested here. A Linux without a user manager fails, unless somebody says
-    /// that there is none, so that nobody thinks that it was tested.
+    /// Whether this can be tested here. A Linux without a user manager fails, and a Mac without a
+    /// user at the screen, unless somebody says so, so that nobody thinks that it was tested.
     pub fn works(self) -> bool {
-        if self == Way::Session {
-            return true;
-        }
-        if std::env::var_os("KEA_TEST_NO_SYSTEMD").is_some_and(|no| no == "1") {
+        let (name, skip, mut ask) = match self {
+            Way::Session => return true,
+            Way::Systemd => {
+                let mut ask = Command::new("systemctl");
+                ask.args(["--user", "show", "-P", "Version"]);
+                ("systemd", "KEA_TEST_NO_SYSTEMD", ask)
+            }
+            Way::Launchd => {
+                let user = Command::new("id").arg("-u").output().unwrap().stdout;
+                let user = String::from_utf8(user).unwrap();
+                let mut ask = Command::new("launchctl");
+                ask.args(["print", &format!("gui/{}", user.trim())]);
+                ("launchd", "KEA_TEST_NO_LAUNCHD", ask)
+            }
+        };
+        if std::env::var_os(skip).is_some_and(|no| no == "1") {
             // Not `eprintln!`, which the test harness keeps to itself.
-            let said = b"NOT TESTED with systemd, because of KEA_TEST_NO_SYSTEMD\n";
-            std::io::stderr().write_all(said).unwrap();
+            let said = format!("NOT TESTED with {name}, because of {skip}\n");
+            std::io::stderr().write_all(said.as_bytes()).unwrap();
             return false;
         }
-        let mut ask = Command::new("systemctl");
-        let out = ask.args(["--user", "show", "-P", "Version"]).output();
         assert!(
-            out.is_ok_and(|out| out.status.success()),
-            "there is no systemd for this user. Set KEA_TEST_NO_SYSTEMD=1 to test without it"
+            ask.output().is_ok_and(|out| out.status.success()),
+            "there is no {name} for this user. Set {skip}=1 to test without it"
         );
         true
     }
@@ -78,7 +91,12 @@ impl Home {
     /// with the brackets.
     pub fn with_workers(way: Way) -> Home {
         let profile = |count| format!("test-{}-{count}", std::process::id());
-        Home::with(way, "${A}", profile)
+        // A job file is XML.
+        let state = match way {
+            Way::Launchd => "${A}&<é>",
+            Way::Systemd | Way::Session => "${A}",
+        };
+        Home::with(way, state, profile)
     }
 
     fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
@@ -95,9 +113,16 @@ impl Home {
                     let profile = profile(count);
                     let units = match way {
                         Way::Systemd => format!("kea-{profile}-*"),
-                        Way::Session => String::new(),
+                        Way::Launchd | Way::Session => String::new(),
                     };
                     let guard = Guard::new(&format!("{}/", path.display()), &units);
+                    if cfg!(target_os = "macos") && way == Way::Session {
+                        // One that knows no user at the screen.
+                        let launchctl = path.join("no-launchd/launchctl");
+                        fs::create_dir(launchctl.parent().unwrap()).unwrap();
+                        fs::write(&launchctl, "#!/bin/sh\nexit 1\n").unwrap();
+                        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o700)).unwrap();
+                    }
                     return Home {
                         path,
                         profile,
@@ -162,6 +187,11 @@ impl Home {
         if self.way == Way::Session {
             command.env_remove("XDG_RUNTIME_DIR");
             command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+            if cfg!(target_os = "macos") {
+                let path = std::env::var("PATH").unwrap();
+                let first = self.path.join("no-launchd");
+                command.env("PATH", format!("{}:{path}", first.display()));
+            }
         }
         command
     }

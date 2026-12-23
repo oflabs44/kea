@@ -1,5 +1,5 @@
 //! Programs in panes, and the workers that hold them: a real server, real workers, and real
-//! programs. Each test runs with systemd and without it.
+//! programs. Each test runs with systemd or launchd, and without it.
 
 use std::fs;
 use std::process::{Command, Output};
@@ -21,6 +21,16 @@ macro_rules! both_ways {
             fn $test() {
                 if super::Way::Systemd.works() {
                     super::$test(super::Way::Systemd);
+                }
+            })*
+        }
+
+        #[cfg(target_os = "macos")]
+        mod launchd {
+            $(#[test]
+            fn $test() {
+                if super::Way::Launchd.works() {
+                    super::$test(super::Way::Launchd);
                 }
             })*
         }
@@ -797,8 +807,10 @@ fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
     let begin = Instant::now();
     let args = json!({"project": "shop", "app": "terminal", "program": ["sh"]});
     assert_eq!(client.call("tab.new", args).unwrap_err(), Reason::NoWorker);
-    // Far below the time that a worker has until it listens.
-    assert!(begin.elapsed() < Duration::from_secs(4));
+    // Without waiting until a worker is silent. Only for launchd nobody tells that `false` is no
+    // `kea`, and it has 5 seconds.
+    let most = if way == Way::Launchd { 9 } else { 4 };
+    assert!(begin.elapsed() < Duration::from_secs(most));
     let state = client.state();
     assert!(all(&state).is_empty() && state.workers.is_empty());
 }
