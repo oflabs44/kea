@@ -1,0 +1,4 @@
+[env]
+# libghostty-vt reads what programs write, and nobody can trust that. So it keeps Zig's checks
+# (bounds, overflow) in a release build, and is no slow debug build in a debug one. As in Kea v1.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseSafe"

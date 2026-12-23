@@ -303,6 +303,23 @@ impl Argument for Percent {
     }
 }
 
+/// Rows of a terminal.
+pub struct Rows(pub Vec<String>);
+
+impl Argument for Rows {
+    fn kind() -> Kind {
+        Kind::Rows
+    }
+
+    fn read(value: Value) -> Option<Rows> {
+        from_json(value).map(Rows)
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+}
+
 fn json(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("the state has only string keys")
 }
@@ -337,6 +354,8 @@ arguments! {
     TabId => Kind::Tab,
     PaneId => Kind::Pane,
     WorkerId => Kind::Text,
+    u64 => Kind::Number,
+    bool => Kind::Flag,
     Vec<PaneId> => Kind::List(Box::new(Kind::Pane)),
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),

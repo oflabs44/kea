@@ -635,6 +635,11 @@ impl Model {
             .collect()
     }
 
+    /// Whether a pane has this program.
+    pub fn has_pane(&self, worker: &WorkerId, program: ProgramId) -> bool {
+        self.terminal(worker, program).is_some()
+    }
+
     fn terminal(&self, worker: &WorkerId, program: ProgramId) -> Option<(PaneId, Life)> {
         let all = self.terminals(self.project_of(worker)?);
         let found = all.into_iter().find(|(_, id, _)| *id == program);

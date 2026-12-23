@@ -10,7 +10,7 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 
 ## Build and run
 
-You need [mise](https://mise.jdx.dev). It installs the Rust and `just` versions that `mise.toml` pins.
+You need [mise](https://mise.jdx.dev). It installs the Rust, Zig, and `just` versions that `mise.toml` pins. The first build downloads the source of Ghostty's terminal library and builds it with Zig, which takes one to four minutes more. Zig downloads five packages for it (uucode, Highway, Wuffs, translate_c, and aro), checks them by the hashes in the library's `build.zig.zon` files, and keeps them in `~/.cache/zig`, outside this folder.
 
 ```sh
 mise trust && mise install
@@ -18,7 +18,7 @@ mise exec -- cargo run -p kea -- --help
 just check   # every check that CI runs
 ```
 
-To try the server, start it, and use it from a second terminal. It keeps its state in `~/.local/state/kea-dev`. Panes have no programs yet.
+To try the server, start it, and use it from a second terminal. It keeps its state in `~/.local/state/kea-dev`.
 
 ```sh
 mise exec -- cargo run -p kea -- serve
@@ -27,6 +27,7 @@ mise exec -- cargo run -p kea -- project new shop --folder .
 mise exec -- cargo run -p kea -- tab new shop
 mise exec -- cargo run -p kea -- project list
 mise exec -- cargo run -p kea -- project show shop
+mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 ```
 
 To try a worker, the process that keeps programs running, start one and connect to it from a second terminal. It shows a shell, and you type whole lines. End the second command with `Ctrl+C` and run it again: the shell goes on.
