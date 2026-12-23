@@ -11,7 +11,7 @@ use kea_protocol::state::{Content, Layout, Life, Pane, PaneId, State, Worker, Wo
 use kea_protocol::worker::Exit;
 use serde_json::json;
 
-use crate::client::{Client, Home, Server, Way, eventually};
+use crate::client::{Client, Home, LIMIT, Server, Way, eventually};
 
 macro_rules! both_ways {
     ($($test:ident)*) => {
@@ -99,8 +99,49 @@ fn life(client: &mut Client, pane: u64) -> Option<Life> {
     }
 }
 
+/// Waits until it is so. If that never comes, it says all that can tell why.
 pub fn becomes(client: &mut Client, pane: u64, what: &str, so: impl Fn(Option<Life>) -> bool) {
-    eventually(what, || so(life(client, pane)));
+    let until = Instant::now() + LIMIT;
+    loop {
+        let last = life(client, pane);
+        if so(last) {
+            return;
+        }
+        if Instant::now() >= until {
+            let seen = seen(client);
+            panic!("never: {what}. Pane {pane} is {last:?}\n{seen}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What the server says, and what the system says about the processes of its workers. A program that
+/// ended and that its worker did not see is a zombie there (`Z`). On macOS, one that hangs in its
+/// end has an `E`.
+fn seen(client: &mut Client) -> String {
+    let state = client.state();
+    let mut said = format!("{:#?}\n{:#?}\n", state.projects, state.workers);
+    let mut ps = Command::new("ps");
+    let ps = ps.args(["-A", "-o", "pid,ppid,pgid,stat,wchan,command"]);
+    let ps = String::from_utf8_lossy(&ps.output().unwrap().stdout).into_owned();
+    let column = |line: &str, at| {
+        let number = line.split_whitespace().nth(at);
+        number.and_then(|n| n.parse::<u32>().ok())
+    };
+    for worker in &state.workers {
+        let (WorkerState::Running { pid } | WorkerState::Orphan { pid }) = worker.state else {
+            continue;
+        };
+        // Each program leads a group. What it left has the group, and another parent.
+        let programs = ps.lines().filter(|line| column(line, 1) == Some(pid));
+        let groups: Vec<_> = programs.map(|line| column(line, 0)).collect();
+        for line in ps.lines() {
+            if column(line, 0) == Some(pid) || groups.contains(&column(line, 2)) {
+                said += &format!("{line}\n");
+            }
+        }
+    }
+    said
 }
 
 pub fn is_running(life: Option<Life>) -> bool {
