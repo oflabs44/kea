@@ -74,10 +74,11 @@ impl Home {
     }
 
     /// For real workers. They have a profile of their own, because their services share one place.
-    /// Their folder has the name of a variable, which systemd must not replace.
+    /// Their folder has a name that systemd must not replace. In a longer word, it does that only
+    /// with the brackets.
     pub fn with_workers(way: Way) -> Home {
         let profile = |count| format!("test-{}-{count}", std::process::id());
-        Home::with(way, "$HOME", profile)
+        Home::with(way, "${A}", profile)
     }
 
     fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
