@@ -534,6 +534,11 @@ fn decode_placed(content: &[u8]) -> Result<(ProgramId, Place, &[u8]), Malformed>
 
 impl<'a> State<'a> {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
+        Ok([&self.encode_start()?, self.bytes].concat())
+    }
+
+    /// The frame up to `bytes`, which come right after it. They can be many, so this copies none.
+    pub fn encode_start(&self) -> Result<Vec<u8>, TooLong> {
         let Size {
             cols,
             rows,
@@ -542,7 +547,8 @@ impl<'a> State<'a> {
         } = self.size;
         let size = [cols.get(), rows.get(), cell_width, cell_height].map(u16::to_be_bytes);
         let (program, at) = (self.program.0.to_be_bytes(), self.at.0.to_be_bytes());
-        frame::encode(STATE, &[&program, &at, size.as_flattened(), self.bytes])
+        let parts = [&program, &at, size.as_flattened()];
+        frame::encode_start(STATE, &parts, self.bytes.len())
     }
 
     fn decode(content: &'a [u8]) -> Result<State<'a>, Malformed> {

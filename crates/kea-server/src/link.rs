@@ -144,7 +144,7 @@ impl Link {
     pub fn to_nobody() -> (Link, impl FnMut() -> Option<Vec<u8>>) {
         let (give, mut jobs) = mpsc::unbounded_channel();
         let said = move || match jobs.try_recv() {
-            Ok(Job::Say(said)) => Some(said.bytes),
+            Ok(Job::Say(Said { bytes, .. }) | Job::Keep(Kept { bytes, .. })) => Some(bytes),
             _ => None,
         };
         (Link(give), said)
@@ -646,10 +646,12 @@ impl Talk<'_> {
             bytes: &kept.bytes,
         };
         // The engine makes none that is too long.
-        let Ok(frame) = state.encode() else {
+        let Ok(start) = state.encode_start() else {
             return Ok(());
         };
-        self.write(&frame).await?;
+        self.write(&start).await?;
+        self.write(&kept.bytes).await?;
+        self.task.core.engine.give_back(kept.bytes);
         if kept.passes {
             let (core, id) = (&self.task.core, &self.task.id);
             core.learn(|model| model.screen(id, kept.program, Event::Passed));
