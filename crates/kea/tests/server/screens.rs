@@ -349,7 +349,7 @@ print $log "done 0 0\n"; sleep 1000;
 /// Asks, waits for the file `go`, and asks again from another place. Writes down what comes.
 const ASKS_TWICE: &str = r#"
 use Time::HiRes qw(sleep); $| = 1; my $home = $ARGV[0]; my $all = "";
-sub note { open(my $f, ">", "$home$_[0]"); print $f $_[1]; close $f }
+sub note { open(my $f, ">", "${home}new"); print $f $_[1]; close $f; rename("${home}new", "$home$_[0]") }
 system("stty raw -echo"); note("ready", ""); sleep 0.01 until -e "${home}away";
 print "\e[1;5H\e[6n"; note("asked", ""); sleep 0.01 until -e "${home}go"; print "\e[1;9H\e[6n";
 while ($all !~ /;9R/) { sysread(STDIN, $all, 4096, length $all) or last }
