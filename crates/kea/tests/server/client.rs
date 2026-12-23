@@ -18,7 +18,7 @@ use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
 /// Far more than anything here takes. A test that needs it has failed.
-const LIMIT: Duration = Duration::from_secs(60);
+pub const LIMIT: Duration = Duration::from_secs(60);
 
 /// Everything that belongs to one test: a home folder with the state of its profiles.
 pub struct Home {

@@ -12,7 +12,7 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{Position, ProjectId};
 use serde_json::{Value, json};
 
-use crate::client::{Home, eventually};
+use crate::client::{Home, LIMIT, eventually};
 
 /// A `kea events` that is killed when this is dropped.
 struct Follower(Child);
@@ -189,6 +189,15 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
     }
     assert_eq!(copy.projects(), end.projects);
     assert!(events < CHANGES, "several changes come as one");
+
+    // A reader that goes in the middle of a line that it has no room for.
+    for n in 0..100 {
+        let args = json!({"project": 1, "name": format!("site {n}")});
+        agent.call("project.rename", args).unwrap();
+    }
+    drop(output);
+    let (status, error) = slow.end();
+    assert!(status.success() && error.is_empty(), "{status}: {error}");
 }
 
 #[test]
@@ -217,6 +226,8 @@ fn a_client_finds_its_answer_by_the_id_and_keeps_the_events() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        // Then it closes, so a client that waits for what it lost fails.
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
         let mut asked = 0;
         while let Ok(Some(frame)) = frame::read(&mut stream, &mut Vec::new()) {
             let id = match FromClient::decode(frame).unwrap() {
