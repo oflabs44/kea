@@ -8,6 +8,8 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use kea_protocol::frame::TooLong;
+use kea_protocol::handover::{self, Tie};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
 use kea_protocol::worker::{
@@ -15,7 +17,7 @@ use kea_protocol::worker::{
     Start, Target, Time,
 };
 
-use crate::log::{Log, Saved};
+use crate::log::{Log, Next, Saved, Watch};
 use crate::sys::{self, OpenFiles, Receiver, Session};
 
 /// The most output that is read from one program before the others get their turn, in bytes.
@@ -56,6 +58,7 @@ pub struct Dropped {
 
 pub struct Program {
     pid: u32,
+    tie: Tie,
     command: Text,
     folder: Text,
     kind: Kind,
@@ -73,7 +76,7 @@ enum Kind {
         /// The program's side, open as long as the worker's. When the last one closes it, macOS
         /// waits 0.6 seconds for the worker to read, and then drops the output. While it is open
         /// here, a program that ends waits until all is read.
-        _theirs: File,
+        theirs: File,
         /// Questions before this place have their answers.
         answered: Place,
         /// Input that the program did not take yet.
@@ -159,7 +162,7 @@ impl Program {
         let (kind, session) = match size {
             Some(_) => {
                 let kind = Kind::Terminal {
-                    _theirs: theirs,
+                    theirs,
                     answered: Place(0),
                     input: VecDeque::new(),
                 };
@@ -170,6 +173,7 @@ impl Program {
         let pid = sys::spawn(&mut run, session, files).map_err(|e| not_started(&e, to))?;
         Ok(Program {
             pid,
+            tie: Tie::Child,
             command,
             folder,
             kind,
@@ -233,11 +237,22 @@ impl Program {
         matches!(self.life, Life::Draining { .. }) || matches!(self.pace, Pace::Behind { .. })
     }
 
+    /// Whether to look now and then if it ended: the system tells only a parent.
+    pub fn ends_unseen(&self) -> bool {
+        matches!((self.life, self.tie), (Life::Running, Tie::Adopted { .. }))
+    }
+
     /// Notes if the process ended.
     pub fn look_for_exit(&mut self) {
-        if let Life::Running = self.life
-            && let Some(exit) = sys::exit_of(self.pid)
-        {
+        let Life::Running = self.life else { return };
+        let exit = match self.tie {
+            Tie::Child => sys::exit_of(self.pid),
+            // One that the system says nothing about counts as running.
+            Tie::Adopted { started } => sys::started(self.pid)
+                .is_ok_and(|now| now.is_none() || now != started)
+                .then_some(Exit::Unknown),
+        };
+        if let Some(exit) = exit {
             let left = HELD_BY_THE_SYSTEM;
             self.life = Life::Draining { exit, left };
         }
@@ -379,25 +394,51 @@ impl Program {
         }
     }
 
+    /// Whether the process ID is still the one of this program, for sure. Everything that uses the
+    /// ID asks this last: right before a signal, and right after a list, which is then of this
+    /// program too.
+    ///
+    /// Between this and the signal is a very short time in which the program can end and its ID go
+    /// to a stranger. On Linux, `pidfd_send_signal` can close this gap later.
+    fn prove(&self) -> Result<(), No> {
+        let proven = match self.tie {
+            Tie::Child => true,
+            Tie::Adopted { started } => {
+                started.is_some() && sys::started(self.pid).is_ok_and(|now| now == started)
+            }
+        };
+        let why = "after a failed update, the worker cannot prove which process this is";
+        proven
+            .then_some(())
+            .ok_or_else(|| no(Reason::Unproven, why))
+    }
+
+    /// Every process in the session of this program.
+    fn session(&self) -> Result<Vec<Process>, No> {
+        let all = sys::session(self.pid).map_err(|e| system(&e))?;
+        self.prove()?;
+        Ok(all)
+    }
+
     pub fn signal(&self, to: Target, signal: Signal) -> Result<(), No> {
-        let over = self.ended().is_some();
+        let send = |to| sys::signal(to, signal).map_err(|e| system(&e));
         let sent = match to {
             Target::Foreground if matches!(self.kind, Kind::Plain) => {
                 return Err(no(Reason::NoTerminal, "the program has no terminal"));
             }
-            Target::Foreground | Target::Program if over => return Err(ended()),
-            Target::Foreground => sys::session(self.pid).and_then(|all| {
+            Target::Foreground | Target::Program if self.ended().is_some() => return Err(ended()),
+            Target::Foreground => self.session().and_then(|all| {
                 self.foreground(&all)
-                    .map_or(Ok(()), |group| sys::signal(Receiver::Group(group), signal))
+                    .map_or(Ok(()), |group| send(Receiver::Group(group)))
             }),
-            Target::Program => sys::signal(Receiver::Process(self.pid), signal),
+            Target::Program => (self.prove()).and_then(|()| send(Receiver::Process(self.pid))),
             Target::Session => self.signal_session(signal),
         };
         if let (Signal::Kill, Kind::Terminal { .. }) = (signal, &self.kind) {
             // On macOS, one that ends while `Ctrl+S` holds its output waits, and no signal helps.
             sys::go_on(&self.output);
         }
-        sent.map_err(|e| system(&e))
+        sent
     }
 
     /// The group in the foreground of the terminal, if one of these processes of the session is in
@@ -411,16 +452,24 @@ impl Program {
     /// Signals every process of the session, and looks again until there is no new one. An error
     /// only when no process could get it: one of another user, such as `sudo`, cannot.
     ///
-    /// Between the list and the signal is a very short time in which a process can end and its
-    /// number go to a stranger. On Linux, a `pidfd` can close this gap later.
-    fn signal_session(&self, signal: Signal) -> io::Result<()> {
+    /// After a way back, it can look again only while the program itself lives. The gap of
+    /// [`Program::prove`] is here for each process of the list.
+    fn signal_session(&self, signal: Signal) -> Result<(), No> {
         /// A program that starts others all the time must not hold up the worker.
         const MOST_LOOKS: usize = 20;
         let mut known = BTreeSet::new();
         let (mut reached, mut denied) = (false, None);
         for _ in 0..MOST_LOOKS {
             let mut found = false;
-            for process in sys::session(self.pid)? {
+            let all = match self.session() {
+                // The signal ended the program, and with it the proof.
+                Err(No {
+                    reason: Reason::Unproven,
+                    ..
+                }) if !known.is_empty() => break,
+                all => all?,
+            };
+            for process in all {
                 if known.insert(process.pid) {
                     found = true;
                     match sys::signal(Receiver::Process(process.pid), signal) {
@@ -434,13 +483,13 @@ impl Program {
             }
         }
         match denied {
-            Some(e) if !reached => Err(e),
+            Some(e) if !reached => Err(system(&e)),
             _ => Ok(()),
         }
     }
 
     pub fn inspect(&self) -> Result<Processes, No> {
-        let mut processes = sys::session(self.pid).map_err(|e| system(&e))?;
+        let mut processes = self.session()?;
         let foreground = match (&self.kind, self.life) {
             (Kind::Terminal { .. }, Life::Running) => self.foreground(&processes),
             _ => None,
@@ -462,11 +511,202 @@ impl Program {
                 Err(no(Reason::Running, "the program still runs"))
             }
             Life::Ended { .. } => {
-                sys::collect(self.pid);
+                // After a way back, the ID can be the one of another child by now.
+                if self.tie == Tie::Child {
+                    sys::collect(self.pid);
+                }
                 Ok(())
             }
         }
     }
+}
+
+// ---- Becoming another binary ----
+
+impl Program {
+    /// Whether the process ended, and its last output is still to be read.
+    pub fn is_draining(&self) -> bool {
+        matches!(self.life, Life::Draining { .. })
+    }
+
+    /// What this program is to a copy of the worker, if the copy has to go on without its parent.
+    /// It must be asked while the worker is the parent. An error: the copy could prove nothing.
+    pub fn tie_of_copy(&self) -> io::Result<Tie> {
+        let started = match (self.tie, self.life) {
+            (Tie::Adopted { .. }, _) => return Ok(self.tie),
+            (Tie::Child, Life::Ended { .. }) => None,
+            (Tie::Child, Life::Running | Life::Draining { .. }) => {
+                let started = sys::started(self.pid)?;
+                if started.is_none() && sys::exit_of(self.pid).is_none() {
+                    return Err(io::Error::other("a program runs, and is not in the list"));
+                }
+                started
+            }
+        };
+        Ok(Tie::Adopted { started })
+    }
+
+    /// The copy of the worker goes on: from now on it is not the parent.
+    pub fn untie(&mut self, tie: Tie) {
+        self.tie = tie;
+    }
+
+    /// The descriptors that the new binary needs.
+    pub fn descriptors(&self) -> impl Iterator<Item = RawFd> {
+        [self.output.as_raw_fd()].into_iter().chain(self.theirs())
+    }
+
+    fn theirs(&self) -> Option<RawFd> {
+        match &self.kind {
+            Kind::Terminal { theirs, .. } => Some(theirs.as_raw_fd()),
+            Kind::Plain => None,
+        }
+    }
+
+    /// Gives everything about this program to a new binary. It must be held, and not draining.
+    pub fn hand_over(
+        &self,
+        program: ProgramId,
+        say: &mut impl FnMut(Result<Vec<u8>, TooLong>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let since = match self.pace {
+            Pace::Current => sys::now(),
+            Pace::Behind { since } => since,
+        };
+        let about = handover::Program {
+            listed: wire::Program {
+                // Not the end of the log: another process can have written more since.
+                end: self.ended().map_or(self.log.end(), |(_, end)| end),
+                ..self.listed(program)
+            },
+            output: self.output.as_raw_fd(),
+            theirs: self.theirs(),
+            start: self.log.start(),
+            since,
+            tie: self.tie,
+        };
+        say(handover::Tell::Program(about).encode())?;
+        if let Some(Saved { at, size, bytes }) = self.log.saved() {
+            let (at, size) = (*at, *size);
+            say(wire::State {
+                program,
+                at,
+                size,
+                bytes,
+            }
+            .encode())?;
+        }
+        let mut all = Watch::new(self.log.start());
+        while let Some(next) = self.log.next(&mut all) {
+            say(match next {
+                Next::Size { at, size } => handover::Tell::Size { program, at, size }.encode(),
+                Next::Output { at, time, bytes } => wire::Output {
+                    program,
+                    at,
+                    time,
+                    bytes,
+                }
+                .encode(),
+                // Never: it begins where the log begins.
+                Next::State(_) | Next::Cut { .. } => continue,
+            })?;
+        }
+        if let Kind::Terminal { input, .. } = &self.kind {
+            let (front, back) = input.as_slices();
+            for bytes in front.chunks(TURN).chain(back.chunks(TURN)) {
+                let answers = Place(0);
+                say(Input {
+                    program,
+                    answers,
+                    bytes,
+                }
+                .encode())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A program that the binary before this one held. Its output and the rest come after this.
+    pub fn take_over(from: handover::Program) -> io::Result<Program> {
+        let wire::Program {
+            pid,
+            command,
+            folder,
+            kind,
+            state,
+            end,
+            ..
+        } = from.listed;
+        Ok(Program {
+            pid,
+            tie: from.tie,
+            command,
+            folder,
+            kind: match (kind, from.theirs) {
+                (wire::Kind::Terminal { answered, .. }, Some(theirs)) => Kind::Terminal {
+                    theirs: sys::take(theirs)?.into(),
+                    answered,
+                    input: VecDeque::new(),
+                },
+                (wire::Kind::Plain, None) => Kind::Plain,
+                _ => return Err(io::Error::other("only a terminal has two sides")),
+            },
+            output: sys::take(from.output)?.into(),
+            // The first read finds out.
+            source: Source::Open,
+            pace: Pace::Behind { since: from.since },
+            life: match state {
+                ProgramState::Running => Life::Running,
+                ProgramState::Ended(exit) => Life::Ended { exit, end },
+            },
+            log: Log::from(from.start),
+        })
+    }
+
+    /// Takes the next piece of what the binary before this one held, in its order.
+    pub fn restore(&mut self, piece: Piece) -> io::Result<()> {
+        let fits = match (piece, &mut self.kind) {
+            (Piece::Output { at, time, bytes }, _) if at == self.log.end() => {
+                self.log.push(bytes, time);
+                true
+            }
+            (Piece::Size { at, size }, Kind::Terminal { .. }) if at == self.log.end() => {
+                self.log.resize(size);
+                true
+            }
+            (Piece::State(state), Kind::Terminal { .. }) => {
+                self.log.restore(state);
+                true
+            }
+            (Piece::Input(bytes), Kind::Terminal { input, .. }) => {
+                input.extend(bytes);
+                true
+            }
+            _ => false,
+        };
+        let why = "a piece of a program does not fit";
+        fits.then_some(()).ok_or_else(|| io::Error::other(why))
+    }
+
+    /// Whether nothing is missing that this program needs.
+    pub fn is_whole(&self) -> bool {
+        matches!(self.kind, Kind::Terminal { .. }) == self.log.size().is_some()
+    }
+}
+
+/// A part of a program that comes from the binary before this one.
+pub enum Piece<'a> {
+    State(Saved),
+    Size {
+        at: Place,
+        size: Size,
+    },
+    Output {
+        at: Place,
+        time: Time,
+        bytes: &'a [u8],
+    },
+    Input(&'a [u8]),
 }
 
 fn ended() -> No {

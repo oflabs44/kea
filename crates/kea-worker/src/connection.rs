@@ -121,6 +121,8 @@ pub enum Link {
     Agreed,
     /// The versions do not fit: only `become` is possible.
     Unfit,
+    /// The worker went on as a copy after a failed `become`. It only says what waits, and closes.
+    Leaving,
 }
 
 /// What the server did not take yet.

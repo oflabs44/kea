@@ -76,6 +76,11 @@ Options:
   --machine <id>    The server it belongs to: 32 hexadecimal digits, lower case
   -h, --help        Show this help
 
+       kea worker --hand-over <number>
+
+Only a running worker that becomes this binary uses this. The number is an open
+descriptor, where it gives its programs.
+
 It speaks the protocol in docs/protocol.md. It ends when its last program is
 forgotten, or when its server goes before it had one.
 ";
@@ -84,6 +89,8 @@ forgotten, or when its server goes before it had one.
 enum Invocation {
     Say(String),
     Worker(Config),
+    /// Takes the place of the worker that hands over on this descriptor.
+    TakeOver(i32),
     Serve(kea_server::Config),
     Command(cli::Invocation),
 }
@@ -100,6 +107,7 @@ fn main() -> ExitCode {
     let text = match parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Say(text)) => text,
         Ok(Invocation::Worker(config)) => return done("worker", kea_worker::run(config)),
+        Ok(Invocation::TakeOver(from)) => return done("worker", kea_worker::take_over(from)),
         Ok(Invocation::Serve(config)) => return done("serve", kea_server::run(config)),
         Ok(Invocation::Command(command)) => return cli::run(command),
         Err(why) => {
@@ -164,7 +172,17 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     }
 }
 
-fn worker(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+fn worker(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--hand-over").is_some() {
+        return match (args.next(), args.next()) {
+            (Some(number), None) => (number.to_str().and_then(|n| n.parse().ok()))
+                .map(Invocation::TakeOver)
+                .ok_or("the value of '--hand-over' is not a number".to_owned()),
+            (None, _) => Err("'--hand-over' needs a value".to_owned()),
+            (_, Some(extra)) => Err(unknown(&extra)),
+        };
+    }
     let (mut state, mut project, mut machine) = (None, None, None);
     while let Some(option) = args.next() {
         let place = match option.to_str() {

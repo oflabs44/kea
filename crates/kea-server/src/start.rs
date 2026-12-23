@@ -183,7 +183,7 @@ impl Starter {
             let errors = File::create(folder.join(ERRORS))?;
             let mut worker = Command::new(&self.binary);
             // Nothing of the server's: whoever reads its output would wait for the worker too. And
-            // no environment, as it can hold secrets: the worker reads none, and each program comes
+            // no environment, as it can hold secrets: the worker needs none, and each program comes
             // with its own.
             worker.args(args).current_dir("/").env_clear();
             worker.stdin(Stdio::null()).stdout(Stdio::null());
