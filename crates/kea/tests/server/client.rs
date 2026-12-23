@@ -99,9 +99,18 @@ impl Home {
 
     /// A server that must not start: what it says.
     pub fn serve_fails(&self) -> String {
-        let out = self.kea(&["serve"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
+        let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
+        kea.arg("serve").stdout(Stdio::piped());
+        let mut process = kea.stderr(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        let out = process.stdout.take().unwrap();
+        BufReader::new(out).read_line(&mut line).unwrap();
+        if !line.is_empty() {
+            // One that starts would never end.
+            process.kill().unwrap();
+        }
+        let out = process.wait_with_output().unwrap();
+        assert_eq!((line.as_str(), out.status.code()), ("", Some(1)));
         String::from_utf8(out.stderr).unwrap()
     }
 }
