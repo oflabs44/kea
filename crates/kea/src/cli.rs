@@ -659,7 +659,7 @@ fn rows(command: &Command, result: &Map<String, Value>) -> String {
     let rows = fields.filter_map(|field| result.get(&field.name)?.as_array());
     let mut text = String::new();
     for row in rows.flatten().filter_map(Value::as_str) {
-        // Rows of a terminal have none, but this goes to one.
+        // A server takes them out, but this goes to a terminal, and the server can be an older one.
         text.extend(row.chars().filter(|c| !c.is_control()));
         text.push('\n');
     }
@@ -893,5 +893,23 @@ fn show(text: &mut String, indent: usize, value: &Value) {
         }
         Value::String(value) => *text += &format!(" {}\n", clean(value)),
         value => *text += &format!(" {value}\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server of today sends none, so nothing from outside can test this.
+    #[test]
+    fn no_row_of_a_server_moves_the_cursor_of_a_reader() {
+        let command = serde_json::json!({
+            "name": "pane.capture", "about": "", "args": [],
+            "result": [{"name": "screen", "about": "", "type": "rows", "optional": false}],
+        });
+        let command = serde_json::from_value(command).unwrap();
+        let result = serde_json::json!({"screen": ["a\u{1b}[2Jb\u{9b}1mc\u{7f}", "", "漢", ""]});
+        let text = rows(&command, result.as_object().unwrap());
+        assert_eq!(text, "a[2Jb1mc\n\n漢\n");
     }
 }

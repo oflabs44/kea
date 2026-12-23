@@ -380,6 +380,8 @@ fields! {
         lost: bool,
         /// How many of the oldest rows had no place in the answer
         left_out: u64,
+        /// Why `lines` is empty although there can be some: the full-screen program is in the middle of a very long sequence
+        lines_hidden: Option<bool>,
     }
 }
 
@@ -401,18 +403,12 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
     };
     let engine::Capture { shown, lost } = read?;
     let room = |rows: &[String]| rows.iter().map(|row| room_of(row)).sum::<usize>();
-    let Some(mut left) = MOST_TEXT.checked_sub(room(&shown.screen)) else {
+    let Some(left) = MOST_TEXT.checked_sub(room(&shown.screen)) else {
         return refuse(Reason::NoRoom, "the text of the screen is too long");
     };
-    let mut lines = shown.before;
-    // From the newest, as many as fit.
-    let fit = lines.iter().rev().take_while(|row| {
-        let rest = left.checked_sub(room_of(row));
-        left = rest.unwrap_or(left);
-        rest.is_some()
-    });
-    let left_out = lines.len() - fit.count();
-    lines.drain(..left_out);
+    let hidden = shown.before.is_none();
+    let mut lines = shown.before.unwrap_or_default();
+    let left_out = keep_newest(&mut lines, left);
     let mut notices = Vec::new();
     if lost {
         notices.push("some output never came to the server, so the text can be wrong".to_owned());
@@ -421,6 +417,11 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         notices.push(format!(
             "the oldest {left_out} rows had no place in the answer"
         ));
+    }
+    if hidden {
+        let why = "the program is in the middle of a very long sequence, so the rows behind it \
+                   cannot be read now";
+        notices.push(why.to_owned());
     }
     let cursor = |at: Option<u16>| at.map(|at| u64::from(at) + 1);
     let result = Captured {
@@ -434,6 +435,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         alternate: shown.alternate,
         lost,
         left_out: left_out as u64,
+        lines_hidden: hidden.then_some(true),
     };
     Ok(Answer { result, notices })
 }
@@ -471,10 +473,22 @@ fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> 
     }
 }
 
+/// Leaves out the oldest rows until the others fit in so many bytes. Gives how many it left out.
+fn keep_newest(lines: &mut Vec<String>, mut left: usize) -> usize {
+    let fit = lines.iter().rev().take_while(|row| {
+        let rest = left.checked_sub(room_of(row));
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    });
+    let left_out = lines.len() - fit.count();
+    lines.drain(..left_out);
+    left_out
+}
+
 /// The bytes of a text in a list, as JSON.
 fn room_of(text: &str) -> usize {
     let escaped = text.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
-    // Two quotes and a comma. The text of a terminal has no control characters.
+    // Two quotes and a comma. `kea-term` takes out the control characters.
     text.len() + escaped + 3
 }
 
@@ -1022,4 +1036,20 @@ fn pane_resize(draft: &mut Draft, args: PaneResize) -> Result<Resized, Refusal> 
     let pane = draft.model.resolve(&args.pane)?;
     let moved = (draft.model).resize(pane, args.direction, args.by)?;
     Ok(Resized { moved })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_rows_are_kept_when_not_all_fit() {
+        let rows = || ["old", "a \"b\"", "new"].map(str::to_owned).to_vec();
+        // As JSON with a comma: 6, 10, and 6 bytes.
+        for (room, kept) in [(22, 3), (21, 2), (16, 2), (15, 1), (5, 0)] {
+            let mut lines = rows();
+            assert_eq!(keep_newest(&mut lines, room), 3 - kept);
+            assert_eq!(lines, rows()[3 - kept..]);
+        }
+    }
 }

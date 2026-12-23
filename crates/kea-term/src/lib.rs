@@ -21,6 +21,10 @@ const MOST_BYTES: usize = 16 << 20;
 /// Nobody can draw images yet. So a program that asks for them hears no, and they take no memory.
 const IMAGES: u64 = 0;
 
+/// The most bytes of a sequence that is not finished. The library keeps them, because it can copy a
+/// terminal in the middle of one only when it has them. Longer ones are images or very long titles.
+const MOST_UNFINISHED: usize = 1 << 20;
+
 /// Cancels a sequence that is not finished.
 const CANCEL: u8 = 0x18;
 
@@ -46,12 +50,13 @@ fn check(call: &'static str, code: ffi::Result::Type) -> Result<(), Error> {
     }
 }
 
-/// What a person sees, as text.
+/// What a person sees, as text. No character in it does something to a terminal that shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     /// The rows before the screen that were asked for, the oldest first. While a program uses the
-    /// alternate screen, they are all rows of the normal one, also those that it covers.
-    pub before: Vec<String>,
+    /// alternate screen, they are all rows of the normal one, also those that it covers. `None`:
+    /// it is in the middle of a sequence that is too long, and they cannot be read until its end.
+    pub before: Option<Vec<String>>,
     /// Without the spaces at the end of each row.
     pub screen: Vec<String>,
     /// Row and column, from 0. `None`: the program hid it.
@@ -112,7 +117,8 @@ impl Screen {
         };
         let answer: unsafe extern "C" fn(ffi::Terminal, *mut c_void, *const u8, usize) = on_answer;
         let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, IMAGES);
-        let options: [(ffi::TerminalOption::Type, *const c_void); 5] = [
+        let most_unfinished = MOST_UNFINISHED;
+        let options: [(ffi::TerminalOption::Type, *const c_void); 6] = [
             (ffi::TerminalOption::USERDATA, screen.answers.cast()),
             (ffi::TerminalOption::WRITE_PTY, answer as *const c_void),
             (
@@ -126,6 +132,10 @@ impl Screen {
             (
                 ffi::TerminalOption::KITTY_IMAGE_STORAGE_LIMIT,
                 (&raw const images).cast(),
+            ),
+            (
+                ffi::TerminalOption::CONTINUATION_MAX_BYTES,
+                (&raw const most_unfinished).cast(),
             ),
         ];
         for (option, value) in options {
@@ -184,22 +194,24 @@ impl Screen {
         let last = u32::from(rows) - 1;
         let mut screen = terminal.rows(PointTag::ACTIVE, 0, last, wrapped)?;
         let before = match (before, alternate) {
-            (0, _) => Vec::new(),
-            (before, false) => terminal.history(before, wrapped)?,
-            (before, true) => {
-                let normal = terminal.normal()?;
-                let mut covered = normal.rows(PointTag::ACTIVE, 0, last, wrapped)?;
-                while covered.last().is_some_and(String::is_empty) {
-                    covered.pop();
+            (0, _) => Some(Vec::new()),
+            (before, false) => Some(terminal.history(before, wrapped)?),
+            (before, true) => match terminal.normal()? {
+                None => None,
+                Some(normal) => {
+                    let mut covered = normal.rows(PointTag::ACTIVE, 0, last, wrapped)?;
+                    while covered.last().is_some_and(String::is_empty) {
+                        covered.pop();
+                    }
+                    let more = before.saturating_sub(covered.len());
+                    let mut all = match more {
+                        0 => Vec::new(),
+                        more => normal.history(more, wrapped)?,
+                    };
+                    all.extend(covered);
+                    Some(all.split_off(all.len().saturating_sub(before)))
                 }
-                let more = before.saturating_sub(covered.len());
-                let mut all = match more {
-                    0 => Vec::new(),
-                    more => normal.history(more, wrapped)?,
-                };
-                all.extend(covered);
-                all.split_off(all.len().saturating_sub(before))
-            }
+            },
         };
         if wrapped == Wrapped::Rows {
             screen.resize(rows.into(), String::new());
@@ -242,7 +254,7 @@ impl Handle {
         }
         // SAFETY: It is valid until the terminal changes, and copied before that.
         let title = unsafe { std::slice::from_raw_parts(title.ptr, title.len) };
-        Ok(String::from_utf8_lossy(title).into_owned())
+        Ok(harmless(&String::from_utf8_lossy(title)))
     }
 
     /// The last rows before the screen in front.
@@ -295,7 +307,7 @@ impl Handle {
             return Ok(Vec::new());
         }
         let text = String::from_utf8_lossy(&text);
-        Ok(text.split('\n').map(str::to_owned).collect())
+        Ok(text.split('\n').map(harmless).collect())
     }
 
     /// As plain text, without the spaces at the end of a line.
@@ -349,13 +361,19 @@ impl Handle {
     }
 
     /// A copy that shows the normal screen, for a terminal that shows the alternate one. The library
-    /// reads only the screen in front, and to leave the alternate one would change both.
-    fn normal(&self) -> Result<Handle, Error> {
+    /// reads only the screen in front, and to leave the alternate one would change both. `None`: a
+    /// sequence is not finished, and the library no longer has its beginning.
+    fn normal(&self) -> Result<Option<Handle>, Error> {
         let (mut data, mut len) = (ptr::null_mut(), 0);
         // SAFETY: The terminal is valid, and so are the pointers to write to.
-        check("ghostty_snapshot_encode_alloc", unsafe {
+        let encoded = unsafe {
             ffi::ghostty_snapshot_encode_alloc(self.0, ptr::null(), &raw mut data, &raw mut len)
-        })?;
+        };
+        // For valid arguments, it documents only this reason for the code.
+        if encoded == ffi::Result::INVALID_VALUE {
+            return Ok(None);
+        }
+        check("ghostty_snapshot_encode_alloc", encoded)?;
         let mut copy = Handle(ptr::null_mut());
         // SAFETY: `data` has `len` bytes until it is freed, after the decoder.
         let made = unsafe {
@@ -377,8 +395,19 @@ impl Handle {
         made?;
         copy.write(&[CANCEL]);
         copy.write(b"\x1b[?1049l");
-        Ok(copy)
+        Ok(Some(copy))
     }
+}
+
+/// Without the characters that a terminal obeys: a row can have DEL, and a title also U+009B, which
+/// begins a sequence. And without those that turn the direction of text or end a line, because the
+/// library shows all text from left to right, in one row. Those that join emoji and letters stay.
+fn harmless(text: &str) -> String {
+    let harms = |c: char| {
+        let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}');
+        c.is_control() || turns
+    };
+    text.chars().filter(|c| !harms(*c)).collect()
 }
 
 unsafe extern "C" fn on_answer(
@@ -412,7 +441,7 @@ mod tests {
     fn it_reads_wide_wrapped_and_empty_rows() {
         let screen = after("0123456789abc\r\n\r\n漢字 e\u{301} x  ");
         let shown = screen.shown(5, Wrapped::Rows).unwrap();
-        assert_eq!(shown.before, ["0123456789"]);
+        assert_eq!(shown.before.unwrap(), ["0123456789"]);
         assert_eq!(shown.screen, ["abc", "", "漢字 e\u{301} x"]);
         assert_eq!(shown.cursor, Some((2, 9)));
 
@@ -427,7 +456,7 @@ mod tests {
     fn only_the_last_rows_before_the_screen_come() {
         let lines: String = (0..20).map(|n| format!("{n}\r\n")).collect();
         let shown = after(&lines).shown(3, Wrapped::Rows).unwrap();
-        assert_eq!(shown.before, ["15", "16", "17"]);
+        assert_eq!(shown.before.unwrap(), ["15", "16", "17"]);
         assert_eq!(shown.screen, ["18", "19", ""]);
     }
 
@@ -437,17 +466,51 @@ mod tests {
         let mut screen = after("a\r\nb\r\nc\r\nd\x1b[?1049h\x1b[H\x1b]2;title\x1b\\\x1b[?25lfull");
         for _ in 0..2 {
             let shown = screen.shown(100, Wrapped::Rows).unwrap();
-            assert_eq!(shown.before, ["a", "b", "c", "d"]);
+            assert_eq!(shown.before.unwrap(), ["a", "b", "c", "d"]);
             assert_eq!(shown.screen, ["full", "", ""]);
             assert!(shown.alternate);
             assert_eq!((shown.title.as_str(), shown.cursor), ("title", None));
         }
         let two = screen.shown(2, Wrapped::Rows).unwrap();
-        assert_eq!(two.before, ["c", "d"]);
+        assert_eq!(two.before.unwrap(), ["c", "d"]);
         screen.write(b"\x1b[?1049l");
         let shown = screen.shown(100, Wrapped::Rows).unwrap();
-        assert_eq!((shown.before.len(), shown.alternate), (1, false));
+        assert_eq!((shown.before.unwrap().len(), shown.alternate), (1, false));
         assert_eq!(shown.screen, ["b", "c", "d"]);
+    }
+
+    /// A program can be read at any moment, so also between two pieces of a sequence or a character.
+    #[test]
+    fn the_covered_rows_are_there_in_the_middle_of_a_sequence() {
+        for half in ["\x1b]2;half".as_bytes(), b"\xe2\x94", b"\x1b[3"] {
+            let mut screen = after("one\r\ntwo\r\n\x1b[?1049hfull");
+            screen.write(half);
+            let shown = screen.shown(10, Wrapped::Rows).unwrap();
+            assert_eq!(shown.before.unwrap(), ["one", "two"]);
+            assert_eq!(shown.screen[2], "full");
+        }
+        // One that is too long: the screen is there all the same, and at its end the rows too.
+        let mut screen = after("one\r\n\x1b[?1049hfull\x1b]2;");
+        for _ in 0..3 {
+            screen.write(&vec![b'x'; MOST_UNFINISHED / 2]);
+        }
+        let shown = screen.shown(10, Wrapped::Rows).unwrap();
+        assert_eq!((shown.before, shown.screen[1].as_str()), (None, "full"));
+        screen.write(b"\x07");
+        let shown = screen.shown(10, Wrapped::Rows).unwrap();
+        assert_eq!(shown.before.unwrap(), ["one"]);
+    }
+
+    #[test]
+    fn no_text_can_do_something_to_the_terminal_of_a_reader() {
+        let screen =
+            after("\x1b]2;t\u{9b}1mr\u{202e}ed\x07m\x7fX\u{202e}Y\u{2066}\r\n👩\u{200d}🚀");
+        let shown = screen.shown(0, Wrapped::Rows).unwrap();
+        assert_eq!(
+            (shown.title.as_str(), shown.screen[0].as_str()),
+            ("t1mred", "mXY")
+        );
+        assert_eq!(shown.screen[1], "👩\u{200d}🚀");
     }
 
     #[test]
@@ -479,6 +542,7 @@ mod tests {
             .shown(usize::MAX, Wrapped::Rows)
             .unwrap()
             .before
+            .unwrap()
             .len();
         assert!((1000..MOST_LINES).contains(&wide), "{wide}");
     }
