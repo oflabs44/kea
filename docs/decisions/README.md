@@ -1,3 +1,7 @@
 # Decisions
 
 One short file for each decision, named `<number>-<topic>.md`: the question, what we looked at or measured, the decision, and what it costs.
+
+Records 1 to 4 are the trials of milestone A. Their code is throwaway and is not on GitHub. It is in the local repository on the PC, one branch for each trial (`trial-1-plugin-reload`, `trial-2-typing-delay`, `trial-3-editor-layout`, `trial-4-worker-survives`), in the folder `trials/` of that branch. Each record says how to run its checks again.
+
+A record's "Proposed change to the architecture" shows the sentences as the trial proposed them. `docs/architecture.md` is what counts.
