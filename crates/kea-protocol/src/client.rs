@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Refused};
-use crate::state::{Position, Project, ProjectId};
+use crate::state::{Position, Project, ProjectId, Worker};
 
 /// The versions of this build, for the link between a client and a server. Other links count
 /// their own.
@@ -152,6 +152,9 @@ pub struct Changed {
     pub projects: Vec<ProjectId>,
     /// The projects that are new or different, whole.
     pub changed: Vec<Project>,
+    /// Every worker, always all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<Worker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,9 @@ pub struct Called {
 pub struct Command {
     /// `group.verb`, such as `pane.split`.
     pub name: String,
+    /// A second name for a person who types, such as `split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
     pub about: String,
     pub args: Vec<Field>,
     pub result: Vec<Field>,
@@ -202,7 +208,7 @@ pub enum Kind {
     Project,
     /// The ID of a tab.
     Tab,
-    /// The ID of a pane.
+    /// The ID of a pane, or in an argument also what a program has in `KEA_PANE`.
     Pane,
     /// A number above 0 and up to 100, in steps of 0.01.
     Percent,
@@ -210,6 +216,14 @@ pub enum Kind {
     Choice(Vec<String>),
     /// A project of the state, with its tabs and panes.
     WholeProject,
+    /// A worker of the state.
+    WholeWorker,
+    /// A command and its arguments: a list of texts that need not be UTF-8.
+    Program,
+    /// The environment of a program: pairs of name and value. A command line gives its own.
+    Environment,
+    /// A process that the system has: `pid`, `group`, `name`.
+    Process,
     List(Box<Kind>),
     /// A type from a newer server, as it came. Only what has this type cannot be used.
     #[serde(untagged)]

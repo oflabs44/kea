@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,33 +18,106 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
+use crate::guard::Guard;
+
 /// Far more than anything here takes. A test that needs it has failed.
 pub const LIMIT: Duration = Duration::from_secs(60);
 
 /// Everything that belongs to one test: a home folder with the state of its profiles.
 pub struct Home {
     pub path: PathBuf,
+    profile: String,
+    /// The name of the folder with the state of the profiles.
+    state: &'static str,
+    way: Way,
+    guard: Guard,
+}
+
+/// How the server of a home starts workers.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// As services of the user's systemd.
+    Systemd,
+    /// As children, as on macOS. The server gets no way to reach a systemd.
+    Session,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Way {
+    /// Whether this can be tested here. A Linux without a user manager fails, unless somebody says
+    /// that there is none, so that nobody thinks that it was tested.
+    pub fn works(self) -> bool {
+        if self == Way::Session {
+            return true;
+        }
+        if std::env::var_os("KEA_TEST_NO_SYSTEMD").is_some_and(|no| no == "1") {
+            // Not `eprintln!`, which the test harness keeps to itself.
+            let said = b"NOT TESTED with systemd, because of KEA_TEST_NO_SYSTEMD\n";
+            std::io::stderr().write_all(said).unwrap();
+            return false;
+        }
+        let mut ask = Command::new("systemctl");
+        let out = ask.args(["--user", "show", "-P", "Version"]).output();
+        assert!(
+            out.is_ok_and(|out| out.status.success()),
+            "there is no systemd for this user. Set KEA_TEST_NO_SYSTEMD=1 to test without it"
+        );
+        true
+    }
 }
 
 impl Home {
+    /// The server has the profile `dev`.
     pub fn new() -> Home {
+        Home::with(Way::Session, "state", |_| "dev".to_owned())
+    }
+
+    /// For real workers. They have a profile of their own, because their services share one place.
+    /// Their folder has a name that systemd must not replace. In a longer word, it does that only
+    /// with the brackets.
+    pub fn with_workers(way: Way) -> Home {
+        let profile = |count| format!("test-{}-{count}", std::process::id());
+        Home::with(way, "${A}", profile)
+    }
+
+    fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // Short, because the path of a socket has at most 103 bytes on macOS. A run that was
-        // stopped can have left a folder with the same process ID.
+        // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
+        // machine whose `/tmp` is full, and must be as short.
+        let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let path = PathBuf::from(format!("/tmp/kea-s{}-{count}", std::process::id()));
+            let path = PathBuf::from(format!("{root}/kea-s{}-{count}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => return Home { path },
+                Ok(()) => {
+                    let profile = profile(count);
+                    let units = match way {
+                        Way::Systemd => format!("kea-{profile}-*"),
+                        Way::Session => String::new(),
+                    };
+                    let guard = Guard::new(&format!("{}/", path.display()), &units);
+                    return Home {
+                        path,
+                        profile,
+                        state,
+                        way,
+                        guard,
+                    };
+                }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("{}: {e}", path.display()),
             }
         }
     }
 
-    /// The folder of the profile `dev`.
     pub fn folder(&self) -> PathBuf {
-        self.path.join("state/kea-dev")
+        (self.path.join(self.state)).join(format!("kea-{}", self.profile))
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -54,16 +128,47 @@ impl Home {
         self.folder().join("state.json")
     }
 
+    /// The real `kea`, by a path in this home. For a shell that becomes it, so that the guard finds
+    /// it all the same.
+    pub fn own_kea(&self) -> String {
+        let kea = self.path.join("kea");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+        kea.to_str().unwrap().to_owned()
+    }
+
+    /// Changes the state on disk, while no server runs.
+    pub fn change_state(&self, change: impl FnOnce(&mut Value)) {
+        let mut state = serde_json::from_slice(&fs::read(self.state_file()).unwrap()).unwrap();
+        change(&mut state);
+        fs::write(self.state_file(), state.to_string()).unwrap();
+    }
+
     /// Any program, which sees this home and no profile.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let mut command = Command::new(&program);
+        // The home is in its arguments, so that the guard finds it.
+        let name = Path::new(&program).file_name().unwrap();
         command
+            .arg0(self.path.join(name))
             .env("HOME", &self.path)
-            .env("XDG_STATE_HOME", self.path.join("state"))
+            .env("XDG_STATE_HOME", self.path.join(self.state))
             .env_remove("KEA_PROFILE")
+            .env_remove("KEA_PANE")
             .current_dir(&self.path)
             .stdin(Stdio::null());
+        if self.profile != "dev" {
+            command.env("KEA_PROFILE", &self.profile);
+        }
+        if self.way == Way::Session {
+            command.env_remove("XDG_RUNTIME_DIR");
+            command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+        }
         command
+    }
+
+    /// What only the processes of this test have in their arguments.
+    pub fn mark(&self) -> String {
+        format!("{}/", self.path.display())
     }
 
     pub fn kea(&self, args: &[&str]) -> Output {
@@ -71,9 +176,24 @@ impl Home {
         kea.args(args).output().unwrap()
     }
 
-    /// Runs a command that works, and gives its result.
+    /// Runs a command that works, and gives its result. A new pane is empty, unless the arguments
+    /// say what it has: most tests are about something else, and each shell would need a worker.
     pub fn call(&self, args: &[&str]) -> Value {
-        let out = self.kea(&[args, &["--json"]].concat());
+        let mut args = args.to_vec();
+        let opens = args.join(" ").replace('.', " ");
+        if (opens.contains("tab new") || opens.contains("pane split")) && !opens.contains("-- ") {
+            args.extend(["--app", "empty"]);
+        }
+        self.run(&args)
+    }
+
+    /// The same, as it is.
+    pub fn run(&self, args: &[&str]) -> Value {
+        let (json, args) = match args.iter().position(|arg| *arg == "--") {
+            Some(at) => ([&args[..at], &["--json"], &args[at..]].concat(), args),
+            None => ([args, &["--json"]].concat(), args),
+        };
+        let out = self.kea(&json);
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(
             out.status.success() && error.is_empty(),
@@ -116,7 +236,9 @@ impl Home {
 }
 
 impl Drop for Home {
+    /// Ends all that the test started, also when it failed.
     fn drop(&mut self) {
+        self.guard.end();
         let _ = fs::remove_dir_all(&self.path);
     }
 }
@@ -130,7 +252,9 @@ pub struct Server {
 impl Server {
     /// Waits until it says that it listens.
     pub fn start(mut command: Command, socket: PathBuf) -> Server {
-        let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
+        // A group of its own, so that a test can end it as a terminal does.
+        let command = command.stdout(Stdio::piped()).process_group(0);
+        let mut process = command.spawn().unwrap();
         let mut line = String::new();
         let out = process.stdout.take().unwrap();
         BufReader::new(out).read_line(&mut line).unwrap();
@@ -227,10 +351,14 @@ impl Client {
         }
     }
 
+    /// A new pane is empty, unless the arguments say what it has.
     pub fn call(&mut self, command: &str, args: Value) -> Result<Called, Reason> {
-        let Value::Object(args) = args else {
+        let Value::Object(mut args) = args else {
             panic!("arguments are an object")
         };
+        if matches!(command, "tab.new" | "pane.split") && !args.contains_key("app") {
+            args.insert("app".to_owned(), "empty".into());
+        }
         let command = command.to_owned();
         let called = self.ask(&Ask::CallCommand { command, args })?;
         Ok(read_result(called).unwrap())

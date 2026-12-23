@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Command, Connection, Content, Error, Field, Kind, Layout, Pane, Profile, Project, Reason,
-    Role, Text,
+    Axis, Command, Connection, Content, Environment, Error, Exit, Field, Kind, Layout, Life, Pane,
+    Profile, Project, Reason, Role, Terminal, Text,
 };
 use serde_json::{Map, Value, json};
 
@@ -194,7 +194,10 @@ fn find<'a, 'w>(commands: &'a [Command], words: &'w [OsString]) -> Result<Found<
     let texts: Vec<&str> = words.iter().map_while(|word| word.to_str()).collect();
     for len in (1..=texts.len()).rev() {
         let name = texts[..len].join(".");
-        if let Some(command) = commands.iter().find(|command| command.name == name) {
+        let is_it = |command: &&Command| {
+            command.name == name || command.short.as_ref().is_some_and(|short| *short == name)
+        };
+        if let Some(command) = commands.iter().find(is_it) {
             return Ok(Found::Command(command, &words[len..]));
         }
     }
@@ -225,15 +228,32 @@ enum Parsed {
     Help,
 }
 
-/// Arguments that must be there can come by position, and each can come as `--name value`.
+/// Arguments that must be there can come by position, and each can come as `--name value`. A choice
+/// that need not be there can also come by position, after them.
+///
+/// Two things come from the command line itself: the pane that it runs in, when none is given, and
+/// the environment of a program.
 fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
     let mut args = Map::new();
     let mut positions = Vec::new();
+    let program = command
+        .args
+        .iter()
+        .find(|field| field.kind == Kind::Program);
     let mut words = words.iter();
     while let Some(word) = words.next() {
         let text = word.to_str().unwrap_or_default();
         if text == "--" {
-            positions.extend(words);
+            match program {
+                Some(field) => {
+                    let program: Vec<_> = words.map(|word| Text::from(word.clone())).collect();
+                    if program.is_empty() {
+                        return Err("a program is missing after '--'".to_owned());
+                    }
+                    args.insert(field.name.clone(), json!(program));
+                }
+                None => positions.extend(words),
+            }
             break;
         }
         if is_help(word) {
@@ -247,24 +267,84 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             Some((name, value)) => (name, Some(OsString::from(value))),
             None => (option, None),
         };
-        let field = (command.args.iter().find(|field| field.name == name))
-            .ok_or_else(|| format!("unknown option '--{name}'"))?;
+        let field = (command
+            .args
+            .iter()
+            .find(|field| field.name == name && is_typed(field)))
+        .ok_or_else(|| format!("unknown option '--{name}'"))?;
         let value = joined.as_ref().or_else(|| words.next());
         let value = value.ok_or_else(|| format!("'--{name}' needs a value"))?;
         set(&mut args, field, value)?;
     }
-    let mut positions = positions.into_iter();
+    let mut positions = positions.into_iter().peekable();
     for field in command.args.iter().filter(|field| !field.optional) {
-        if !args.contains_key(&field.name) {
-            let word = positions.next();
-            let word = word.ok_or_else(|| format!("<{}> is missing", field.name))?;
-            set(&mut args, field, word)?;
+        if args.contains_key(&field.name) {
+            continue;
+        }
+        let is_own = field.kind == Kind::Pane && !positions.peek().is_some_and(|w| is_pane(w));
+        if is_own && let Some(own) = std::env::var_os("KEA_PANE") {
+            set(&mut args, field, &own)?;
+            continue;
+        }
+        let word = positions.next().ok_or_else(|| match field.kind {
+            Kind::Pane => "<pane> is missing, and this is not a pane of Kea".to_owned(),
+            _ => format!("<{}> is missing", field.name),
+        })?;
+        set(&mut args, field, word)?;
+    }
+    for word in positions {
+        let text = word.to_str().unwrap_or_default();
+        let choice = command.args.iter().find(|field| {
+            let has = |values: &[String]| values.iter().any(|value| value == text);
+            field.optional && matches!(&field.kind, Kind::Choice(values) if has(values))
+        });
+        match choice {
+            Some(field) => set(&mut args, field, word)?,
+            None => return Err(unknown_word(command, program, word)),
         }
     }
-    match positions.next() {
-        None => Ok(Parsed::Args(args)),
-        Some(extra) => Err(format!("unknown argument '{}'", extra.display())),
+    for field in &command.args {
+        if field.kind == Kind::Environment {
+            args.insert(field.name.clone(), json!(environment()));
+        }
     }
+    Ok(Parsed::Args(args))
+}
+
+fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> String {
+    let choices = command.args.iter().filter_map(|field| match &field.kind {
+        Kind::Choice(values) if field.optional => {
+            Some(format!("; '{}' is {}", field.name, values.join("|")))
+        }
+        _ => None,
+    });
+    let program = program.map_or("", |_| "; a program comes after '--'");
+    format!(
+        "unknown argument '{}'{}{program}",
+        word.display(),
+        choices.collect::<String>()
+    )
+}
+
+/// Whether somebody types it as an option.
+fn is_typed(field: &Field) -> bool {
+    !matches!(field.kind, Kind::Program | Kind::Environment)
+}
+
+/// Whether a word is meant as a pane, and not as the next argument.
+fn is_pane(word: &OsString) -> bool {
+    (word.to_str()).is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The one of this process. The server takes out what belongs to this terminal.
+fn environment() -> Environment {
+    let all = std::env::vars_os();
+    // Such a name cannot be passed on.
+    let fine = all.filter(|(name, _)| !name.is_empty() && !name.as_encoded_bytes().contains(&b'='));
+    Environment(
+        fine.map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+    )
 }
 
 fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<(), String> {
@@ -295,11 +375,15 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
             .filter(|number| number.is_finite())
             .map(Value::from)
             .ok_or("is not a number"),
+        // What a program has in `KEA_PANE`. Only the server knows if it is right.
+        Kind::Pane if text.contains('@') => Ok(json!(text)),
         Kind::Tab | Kind::Pane => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
         }
-        Kind::WholeProject | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
+        Kind::WholeProject | Kind::WholeWorker | Kind::Process | Kind::List(_) => {
+            serde_json::from_str(text).map_err(|_| "is not JSON")
+        }
         _ => Ok(json!(text)),
     }
 }
@@ -321,7 +405,8 @@ fn absolute(path: &Path) -> Result<PathBuf, &'static str> {
 
 fn usage(command: &Command) -> String {
     let mut usage = format!("kea {}", command.name.replace('.', " "));
-    let (optional, needed): (Vec<_>, Vec<_>) = command.args.iter().partition(|f| f.optional);
+    let typed = command.args.iter().filter(|field| is_typed(field));
+    let (optional, needed): (Vec<_>, Vec<_>) = typed.partition(|f| f.optional);
     for field in needed {
         match &field.kind {
             Kind::Choice(values) => usage += &format!(" <{}>", values.join("|")),
@@ -330,6 +415,9 @@ fn usage(command: &Command) -> String {
     }
     for Field { name, kind, .. } in optional {
         usage += &format!(" [--{name} <{}>]", kind_name(kind));
+    }
+    if command.args.iter().any(|field| field.kind == Kind::Program) {
+        usage += " [-- <program> <arguments>]";
     }
     usage
 }
@@ -344,6 +432,10 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Percent => "percent".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
+        Kind::WholeWorker => "worker".to_owned(),
+        Kind::Program => "program".to_owned(),
+        Kind::Environment => "environment".to_owned(),
+        Kind::Process => "process".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
     }
@@ -351,12 +443,20 @@ fn kind_name(kind: &Kind) -> String {
 
 fn command_help(command: &Command) -> String {
     let mut help = format!("{}.\n\nUsage: {}\n", command.about, usage(command));
+    if let Some(short) = &command.short {
+        help += &format!("Short: kea {short}\n");
+    }
     for (title, fields) in [("Arguments", &command.args), ("Result", &command.result)] {
         if !fields.is_empty() {
             help += &format!("\n{title}:\n");
         }
-        for Field { name, about, .. } in fields {
-            help += &format!("  {name:<10} {about}\n");
+        for field in fields.iter().filter(|f| f.kind != Kind::Environment) {
+            let Field { name, about, .. } = field;
+            let own = match field.kind == Kind::Pane && title == "Arguments" && !field.optional {
+                true => ". Without it, in a pane of Kea: that pane",
+                false => "",
+            };
+            help += &format!("  {name:<10} {about}{own}\n");
         }
     }
     help
@@ -478,6 +578,20 @@ fn tree(project: Project) -> String {
     text
 }
 
+/// A program and what became of it, such as `claude, running`.
+pub fn program(terminal: &Terminal) -> String {
+    let state = match terminal.state {
+        Life::Starting => "starting".to_owned(),
+        Life::Running { .. } => "running".to_owned(),
+        Life::Ended(Exit::Code(code)) => format!("ended with code {code}"),
+        Life::Ended(Exit::Signal(signal)) => format!("ended by signal {signal}"),
+        Life::Ended(Exit::Unknown) => "ended, and nobody saw how".to_owned(),
+        Life::Ending => "ending".to_owned(),
+        Life::Lost => "lost".to_owned(),
+    };
+    format!("{}, {state}", folder(terminal.command.clone()))
+}
+
 /// `share`: how much of the split around it this takes.
 fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
     *text += &format!("{:indent$}{share}", "");
@@ -488,8 +602,9 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
             content,
         }) => {
             let content = match content {
-                Content::Empty => "",
-                Content::Unknown(_) => " (this 'kea' does not know what is in it)",
+                Content::Empty => String::new(),
+                Content::Terminal(terminal) => format!("  {}", program(&terminal)),
+                Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
             *text += &format!("pane {}{content}  {}\n", id.0, folder(path));
         }

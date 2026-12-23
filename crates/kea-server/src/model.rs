@@ -8,12 +8,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Axis, Content, Direction, HiddenPane, Layout, Pane, PaneId, Part, Project, ProjectId, Tab,
-    TabId, Was,
+    Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, Part, Project, ProjectId,
+    Tab, TabId, Terminal, Was, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
+use kea_protocol::worker::{Exit, Listed, ProgramId, ProgramState};
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -33,6 +35,15 @@ const LONGEST_PATH: usize = 4096;
 /// of Kea gets there, only a state file that somebody changed.
 pub const HIGHEST: u64 = 1 << 53;
 
+/// The highest ID that a worker is believed. A real one was given by a server, so it is far below.
+/// Half of all numbers are left, whatever a broken worker says.
+const HIGHEST_LISTED: u64 = HIGHEST / 2;
+
+/// The most room for the programs of one worker that no pane has, and for those of all workers, as
+/// JSON. With the largest state, they fit in one message.
+const OTHERS_OF_ONE: usize = MAX_JSON / 16;
+const OTHERS_OF_ALL: usize = MAX_JSON / 4;
+
 /// Why a command is not done.
 #[derive(Debug)]
 pub struct Refusal {
@@ -49,6 +60,14 @@ pub fn refuse<T>(reason: Reason, why: impl Into<String>) -> Result<T, Refusal> {
 pub enum ProjectRef {
     Id(ProjectId),
     Name(String),
+}
+
+/// Which pane a command means.
+pub enum PaneRef {
+    Id(PaneId),
+    /// What a program has in `KEA_PANE`: its own pane. The worker says which Kea it is from: after
+    /// the state was lost, another pane can have the same number.
+    Own(PaneId, WorkerId),
 }
 
 fn axis_of(direction: Direction) -> Axis {
@@ -76,12 +95,22 @@ enum Place {
     Hidden(usize, usize),
 }
 
+impl Place {
+    fn project(&self) -> usize {
+        match self {
+            Place::Tab(at, _) | Place::Hidden(at, _) => *at,
+        }
+    }
+}
+
 /// Cheap to copy, because only the projects that change are copied whole.
 #[derive(Clone)]
 pub struct Model {
     /// Above every ID that was ever used.
     pub next_id: u64,
     pub projects: Vec<Arc<Project>>,
+    /// What is known of each worker now. It is never saved.
+    pub workers: Vec<Worker>,
 }
 
 impl Model {
@@ -115,15 +144,26 @@ impl Model {
             folders,
             tabs: Vec::new(),
             hidden: Vec::new(),
+            worker: None,
         }));
         id
     }
 
-    fn new_pane(&mut self, folder: Text) -> Pane {
+    /// `command`: what the pane will run. `None`: nothing.
+    fn new_pane(&mut self, folder: Text, command: Option<Text>) -> Pane {
+        let id = PaneId(self.id());
+        let content = match command {
+            None => Content::Empty,
+            Some(command) => Content::Terminal(Terminal {
+                program: ProgramId(self.id()),
+                command,
+                state: Life::Starting,
+            }),
+        };
         Pane {
-            id: PaneId(self.id()),
+            id,
             folder,
-            content: Content::Empty,
+            content,
         }
     }
 
@@ -132,10 +172,11 @@ impl Model {
         project: &ProjectRef,
         name: Option<String>,
         folder: Text,
+        command: Option<Text>,
     ) -> Result<(TabId, PaneId), Refusal> {
         let at = self.position(project)?;
         let id = TabId(self.id());
-        let pane = self.new_pane(folder);
+        let pane = self.new_pane(folder, command);
         let pane_id = pane.id;
         let layout = Layout::Pane(pane);
         Arc::make_mut(&mut self.projects[at])
@@ -188,48 +229,342 @@ impl Model {
         pane: PaneId,
         direction: Direction,
         folder: Option<Text>,
+        command: Option<Text>,
     ) -> Result<PaneId, Refusal> {
         let (at, tab_at, old) = self.find_shown(pane)?;
         let folder = folder.unwrap_or_else(|| old.folder.clone());
-        let new = self.new_pane(folder);
+        let new = self.new_pane(folder, command);
         let id = new.id;
         let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
         split(layout, pane, direction, new)?;
         Ok(id)
     }
 
-    /// Closes a pane by the rule for what is in it.
-    pub fn close(&mut self, pane: PaneId) -> Result<Closed, Refusal> {
-        let (_, _, old) = self.find_shown(pane)?;
-        let closed = closing(&old.content)?;
-        self.take_out(&[(pane, closed)])?;
-        Ok(closed)
-    }
-
-    /// Closes each pane of a tab by the rule for what is in it, and with the last one the tab.
-    pub fn close_tab(&mut self, tab: TabId) -> Result<Vec<(PaneId, Closed)>, Refusal> {
+    /// The panes of a tab.
+    pub fn panes_of(&self, tab: TabId) -> Result<Vec<PaneId>, Refusal> {
         let (at, tab_at) = self.find_tab(tab)?;
-        let closed: Vec<_> = (panes(&self.projects[at].tabs[tab_at].layout).into_iter())
-            .map(|pane| Ok((pane.id, closing(&pane.content)?)))
-            .collect::<Result<_, Refusal>>()?;
-        self.take_out(&closed)?;
-        Ok(closed)
+        let panes = panes(&self.projects[at].tabs[tab_at].layout);
+        Ok(panes.into_iter().map(|pane| pane.id).collect())
     }
 
     pub fn hide(&mut self, pane: PaneId) -> Result<(), Refusal> {
         self.take_out(&[(pane, Closed::Hidden)])
     }
 
-    /// Ends a pane, wherever it is.
-    pub fn end(&mut self, pane: PaneId) -> Result<(), Refusal> {
-        match self.find(pane)?.0 {
-            Place::Tab(..) => self.take_out(&[(pane, Closed::Ended)]),
+    /// Lets panes go that a tab shows: all of them, or none. Gives those whose programs must be
+    /// ended first. They stay until then, as [`Life::Ending`].
+    pub fn close(&mut self, leaving: &[(PaneId, Closed)]) -> Result<Vec<PaneId>, Refusal> {
+        let mut ending = Vec::new();
+        for (id, closed) in leaving {
+            self.find_shown(*id)?;
+            match closed {
+                Closed::Hidden => self.hide(*id)?,
+                Closed::Ended => ending.extend(self.end(*id)?),
+            }
+        }
+        Ok(ending)
+    }
+
+    /// Ends a pane, wherever it is. It is given back when its program must be ended first.
+    pub fn end(&mut self, id: PaneId) -> Result<Option<PaneId>, Refusal> {
+        let (place, pane) = self.find(id)?;
+        let at = place.project();
+        let state = match &pane.content {
+            Content::Empty => None,
+            Content::Terminal(terminal) => Some(terminal.state),
+            Content::Unknown(_) => return unknown_content(),
+        };
+        match (state, &self.projects[at].worker) {
+            (None | Some(Life::Lost), _) | (_, None) => {
+                self.remove(id)?;
+                Ok(None)
+            }
+            (Some(Life::Ending), _) => Ok(Some(id)),
+            (Some(Life::Starting | Life::Running { .. } | Life::Ended(_)), Some(worker)) => {
+                self.usable(worker)?;
+                self.set(id, Life::Ending);
+                Ok(Some(id))
+            }
+        }
+    }
+
+    /// Takes a pane away, wherever it is.
+    pub fn remove(&mut self, id: PaneId) -> Result<(), Refusal> {
+        match self.find(id)?.0 {
+            Place::Tab(..) => self.take_out(&[(id, Closed::Ended)]),
             Place::Hidden(at, hidden_at) => {
                 Arc::make_mut(&mut self.projects[at])
                     .hidden
                     .remove(hidden_at);
                 Ok(())
             }
+        }
+    }
+
+    // ---- Programs and workers ----
+
+    /// The pane that a command means.
+    pub fn resolve(&self, pane: &PaneRef) -> Result<PaneId, Refusal> {
+        let (id, worker) = match pane {
+            PaneRef::Id(id) => return Ok(*id),
+            PaneRef::Own(id, worker) => (*id, worker),
+        };
+        let Some(at) = self.project_of(worker) else {
+            let why = "this program runs in a pane of another Kea, or of one that lost its state";
+            return refuse(Reason::OtherKea, why);
+        };
+        match self.find(id) {
+            Ok((place, _)) if place.project() == at => Ok(id),
+            _ => refuse(
+                Reason::NoSuchPane,
+                "the pane that this program was started in is gone",
+            ),
+        }
+    }
+
+    /// The pane, its program, and the worker of its project.
+    pub fn look(&self, id: PaneId) -> Result<(&Pane, Option<&WorkerId>), Refusal> {
+        let (place, pane) = self.find(id)?;
+        Ok((pane, self.projects[place.project()].worker.as_ref()))
+    }
+
+    /// The place of the project that has this worker.
+    fn project_of(&self, worker: &WorkerId) -> Option<usize> {
+        (self.projects.iter()).position(|project| project.worker.as_ref() == Some(worker))
+    }
+
+    /// Whether the worker can be asked, as far as the server knows.
+    pub fn usable(&self, id: &WorkerId) -> Result<(), Refusal> {
+        let found = self.workers.iter().find(|worker| worker.id == *id);
+        let why = match found.map(|worker| worker.state) {
+            Some(
+                WorkerState::Connecting | WorkerState::Running { .. } | WorkerState::Orphan { .. },
+            ) => return Ok(()),
+            Some(WorkerState::Silent) => {
+                let why = "the worker that holds the programs of this project does not answer";
+                return refuse(Reason::NoAnswer, why);
+            }
+            Some(WorkerState::Foreign) => "the worker of this project does not talk to this server",
+            Some(WorkerState::TooOld { .. }) => {
+                "the worker of this project is too old for this server"
+            }
+            Some(WorkerState::TooNew { .. }) => {
+                "this server is too old for the worker of this project"
+            }
+            None => "the worker of this project is gone",
+        };
+        refuse(Reason::NoWorker, why)
+    }
+
+    /// Gives a pane whose program will start the worker for it: the one of the project, or a new
+    /// one with this ID.
+    pub fn worker_for(&mut self, pane: PaneId, new: WorkerId) -> Result<WorkerId, Refusal> {
+        let at = self.find(pane)?.0.project();
+        if let Some(worker) = &self.projects[at].worker {
+            self.usable(worker)?;
+            let worker = worker.clone();
+            self.set(pane, Life::Starting);
+            return Ok(worker);
+        }
+        self.set(pane, Life::Starting);
+        let project = Arc::make_mut(&mut self.projects[at]);
+        project.worker = Some(new.clone());
+        self.workers.push(Worker {
+            id: new.clone(),
+            project: Some(project.id),
+            state: WorkerState::Connecting,
+            others: Vec::new(),
+            left_out: 0,
+        });
+        Ok(new)
+    }
+
+    /// What a server that starts knows: the workers of its projects, and these that have a folder.
+    pub fn look_for(&mut self, folders: impl IntoIterator<Item = WorkerId>) {
+        for at in 0..self.projects.len() {
+            // Only a server that died between two steps leaves programs without a worker.
+            if self.projects[at].worker.is_none() {
+                self.lose(at);
+            }
+        }
+        let connecting = |id, project| Worker {
+            id,
+            project,
+            state: WorkerState::Connecting,
+            others: Vec::new(),
+            left_out: 0,
+        };
+        self.workers = (self.projects.iter())
+            .filter_map(|project| Some(connecting(project.worker.clone()?, Some(project.id))))
+            .collect();
+        for id in folders {
+            if self.workers.iter().all(|known| known.id != id) {
+                self.workers.push(connecting(id, None));
+            }
+        }
+    }
+
+    pub fn worker_is(&mut self, id: &WorkerId, state: WorkerState) {
+        if let Some(worker) = self.workers.iter_mut().find(|worker| worker.id == *id) {
+            worker.state = state;
+        }
+    }
+
+    /// Takes over what a worker says that it has. It is the truth for what runs. Gives the
+    /// programs that somebody wanted to end.
+    pub fn worker_has(&mut self, id: &WorkerId, pid: u32, listed: Vec<Listed>) -> Vec<ProgramId> {
+        let project = self.project_of(id);
+        let mut others = listed;
+        let mut ending = Vec::new();
+        for (pane, program, state) in project.map_or_else(Vec::new, |at| self.terminals(at)) {
+            let place = others
+                .iter()
+                .position(|other| id_of(other) == Some(program));
+            match (place.map(|place| others.remove(place)), state) {
+                (Some(_), Life::Ending) => ending.push(program),
+                (Some(Listed::Program(found)), _) => self.set(
+                    pane,
+                    match found.state {
+                        ProgramState::Running => Life::Running { pid: found.pid },
+                        ProgramState::Ended(exit) => Life::Ended(exit),
+                    },
+                ),
+                // It is there, and this server cannot read more about it.
+                (Some(Listed::Unreadable { .. }), _) => {}
+                (None, state) => self.lose_one(pane, state),
+            }
+        }
+        // A state from before can know fewer of them.
+        if let Some(ProgramId(highest)) = others.iter().filter_map(id_of).max()
+            && project.is_some()
+        {
+            self.next_id = self.next_id.max(highest + 1);
+        }
+        let of_the_rest: usize = (self.workers.iter())
+            .filter(|worker| worker.id != *id)
+            .map(|worker| room_of(&worker.others))
+            .sum();
+        let mut room = OTHERS_OF_ONE.min(OTHERS_OF_ALL.saturating_sub(of_the_rest));
+        let all = others.len();
+        others.retain(|other| {
+            let left = room.checked_sub(room_of(other));
+            room = left.unwrap_or(room);
+            left.is_some()
+        });
+        if let Some(worker) = self.workers.iter_mut().find(|worker| worker.id == *id) {
+            worker.state = match project {
+                Some(_) => WorkerState::Running { pid },
+                None => WorkerState::Orphan { pid },
+            };
+            worker.left_out = all - others.len();
+            worker.others = others;
+        }
+        ending
+    }
+
+    pub fn program_started(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
+        if let Some((pane, Life::Starting | Life::Lost)) = self.terminal(worker, program) {
+            self.set(pane, Life::Running { pid });
+        }
+    }
+
+    pub fn program_ended(&mut self, worker: &WorkerId, program: ProgramId, exit: Exit) {
+        match self.terminal(worker, program) {
+            Some((_, Life::Ending)) => {}
+            Some((pane, _)) => self.set(pane, Life::Ended(exit)),
+            None => {
+                let worker = self.workers.iter_mut().find(|known| known.id == *worker);
+                for other in worker.into_iter().flat_map(|worker| &mut worker.others) {
+                    if let Listed::Program(other) = other
+                        && other.program == program
+                    {
+                        other.state = ProgramState::Ended(exit);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The worker has nothing of this program any more, so its pane goes.
+    pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
+        if let Some((pane, _)) = self.terminal(worker, program) {
+            // It was just found.
+            let _ = self.remove(pane);
+        }
+    }
+
+    /// The worker has no programs, so it ends. The next program gets a new one.
+    pub fn worker_released(&mut self, id: &WorkerId) {
+        if let Some(at) = self.project_of(id) {
+            // Of a worker before this one: nothing of them is left to end.
+            for (pane, _, state) in self.terminals(at) {
+                if state == Life::Ending {
+                    self.lose_one(pane, state);
+                }
+            }
+            Arc::make_mut(&mut self.projects[at]).worker = None;
+        }
+        self.workers.retain(|worker| worker.id != *id);
+    }
+
+    /// The worker is gone, and its programs with it.
+    pub fn worker_gone(&mut self, id: &WorkerId) {
+        if let Some(at) = self.project_of(id) {
+            self.lose(at);
+        }
+        self.worker_released(id);
+    }
+
+    fn lose(&mut self, at: usize) {
+        for (pane, _, state) in self.terminals(at) {
+            self.lose_one(pane, state);
+        }
+    }
+
+    fn lose_one(&mut self, pane: PaneId, state: Life) {
+        match state {
+            Life::Starting | Life::Running { .. } => self.set(pane, Life::Lost),
+            // Nothing is left to end.
+            Life::Ending => drop(self.remove(pane)),
+            Life::Ended(_) | Life::Lost => {}
+        }
+    }
+
+    /// Every pane of a project that has a program.
+    fn terminals(&self, at: usize) -> Vec<(PaneId, ProgramId, Life)> {
+        let project = &self.projects[at];
+        let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
+        (shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)))
+            .filter_map(|pane| match &pane.content {
+                Content::Terminal(terminal) => Some((pane.id, terminal.program, terminal.state)),
+                Content::Empty | Content::Unknown(_) => None,
+            })
+            .collect()
+    }
+
+    fn terminal(&self, worker: &WorkerId, program: ProgramId) -> Option<(PaneId, Life)> {
+        let all = self.terminals(self.project_of(worker)?);
+        let found = all.into_iter().find(|(_, id, _)| *id == program);
+        found.map(|(pane, _, state)| (pane, state))
+    }
+
+    fn set(&mut self, id: PaneId, state: Life) {
+        let Ok((place, _)) = self.find(id) else {
+            return;
+        };
+        let project = Arc::make_mut(&mut self.projects[place.project()]);
+        let pane = match place {
+            Place::Tab(_, tab_at) => pane_mut(&mut project.tabs[tab_at].layout, id),
+            Place::Hidden(_, hidden_at) => {
+                (project.hidden.get_mut(hidden_at)).map(|hidden| &mut hidden.pane)
+            }
+        };
+        if let Some(Pane {
+            content: Content::Terminal(terminal),
+            ..
+        }) = pane
+        {
+            terminal.state = state;
         }
     }
 
@@ -326,6 +661,7 @@ impl Model {
         }
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
+        let mut workers = HashSet::new();
         let mut is_new = |id: u64| id < self.next_id && ids.insert(id);
         for project in &self.projects {
             check_name(&project.name)?;
@@ -363,7 +699,11 @@ impl Model {
                     return unknown_content();
                 }
                 fine &= is_new(pane.id.0);
+                if let Content::Terminal(terminal) = &pane.content {
+                    fine &= is_new(terminal.program.0);
+                }
             }
+            fine &= (project.worker.as_ref()).is_none_or(|worker| workers.insert(worker));
             if !fine {
                 return refuse(Reason::System, "an ID is there twice, or was never given");
             }
@@ -379,14 +719,6 @@ pub enum Closed {
     Ended,
     /// The pane is in no tab any more, and what runs in it goes on.
     Hidden,
-}
-
-/// The one rule for what closing a pane does: what is in it decides.
-fn closing(content: &Content) -> Result<Closed, Refusal> {
-    match content {
-        Content::Empty => Ok(Closed::Ended),
-        Content::Unknown(_) => unknown_content(),
-    }
 }
 
 fn unknown_content<T>() -> Result<T, Refusal> {
@@ -438,6 +770,36 @@ pub fn panes(layout: &Layout) -> Vec<&Pane> {
     match layout {
         Layout::Pane(pane) => vec![pane],
         Layout::Split { parts, .. } => (parts.iter()).flat_map(|p| panes(&p.layout)).collect(),
+    }
+}
+
+fn pane_mut(layout: &mut Layout, id: PaneId) -> Option<&mut Pane> {
+    match layout {
+        Layout::Pane(pane) => (pane.id == id).then_some(pane),
+        Layout::Split { parts, .. } => {
+            (parts.iter_mut()).find_map(|part| pane_mut(&mut part.layout, id))
+        }
+    }
+}
+
+/// An entry as the server takes it over. One with an ID that no server gave makes no sense.
+pub fn readable(listed: Listed) -> Listed {
+    match id_of(&listed) {
+        Some(ProgramId(id)) if id > HIGHEST_LISTED => Listed::Unreadable { program: None },
+        _ => listed,
+    }
+}
+
+/// How much of a message this takes.
+fn room_of(value: &impl serde::Serialize) -> usize {
+    // One more for the comma.
+    serde_json::to_vec(value).map_or(0, |json| json.len() + 1)
+}
+
+fn id_of(listed: &Listed) -> Option<ProgramId> {
+    match listed {
+        Listed::Program(program) => Some(program.program),
+        Listed::Unreadable { program } => *program,
     }
 }
 
@@ -698,7 +1060,9 @@ mod tests {
                 folders: Vec::new(),
                 tabs: vec![tab(2, halves(Axis::Row, [pane(3), side])), tab(6, pane(7))],
                 hidden: Vec::new(),
+                worker: None,
             })],
+            workers: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),

@@ -4,6 +4,8 @@
 //! that it can see. Those that need real time need it for a rule of the protocol, in seconds.
 
 mod client;
+#[path = "../common/guard.rs"]
+mod guard;
 mod update;
 
 use std::io::{ErrorKind, Read, Write};
@@ -844,6 +846,23 @@ while True:
 
 // ---- Input and size ----
 
+/// Types a line, and reads until the shell said all of this in this order, and then waits at its
+/// prompt again.
+fn at_the_prompt(server: &mut Server, line: &str, wanted: &[&str]) -> String {
+    server.type_in(1, &format!("{line}\n"));
+    let mut all = String::new();
+    loop {
+        // A prompt before that can be the old one, drawn again for a new size.
+        let mut rest = wanted.iter().chain(&["ready> "]);
+        let found = rest.try_fold(&all[..], |rest, next| Some(rest.split_once(next)?.1));
+        if found.is_some() {
+            return all;
+        }
+        let output = server.output();
+        all += &String::from_utf8_lossy(&output.bytes);
+    }
+}
+
 #[test]
 fn a_shell_can_be_typed_into_and_gets_its_size() {
     let worker = Worker::new();
@@ -851,20 +870,20 @@ fn a_shell_can_be_typed_into_and_gets_its_size() {
     server.start(1, SHELL).unwrap();
     server.watch(1, 0).unwrap();
     server.read_until(1, "ready> ");
-    server.type_in(
-        1,
-        "echo $((40+2)); stty size; stty -a | tr ' ;' '\\n\\n' | grep iutf8\n",
-    );
-    server.read_until(1, "\r\n42\r\n24 80\r\niutf8\r\n");
+    // Without a pipe: the bash of macOS can say something of its own in the middle of one.
+    let line = "echo $((40+2)); stty size; stty -a";
+    let said = at_the_prompt(&mut server, line, &["42\r\n", "24 80\r\n", "iutf8"]);
+    assert!(!said.contains("-iutf8"), "{said}");
 
+    // Only while the shell waits at its prompt. Before it shows one, bash reads the size and writes
+    // it back, and a new size that comes in between is lost.
     server.resize(1, size(100, 30)).unwrap();
     let told = server.until(|got| match got {
         Got::Tell(Tell::Size { size, .. }) => Some(*size),
         _ => None,
     });
     assert_eq!(told, size(100, 30));
-    server.type_in(1, "stty size\n");
-    server.read_until(1, "30 100\r\n");
+    at_the_prompt(&mut server, "stty size", &["30 100\r\n"]);
 
     // 300 * 300 pixels are more than the 16 bits that the system has for them.
     let wide = Size {

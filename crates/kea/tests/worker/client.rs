@@ -21,6 +21,8 @@ use kea_protocol::worker::{
     VERSIONS,
 };
 
+use crate::guard::{self, Guard};
+
 /// Far more than anything here takes. A test that needs it has failed.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -57,6 +59,7 @@ pub struct Worker {
     pub process: Child,
     /// Its state folder. Short, because the path of a socket has at most 104 bytes on macOS.
     pub folder: PathBuf,
+    guard: Guard,
 }
 
 impl Worker {
@@ -70,7 +73,8 @@ impl Worker {
         // A run that was stopped can have left a folder with the same process ID.
         let folder = loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let folder = PathBuf::from(format!("/tmp/kea-w{}-{count}", std::process::id()));
+            let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
+            let folder = PathBuf::from(format!("{root}/kea-w{}-{count}", std::process::id()));
             match fs::create_dir(&folder) {
                 Ok(()) => break folder,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -78,12 +82,24 @@ impl Worker {
             }
         };
         let process = Worker::command(kea, &folder).spawn().unwrap();
-        Worker { process, folder }
+        Worker::of(process, folder)
+    }
+
+    /// A process that is a worker already, or becomes one.
+    pub fn of(process: Child, folder: PathBuf) -> Worker {
+        // Not the folder whose name only begins the same.
+        let guard = Guard::new(&format!("{}[ /]", folder.display()), "");
+        Worker {
+            process,
+            folder,
+            guard,
+        }
     }
 
     pub fn command(mut kea: Command, state: &Path) -> Command {
         kea.arg("worker").arg("--state").arg(state);
         kea.args(["--project", "shop", "--machine", MACHINE]);
+        kea.env(guard::RUN, guard::run());
         kea
     }
 
@@ -214,6 +230,7 @@ impl Drop for Worker {
         let _ = self.process.wait();
         // After a way back, or in the middle of one, a copy of it is the worker.
         while self.end().is_some() {}
+        self.guard.end();
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
@@ -577,6 +594,7 @@ pub fn start(program: u64, command: &[&str]) -> Start {
             (text("HISTFILE"), text("")),
             (text("TERM"), text("dumb")),
             (text("PS1"), text("ready> ")),
+            (text(guard::RUN), text(&guard::run())),
         ]),
     }
 }

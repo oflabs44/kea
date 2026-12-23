@@ -306,10 +306,9 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 - **`foreground` is a group only while a process of the session is in it.** Linux still names a group whose processes are all gone, and its number can then belong to a stranger. `inspect` gives null for it, and a signal reaches nobody.
 - After the program ended, `foreground` and `program` are refused with `ended`. `session` works until `forget`.
 - A signal to a `foreground` or `session` that has no process counts as done, with the result `{}`.
-- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it [kills what is left](#kill-until-nothing-is-left). Then `forget`.
+- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. Then it waits up to 5 seconds until `ended` came and `inspect` shows nothing in the session, and [kills what is left](#kill-until-nothing-is-left). Then `forget`.
 - Not `term`: an interactive bash ignores it.
-- **A program that handles or ignores `hup` goes on** when its shell ends in time, as with any terminal window: one with `nohup`, or a server that reads its settings again on `hup`. Before `forget`, the server can see it with `inspect`, and [kill it](#kill-until-nothing-is-left). After `forget`, it cannot.
-- What Kea does with such a program by default is a product decision for a later pull request.
+- **A program that handles or ignores `hup`**, such as one with `nohup`, or a server that reads its settings again on `hup`, goes on without its shell, as with any terminal window. `pane.end` kills it too, after the 5 seconds (decided by Oladayo). `pane.close` and `pane.hide` keep it. What left the session, such as a container or a service, is not touched.
 
 #### Kill until nothing is left
 
@@ -343,7 +342,7 @@ One `kill` to the `session` can miss a process. So the server repeats two reques
 
 ### Smaller ones
 
-- **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again.
+- **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again. An ID above 2^52 in the list of a worker is none that a server gave: the server does not follow it, and shows the entry as unreadable, or one broken worker could use up all numbers.
 - **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
 - **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
@@ -467,9 +466,11 @@ The server closes the connection when the first frame is no good hello, when non
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 
-**A description** has `name`, `about`, `args`, and `result`. The last two are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"whole_project"` (as in the state), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
+
+**A command that waits for a worker** runs beside the others of the same client, so answers can come in another order. At most 16 of them run at once for one client, and then the server does not read its next request. A worker that says nothing for 5 seconds makes such a command end with `no_answer`. A command goes on when its client goes.
 
 An argument that the command does not have is refused with `invalid_params`. This differs from a field of a message, which is skipped: a command that skips an argument does something else than it was asked.
 
@@ -489,18 +490,41 @@ The words and arguments are in `commands.list`. This is what the commands promis
   - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
 - **A hidden pane can only be shown or ended.** Other commands refuse it with `hidden`.
 
+### Programs in panes
+
+- **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
+- **`program` is separate words.** No shell reads them.
+- **`env` is the environment of whoever asks**, and the command line sends its own. Without it, it is the one of the server. The server takes out what belongs to the terminal, editor, or service of the sender (such as `TMUX`, `NVIM`, or `LISTEN_FDS`), and never logs it or repeats it in an error.
+- **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
+- **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end.
+- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Two clients can end the same pane, and both get an answer when it is gone.
+- **A terminal has 80 columns and 24 rows** until a client can show it. Its output is kept by the worker. A question that the program asks its terminal gets no answer yet.
+
 ### The state
 
-`machine`, `run`, `revision`, and `projects`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, and `workers`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
-| Project | `id`, `name`, `folders`, `tabs`, `hidden`: the panes that no tab shows |
+| Project | `id`, `name`, `folders`, `tabs`, `hidden`: the panes that no tab shows, and `worker`, optional: the ID of the process that holds its programs |
 | Tab | `id`, `name` or null, `layout` |
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
-| Pane | `id`, `folder`, `content`: `"empty"` so far, and [others later](#choices-that-can-grow) |
+| Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, and [others later](#choices-that-can-grow) |
+| Terminal | `program`: its ID on the link to the worker, `command`, `state` |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
+
+- **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
+- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
+
+| `state` | What |
+| --- | --- |
+| `"connecting"` | It starts, or the server looks for it |
+| `{"running":{"pid":…}}` | It works |
+| `{"orphan":{"pid":…}}` | It works, and no project has it, such as after the saved state was lost |
+| `"silent"` | It lives, and does not answer. The server goes on waiting. |
+| `"foreign"` | It lives, and belongs to another server. This one leaves it alone. |
+| `{"too_old":{"pid":…}}`, `{"too_new":{"pid":…}}` | Its [version](#do-two-versions-fit) does not fit |
 
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
@@ -517,8 +541,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `run`, `revision` | The state that the client has after this event |
 | `projects` | The ID of every project, in order |
 | `changed` | Each project that is new or different, whole |
+| `workers` | Every worker, whole. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers` as they are, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
@@ -538,11 +563,14 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | 101 | `no_such_project` | About the ID or the name |
 | 102 | `no_such_pane` | About the ID |
 | 103 | `name_taken` | Another project has this name |
-| 104 | `not_empty` | The project still has panes, in tabs or hidden |
+| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has |
 | 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
 | 106 | `no_such_tab` | About the ID |
 | 107 | `hidden` | The pane is hidden, and the command needs one in a tab |
 | 108 | `not_hidden` | The pane is in a tab, and the command needs a hidden one |
+| 109 | `no_answer` | A worker did not answer in time. It can still do it, and the state then shows it. |
+| 110 | `no_worker` | The worker did not start, went away, or cannot be used |
+| 111 | `other_kea` | `KEA_PANE` is from another server, or from one that lost its state |
 
 ### Choices that can grow
 
@@ -557,7 +585,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
 
-**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: the `state` of a terminal and of a worker, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 

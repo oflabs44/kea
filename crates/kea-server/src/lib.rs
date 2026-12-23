@@ -2,14 +2,19 @@
 //!
 //! - One [`core::Core`] owns the state. Every change is a command, and goes through one function.
 //! - Each connection has a task of its own, which only waits for its own client.
+//! - Each worker has a task of its own too, which is the only one that waits for it.
 //! - One thread writes the state to disk.
 
 mod commands;
 mod connection;
 mod core;
+mod ending;
+mod environment;
 mod file;
+mod link;
 mod model;
 mod registry;
+mod start;
 #[expect(
     unsafe_code,
     reason = "the system's calls: all of them are in this file"
@@ -22,11 +27,12 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
 use crate::core::Core;
+use crate::start::Starter;
 
 /// The most clients at the same time. Each one needs an open file.
 const MOST_CLIENTS: u64 = 256;
@@ -40,23 +46,36 @@ pub struct Config {
     pub folder: PathBuf,
     /// The folder of a pane when nothing else says one.
     pub home: PathBuf,
+    /// The name of the profile, which programs in panes get, and the services of workers have.
+    pub profile: String,
+    /// The `kea` that runs the workers.
+    pub binary: PathBuf,
 }
 
 /// Is the server of a profile, until the process ends.
 pub fn run(config: Config) -> io::Result<()> {
-    let Config { folder, home } = config;
+    let Config {
+        folder,
+        home,
+        profile,
+        binary,
+    } = config;
     // First, while this process has one thread and no file of its own.
     sys::keep_descriptors_from_children()?;
     private_folder(&folder)?;
     let lock = File::open(&folder)?;
-    lock.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => io::Error::other("this profile already has a server"),
-        TryLockError::Error(e) => e,
-    })?;
+    take(&lock)?;
     let places = MOST_CLIENTS.min(sys::most_open_files()?.saturating_sub(OWN_FILES));
+    let machine = file::machine(&folder)?;
     let state = file::load(&folder)?;
-    let core = Arc::new(Core::new(state, &folder, home)?);
     let socket = folder.join("socket");
+    let starter = Starter {
+        folder,
+        profile,
+        binary: binary.canonicalize()?,
+        machine,
+    };
+    let core = Arc::new(Core::new(state, starter, home)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());
@@ -65,6 +84,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        core.find_workers()?;
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let places = Arc::new(Semaphore::new(places as usize));
         loop {
@@ -132,4 +152,22 @@ fn listen(socket: &Path) -> io::Result<UnixListener> {
     fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+/// Takes the lock of the profile. A process that a killed server was just starting shares its lock
+/// for some ms, until it runs its own program. So one that is taken gets a moment.
+fn take(lock: &File) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_millis(500);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::other("this profile already has a server"));
+            }
+        }
+    }
 }

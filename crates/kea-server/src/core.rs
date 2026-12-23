@@ -2,20 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Position, Project, ProjectId, State};
+use kea_protocol::state::{Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
 use tokio::sync::watch;
 
 use crate::commands;
 use crate::file::{self, Loaded, MAX_STATE, Saver};
+use crate::link::{self, Link, Origin};
 use crate::model::{HIGHEST, Model, Refusal, refuse};
-use crate::registry::{Object, Registry};
+use crate::registry::{Handler, Object, Registry};
+use crate::start::Starter;
 
 /// What a command works on: a copy of the state, which becomes the state when it is done.
 pub struct Draft {
@@ -26,6 +28,7 @@ pub struct Draft {
 
 pub struct Core {
     pub machine: MachineId,
+    pub starter: Starter,
     registry: Registry,
     home: Text,
     run: String,
@@ -40,24 +43,35 @@ struct Current {
     model: Model,
     /// The revision that changed each project last.
     changed: BTreeMap<ProjectId, u64>,
+    /// The last revision that the disk gets. Later ones changed only what is not saved.
+    to_save: u64,
+    /// One for each worker of the model.
+    links: BTreeMap<WorkerId, Link>,
 }
 
 /// What a command did to the state.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Effect {
+    /// Nothing that is on the disk.
     Nothing,
     Changed,
 }
 
+/// How large the state may be.
+enum Limit {
+    /// For what somebody asks for.
+    Most,
+    /// For what is already so. The largest state has room for it.
+    None,
+}
+
 impl Core {
-    pub fn new(loaded: Loaded, folder: &Path, home: PathBuf) -> io::Result<Core> {
-        let Loaded {
-            machine,
-            revision,
-            model,
-        } = loaded;
+    pub fn new(loaded: Loaded, starter: Starter, home: PathBuf) -> io::Result<Core> {
+        let Loaded { revision, model } = loaded;
         Ok(Core {
-            saver: Saver::start(folder, revision)?,
-            machine,
+            saver: Saver::start(&starter.folder, revision)?,
+            machine: starter.machine.clone(),
+            starter,
             registry: commands::all(),
             home: home.into_os_string().into(),
             run: file::random()?,
@@ -66,6 +80,8 @@ impl Core {
                 revision,
                 changed: model.projects.iter().map(|p| (p.id, revision)).collect(),
                 model,
+                to_save: revision,
+                links: BTreeMap::new(),
             }),
         })
     }
@@ -90,23 +106,30 @@ impl Core {
         self.registry.describe(command)
     }
 
+    /// Whether a command waits for a worker, so that others must not wait for it.
+    pub fn is_slow(&self, command: &str) -> bool {
+        matches!(self.registry.handler(command), Ok(Handler::Work(_)))
+    }
+
     /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
-    /// nothing waits for nothing.
-    pub async fn call(&self, command: &str, args: Object) -> Result<Called, Refusal> {
-        let (revision, effect, result) = self.change(command, args)?;
-        let mut progress = self.saver.progress.clone();
+    /// nothing waits for nothing. Do not drop it halfway when the command is slow.
+    pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
+        let (revision, effect, result) = match self.registry.handler(command)? {
+            Handler::Change(run) => self.change(|draft| run(draft, args))?,
+            Handler::Work(run) => {
+                let result = run(self.clone(), args)?.await?;
+                (self.current().to_save, Effect::Changed, result)
+            }
+        };
         let saved = match effect {
-            Effect::Changed => match progress.wait_for(|p| p.tried >= revision).await {
-                Ok(progress) => progress.saved >= revision,
-                // The thread that writes is gone.
-                Err(_) => false,
-            },
+            Effect::Changed => self.tried(revision).await,
             // The last write that ended, whoever it was for.
             Effect::Nothing => {
-                let progress = progress.borrow();
+                let progress = self.saver.progress.borrow();
                 progress.saved >= progress.tried
             }
         };
+        let revision = revision.max(self.current().revision);
         Ok(Called {
             revision,
             saved,
@@ -114,16 +137,59 @@ impl Core {
         })
     }
 
+    /// Waits until a revision is on disk or cannot be written, and says which.
+    pub async fn tried(&self, revision: u64) -> bool {
+        let mut progress = self.saver.progress.clone();
+        match progress.wait_for(|p| p.tried >= revision).await {
+            Ok(progress) => progress.saved >= revision,
+            // The thread that writes is gone.
+            Err(_) => false,
+        }
+    }
+
+    /// The same for everything until now.
+    pub async fn settled(&self) -> bool {
+        let revision = self.current().to_save;
+        self.tried(revision).await
+    }
+
+    /// Changes the state as somebody asks, or refuses it and changes nothing.
+    pub fn act<R>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Draft) -> Result<R, Refusal>,
+    ) -> Result<R, Refusal> {
+        self.change(change).map(|(_, _, result)| result)
+    }
+
+    fn change<R>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Draft) -> Result<R, Refusal>,
+    ) -> Result<(u64, Effect, R), Refusal> {
+        self.change_within(Limit::Most, change)
+    }
+
+    /// Takes over what a worker says. `None` only when the server has no revisions left.
+    pub fn learn<R>(self: &Arc<Self>, change: impl FnOnce(&mut Model) -> R) -> Option<R> {
+        let change = |draft: &mut Draft| Ok(change(&mut draft.model));
+        let changed = self.change_within(Limit::None, change);
+        changed.ok().map(|(_, _, result)| result)
+    }
+
     /// The only place that changes the state.
-    fn change(&self, command: &str, args: Object) -> Result<(u64, Effect, Object), Refusal> {
+    fn change_within<R>(
+        self: &Arc<Self>,
+        limit: Limit,
+        change: impl FnOnce(&mut Draft) -> Result<R, Refusal>,
+    ) -> Result<(u64, Effect, R), Refusal> {
         let mut current = self.current();
         let mut draft = Draft {
             model: current.model.clone(),
             home: self.home.clone(),
         };
-        let result = self.registry.run(command, &mut draft, args)?;
+        let result = change(&mut draft)?;
         let mut model = draft.model;
-        if model.projects == current.model.projects {
+        let same_projects = model.projects == current.model.projects;
+        if same_projects && model.workers == current.model.workers {
             return Ok((current.revision, Effect::Nothing, result));
         }
         model.check()?;
@@ -131,14 +197,19 @@ impl Core {
             return refuse(Reason::NoRoom, "the server has no new revisions left");
         }
         let revision = current.revision + 1;
-        let mut bytes = file::encode(&self.machine, revision, &model);
-        if bytes.len() > MAX_STATE {
-            // They are only hints, and hiding a pane must not be refused for one.
-            model.forget_places();
-            bytes = file::encode(&self.machine, revision, &model);
-        }
-        if bytes.len() > MAX_STATE {
-            return refuse(Reason::NoRoom, "the server has too many projects and panes");
+        if !same_projects {
+            let mut bytes = file::encode(revision, &model);
+            if bytes.len() > MAX_STATE {
+                // They are only hints, and hiding a pane must not be refused for one.
+                model.forget_places();
+                bytes = file::encode(revision, &model);
+            }
+            if matches!(limit, Limit::Most) && bytes.len() > MAX_STATE {
+                return refuse(Reason::NoRoom, "the server has too many projects and panes");
+            }
+            // Under the lock, so that an older state never takes the place of a newer one.
+            self.saver.save(revision, bytes);
+            current.to_save = revision;
         }
         let changed = (model.projects.iter())
             .map(|new| {
@@ -148,15 +219,72 @@ impl Core {
                 (new.id, before.copied().unwrap_or(revision))
             })
             .collect();
-        *current = Current {
-            revision,
-            model,
-            changed,
-        };
-        // Under the lock, so that an older state never takes the place of a newer one.
-        self.saver.save(revision, bytes);
+        current.changed = changed;
+        current.revision = revision;
+        current.model = model;
+        self.link_workers(&mut current, revision);
         self.revision.send_replace(revision);
-        Ok((revision, Effect::Changed, result))
+        let effect = match same_projects {
+            true => Effect::Nothing,
+            false => Effect::Changed,
+        };
+        Ok((revision, effect, result))
+    }
+
+    /// Gives each new worker of the model a link, which starts it, and drops the links of those
+    /// that are gone.
+    fn link_workers(self: &Arc<Self>, current: &mut Current, revision: u64) {
+        let Current { model, links, .. } = current;
+        links.retain(|id, _| model.workers.iter().any(|worker| worker.id == *id));
+        for worker in &model.workers {
+            if let Some(project) = worker.project
+                && !links.contains_key(&worker.id)
+            {
+                let origin = Origin::New(project, revision);
+                let link = link::connect(self.clone(), worker.id.clone(), origin);
+                links.insert(worker.id.clone(), link);
+            }
+        }
+    }
+
+    /// Looks for the workers that run. It waits for none of them. Once, at the start.
+    pub fn find_workers(self: &Arc<Self>) -> io::Result<()> {
+        let folders = self.starter.folders()?;
+        {
+            let mut current = self.current();
+            let mut model = current.model.clone();
+            model.look_for(folders);
+            for worker in &model.workers {
+                let link = link::connect(self.clone(), worker.id.clone(), Origin::Found);
+                current.links.insert(worker.id.clone(), link);
+            }
+            // No client saw anything yet, so this is still the first revision. It is made from
+            // the saved one at each start, so it need not be saved.
+            current.model = model;
+        }
+        Ok(())
+    }
+
+    pub fn link(&self, worker: &WorkerId) -> Option<Link> {
+        self.current().links.get(worker).cloned()
+    }
+
+    /// Reads the state, for something that changes nothing.
+    pub fn look<R>(&self, look: impl FnOnce(&Model) -> R) -> R {
+        look(&self.current().model)
+    }
+
+    /// Waits until the state is so.
+    pub async fn until(&self, mut so: impl FnMut(&Model) -> bool) {
+        let mut revisions = self.revisions();
+        loop {
+            revisions.borrow_and_update();
+            if self.look(&mut so) {
+                return;
+            }
+            // The sender is in `self`.
+            let _ = revisions.changed().await;
+        }
     }
 
     pub fn state(&self) -> State {
@@ -165,6 +293,7 @@ impl Core {
             machine: self.machine.clone(),
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
+            workers: current.model.workers.clone(),
         }
     }
 
@@ -186,6 +315,7 @@ impl Core {
             position: self.position(current.revision),
             projects: projects.iter().map(|project| project.id).collect(),
             changed: copy(projects.iter().filter(is_new)),
+            workers: current.model.workers.clone(),
         }
     }
 }

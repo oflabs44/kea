@@ -3,6 +3,10 @@
 mod arrange;
 mod client;
 mod events;
+#[path = "../common/guard.rs"]
+mod guard;
+mod strange;
+mod workers;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -392,20 +396,22 @@ fn the_command_line_is_made_from_what_the_server_says() {
 fn a_wrong_use_is_told_before_anything_happens() {
     let home = Home::new();
     let server = home.serve();
-    let cases: [(&[&str], &str); 13] = [
+    let cases: [(&[&str], &str); 15] = [
         (&["nope"], "'nope'"),
         (&["."], "'.'"),
         (&["pane"], "kea pane split <pane>"),
         (&["pane", "nope"], "kea pane split <pane>"),
-        (&["pane", "split", "3"], "<direction>"),
-        (&["pane", "split", "x", "up"], "'pane'"),
+        (&["pane", "split"], "not a pane of Kea"),
+        (&["pane", "split", "3", "up", "x"], "'x'"),
         (&["pane", "split", "3", "in"], "right|left|up|down"),
+        (&["pane", "split", "3", "--"], "program is missing"),
+        (&["split", "3", "claude"], "after '--'"),
         (&["pane", "close", "3", "4"], "'4'"),
         (&["project", "new", "a", "--nope", "b"], "'--nope'"),
         (&["project", "new", "a", "--folder"], "'--folder'"),
         (&["project", "new", "a", "--name", "b"], "'a'"),
         (&["project", "list", "--profile", "../x"], "profile"),
-        (&["pane", "close", "+3"], "not a number"),
+        (&["pane", "close", "3x"], "not a number"),
     ];
     for (args, named) in cases {
         let out = home.kea(args);
@@ -663,7 +669,7 @@ fn the_server_passes_on_no_descriptor() {
     let home = Home::new();
     let mut shell = home.command("sh");
     let script = r#"exec 7</dev/null 8>&1; exec "$0" serve"#;
-    shell.args(["-c", script, env!("CARGO_BIN_EXE_kea")]);
+    shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
     let _client = server.client();
     let process = format!("/proc/{}/fdinfo", server.process.id());
@@ -850,7 +856,7 @@ fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
     let cases = [
         (good[..good.len() / 2].to_owned(), "broken"),
         (String::new(), "broken"),
-        (good.replace("\"version\":1", "\"version\":2"), "version 2"),
+        (good.replace("\"version\":2", "\"version\":3"), "version 3"),
         (good.replace("\"site\"", "\"shop\""), "rule"),
         (good.replace("\"id\":2", "\"id\":1"), "rule"),
         (good.replace("\"next_id\":3", "\"next_id\":2"), "rule"),
@@ -1183,7 +1189,7 @@ fn too_many_clients_are_told_and_do_not_stop_the_saving() {
     let home = Home::new();
     let mut shell = home.command("sh");
     let script = r#"ulimit -n 64; exec "$0" serve"#;
-    shell.args(["-c", script, env!("CARGO_BIN_EXE_kea")]);
+    shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
     let mut first = server.client();
     let mut others: Vec<_> = (1..32).map(|_| server.client()).collect();

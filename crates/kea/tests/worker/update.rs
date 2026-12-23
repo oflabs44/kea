@@ -21,6 +21,7 @@ use kea_protocol::worker::{
 };
 
 use crate::client::{Got, MACHINE, Server, Worker, children, eventually, hello, kill, size};
+use crate::guard;
 use crate::{FILL, SHELL, answered, new_programs_get_no_file};
 
 const NEW: &str = env!("CARGO_BIN_EXE_kea");
@@ -839,6 +840,7 @@ fn hand_over(
     let mut kea = Command::new(NEW);
     kea.args(["worker", "--hand-over", &kept[3].to_string()]);
     kea.stderr(Stdio::null());
+    kea.env(guard::RUN, guard::run());
     #[expect(unsafe_code, reason = "a child gets a descriptor only in this way")]
     // SAFETY: Between `fork` and `exec` it only changes flags.
     unsafe {
@@ -953,7 +955,7 @@ fn a_program_gets_no_file_that_the_new_binary_was_not_told_about() {
     let folder = around.folder.join("other");
     let (process, mut ours, answer) = hand_over(&folder, std::process::id(), |_| {}, &[]);
     assert!(answer.is_some());
-    let worker = Worker { process, folder };
+    let worker = Worker::of(process, folder);
     let go = handover::Tell::Go { copy: 1 }.encode().unwrap();
     std::io::Write::write_all(&mut ours, &go).unwrap();
     new_programs_get_no_file(&mut worker.serve().0, 1, 2);
@@ -973,7 +975,8 @@ impl Drop for Guarded {
 fn a_process_that_started_at_another_time_is_a_stranger() {
     let around = old();
     let mut stranger = Command::new("sleep");
-    stranger.arg("1000");
+    // The guard of the folder finds it by this name.
+    stranger.arg0(around.folder.join("sleep")).arg("1000");
     #[expect(
         unsafe_code,
         reason = "a signal to the session must be able to reach it"
@@ -988,7 +991,7 @@ fn a_process_that_started_at_another_time_is_a_stranger() {
     let mut stranger = Guarded(stranger.spawn().unwrap());
     let folder = around.folder.join("other");
     let (process, mut ours, answer) = hand_over(&folder, stranger.0.id(), |_| {}, &[]);
-    let worker = Worker { process, folder };
+    let worker = Worker::of(process, folder);
     let go = handover::Tell::Go { copy: 1 }.encode().unwrap();
     std::io::Write::write_all(&mut ours, &go).unwrap();
 
