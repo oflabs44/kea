@@ -54,6 +54,9 @@ struct Loading {
 /// The state of a server that starts.
 pub struct Loaded {
     pub revision: u64,
+    /// The revision on disk. Lower when the disk refused the count of a crash, see
+    /// [`deaths`](crate::deaths).
+    pub saved: u64,
     pub model: Model,
 }
 
@@ -109,6 +112,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let new = Loaded {
                 revision: 0,
+                saved: 0,
                 model: Model {
                     next_id: 1,
                     projects: Vec::new(),
@@ -171,6 +175,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
     }
     Ok(Loaded {
         revision: file.revision,
+        saved: file.revision,
         model,
     })
 }

@@ -88,7 +88,12 @@ impl Worker {
     /// A process that is a worker already, or becomes one.
     pub fn of(process: Child, folder: PathBuf) -> Worker {
         // Not the folder whose name only begins the same.
-        let guard = Guard::new(&format!("{}[ /]", folder.display()), "", Path::new(""));
+        let guard = Guard::new(
+            &format!("{}[ /]", folder.display()),
+            None,
+            "",
+            Path::new(""),
+        );
         Worker {
             process,
             folder,

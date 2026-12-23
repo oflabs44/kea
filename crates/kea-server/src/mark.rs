@@ -25,8 +25,8 @@ const LEN: usize = 8 + 1 + 20 + 1 + 20 + 1;
 /// In the place of the first byte: nothing works.
 const NOTHING: &[u8] = b"-";
 
-/// The most processor time that one call may take. The longest honest one that is known takes 0.6 s,
-/// at the largest size. So this is only for one that never ends.
+/// The most processor time that one call may take. The longest honest one that is known takes 0.35 s,
+/// at the largest size that a terminal can have. So this is only for one that never ends.
 const LIMIT: Duration = Duration::from_secs(10);
 /// How often the watch looks while something works.
 const LOOK: Duration = Duration::from_millis(250);
@@ -49,6 +49,12 @@ pub fn open(folder: &Path) -> io::Result<File> {
     let file = new.open(folder.join(NAME));
     let whole = file.and_then(|file| file.write_all_at(&[b'-'; LEN], 0).map(|()| file));
     whole.or_else(|_| OpenOptions::new().write(true).open("/dev/null"))
+}
+
+/// For a server that ends because somebody wants it. The library can be at work until the last
+/// moment, and that is no crash. It then writes to a file that has no name any more.
+pub fn remove(folder: &Path) {
+    let _ = fs::remove_file(folder.join(NAME));
 }
 
 /// All work of the library goes through [`Guard::with`].

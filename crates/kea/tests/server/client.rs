@@ -125,7 +125,10 @@ impl Home {
                         Way::Launchd | Way::Session => String::new(),
                     };
                     let jobs = path.join(state).join(format!("kea-{profile}/jobs"));
-                    let guard = Guard::new(&format!("{}/", path.display()), &units, &jobs);
+                    // The user can have a server of the profile `dev`.
+                    let own = Some(&*profile).filter(|profile| *profile != "dev");
+                    let mark = format!("{}/", path.display());
+                    let guard = Guard::new(&mark, own, &units, &jobs);
                     if cfg!(target_os = "macos") && way == Way::Session {
                         // One that knows no user at the screen.
                         let launchctl = path.join("no-launchd/launchctl");

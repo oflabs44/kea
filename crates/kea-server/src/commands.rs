@@ -414,22 +414,33 @@ fields! {
     }
 }
 
-/// The largest size of a terminal. A screen full of colours still fits in one frame for the worker,
-/// and no call of the library takes a second. 10,000 of each would need 1 GB.
+/// The largest size of a terminal, far above real ones: 500 by 150 is already a very large window.
+/// Up to here, no call of the library takes a second, and 10,000 of each would need 1 GB. A picture
+/// for the worker has room for about 390,000 cells that all have other 24-bit colours for text and
+/// background, so a screen of the largest size full of them has none.
 const MOST_COLS: u16 = 1000;
 const MOST_ROWS: u16 = 500;
 
 /// The wish is on disk before the screen is new, so that no server reads the old output again.
 async fn pane_reset(core: Arc<Core>, args: PaneReset) -> Result<Answer<Nothing>, Refusal> {
-    let (worker, program) = core.act(|draft| {
-        let (worker, program, _) = program(&draft.model, &args.pane)?;
+    let (worker, program, before) = core.act(|draft| {
+        let (worker, program, before) = program(&draft.model, &args.pane)?;
         draft.model.screen(&worker, program, Event::Reset);
-        Ok((worker, program))
+        Ok((worker, program, before))
     })?;
     core.settled().await;
     let link = core.link(&worker).ok_or(Trouble::Gone)?;
     link.reset(program).await?;
-    Ok(Nothing {}.into())
+    let notices = match before {
+        ScreenState::Off => vec![
+            "the screen was off, so nobody knows how its program had set it. A full-screen \
+             program that does not draw again must be started again"
+                .to_owned(),
+        ],
+        _ => Vec::new(),
+    };
+    let result = Nothing {};
+    Ok(Answer { result, notices })
 }
 
 async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Nothing>, Refusal> {
@@ -529,8 +540,9 @@ fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> 
     if screen == ScreenState::Off {
         let PaneId(pane) = model.resolve(pane)?;
         let why = format!(
-            "the screen of this pane is off, because the server ended three times while it worked \
-             on it. The program goes on. For an empty screen from now on: kea pane reset {pane}"
+            "the screen of this pane is off, because the server ended while it worked on it, and \
+             that could go on for ever. The program goes on. For an empty screen from now on: kea \
+             pane reset {pane}"
         );
         return refuse(Reason::NoScreen, why);
     }

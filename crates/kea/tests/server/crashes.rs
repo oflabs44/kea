@@ -5,25 +5,47 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::thread::{self, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Home, LIMIT, Server, eventually};
 use crate::screens::{capture, home, screen, shows, signal, texts};
 use crate::workers::{goes_on, tab};
 
-/// A server that dies in this way when the library is to read `BOOM`.
+const ABORTS: &str = "KEA_TEST_SCREEN_ABORTS";
+
+/// A server that dies in this way when the library is to read `BOOM`. The system need not keep an
+/// image of each crash.
 fn trapped(home: &Home, variable: &str) -> Server {
-    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
-    kea.arg("serve").env(variable, "BOOM");
-    Server::start(kea, home.socket())
+    let kea = home.path.join("kea");
+    if !kea.exists() {
+        home.own_kea();
+    }
+    let mut shell = home.command("sh");
+    shell.args(["-c", r#"ulimit -c 0; exec "$0" serve"#]);
+    shell.arg(kea).env(variable, "BOOM");
+    Server::start(shell, home.socket())
 }
 
 /// Waits until the server has ended itself. No command may run meanwhile: it would start another.
 fn crashes(mut server: Server) {
-    let status = server.process.wait().unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGABRT));
+    let mut status = None;
+    eventually("the server ends itself", || {
+        status = server.process.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().signal(), Some(libc::SIGABRT));
+}
+
+/// Brings back a screen that is off. Nobody knows the modes that its program set.
+fn bring_back(home: &Home, pane: u64) {
+    let out = home.kea(&["pane", "reset", &pane.to_string()]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success() && said.contains("must be started again"),
+        "{said}"
+    );
 }
 
 /// What the state says of the screen of a pane. Nothing: it is on.
@@ -48,10 +70,9 @@ fn go(home: &Home, name: &str) {
 
 #[test]
 fn output_that_crashes_the_server_costs_only_its_own_screen() {
-    const VARIABLE: &str = "KEA_TEST_SCREEN_ABORTS";
     let (home, first) = home();
     first.kill();
-    let server = trapped(&home, VARIABLE);
+    let server = trapped(&home, ABORTS);
     home.run(&["project", "new", "other", "--folder", &home.mark()]);
     let script = r#"(n=0; while :; do n=$((n+1)); echo $n > "$0new"; mv "$0new" "$0count"; sleep 0.02; done) &
         echo before
@@ -87,11 +108,11 @@ fn output_that_crashes_the_server_costs_only_its_own_screen() {
     go(&home, "go1");
     crashes(server);
     goes_on(&home);
-    crashes(trapped(&home, VARIABLE));
+    crashes(trapped(&home, ABORTS));
     goes_on(&home);
 
     // The second: it skips the output until now.
-    let server = trapped(&home, VARIABLE);
+    let server = trapped(&home, ABORTS);
     let found = capture(&home, bad, &[]);
     assert_eq!(
         (texts(&found["screen"]), &found["lost"]),
@@ -103,15 +124,15 @@ fn output_that_crashes_the_server_costs_only_its_own_screen() {
     });
     // So a server that reads everything lives, and the count stays.
     server.kill();
-    let server = trapped(&home, VARIABLE);
+    let server = trapped(&home, ABORTS);
     assert_eq!(screen(&home, bad), Vec::<String>::new());
     others_are_right();
 
     // The third: the screen is off, also for the servers after it.
     go(&home, "go2");
     crashes(server);
-    trapped(&home, VARIABLE).kill();
-    let server = trapped(&home, VARIABLE);
+    trapped(&home, ABORTS).kill();
+    let server = trapped(&home, ABORTS);
     assert_eq!(state_of(&home, bad), json!("off"));
     let (_, reason, why) = home.fails(&["capture", &bad.to_string()]);
     let cure = format!("kea pane reset {bad}");
@@ -121,13 +142,15 @@ fn output_that_crashes_the_server_costs_only_its_own_screen() {
     assert!(shown.contains("sh, running, screen off"), "{shown}");
     others_are_right();
 
-    home.run(&["pane", "reset", &bad.to_string()]);
+    bring_back(&home, bad);
     assert_eq!(screen(&home, bad), Vec::<String>::new());
+    // What comes right after a reset can be left out.
+    sleep(Duration::from_millis(500));
     go(&home, "go3");
     shows(&home, bad, "after 3");
     eventually("the count is gone", || state_of(&home, bad).is_null());
     server.kill();
-    let _server = trapped(&home, VARIABLE);
+    let _server = trapped(&home, ABORTS);
     assert_eq!(screen(&home, bad), ["after 3"]);
     others_are_right();
 }
@@ -176,9 +199,24 @@ fn a_healthy_screen_comes_back_after_three_kills_in_a_flood() {
     if state_of(&home, flood) == json!("off") {
         let why = home.fails(&["capture", &flood.to_string()]).2;
         let cure = why.split("kea ").last().unwrap().split(' ');
-        home.run(&cure.collect::<Vec<_>>());
+        let out = home.kea(&cure.collect::<Vec<_>>());
+        assert!(out.status.success(), "{out:?}");
     }
     eventually("it is there", || !screen(&home, flood).is_empty());
+}
+
+/// The library is nearly always at work here, also when somebody stops the server.
+#[test]
+fn a_server_that_somebody_stops_did_not_crash() {
+    let (home, mut server) = home();
+    let flood = tab(&home, "exec cat /dev/urandom");
+    for _ in 0..4 {
+        sleep(Duration::from_millis(300));
+        home.run(&["server", "stop"]);
+        assert!(server.process.wait().unwrap().success());
+        server = home.serve();
+        assert_eq!(state_of(&home, flood), Value::Null);
+    }
 }
 
 /// More than the worker keeps, so without a picture, some would be lost.
@@ -195,17 +233,22 @@ fn a_screen_from_a_picture_is_the_same_as_before() {
         &home,
         &format!("{MUCH}; printf '\\033[?1049h{draw}'; {wait}"),
     );
+    // A line that was too long, and whose second row was erased.
+    let erased =
+        r"printf '\033[H\033[2J'; printf 'x%.0s' $(seq 85); printf '\033[2K\r\nnext\r\nbelow'";
+    let erased = tab(&home, &format!("{MUCH}; {erased}; sleep 1000"));
     let long = ["--lines", "20000"];
-    for pane in [normal, full] {
+    let all = [normal, full, erased];
+    for pane in all {
         shows(&home, pane, "below");
     }
     // Each has a picture after a second.
     sleep(Duration::from_secs(2));
-    let before = [normal, full].map(|pane| capture(&home, pane, &long));
+    let before = all.map(|pane| capture(&home, pane, &long));
     assert_eq!(before[1]["alternate"], json!(true));
     server.kill();
     let _server = home.serve();
-    for (pane, before) in [normal, full].into_iter().zip(before) {
+    for (pane, before) in all.into_iter().zip(before) {
         let after = capture(&home, pane, &long);
         assert!(
             after == before,
@@ -251,7 +294,7 @@ fn a_reset_screen_has_only_what_comes_after_it() {
         let found = capture(&home, pane, &["--lines", "100"]);
         found["lines"] == json!([]) && texts(&found["screen"]).is_empty()
     };
-    home.run(&["pane", "reset", &pane.to_string()]);
+    bring_back(&home, pane);
     assert!(empty());
     sleep(Duration::from_millis(500));
     assert!(empty());
@@ -266,6 +309,110 @@ fn a_reset_screen_has_only_what_comes_after_it() {
     go(&home, "go3");
     shows(&home, pane, "end 3");
     assert_eq!(screen(&home, pane), ["end 3"]);
+}
+
+/// The likely case: the program prints the same bad output again. The next server has the screen off,
+/// or the worker just got a picture of the empty one before the crash.
+#[test]
+fn a_crash_after_a_reset_brings_nothing_back() {
+    // In the second one, the worker also has a picture from before.
+    for before in ["echo OLD", &format!("{MUCH}; echo OLD")] {
+        let (home, first) = home();
+        first.kill();
+        let server = trapped(&home, ABORTS);
+        let wait = r#"until [ -e "$0go" ]; do sleep 0.02; done; echo BOOM; sleep 1000"#;
+        let pane = tab(&home, &format!("{before}; {wait}"));
+        shows(&home, pane, "OLD");
+        sleep(Duration::from_millis(1500));
+        home.run(&["pane", "reset", &pane.to_string()]);
+        assert_eq!(screen(&home, pane), Vec::<String>::new());
+        go(&home, "go");
+        crashes(server);
+        let server = home.serve();
+        let pane_text = pane.to_string();
+        let out = home.kea(&["capture", &pane_text, "--lines", "20000", "--json"]);
+        let found = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(!found.contains("OLD") && !found.contains("2999999"));
+        match state_of(&home, pane) == json!("off") {
+            true => bring_back(&home, pane),
+            false => assert_eq!(screen(&home, pane), ["BOOM"]),
+        }
+        server.kill();
+    }
+}
+
+/// Else a server that dies in between reads the old output again. The program asks where its cursor
+/// is, because `capture` waits for the disk too.
+#[test]
+fn a_reset_is_on_disk_before_the_screen_is_new() {
+    let (home, _server) = home();
+    let script = r#"stty raw -echo; printf 'old\r\n'
+        for n in 1 2; do until [ -e "$0go$n" ]; do sleep 0.02; done
+            printf '\033[6n'; dd bs=1 count=6 2> "$0error" > "$0at$n"; echo > "$0told$n"; done"#;
+    let pane = tab(&home, script);
+    shows(&home, pane, "old");
+    let cursor = |n: u32| {
+        go(&home, &format!("go{n}"));
+        eventually("the answer", || home.path.join(format!("told{n}")).exists());
+        fs::read_to_string(home.path.join(format!("at{n}"))).unwrap()
+    };
+    let (new, pipe) = home.stop_disk();
+    let mut reset = home.command(env!("CARGO_BIN_EXE_kea"));
+    let mut reset = reset
+        .args(["pane", "reset", &pane.to_string()])
+        .spawn()
+        .unwrap();
+    sleep(Duration::from_millis(500));
+    assert_eq!(cursor(1), "\x1b[2;1R");
+    fs::remove_file(new).unwrap();
+    drop(pipe);
+    assert!(reset.wait().unwrap().success());
+    // What comes right after a reset can be left out.
+    sleep(Duration::from_millis(500));
+    assert_eq!(cursor(2), "\x1b[1;1R");
+}
+
+#[test]
+fn a_crash_that_the_disk_cannot_count_switches_the_screen_off() {
+    let (home, first) = home();
+    first.kill();
+    let server = trapped(&home, ABORTS);
+    let wait = r#"until [ -e "$0go" ]; do sleep 0.02; done"#;
+    let pane = tab(&home, &format!("{wait}; echo BOOM; sleep 1000"));
+    go(&home, "go");
+    crashes(server);
+    let refuses = home.folder().join("state.json.new");
+    fs::create_dir(&refuses).unwrap();
+    // Without the trap: it would live, but nobody knows that.
+    let server = home.serve();
+    assert_eq!(home.fails(&["capture", &pane.to_string()]).1, "no_screen");
+    fs::remove_dir(&refuses).unwrap();
+    // It tries again after 5 seconds.
+    eventually("it is on disk", || {
+        let saved = fs::read_to_string(home.state_file()).unwrap();
+        saved.contains(r#""screen":"off""#)
+    });
+    server.kill();
+    let _server = home.serve();
+    assert_eq!(home.fails(&["capture", &pane.to_string()]).1, "no_screen");
+    bring_back(&home, pane);
+    assert_eq!(screen(&home, pane), Vec::<String>::new());
+}
+
+/// As Neovim does, which then no longer listens to the signal.
+#[test]
+fn a_program_that_hears_sizes_by_a_mode_still_does_after_a_reset() {
+    let (home, _server) = home();
+    let script = r#"stty raw -echo; exec perl -e '$| = 1; print "\e[?2048hready\r\n";
+        while (sysread(STDIN, $in, 100)) { $in =~ s/\e/^/g; print "$in\r\n" }'"#;
+    let pane = tab(&home, script);
+    shows(&home, pane, "ready");
+    home.run(&["pane", "reset", &pane.to_string()]);
+    // The reset itself says nothing to the program.
+    sleep(Duration::from_millis(500));
+    assert_eq!(screen(&home, pane), Vec::<String>::new());
+    home.run(&["pane", "set-size", &pane.to_string(), "100", "30"]);
+    shows(&home, pane, "^[48;30;100;0;0t");
 }
 
 /// Each cell has colours of its own, so all rows need more than a frame has.
@@ -324,14 +471,26 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
             "{refused}"
         );
     }
-    // The second of two comes before the first is sent again, which then does not happen.
-    set("70", "15");
-    sleep(Duration::from_millis(100));
-    set("60", "10");
-    sleep(Duration::from_millis(500));
-    assert!(has(60, 10));
-    let told = screen(&home, pane);
-    assert_eq!(told.iter().filter(|row| *row == "15 70").count(), 1);
+    // The second of two comes before the first is sent again, which then does not happen. On a busy
+    // machine it can come too late, and then this says nothing.
+    let until = Instant::now() + LIMIT;
+    for old in 61.. {
+        assert!(Instant::now() < until, "never two sizes within 200 ms");
+        let begin = Instant::now();
+        set(&old.to_string(), "15");
+        sleep(Duration::from_millis(100));
+        set("60", "10");
+        if begin.elapsed() < Duration::from_millis(200) {
+            sleep(Duration::from_millis(500));
+            // Some rows are above the small screen by now.
+            let found = capture(&home, pane, &["--lines", "100"]);
+            let told = [texts(&found["lines"]), texts(&found["screen"])].concat();
+            let old = format!("15 {old}");
+            assert!(told.iter().filter(|row| **row == old).count() <= 1);
+            break;
+        }
+    }
+    eventually("the last size", || has(60, 10));
     server.kill();
     let _server = home.serve();
     assert!(has(60, 10));

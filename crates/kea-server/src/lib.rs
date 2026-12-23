@@ -177,6 +177,7 @@ pub fn run(config: Config) -> io::Result<()> {
         let _ = fs::remove_file(&socket);
         core.enter(Phase::Closed);
         let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
+        mark::remove(&core.starter.folder);
         Ok(())
     })
 }

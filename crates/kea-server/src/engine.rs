@@ -170,7 +170,8 @@ impl Engine {
         self.give(terminal, Job::Open(known, takes, link));
     }
 
-    /// Makes an empty screen, also in the place of one. It gets no output from before now.
+    /// Makes an empty screen, also in the place of one, whose modes it takes over. It gets no output
+    /// from before now.
     pub fn reset(&self, terminal: Terminal, link: Link) {
         self.give(terminal, Job::Reset(link));
     }
@@ -456,12 +457,23 @@ impl Screens {
         let old = self.states.remove(terminal);
         self.pictures.remove(terminal);
         let known = (old.as_ref()).map(|old| (old.size, old.at, old.begin));
-        // Whoever still waits for the old one hears that it is gone.
-        self.guard.with(terminal, |_| drop(old));
+        // The program goes on and is told nothing, so what it set must stay. One that hears new
+        // sizes by a mode would never draw again without it.
+        let modes = self.guard.with(terminal, |calls| {
+            let modes = old.as_ref().map(|old| old.screen.modes());
+            calls.next();
+            // Whoever still waits for the old one hears that it is gone.
+            drop(old);
+            modes
+        });
         let (size, at, begin) = known.unwrap_or((first_size(), Place(0), Place(0)));
         self.make(terminal, size, Takes::Nothing, link);
         if let Some(state) = self.states.get_mut(terminal) {
             (state.at, state.kept, state.begin) = (at, at, begin);
+            if let Some(Ok(modes)) = modes {
+                // The answer is the size, which the program knows.
+                self.guard.with(terminal, |_| state.screen.write(&modes));
+            }
         }
     }
 
@@ -798,9 +810,12 @@ mod tests {
             return;
         }
         let name = "engine::tests::a_panic_in_the_thread_ends_the_server";
-        let mut again = Command::new(std::env::current_exe().unwrap());
+        // The system need not keep an image of this crash.
+        let mut again = Command::new("sh");
         let out = again
-            .args(["--exact", name])
+            .args(["-c", r#"ulimit -c 0; exec "$0" --exact "$1""#])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
             .env("KEA_TEST_PANICS", "1")
             .output();
         assert_eq!(out.unwrap().status.signal(), Some(libc::SIGABRT));

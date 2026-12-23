@@ -5,10 +5,16 @@
 //! ```text
 //!            death            death             death
 //! On ----------------> Once ---------> Twice ----------> Off <-- death -- Recovered
-//!  ^                                     |                |                   ^
-//!  |                                     +----- passed ---|-------------------+
-//!  +---- passed ---- Reset <--- somebody resets it -------+  (from every state)
+//!  ^                                     |                ^ |                 ^
+//!  |                                     +----- passed ---|-|-----------------+
+//!  |                                                      | |
+//!  +---- passed ---- Reset ------------- death -----------+ |
+//!                      ^                                    |
+//!                      +------- somebody resets it ---------+  (from every state)
 //! ```
+//!
+//! A death right after a reset goes to `Off` at once: all steps before that would read output from
+//! before the reset again, and nothing of that may come back.
 //!
 //! A death that comes more than [`FORGETS`] after the one before is a first one. All of it is in
 //! [`next`] and [`takes`]. A `kill -9` in the wrong moment is a death too, because nobody can tell.
@@ -57,7 +63,7 @@ pub fn next(state: ScreenState, event: Event) -> ScreenState {
         (Reset, Event::Passed) => On,
         (Twice { died }, Event::Passed) => Recovered { died },
         (On | Once { .. } | Recovered { .. } | Off, Event::Passed) => state,
-        (Off, Event::Died(_)) => Off,
+        (Off | Reset, Event::Died(_)) => Off,
         // It was counted, and then that server was killed before it could remove the mark.
         (Once { died } | Twice { died } | Recovered { died }, Event::Died(at)) if at == died => {
             state
@@ -68,9 +74,7 @@ pub fn next(state: ScreenState, event: Event) -> ScreenState {
         {
             Off
         }
-        (On | Once { .. } | Twice { .. } | Recovered { .. } | Reset, Event::Died(died)) => {
-            Once { died }
-        }
+        (On | Once { .. } | Twice { .. } | Recovered { .. }, Event::Died(died)) => Once { died },
     }
 }
 
@@ -103,16 +107,19 @@ pub fn count(folder: &Path, loaded: &mut Loaded) {
         return;
     };
     let revision = (loaded.revision + 1).min(HIGHEST);
-    match file::save(folder, revision, &loaded.model) {
+    let state = match file::save(folder, revision, &loaded.model) {
         Ok(()) => {
-            loaded.revision = revision;
-            say(pane, state);
+            loaded.saved = revision;
+            state
         }
+        // The server tries again to save this.
         Err(_) => {
             loaded.model.screen(&worker, program, Event::NotCounted);
-            say(pane, ScreenState::Off);
+            ScreenState::Off
         }
-    }
+    };
+    loaded.revision = revision;
+    say(pane, state);
 }
 
 /// For the log. In a thread of its own, because it can be that nobody reads it and it is full.
@@ -161,5 +168,19 @@ mod tests {
         let recovered = next(after(&[50, 60]), Event::Passed);
         assert_eq!(takes(recovered), Some(Takes::Everything));
         assert_eq!(next(recovered, Event::Died(died(65))), ScreenState::Off);
+    }
+
+    #[test]
+    fn nothing_from_before_a_reset_is_read_again() {
+        let recovered = next(after(&[50, 60]), Event::Passed);
+        let counted = [&[][..], &[50], &[50, 60], &[50, 60, 70]].map(after);
+        for state in counted.into_iter().chain([recovered]) {
+            let reset = next(state, Event::Reset);
+            assert_eq!(takes(reset), Some(Takes::Nothing), "{state:?}");
+            let died = next(reset, Event::Died(Time(80 * MINUTE)));
+            assert_eq!(takes(died), None, "{state:?}");
+            // And the count begins again.
+            assert_eq!(next(reset, Event::Passed), ScreenState::On, "{state:?}");
+        }
     }
 }

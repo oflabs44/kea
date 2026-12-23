@@ -89,9 +89,17 @@ enum Limit {
 
 impl Core {
     pub fn new(loaded: Loaded, starter: Starter, home: PathBuf, begun: Begun) -> io::Result<Core> {
-        let Loaded { revision, model } = loaded;
+        let Loaded {
+            revision,
+            saved,
+            model,
+        } = loaded;
+        let saver = Saver::start(&starter.folder, saved)?;
+        if saved < revision {
+            saver.save(revision, file::encode(revision, &model));
+        }
         Ok(Core {
-            saver: Saver::start(&starter.folder, revision)?,
+            saver,
             machine: starter.machine.clone(),
             registry: commands::all(),
             begun,
