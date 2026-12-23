@@ -187,7 +187,7 @@ impl Core {
             home: self.home.clone(),
         };
         let result = change(&mut draft)?;
-        let model = draft.model;
+        let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
         if same_projects && model.workers == current.model.workers {
             return Ok((current.revision, Effect::Nothing, result));
@@ -198,7 +198,12 @@ impl Core {
         }
         let revision = current.revision + 1;
         if !same_projects {
-            let bytes = file::encode(revision, &model);
+            let mut bytes = file::encode(revision, &model);
+            if bytes.len() > MAX_STATE {
+                // They are only hints, and hiding a pane must not be refused for one.
+                model.forget_places();
+                bytes = file::encode(revision, &model);
+            }
             if matches!(limit, Limit::Most) && bytes.len() > MAX_STATE {
                 return refuse(Reason::NoRoom, "the server has too many projects and panes");
             }

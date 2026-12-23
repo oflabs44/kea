@@ -8,3 +8,4 @@
 2 {"jsonrpc":"2.0","id":8,"error":{"code":106,"message":"there is no such tab","data":{"reason":"no_such_tab"}}}
 2 {"jsonrpc":"2.0","id":9,"error":{"code":107,"message":"pane 5 is hidden","data":{"reason":"hidden"}}}
 2 {"jsonrpc":"2.0","id":10,"error":{"code":108,"message":"the pane is already in a tab","data":{"reason":"not_hidden"}}}
+2 {"jsonrpc":"2.0","method":"events.changed","params":{"run":"5f0c","revision":15,"projects":[1],"changed":[{"id":1,"name":"shop","folders":[],"tabs":[],"hidden":[{"id":5,"folder":[47,255],"content":"empty","was":{"tab":2,"beside":[3,4],"direction":"right","share":5000}}]}]}}

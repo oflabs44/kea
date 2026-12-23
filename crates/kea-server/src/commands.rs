@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Content, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId};
+use kea_protocol::state::{
+    Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId,
+};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Process, Size, Start};
 use tokio::sync::oneshot;
@@ -15,7 +17,7 @@ use tokio::time::timeout;
 
 use crate::core::{Core, Draft};
 use crate::link::Trouble;
-use crate::model::{Closed, Direction, PaneRef, Percent, ProjectRef, Refusal, refuse};
+use crate::model::{Closed, PaneRef, Percent, ProjectRef, Refusal, refuse};
 use crate::registry::{Registry, choices, fields};
 use crate::{ending, environment, file};
 
@@ -62,7 +64,7 @@ pub fn all() -> Registry {
     );
     all.add(
         "pane.show",
-        "Bring a hidden pane back, beside another pane or in a new tab",
+        "Bring a hidden pane back to where it was, or beside another pane",
         pane_show,
     );
     all.add_work(
@@ -225,7 +227,7 @@ fields! {
     struct PaneShow {
         /// The hidden pane
         pane: PaneRef,
-        /// A pane of the same project, which gives half of its space. Without it: a new tab
+        /// A pane of the same project, which gives half of its space. Without it: where the pane was, or a new tab when that tab is gone
         beside: Option<PaneRef>,
         /// On which side of `beside`. Without it: right
         direction: Option<Direction>,

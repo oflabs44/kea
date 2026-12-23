@@ -572,8 +572,8 @@ fn tree(project: Project) -> String {
     if !project.hidden.is_empty() {
         text += "  hidden:\n";
     }
-    for pane in project.hidden {
-        show_layout(&mut text, 4, "", Layout::Pane(pane));
+    for hidden in project.hidden {
+        show_layout(&mut text, 4, "", Layout::Pane(hidden.pane));
     }
     text
 }

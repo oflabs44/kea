@@ -20,7 +20,8 @@ use tokio::sync::watch;
 use crate::model::{HIGHEST, Model};
 
 /// Raise it with every change of the form, also a new field: an older Kea would drop a field that
-/// it does not know when it writes the file again.
+/// it does not know when it writes the file again. Not for one that may get lost, such as the place
+/// that a hidden pane had.
 const VERSION: u32 = 2;
 /// The one before had `machine`, and no programs.
 const OLDEST: u32 = 1;

@@ -79,10 +79,41 @@ pub struct Project {
     pub folders: Vec<Text>,
     pub tabs: Vec<Tab>,
     /// Panes that no tab shows. What runs in them goes on.
-    pub hidden: Vec<Pane>,
+    pub hidden: Vec<HiddenPane>,
     /// The process that holds its programs. `None`: it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiddenPane {
+    #[serde(flatten)]
+    pub pane: Pane,
+    /// Where it was, for the way back. Only a hint: all that it names can be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Was>,
+}
+
+/// The place that a pane left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Was {
+    pub tab: TabId,
+    /// The first and the last pane of the part that was beside it, and that got its space. The
+    /// same one twice when that part was a single pane.
+    pub beside: [PaneId; 2],
+    /// On which side of them it was.
+    pub direction: Direction,
+    /// How much of the space of both was its own, in 1/10,000.
+    pub share: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Right,
+    Left,
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
