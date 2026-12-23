@@ -9,13 +9,20 @@ use kea_client::{
 };
 use kea_protocol::client::{Ask, Event, FromServer, RequestId, StreamId, Tell, WINDOW};
 use kea_protocol::client::{encode_input, encode_output};
+#[cfg(target_os = "linux")]
 use kea_protocol::frame;
 use kea_term::{Screen, Wrapped};
 use serde_json::json;
-use tokio::time::{Instant, sleep, timeout};
+#[cfg(target_os = "linux")]
+use tokio::time::Instant;
+use tokio::time::{sleep, timeout};
 
-use crate::client::{Home, LIMIT, Server, eventually};
-use crate::screens::{home, home_alone, shows, signal, texts};
+#[cfg(target_os = "linux")]
+use crate::client::Server;
+use crate::client::{Home, LIMIT, eventually};
+#[cfg(target_os = "linux")]
+use crate::screens::home_alone;
+use crate::screens::{home, shows, signal, texts};
 use crate::workers::tab;
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
