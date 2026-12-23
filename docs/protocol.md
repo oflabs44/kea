@@ -321,7 +321,7 @@ One `kill` to the `session` can miss a process. So the server repeats two reques
 
 ### Smaller ones
 
-- **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again.
+- **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again. An ID above 2^52 in the list of a worker is none that a server gave: the server does not follow it, and shows the entry as unreadable, or one broken worker could use up all numbers.
 - **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
 - **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
@@ -398,10 +398,10 @@ The words and arguments are in `commands.list`. This is what the commands promis
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
 - **`program` is separate words.** No shell reads them.
-- **`env` is the environment of whoever asks**, and the command line sends its own. Without it, it is the one of the server. The server takes out what belongs to the terminal or service of the sender (such as `TMUX`), and never logs it or repeats it in an error.
+- **`env` is the environment of whoever asks**, and the command line sends its own. Without it, it is the one of the server. The server takes out what belongs to the terminal, editor, or service of the sender (such as `TMUX`, `NVIM`, or `LISTEN_FDS`), and never logs it or repeats it in an error.
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
 - **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end.
-- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. When the server stops in the middle, the next one finishes it. Two clients can end the same pane, and both get an answer when it is gone.
+- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Two clients can end the same pane, and both get an answer when it is gone.
 - **A terminal has 80 columns and 24 rows** until a client can show it. Its output is kept by the worker. A question that the program asks its terminal gets no answer yet.
 
 ### The state
@@ -419,7 +419,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
-- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). Its `state`:
+- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
 
 | `state` | What |
 | --- | --- |
@@ -467,7 +467,7 @@ These come next to the first four of the [list](#reasons), `version`, and `syste
 | 101 | `no_such_project` | About the ID or the name |
 | 102 | `no_such_pane` | About the ID |
 | 103 | `name_taken` | Another project has this name |
-| 104 | `not_empty` | The project still has panes, in tabs or hidden |
+| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has |
 | 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
 | 106 | `no_such_tab` | About the ID |
 | 107 | `hidden` | The pane is hidden, and the command needs one in a tab |
