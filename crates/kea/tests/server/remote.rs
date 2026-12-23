@@ -199,7 +199,8 @@ fn every_kind_of_command_works_on_another_machine() {
     // The state is that of the far one, and there is no server here.
     let names = |all: Value| all["projects"][0]["name"].clone();
     assert_eq!(names(near.run(&["project", "list"])), "shop");
-    assert_eq!(near.kea(&["project", "list"]).status.code(), Some(0));
+    // One that starts none, because the guard would not find it.
+    assert_eq!(near.kea(&["server", "show"]).status.code(), Some(3));
     assert!(near.kea(&["--on", "pc", "--help"]).status.success());
     assert_eq!(near.fails(&["pane", "end", "99"]).1, "no_such_pane");
 }
