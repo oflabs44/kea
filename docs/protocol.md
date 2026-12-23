@@ -303,8 +303,8 @@ Why not the environment of the caller: a program that an agent started got all o
 **The login environment** is what your login shell has. The server runs that shell once, when it starts (`-l -i -c`), with no terminal and an empty input, and keeps the result until the server ends. A program that comes before the result waits for it.
 
 - The shell is killed after its answer, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed.
-- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get the server's own environment, and `server.show` says why. To read it again, stop the server.
-- The shell starts with the environment of the server. A server that a command started has only a few variables of that command, such as `HOME` and `PATH`, and what systemd has. **A `kea serve` that you run by hand has all of its shell's,** and its programs get them too.
+- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get what the shell would have started with, and `server.show` says why. To read it again, stop the server.
+- The shell starts with only ten variables of whoever started the server, such as `HOME`, `SHELL`, and `XDG_RUNTIME_DIR`. It makes no difference if a command started the server or if you ran `kea serve` by hand. A server in systemd also gives what systemd has for the user's services, such as `WAYLAND_DISPLAY`.
 
 - **Never log an environment, and never put a value from it in an error.** It can hold secrets. The same is true for input, output, and states.
 

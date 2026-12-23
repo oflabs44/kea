@@ -484,10 +484,17 @@ fn home_with_login(startup: &str) -> Home {
     home
 }
 
+/// By hand, in a shell that has a variable of its own.
 fn serve(home: &Home) -> crate::client::Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
     serve.arg("serve").env("SHELL", "/bin/bash").env("OWN", "1");
     crate::client::Server::start(serve, home.socket())
+}
+
+/// Whether it began with the few variables that the server takes from the shell that ran it.
+fn begins_with_the_few(home: &Home, env: &str) -> bool {
+    let has = |line: &str| env.lines().any(|has| has == line);
+    has(&format!("HOME={}", home.path.display())) && !has("OWN=1")
 }
 
 /// Starts two programs at the same time, and gives the environments that they have.
@@ -519,10 +526,8 @@ fn a_program_gets_the_environment_of_the_login_shell() {
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
         assert!(env.contains("SECRET=two\nlines-7261\n"), "{env}");
-        assert!(
-            env.contains("PATH=/mine:") && env.contains("OWN=1"),
-            "{env}"
-        );
+        assert!(env.contains("PATH=/mine:"), "{env}");
+        assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.lines().any(|line| line == "A=1"), "{env}");
     }
     assert_eq!(shown(&home)["environment"], "login");
@@ -661,7 +666,8 @@ fn a_login_shell_that_hangs_costs_5_seconds_once() {
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
-        assert!(env.contains("OWN=1") && !env.contains("7261"), "{env}");
+        assert!(begins_with_the_few(&home, &env), "{env}");
+        assert!(!env.contains("7261"), "{env}");
     }
     assert!(begin.elapsed() >= Duration::from_secs(4), "it was read");
     eventually("the shell is gone", || is_gone(&home));
@@ -728,7 +734,8 @@ fn an_environment_is_whole_or_not_taken() {
                 home.run(&["project", "new", "shop"]);
                 let [env, _] = environments(&home, &server);
                 let has = |line: &str| env.lines().any(|has| has == line);
-                assert!(has("OWN=1") && !has("EVIL=1"), "{startup}: {env}");
+                assert!(begins_with_the_few(&home, &env), "{startup}: {env}");
+                assert!(!has("EVIL=1"), "{startup}: {env}");
                 assert_eq!(has("MINE=1"), why.is_none(), "{startup}: {env}");
                 let shown = shown(&home);
                 match why {

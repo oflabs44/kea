@@ -14,7 +14,7 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::launch::{self, Launch, Way, What};
-use crate::{Begun, Config, file, is_locked, private_folder};
+use crate::{Begun, Config, environment, file, is_locked, private_folder};
 
 /// How long all of it may take, also the wait for somebody else who starts it.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -24,21 +24,6 @@ const LOCK: &str = "starting";
 const LOG: &str = "server.log";
 /// How much of the log is told.
 const LINES: usize = 5;
-
-/// What the server needs to find its folder, the user's shell, and the system's tools. Everything
-/// else of whoever starts it is not its business: it lives longer.
-const ENV: [&str; 10] = [
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "PATH",
-    "LANG",
-    "TMPDIR",
-    "XDG_STATE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-];
 
 /// What was there.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +68,7 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
         what: What::Server,
         // Not the same each time: systemd can still be ending the one before.
         id: &random[..8],
-        env: &ENV,
+        env: &environment::NEEDED,
         errors: log.clone(),
     };
     let started = launch.start(way).await?;

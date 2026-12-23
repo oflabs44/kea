@@ -1009,13 +1009,15 @@ fn a_program_without_a_pane_gets_a_hidden_one() {
 #[test]
 fn a_program_gets_nothing_that_belongs_to_the_server() {
     let home = Home::with_workers(Way::Session);
-    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
-    // Of a terminal, an editor, and a service. The last two are the user's own.
+    // Of a terminal, an editor, and a service. A startup file can set them too.
     let foreign = ["VTE_VERSION", "NVIM", "LISTEN_FDS", "STATE_DIRECTORY"];
-    for name in foreign.iter().chain(&["LISTEN_PORT", "MINE"]) {
-        serve.env(name, "1");
-    }
-    serve.arg("serve");
+    let sets = foreign.iter().chain(&["LISTEN_PORT"]);
+    let startup: String = sets.map(|name| format!("export {name}=1\n")).collect();
+    fs::write(home.path.join(".bash_profile"), startup).unwrap();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("SHELL", "/bin/bash");
+    // Of the shell that ran `kea serve`, such as a key of an agent.
+    serve.env("MINE", "1");
     let server = Server::start(serve, home.socket());
     home.run(&["project", "new", "shop"]);
     let script = r#"env > "$0env_"; mv "$0env_" "$0env"; sleep 1000"#;
@@ -1025,10 +1027,10 @@ fn a_program_gets_nothing_that_belongs_to_the_server() {
     exists(&home, "env");
     let env = fs::read_to_string(home.path.join("env")).unwrap();
     let has = |name: &str| env.lines().any(|line| line == format!("{name}=1"));
-    for name in foreign {
+    for name in foreign.iter().chain(&["MINE"]) {
         assert!(!has(name), "{name}");
     }
-    assert!(has("LISTEN_PORT") && has("MINE"));
+    assert!(has("LISTEN_PORT"), "the user's own: {env}");
 }
 
 /// A worker keeps what it gets for its whole life.

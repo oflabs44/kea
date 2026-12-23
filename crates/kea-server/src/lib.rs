@@ -135,7 +135,7 @@ pub fn run(config: Config) -> io::Result<()> {
         // Now, so that the first program seldom waits for it.
         let reads = core.clone();
         tokio::spawn(async move {
-            reads.login.get(&reads.home).await;
+            reads.login.get(&reads.home, reads.begun).await;
         });
         let listener = tokio::net::UnixListener::from_std(listener)?;
         let (all, places) = (places as u32, Arc::new(Semaphore::new(places as usize)));

@@ -454,7 +454,7 @@ async fn open<R>(
             .act(|draft| place(draft, None))
             .map(|(_, new)| new.into());
     }
-    let login = core.login.get(&core.home).await;
+    let login = core.login.get(&core.home, core.begun).await;
     let env = environment::with(login, env.unwrap_or_default());
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
