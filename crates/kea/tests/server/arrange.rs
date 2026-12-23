@@ -16,7 +16,11 @@ fn look(project: &Project) -> String {
     let mut parts: Vec<_> = tabs
         .map(|tab| format!("{}={}", tab.id.0, short(&tab.layout)))
         .collect();
-    let hidden: Vec<_> = project.hidden.iter().map(|p| p.id.0.to_string()).collect();
+    let hidden: Vec<_> = project
+        .hidden
+        .iter()
+        .map(|p| p.pane.id.0.to_string())
+        .collect();
     parts.push(format!("hidden {}", hidden.join(" ")));
     parts.join(", ")
 }
@@ -69,7 +73,7 @@ fn a_hidden_pane_goes_on_and_comes_back() {
     home.call(&["pane", "show", "4", "--beside=3", "--direction=up"]);
     assert_eq!(first(&mut client), "2=Column(5000:4 5000:3), hidden ");
 
-    // Without a place, a new tab at the end. A tab goes with its last pane, also a hidden one.
+    // Its tab is gone, so a new tab at the end. A tab goes with its last pane, also a hidden one.
     home.call(&["pane", "hide", "4"]);
     home.call(&["pane", "hide", "3"]);
     assert_eq!(first(&mut client), "hidden 4 3");
@@ -82,6 +86,119 @@ fn a_hidden_pane_goes_on_and_comes_back() {
     let before = client.state().projects;
     server.kill();
     assert_eq!(home.serve().client().state().projects, before);
+}
+
+#[test]
+fn a_hidden_pane_goes_back_to_where_it_was() {
+    let home = Home::new();
+    let mut server = home.serve();
+    let mut client = server.client();
+    two_panes(&mut client);
+    for (pane, direction) in [(4, "down"), (5, "right"), (3, "left"), (6, "down")] {
+        let args = json!({"pane": pane, "direction": direction});
+        run(&mut client, "pane.split", args);
+    }
+    let resize = json!({"pane": 3, "direction": "right", "by": 12.5});
+    run(&mut client, "pane.resize", resize);
+    let start = "2=Row(2500:7 3750:3 3750:Column(5000:4 5000:Row(5000:5 5000:Column(5000:6 5000:8)))), hidden ";
+    assert_eq!(first(&mut client), start);
+    let hide =
+        |client: &mut Client, pane: u64| drop(run(client, "pane.hide", json!({"pane": pane})));
+    let show = |client: &mut Client, pane: u64| run(client, "pane.show", json!({"pane": pane}));
+
+    // Each one alone. Without 4 or 5, the splits around it go too, and must come back.
+    for pane in 3..=8 {
+        hide(&mut client, pane);
+        assert_ne!(first(&mut client), start);
+        assert_eq!(show(&mut client, pane), json!({"tab": 2}));
+        assert_eq!(first(&mut client), start, "pane {pane}");
+    }
+    // Several, the last one first, and a new server in between.
+    let order = [6, 3, 5, 7, 8];
+    order.iter().for_each(|pane| hide(&mut client, *pane));
+    assert_eq!(first(&mut client), "2=4, hidden 6 3 5 7 8");
+    server.kill();
+    server = home.serve();
+    client = server.client();
+    for pane in order.iter().rev() {
+        assert_eq!(show(&mut client, *pane), json!({"tab": 2}));
+    }
+    assert_eq!(first(&mut client), start);
+
+    // `beside` wins.
+    hide(&mut client, 8);
+    run(
+        &mut client,
+        "pane.show",
+        json!({"pane": 8, "beside": 7, "direction": "up"}),
+    );
+    let moved = "2=Row(2500:Column(5000:8 5000:7) 3750:3 3750:Column(5000:4 5000:Row(5000:5 5000:6))), hidden ";
+    assert_eq!(first(&mut client), moved);
+
+    // What was above 7 is hidden, and then gone: it goes to the lower edge of the tab.
+    hide(&mut client, 7);
+    hide(&mut client, 8);
+    assert_eq!(show(&mut client, 7), json!({"tab": 2}));
+    let edge =
+        "2=Column(5000:Row(6250:3 3750:Column(5000:4 5000:Row(5000:5 5000:6))) 5000:7), hidden 8";
+    assert_eq!(first(&mut client), edge);
+    hide(&mut client, 7);
+    run(&mut client, "pane.end", json!({"pane": 8}));
+    show(&mut client, 7);
+    assert_eq!(first(&mut client).replace("hidden ", "hidden 8"), edge);
+}
+
+/// A pane that hides must not come back somewhere else without a word.
+#[test]
+fn a_hidden_pane_whose_tab_is_full_stays_hidden() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    two_panes(&mut client);
+    run(&mut client, "pane.hide", json!({"pane": 4}));
+    let mut open = vec![3];
+    for direction in ["right", "down"].into_iter().cycle().take(8) {
+        for at in 0..open.len() {
+            let args = json!({"pane": open[at], "direction": direction});
+            open.push(client.get("pane.split", args, "pane"));
+        }
+    }
+    assert_eq!(open.len(), 256);
+    let before = client.state();
+    let refused = client.call("pane.show", json!({"pane": 4}));
+    assert_eq!(refused.unwrap_err(), Reason::NoRoom);
+    assert_eq!(client.state(), before);
+}
+
+/// The state can be so full that there is no room for the place. Hiding is never refused for that.
+#[test]
+fn a_pane_hides_also_when_the_state_is_full() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    two_panes(&mut client);
+    // With three in the split, hiding one frees less than its place takes.
+    run(
+        &mut client,
+        "pane.split",
+        json!({"pane": 3, "direction": "right"}),
+    );
+    // To the last bytes. As bytes, a path takes the most room in JSON.
+    let (mut len, mut n) = (4000, 0_u16);
+    while len > 0 {
+        n += 1;
+        let mut folder = vec![255_u8; len];
+        folder.insert(0, b'/');
+        folder.extend(format!("{n}").bytes());
+        let args = json!({"project": 1, "folder": folder});
+        if client.call("folder.add", args).is_err() {
+            len /= 2;
+        }
+    }
+    run(&mut client, "pane.hide", json!({"pane": 4}));
+    let project = &client.state().projects[0];
+    assert_eq!(look(project), "2=Row(2500:3 7500:5), hidden 4");
+    assert_eq!(project.hidden[0].was, None);
 }
 
 #[test]
@@ -327,7 +444,8 @@ fn check(state: &State, known: &Known, step: usize) {
         assert!(tabs.is_sorted(), "step {step}: a tab moved");
         let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout, None));
         let shown = shown.map(|pane| (pane, false));
-        for (pane, hidden) in shown.chain(project.hidden.iter().map(|pane| (pane, true))) {
+        for (pane, hidden) in shown.chain(project.hidden.iter().map(|hidden| (&hidden.pane, true)))
+        {
             let twice = found.insert(pane.id.0, (project.id.0, hidden));
             assert_eq!(
                 twice, None,
@@ -337,6 +455,23 @@ fn check(state: &State, known: &Known, step: usize) {
         }
     }
     assert_eq!(found, *known, "step {step}");
+}
+
+/// The tab with this pane, without its shares.
+fn shape_around(state: &State, pane: u64) -> Option<String> {
+    fn shape(layout: &Layout) -> String {
+        match layout {
+            Layout::Pane(pane) => pane.id.0.to_string(),
+            Layout::Split { axis, parts } => {
+                let parts: Vec<_> = parts.iter().map(|part| shape(&part.layout)).collect();
+                format!("{axis:?}({})", parts.join(" "))
+            }
+        }
+    }
+    let mut tabs = state.projects.iter().flat_map(|project| &project.tabs);
+    let has = |tab: &&Tab| panes(&tab.layout, None).iter().any(|p| p.id.0 == pane);
+    tabs.find(has)
+        .map(|tab| format!("{}={}", tab.id.0, shape(&tab.layout)))
 }
 
 /// How near the series came to the limits.
@@ -436,7 +571,7 @@ const SHRINK: Mix = Mix {
     ],
 };
 
-const SERIES: [(&Mix, usize); 4] = [(&ANY, 800), (&GROW, 600), (&SHRINK, 400), (&ANY, 400)];
+const SERIES: [(&Mix, usize); 4] = [(&ANY, 800), (&GROW, 700), (&SHRINK, 400), (&ANY, 400)];
 
 /// Every command that changes something, in an order that is always the same.
 #[test]
@@ -458,6 +593,7 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
     let mut known = Known::new();
     let mut state = client.state();
     let mut done: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut back = 0;
     let mut reached = Reached {
         panes: 0,
         levels: 0,
@@ -546,7 +682,23 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
                     "pane.split" => drop(known.insert(new(), (known[&pane].0, false))),
                     "pane.close" => drop(known.remove(&pane)),
                     "pane.end" => drop(known.remove(&any)),
-                    "pane.hide" => known.get_mut(&pane).unwrap().1 = true,
+                    "pane.hide" => {
+                        // Now and then at once back again: nothing may have moved.
+                        let shape = shape_around(&before, pane);
+                        let alone = !state
+                            .projects
+                            .iter()
+                            .flat_map(|p| &p.hidden)
+                            .any(|hidden| hidden.pane.id.0 == pane && hidden.was.is_some());
+                        if !alone && next(2) == 0 {
+                            client.call("pane.show", json!({"pane": pane})).unwrap();
+                            state = client.state();
+                            assert_eq!(shape_around(&state, pane), shape, "step {step}");
+                            back += 1;
+                        } else {
+                            known.get_mut(&pane).unwrap().1 = true;
+                        }
+                    }
                     "pane.show" => known.get_mut(&gone).unwrap().1 = false,
                     "tab.close" => {
                         for pane in called.result["ended"].as_array().unwrap() {
@@ -574,6 +726,7 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
         done.len() == 14 && done.values().all(|times| *times >= 5),
         "some command was hardly tried: {done:?}"
     );
+    assert!(back > 20, "only {back} panes came back at once");
     assert!(
         reached.panes == 256 && reached.levels == 16 && reached.share < 100,
         "it did not get to the limits: {reached:?}"

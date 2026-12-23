@@ -113,12 +113,12 @@ fn events_say_what_another_client_changes() {
         (
             "pane.show",
             json!({"pane": 5}),
-            "shop: tab 6 opened, pane 5 shown in tab 6",
+            "shop: pane 5 shown in tab 3",
         ),
         (
             "tab.close",
             json!({"tab": 3}),
-            "shop: pane 4 ended, tab 3 closed",
+            "shop: pane 4 ended, pane 5 ended, tab 3 closed",
         ),
         (
             "folder.remove",
@@ -129,7 +129,7 @@ fn events_say_what_another_client_changes() {
         (
             "project.new",
             json!({"name": "bare"}),
-            "bare: new project 7",
+            "bare: new project 6",
         ),
     ];
     for (command, args, what) in steps {

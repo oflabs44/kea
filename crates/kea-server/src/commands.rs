@@ -4,11 +4,11 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Project, ProjectId, TabId};
+use kea_protocol::state::{Direction, PaneId, Project, ProjectId, TabId};
 use kea_protocol::text::Text;
 
 use crate::core::Draft;
-use crate::model::{Closed, Direction, Percent, ProjectRef, Refusal, refuse};
+use crate::model::{Closed, Percent, ProjectRef, Refusal, refuse};
 use crate::registry::{Registry, choices, fields};
 
 pub fn all() -> Registry {
@@ -53,7 +53,7 @@ pub fn all() -> Registry {
     );
     all.add(
         "pane.show",
-        "Bring a hidden pane back, beside another pane or in a new tab",
+        "Bring a hidden pane back to where it was, or beside another pane",
         pane_show,
     );
     all.add(
@@ -197,7 +197,7 @@ fields! {
     struct PaneShow {
         /// The hidden pane
         pane: PaneId,
-        /// A pane of the same project, which gives half of its space. Without it: a new tab
+        /// A pane of the same project, which gives half of its space. Without it: where the pane was, or a new tab when that tab is gone
         beside: Option<PaneId>,
         /// On which side of `beside`. Without it: right
         direction: Option<Direction>,

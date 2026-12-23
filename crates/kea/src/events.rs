@@ -230,7 +230,7 @@ fn places(project: &Project) -> BTreeMap<PaneId, Option<TabId>> {
             }
         }
     }
-    let mut places: BTreeMap<_, _> = project.hidden.iter().map(|p| (p.id, None)).collect();
+    let mut places: BTreeMap<_, _> = project.hidden.iter().map(|p| (p.pane.id, None)).collect();
     for tab in &project.tabs {
         add(&mut places, tab.id, &tab.layout);
     }

@@ -375,7 +375,12 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **A resize makes a pane larger.** The nearest border on that side of the pane moves away from it, and `by` is in percent of the split that has the border. So each border can move both ways: enlarge the pane before it, or the one behind it. Only the two parts at the border change. It stops when the part behind the border has 1 percent, and `moved` in the result says how far it got. When it cannot move at all, also at the edge of the tab, it is refused with `no_room`.
 - **A tab goes with its last pane**, also when that pane is hidden. Its name goes too.
 - **`tab.close` closes the whole tab or nothing.** Each pane ends or is hidden, by the rule for [closing a pane](architecture.md#rules), and the result has both lists.
-- **`pane.show` without `beside`** opens a new tab without a name, after the others. With `beside`, the pane takes half of that one, on the right when no `direction` says otherwise. Both are in the same project.
+- **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.
+- **`pane.show` without `beside`** brings the pane back to where it was:
+  - In its old tab, beside the same part, with the same share of their space. Rounding can change the shares a little.
+  - When nothing of that part is in the tab any more, it goes to the edge of the whole tab, on the side where it was.
+  - When the tab is gone, it opens a new tab without a name, after the others.
+  - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
 - **A hidden pane can only be shown or ended.** Other commands refuse it with `hidden`.
 
 ### The state
@@ -389,9 +394,11 @@ The words and arguments are in `commands.list`. This is what the commands promis
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"` so far, and [others later](#choices-that-can-grow) |
+| Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
 
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
-- `share` is in 1/10,000 of the split. All shares of a split together are 10,000.
+- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
+- `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
 
@@ -444,7 +451,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
 
-**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 
