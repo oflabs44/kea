@@ -1,6 +1,8 @@
 //! Drives a real server from outside: through the command line, and through its socket.
 
+mod arrange;
 mod client;
+mod events;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,6 +12,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
+use kea_client::StateCopy;
 use kea_protocol::client::{Ask, FromClient, FromServer, RequestId, VERSIONS, encode_answer};
 use kea_protocol::frame;
 use kea_protocol::hello::Versions;
@@ -18,7 +21,7 @@ use kea_protocol::state::{Axis, Layout, Pane, Position, State};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
-use client::{Copy, Home, Server, eventually};
+use client::{Home, Server, eventually};
 
 /// Every pane, and a check of all that a layout promises.
 fn panes(layout: &Layout, outer: Option<Axis>) -> Vec<&Pane> {
@@ -357,9 +360,9 @@ fn the_largest_state_still_fits_in_a_message() {
     assert_eq!(refused, Some(Reason::NoRoom));
     let state = client.state();
     assert!(state.projects.len() > 50);
-    let mut copy = Copy::default();
-    copy.apply(client.subscribe(None));
-    assert_eq!(copy.0, state.projects);
+    let mut copy = StateCopy::default();
+    copy.apply(client.subscribe(None)).unwrap();
+    assert_eq!(copy.projects(), state.projects);
 }
 
 #[test]
@@ -1013,12 +1016,12 @@ fn a_client_that_was_away_gets_what_changed() {
     for name in ["a", "b", "c"] {
         agent.call("project.new", json!({"name": name})).unwrap();
     }
-    let mut copy = Copy::default();
+    let mut copy = StateCopy::default();
     let mut away = server.client();
     let first = away.subscribe(None);
     let seen = first.position.clone();
-    copy.apply(first);
-    assert_eq!(copy.0, agent.state().projects);
+    copy.apply(first).unwrap();
+    assert_eq!(copy.projects(), agent.state().projects);
     drop(away);
 
     agent
@@ -1031,15 +1034,15 @@ fn a_client_that_was_away_gets_what_changed() {
     let names: Vec<_> = changed.changed.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["c", "d"], "only what is new");
     let now = changed.position.clone();
-    copy.apply(changed);
-    assert_eq!(copy.0, agent.state().projects);
+    copy.apply(changed).unwrap();
+    assert_eq!(copy.projects(), agent.state().projects);
 
     // From here on, each change comes by itself.
     agent
         .call("project.rename", json!({"project": "b", "name": "e"}))
         .unwrap();
-    copy.apply(back.changed());
-    assert_eq!(copy.0, agent.state().projects);
+    copy.apply(back.changed()).unwrap();
+    assert_eq!(copy.projects(), agent.state().projects);
     // One that missed nothing hears so at once.
     let state = agent.state();
     let nothing = server.client().subscribe(Some(state.position.clone()));
@@ -1070,8 +1073,8 @@ fn nothing_waits_for_a_client_that_does_not_read() {
         .call("project.new", json!({"name": "shop", "folder": folder}))
         .unwrap();
     let mut slow = server.client();
-    let mut copy = Copy::default();
-    copy.apply(slow.subscribe(None));
+    let mut copy = StateCopy::default();
+    copy.apply(slow.subscribe(None)).unwrap();
     // Far more than the socket holds.
     const CHANGES: usize = 1000;
     for n in 0..CHANGES {
@@ -1085,10 +1088,10 @@ fn nothing_waits_for_a_client_that_does_not_read() {
         let changed = slow.changed();
         assert!(changed.position.revision > at, "never back");
         at = changed.position.revision;
-        copy.apply(changed);
+        copy.apply(changed).unwrap();
         events += 1;
     }
-    assert_eq!(copy.0, end.projects);
+    assert_eq!(copy.projects(), end.projects);
     assert!(events < CHANGES, "several changes come as one");
 }
 

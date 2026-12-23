@@ -50,6 +50,7 @@ enum Wanted {
     /// The text that Kea shows without a server, and then the server's commands.
     Help(&'static str),
     Call(Vec<OsString>),
+    Events,
 }
 
 pub struct Invocation {
@@ -67,6 +68,10 @@ impl Invocation {
         Invocation::new(options, Wanted::Call(words))
     }
 
+    pub fn events(options: Options) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Events)
+    }
+
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
         Ok(Invocation {
             profile: Profile::choose(options.profile)?,
@@ -77,7 +82,7 @@ impl Invocation {
 }
 
 /// Why nothing was done.
-enum Failure {
+pub enum Failure {
     Usage(String),
     NoServer(String),
     Refused(Reason, String),
@@ -141,6 +146,10 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     let words = match wanted {
         Wanted::Call(words) => words,
         Wanted::Help(text) => return help(text, json, connection).await,
+        Wanted::Events => {
+            crate::events::follow(connection?, json).await?;
+            return Ok(String::new());
+        }
     };
     let mut connection = connection?;
     let commands = connection.commands().await?;
@@ -207,7 +216,7 @@ fn find<'a, 'w>(commands: &'a [Command], words: &'w [OsString]) -> Result<Found<
     Err(Failure::Usage(format!("'{first}' needs one of:{near}")))
 }
 
-fn is_help(word: &OsString) -> bool {
+pub fn is_help(word: &OsString) -> bool {
     word == "--help" || word == "-h"
 }
 
@@ -282,6 +291,10 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
     let number = || text.parse::<u64>().ok().filter(|_| digits).map(Value::from);
     match kind {
         Kind::Project => Ok(number().unwrap_or_else(|| json!(text))),
+        Kind::Percent => (text.parse::<f64>().ok())
+            .filter(|number| number.is_finite())
+            .map(Value::from)
+            .ok_or("is not a number"),
         Kind::Tab | Kind::Pane => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
@@ -328,6 +341,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Project => "project".to_owned(),
         Kind::Tab => "tab".to_owned(),
         Kind::Pane => "pane".to_owned(),
+        Kind::Percent => "percent".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
@@ -492,20 +506,31 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
     }
 }
 
-fn folder(path: Text) -> String {
+pub fn folder(path: Text) -> String {
     clean(&OsString::from(path).to_string_lossy())
 }
 
-/// A text without the characters that a terminal would obey. A path can have some.
-fn clean(text: &str) -> String {
+/// A text without the characters that a terminal would obey, and without those that turn or hide
+/// text. A path or a name can have some.
+pub fn clean(text: &str) -> String {
     let mut clean = String::new();
     for c in text.chars() {
-        match c.is_control() {
+        match c.is_control() || turns_or_hides(c) {
             true => clean.extend(c.escape_default()),
             false => clean.push(c),
         }
     }
     clean
+}
+
+/// The Unicode characters for the direction of text, those without a width, and the two that end a
+/// line. They also join some emoji and some letters, which then come apart. That is better than
+/// a name that looks like another one.
+fn turns_or_hides(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 /// Any result, by its shape alone. A field without a value is left out: a word for it could also
