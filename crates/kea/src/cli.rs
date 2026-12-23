@@ -282,6 +282,10 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
     let number = || text.parse::<u64>().ok().filter(|_| digits).map(Value::from);
     match kind {
         Kind::Project => Ok(number().unwrap_or_else(|| json!(text))),
+        Kind::Percent => (text.parse::<f64>().ok())
+            .filter(|number| number.is_finite())
+            .map(Value::from)
+            .ok_or("is not a number"),
         Kind::Tab | Kind::Pane => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
@@ -328,6 +332,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Project => "project".to_owned(),
         Kind::Tab => "tab".to_owned(),
         Kind::Pane => "pane".to_owned(),
+        Kind::Percent => "percent".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),

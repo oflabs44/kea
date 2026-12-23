@@ -1,11 +1,14 @@
 //! The commands of the server itself.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Project, ProjectId, TabId};
 use kea_protocol::text::Text;
 
 use crate::core::Draft;
-use crate::model::{Closed, Direction, ProjectRef, Refusal, refuse};
+use crate::model::{Closed, Direction, Percent, ProjectRef, Refusal, refuse};
 use crate::registry::{Registry, choices, fields};
 
 pub fn all() -> Registry {
@@ -23,19 +26,52 @@ pub fn all() -> Registry {
         "Remove a project that has no panes. Its folders stay on the disk",
         project_remove,
     );
+    all.add("folder.add", "Add a folder to a project", folder_add);
+    all.add(
+        "folder.remove",
+        "Take a folder out of a project. It stays on the disk, and panes in it stay open",
+        folder_remove,
+    );
     all.add("tab.new", "Open a tab with one pane", tab_new);
+    all.add("tab.rename", "Rename a tab", tab_rename);
+    all.add(
+        "tab.close",
+        "Close a tab. Panes where nothing runs end, and the others are hidden and go on",
+        tab_close,
+    );
     all.add("pane.split", "Open a pane beside another one", pane_split);
     all.add(
         "pane.close",
-        "Close a pane. It ends when nothing runs in it. A tab goes with its last pane",
+        "Close a pane. It ends when nothing runs in it, or else it is hidden and goes on. \
+         A tab goes with its last pane",
         pane_close,
+    );
+    all.add(
+        "pane.hide",
+        "Take a pane out of its tab. What runs in it goes on. A tab goes with its last pane",
+        pane_hide,
+    );
+    all.add(
+        "pane.show",
+        "Bring a hidden pane back, beside another pane or in a new tab",
+        pane_show,
+    );
+    all.add(
+        "pane.end",
+        "End a pane and what runs in it, also a hidden one. A tab goes with its last pane",
+        pane_end,
+    );
+    all.add(
+        "pane.resize",
+        "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
+        pane_resize,
     );
     all
 }
 
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
-    Closed { Ended = "ended" }
+    Closed { Ended = "ended", Hidden = "hidden" }
 }
 
 fields! {
@@ -80,6 +116,20 @@ fields! {
         project: ProjectRef,
     }
 
+    struct FolderAdd {
+        /// The project
+        project: ProjectRef,
+        /// The folder. The server does not check that it exists
+        folder: Text,
+    }
+
+    struct FolderRemove {
+        /// The project
+        project: ProjectRef,
+        /// The folder
+        folder: Text,
+    }
+
     struct TabNew {
         /// The project of the tab
         project: ProjectRef,
@@ -94,6 +144,25 @@ fields! {
         tab: TabId,
         /// The pane in it
         pane: PaneId,
+    }
+
+    struct TabRename {
+        /// The tab
+        tab: TabId,
+        /// Its new name. Other tabs can have the same
+        name: String,
+    }
+
+    struct TabClose {
+        /// The tab
+        tab: TabId,
+    }
+
+    struct ClosedTab {
+        /// The panes that ended
+        ended: Vec<PaneId>,
+        /// The panes that are hidden now, because something runs in them
+        hidden: Vec<PaneId>,
     }
 
     struct PaneSplit {
@@ -118,6 +187,39 @@ fields! {
     struct ClosedPane {
         /// What became of the pane
         closed: Closed,
+    }
+
+    struct PaneHide {
+        /// The pane
+        pane: PaneId,
+    }
+
+    struct PaneShow {
+        /// The hidden pane
+        pane: PaneId,
+        /// A pane of the same project, which gives half of its space. Without it: a new tab
+        beside: Option<PaneId>,
+        /// On which side of `beside`. Without it: right
+        direction: Option<Direction>,
+    }
+
+    struct ShownPane {
+        /// The tab that the pane is in now
+        tab: TabId,
+    }
+
+    struct PaneEnd {
+        /// The pane
+        pane: PaneId,
+    }
+
+    struct PaneResize {
+        /// The pane
+        pane: PaneId,
+        /// The side where it grows. The nearest border there moves
+        direction: Direction,
+        /// How far, in percent of the split that the border is in, such as 5 or 2.5. It stops when 1 percent is left behind the border
+        by: Percent,
     }
 }
 
@@ -149,9 +251,33 @@ fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Ref
     let at = draft.model.position(&args.project)?;
     let project = &draft.model.projects[at];
     if !project.tabs.is_empty() || !project.hidden.is_empty() {
-        return refuse(Reason::NotEmpty, "the project still has panes");
+        return refuse(
+            Reason::NotEmpty,
+            "the project still has panes, in tabs or hidden",
+        );
     }
     draft.model.projects.remove(at);
+    Ok(Nothing {})
+}
+
+fn folder_add(draft: &mut Draft, args: FolderAdd) -> Result<Nothing, Refusal> {
+    let project = draft.model.project(&args.project)?;
+    project.folders.push(args.folder);
+    Ok(Nothing {})
+}
+
+fn folder_remove(draft: &mut Draft, args: FolderRemove) -> Result<Nothing, Refusal> {
+    let project = draft.model.project(&args.project)?;
+    // As paths, so that a `/` at the end makes no difference.
+    let path = |folder: &Text| PathBuf::from(OsString::from(folder.clone()));
+    let wanted = path(&args.folder);
+    let Some(at) = project.folders.iter().position(|f| path(f) == wanted) else {
+        return refuse(
+            Reason::InvalidParams,
+            "the project does not have this folder",
+        );
+    };
+    project.folders.remove(at);
     Ok(Nothing {})
 }
 
@@ -167,6 +293,22 @@ fn tab_new(draft: &mut Draft, args: TabNew) -> Result<NewTab, Refusal> {
     Ok(NewTab { tab, pane })
 }
 
+fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
+    draft.model.tab(args.tab)?.name = Some(args.name);
+    Ok(Nothing {})
+}
+
+fn tab_close(draft: &mut Draft, args: TabClose) -> Result<ClosedTab, Refusal> {
+    let closed = draft.model.close_tab(args.tab)?;
+    let (ended, hidden): (Vec<_>, Vec<_>) =
+        (closed.into_iter()).partition(|(_, closed)| *closed == Closed::Ended);
+    let ids = |panes: Vec<(PaneId, Closed)>| panes.into_iter().map(|(id, _)| id).collect();
+    Ok(ClosedTab {
+        ended: ids(ended),
+        hidden: ids(hidden),
+    })
+}
+
 fn pane_split(draft: &mut Draft, args: PaneSplit) -> Result<NewPane, Refusal> {
     let pane = (draft.model).split(args.pane, args.direction, args.folder)?;
     Ok(NewPane { pane })
@@ -175,4 +317,31 @@ fn pane_split(draft: &mut Draft, args: PaneSplit) -> Result<NewPane, Refusal> {
 fn pane_close(draft: &mut Draft, args: PaneClose) -> Result<ClosedPane, Refusal> {
     let closed = draft.model.close(args.pane)?;
     Ok(ClosedPane { closed })
+}
+
+fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
+    draft.model.hide(args.pane)?;
+    Ok(Nothing {})
+}
+
+fn pane_show(draft: &mut Draft, args: PaneShow) -> Result<ShownPane, Refusal> {
+    let beside = match (args.beside, args.direction) {
+        (Some(beside), direction) => Some((beside, direction.unwrap_or(Direction::Right))),
+        (None, None) => None,
+        (None, Some(_)) => {
+            return refuse(Reason::InvalidParams, "`direction` needs `beside`");
+        }
+    };
+    let tab = draft.model.show(args.pane, beside)?;
+    Ok(ShownPane { tab })
+}
+
+fn pane_end(draft: &mut Draft, args: PaneEnd) -> Result<Nothing, Refusal> {
+    draft.model.end(args.pane)?;
+    Ok(Nothing {})
+}
+
+fn pane_resize(draft: &mut Draft, args: PaneResize) -> Result<Nothing, Refusal> {
+    (draft.model).resize(args.pane, args.direction, args.by)?;
+    Ok(Nothing {})
 }
