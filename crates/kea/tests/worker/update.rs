@@ -247,7 +247,10 @@ fn an_update_leaves_no_descriptor_open() {
     let open = || {
         let mut all: Vec<_> = fs::read_dir(format!("/proc/{}/fd", worker.process.id()))
             .unwrap()
-            .filter_map(|fd| fs::read_link(fd.unwrap().path()).ok())
+            .map(|fd| fd.unwrap())
+            // Not what the tests were started with.
+            .filter(|fd| !["0", "1", "2"].iter().any(|std| fd.file_name() == *std))
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
             .map(|to| to.display().to_string().replace(char::is_numeric, ""))
             .collect();
         all.sort();
@@ -256,11 +259,15 @@ fn an_update_leaves_no_descriptor_open() {
     let (mut server, _) = worker.serve();
     server.start(1, &["cat"]).unwrap();
     server.start_plain(2, &["sleep", "1000"]).unwrap();
-    let _guest = worker.connect();
+    // One for the old worker alone. A program that another test starts can hold it for a moment.
+    drop(worker.connect());
     worker.takes_a_turn();
-    drop(_guest);
-    worker.takes_a_turn();
-    let before = open();
+    let sockets = |all: &[String]| all.iter().filter(|to| to.starts_with("socket")).count();
+    let mut before = open();
+    eventually("only the listener and the server are left", || {
+        before = open();
+        sockets(&before) == 2
+    });
     for _ in 0..3 {
         good(server);
         server = worker.serve().0;

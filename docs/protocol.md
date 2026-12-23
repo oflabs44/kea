@@ -117,7 +117,7 @@ When the connection ends before the answer, the next list of programs says if a 
 | `signal` | `program`, `to`, `signal` | `{}` | See [Ending a program](#ending-a-program) |
 | `inspect` | `program` | `foreground` (a process group, or null when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
 | `forget` | `program` | `{}` | Forgets an ended program and its output |
-| `become` | `binary`: a path | none when it works | The worker becomes this binary and keeps its programs. See below. |
+| `become` | `binary`: an absolute path | none when it works | The worker becomes this binary and keeps its programs. See below. |
 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
@@ -133,7 +133,12 @@ The worker knows no notifications from the server, and skips each one.
 
 **State (kind 5)** is a picture of the whole terminal at a place, written as plain terminal output. The worker keeps it, drops the output before that place, and never reads it. It ignores one that is older than what it has, for a place that its output does not have, or for a program that is unknown or plain. There is no answer. A state has no time, because the server never answers a question in it.
 
-**`become`:** the new binary first rehearses. When it takes over, the connection ends, and the next hello comes from it. When it does not, the answer is an error: `rehearsal` when nothing changed, or `way_back` when the old worker went on as a copy. The copy is another process, so it closes the connection after this answer, and its next hello has the new `pid`.
+**`become`:** the new binary first rehearses. When it takes over, the connection ends, and the next hello comes from it. When it does not, the answer is an error: `rehearsal` when nothing changed, or `way_back` when the old worker went on as a copy. The copy is another process, so it closes the connection after this answer, and its next hello has the new `pid`. [The hand-over](#the-hand-over) says how it works.
+
+- A path that is not absolute is refused with `invalid_params`.
+- The answer can take more than 10 seconds: the new binary has 5 seconds without progress in the rehearsal, and again in the take-over. The programs wait so long. Usually it is far below one second.
+- Nothing stops a `become` that began, also not the end of its connection. A server that connects meanwhile waits, and then gets the hello of the worker that goes on. One that connected before and is not the server yet is closed when the new binary takes over.
+- After a way back, a new `become` is possible.
 
 **A `become` that works has no response**, although JSON-RPC wants one for each request. The end of the connection takes its place, and the next hello confirms it: the same `pid`, and the `versions` of the new binary. The new binary cannot answer on the old connection, because the first thing it says must be a hello, and the server may not share a version with the old worker. It cannot be a notification either, because a refusal needs the `id`. When a connection ends, a JSON-RPC client has to give up its open requests anyway.
 
@@ -308,7 +313,18 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 **The worker sees the end of a program without collecting it** (`waitid` with `WNOWAIT`), and collects it at `forget`. Until then the system gives the ID to no other process, so `inspect` and signals are safe.
 
-**After a way back this is not so.** The worker is then not the parent, and the ID is free as soon as the program ends. It then sends a signal or lists processes only when it can prove that the ID is still its program, with a handle that it opened while it was the parent. Else it refuses with `unproven`. (For the pull request that builds it: `pidfd` on Linux, `kqueue` on macOS.)
+**After a way back this is not so.** The worker is then not the parent, and the ID is free as soon as the program ends. It then sends a signal or lists processes only when it can prove that the ID is still its program. Else it refuses with `unproven`.
+
+- **The proof is the time when the process started**, as the system gives it, read while the worker was the parent. An ID comes back only after all others, so two processes with the same ID never have the same time.
+
+| Linux | macOS |
+| --- | --- |
+| field 22 of `/proc/<pid>/stat`, in steps of 10 ms | `proc_pidinfo` with `PROC_PIDTBSDINFO`, in µs |
+
+- Why not a handle (`pidfd`, `kqueue`): a `kqueue` goes through neither `fork` nor `exec`, so a second update could not keep the proof on macOS. A number goes through both, and through the hand-over.
+- `foreground` and `program` are refused with `ended` after the end, as always. So `unproven` comes for `session` and `inspect` then.
+- Nothing tells the worker about the end of such a program, so it looks once a second. `ended` can come that much later.
+- When the worker cannot read this time for a program that runs, it refuses `become` with `rehearsal`, because it could not go back.
 
 ### Smaller ones
 
@@ -321,6 +337,49 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 ### Known limits
 
 - **A folder on a dead network mount can stop a worker**, and so the output of all programs of the project, until the system gives up: a `start` waits until the system has entered the folder and started the command. To solve before remote folders.
+
+## The hand-over
+
+What a worker gives to the binary that takes its place. It never goes to a server. It is a contract of its own, because the two binaries can be of any age, and it has its own versions. The old binary does nearly all of the work, so a mistake in it stays until that worker ends.
+
+**The worker runs `<binary> worker --hand-over <number>`.** The number is an open descriptor: one end of a connection that no other process has (`socketpair`). This command line never changes.
+
+1. **Rehearsal.** The worker runs the binary in a child, and gives it everything. The binary takes it, and says `ready`. The worker compares that with what it has, and ends the child.
+2. **Take-over.** The worker makes a copy of itself (`fork`), and becomes the binary (`exec`). So the process stays the same, and is still the parent of its programs. The copy gives it everything again, compares its `ready`, says `go`, and ends.
+3. **Way back.** When the binary ends, says something else, or takes nothing and says nothing for 5 seconds, the copy ends it and goes on as the worker.
+
+- **The binary cannot tell the rehearsal from the take-over.** It must touch nothing before `go`: no output, no program, not the socket. When the connection ends without `go`, it ends.
+- After `go`, there is no way back: the new binary reads output, and the copy would not have it.
+- **The 5 seconds** are from the last progress, not for all of it, so a large project is not refused. 20 programs with full logs take about 0.15 seconds together.
+
+### What it holds
+
+The frames of this document, with other messages, in this order:
+
+| | Content |
+| --- | --- |
+| `worker` | `versions` (of the hand-over), `state`, `project`, `machine`, `listener`, `lock`, and `files`: the limits for open files that a program gets |
+| for each program: `program` | The fields of [the list](#the-list-of-programs), and `output`, `start`, `since`, `tie` |
+| State (kind 5) | The state, if there is one |
+| `size`, Output (kind 3) | The log from `start` on, as after a `watch` |
+| Input (kind 4) | What the program did not take yet. `answers` is 0. |
+| `whole` | That was everything |
+
+The binary answers with `ready`: each program with the end of its output. Then comes `go`, with the process ID of the copy, which the new worker collects.
+
+- `listener`, `lock`, and `output` are the numbers of descriptors that stay open. **Nothing else stays open.** The lock and the socket are never free, also not for a moment: a server that connects at any time waits in the same queue.
+- `since` is the time when the worker stopped reading: [the time of output](#the-time-of-output) that waited.
+- `tie` is `"child"`, or `{"adopted":{"started":…}}` after a way back: [the proof](#whose-process-id-is-it), or null when the program had ended by then.
+- A program that ended, and still has output in the system, is read to its end first. So each one runs or is ended.
+
+### When the two do not know the same
+
+- **A field, message, or kind of frame that the binary does not know:** it skips it. So a new one must be safe to skip, as on the link to a server.
+- **Any other change raises the version.** The two versions fit by [the same rule](#do-two-versions-fit). When they do not, the binary ends, and the worker refuses `become` with `rehearsal`.
+- A new binary must read what each older one gives, as long as such a worker can still run.
+- Saved messages: `crates/kea-protocol/tests/protocol/hand-over-1.txt`.
+
+**It holds output, input, and states, so it is as secret as they are.** It is in no file and has no name, so no other process can open it, and an error about it never repeats what is in it.
 
 ## What a new version may do
 
