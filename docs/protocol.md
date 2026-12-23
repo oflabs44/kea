@@ -300,10 +300,11 @@ Why not the environment of the caller: a program that an agent started got all o
 
 **The price:** a virtual environment or direnv of the calling shell does not reach the new pane. A shell in the new pane sets its own up, and `--env` is the way for single values.
 
-**The login environment** is what your login shell has. The server runs that shell once, when it starts (`-l -i -c`), with no terminal and an empty input, and keeps the result until the server ends. A program that comes before the result waits for it.
+**The login environment** is what your login shell has. The server runs that shell when it starts (`-l -i -c`), with no terminal and an empty input, and keeps a good result until the server ends. A program that comes before the first result waits for it.
 
 - The shell is killed after its answer, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed.
-- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get what the shell would have started with, and `server.show` says why. To read it again, stop the server.
+- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get what the shell would have started with. The answer to the command that starts such a program says so in a [notice](#methods), with the reason, and `server.show` says why too.
+- After a failure, the next program that starts lets the server read it again, in the background: no program waits for that. A later read may take 30 seconds. It begins 5 seconds after the first failure at the earliest, 30 seconds after the second, and 5 minutes after each other one. The environment variable `KEA_LOGIN_LIMIT` of the server, in milliseconds, makes the first 5 seconds shorter, and the other times in proportion. It is only for tests.
 - The shell starts with only ten variables of whoever started the server, such as `HOME`, `SHELL`, and `XDG_RUNTIME_DIR`. It makes no difference if a command started the server or if you ran `kea serve` by hand. A server in systemd also gives what systemd has for the user's services, such as `WAYLAND_DISPLAY`.
 
 - **Never log an environment, and never put a value from it in an error.** It can hold secrets. The same is true for input, output, and states.

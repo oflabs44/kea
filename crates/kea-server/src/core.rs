@@ -45,7 +45,7 @@ pub struct Core {
     pub machine: MachineId,
     pub starter: Starter,
     pub begun: Begun,
-    pub login: Login,
+    pub login: Arc<Login>,
     /// The screens of all terminals.
     pub engine: Engine,
     /// Whether somebody was told what a logout does to the programs.
@@ -103,7 +103,7 @@ impl Core {
             machine: starter.machine.clone(),
             registry: commands::all(),
             begun,
-            login: Login::default(),
+            login: Arc::new(Login::new(home.clone(), begun)),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             starter,
             told_lingering: AtomicBool::new(false),
