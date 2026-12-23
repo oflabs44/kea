@@ -58,6 +58,19 @@ pub enum Reason {
     /// The system said no.
     System = 14,
 
+    // Only on the link to a client. They start at 100, so that the worker link has room.
+    /// No command has this name.
+    UnknownCommand = 100,
+    NoSuchProject = 101,
+    /// No tab shows a pane with this ID.
+    NoSuchPane = 102,
+    /// Another project has this name.
+    NameTaken = 103,
+    /// The project still has panes.
+    NotEmpty = 104,
+    /// A split would be too small or too deep, or the server holds too much.
+    NoRoom = 105,
+
     /// A reason from a newer version. Never sent.
     #[serde(other)]
     Unknown = 0,
@@ -65,7 +78,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 18] = [
+    const ALL: [Reason; 24] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -84,6 +97,12 @@ impl Reason {
         Reason::WayBack,
         Reason::Unproven,
         Reason::System,
+        Reason::UnknownCommand,
+        Reason::NoSuchProject,
+        Reason::NoSuchPane,
+        Reason::NameTaken,
+        Reason::NotEmpty,
+        Reason::NoRoom,
     ];
 
     fn from_code(code: i64) -> Reason {
@@ -93,28 +112,48 @@ impl Reason {
     }
 }
 
+/// What a link takes as the `id` of a request.
+pub(crate) trait Id: Clone + Serialize {
+    /// What an `id` has to be, for a person.
+    const RULE: &str;
+
+    fn read(id: &Value) -> Option<Self>;
+}
+
+impl Id for u64 {
+    const RULE: &str = "`id` is not a whole number from 0 on";
+
+    fn read(id: &Value) -> Option<u64> {
+        id.as_u64()
+    }
+}
+
 /// The answer to a request that is not done: an `error`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refused {
+pub struct Refused<Id = u64> {
     /// `None`: the refused frame had no number that could be read.
-    pub id: Option<u64>,
+    pub id: Option<Id>,
     pub reason: Reason,
     /// For a person. It never repeats a value from the request.
     pub why: String,
 }
 
-impl From<Malformed> for Refused {
-    fn from(Malformed { id, reason, why }: Malformed) -> Refused {
+impl<Id> From<Malformed<Id>> for Refused<Id> {
+    fn from(Malformed { id, reason, why }: Malformed<Id>) -> Refused<Id> {
         Refused { id, reason, why }
     }
 }
 
-impl Refused {
+#[expect(
+    private_bounds,
+    reason = "only the links of this crate have a kind of ID"
+)]
+impl<I: Id> Refused<I> {
     pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
         #[derive(Serialize)]
-        struct Response<'a> {
+        struct Response<'a, I> {
             jsonrpc: &'static str,
-            id: Option<u64>,
+            id: Option<&'a I>,
             error: Error<'a>,
         }
         #[derive(Serialize)]
@@ -134,18 +173,18 @@ impl Refused {
                 reason: self.reason,
             },
         };
-        let (jsonrpc, id) = (VERSION, self.id);
+        let (jsonrpc, id) = (VERSION, self.id.as_ref());
         frame::encode_json(KIND, &Response { jsonrpc, id, error })
     }
 }
 
 /// A request, or without an `id` a notification. `call` gives `method` and `params`.
-pub(crate) fn encode_call(id: Option<u64>, call: &impl Serialize) -> Result<Vec<u8>, TooLong> {
+pub(crate) fn encode_call(id: Option<impl Id>, call: &impl Serialize) -> Result<Vec<u8>, TooLong> {
     #[derive(Serialize)]
-    struct Request<'a, T> {
+    struct Request<'a, I, T> {
         jsonrpc: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<u64>,
+        id: Option<I>,
         #[serde(flatten)]
         call: &'a T,
     }
@@ -154,11 +193,11 @@ pub(crate) fn encode_call(id: Option<u64>, call: &impl Serialize) -> Result<Vec<
 }
 
 /// The answer to a request that is done.
-pub(crate) fn encode_result(id: u64, result: &impl Serialize) -> Result<Vec<u8>, TooLong> {
+pub(crate) fn encode_result(id: impl Id, result: &impl Serialize) -> Result<Vec<u8>, TooLong> {
     #[derive(Serialize)]
-    struct Response<'a, T> {
+    struct Response<'a, I, T> {
         jsonrpc: &'static str,
-        id: u64,
+        id: I,
         result: &'a T,
     }
     let jsonrpc = VERSION;
@@ -173,31 +212,29 @@ pub(crate) fn encode_result(id: u64, result: &impl Serialize) -> Result<Vec<u8>,
 }
 
 /// A message whose envelope is right. Nobody looked at its method or result yet.
-pub(crate) enum Message {
+pub(crate) enum Message<I> {
     Request {
-        id: u64,
+        id: I,
         call: Call,
     },
     /// It never gets an answer, also not an error.
     Notification(Call),
     Result {
-        id: u64,
+        id: I,
         result: Value,
     },
-    Refused(Refused),
+    Refused(Refused<I>),
 }
 
-pub(crate) fn decode(content: &[u8]) -> Result<Message, Malformed> {
-    let Value::Object(mut message) = frame::decode_json(content)? else {
+pub(crate) fn decode<I: Id>(content: &[u8]) -> Result<Message<I>, Malformed<I>> {
+    let message = frame::decode_json(content).map_err(|malformed| malformed.with_id(None))?;
+    let Value::Object(mut message) = message else {
         // An array is a batch, which Kea does not have.
-        return Err(Malformed::new("a message is one JSON object"));
+        return Err(Malformed::new("a message is one JSON object").with_id(None));
     };
     let id = message.remove("id");
-    let number = id.as_ref().and_then(Value::as_u64);
-    let invalid = |why: &str| Malformed {
-        id: number,
-        ..Malformed::new(why)
-    };
+    let number = id.as_ref().and_then(I::read);
+    let invalid = |why: &str| Malformed::new(why).with_id(number.clone());
     if message.get("jsonrpc").is_none_or(|v| v != VERSION) {
         return Err(invalid("`jsonrpc` is not \"2.0\""));
     }
@@ -207,14 +244,14 @@ pub(crate) fn decode(content: &[u8]) -> Result<Message, Malformed> {
         };
         let params = message.remove("params");
         let call = Call { method, params };
-        return match (id, number) {
+        return match (id, number.clone()) {
             (None, _) => Ok(Message::Notification(call)),
             (_, Some(id)) => Ok(Message::Request { id, call }),
-            _ => Err(invalid("`id` is not a whole number from 0 on")),
+            _ => Err(invalid(I::RULE)),
         };
     }
     match (message.remove("result"), message.remove("error")) {
-        (Some(result), None) => match number {
+        (Some(result), None) => match number.clone() {
             Some(id) => Ok(Message::Result { id, result }),
             None => Err(invalid("a result without the number of its request")),
         },
@@ -249,15 +286,17 @@ pub(crate) struct Call {
 
 impl Call {
     /// `T` has a variant for each method, all with `params`, and a last one for any other method.
-    pub(crate) fn read<T: DeserializeOwned>(self, id: Option<u64>) -> Result<T, Malformed> {
+    pub(crate) fn read<T: DeserializeOwned, I: Id>(self, id: Option<I>) -> Result<T, Malformed<I>> {
         let Call { method, params } = self;
         // Only a method that is not known can be read without `params`. Serde does not take one
         // that has them, and its error does not say which of the two is wrong.
         if let Ok(unknown) = read_value(json!({ "method": method })) {
             return Ok(unknown);
         }
+        // The standard lets a request without fields leave them out.
+        let params = params.unwrap_or_else(|| json!({}));
         read_value(json!({ "method": method, "params": params }))
-            .map_err(|malformed| Malformed { id, ..malformed })
+            .map_err(|malformed| malformed.with_id(id))
     }
 }
 

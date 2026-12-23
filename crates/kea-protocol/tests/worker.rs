@@ -359,7 +359,7 @@ fn a_start_that_the_system_cannot_pass_is_refused() {
 
 #[test]
 fn a_message_has_a_lower_limit_than_a_state() {
-    let refused = |why: usize| Refused {
+    let refused = |why: usize| Refused::<u64> {
         id: None,
         reason: Reason::System,
         why: "x".repeat(why),

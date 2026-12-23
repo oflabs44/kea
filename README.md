@@ -18,6 +18,17 @@ mise exec -- cargo run -p kea -- --help
 just check   # every check that CI runs
 ```
 
+To try the server, start it, and use it from a second terminal. It keeps its state in `~/.local/state/kea-dev`. Panes have no programs yet.
+
+```sh
+mise exec -- cargo run -p kea -- serve
+mise exec -- cargo run -p kea -- --help             # with every command of the server
+mise exec -- cargo run -p kea -- project new shop --folder .
+mise exec -- cargo run -p kea -- tab new shop
+mise exec -- cargo run -p kea -- project list
+mise exec -- cargo run -p kea -- project show shop
+```
+
 To try a worker, the process that keeps programs running, start one and connect to it from a second terminal. It shows a shell, and you type whole lines. End the second command with `Ctrl+C` and run it again: the shell goes on.
 
 ```sh
