@@ -122,14 +122,15 @@ impl Input {
     /// How many bytes the server can take now. It waits until there are some.
     pub async fn room(&mut self) -> usize {
         let sent = self.sent;
-        match (self
+        let taken = self
             .taken
-            .wait_for(|taken| sent - taken.min(&sent) < WINDOW))
-        .await
-        {
-            Ok(taken) => (WINDOW - (sent - (*taken).min(sent))) as usize,
+            .wait_for(|taken| sent - taken.min(&sent) < WINDOW);
+        // Copied at once: the borrow would keep this future on one thread.
+        let taken = taken.await.map(|taken| *taken).ok();
+        match taken {
+            Some(taken) => (WINDOW - (sent - taken.min(sent))) as usize,
             // The stream is over, which the other half tells.
-            Err(_) => std::future::pending().await,
+            None => std::future::pending().await,
         }
     }
 
