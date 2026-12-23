@@ -104,6 +104,14 @@ impl Drop for Screen {
     }
 }
 
+/// How much a picture has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Has {
+    All,
+    /// Not the rows before the screen, which can be too many.
+    ScreenOnly,
+}
+
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Result<Screen, Error> {
         let mut raw = ptr::null_mut();
@@ -170,6 +178,56 @@ impl Screen {
         Ok(self.answers())
     }
 
+    /// The whole terminal as output that makes the same one again from a new one of the same size:
+    /// the rows before the screen, the screen (below it the normal one, when the program uses the
+    /// alternate one), the cursor, the modes, the title, and the start of a sequence that is not
+    /// finished. `None`: the library no longer has that start, so there is none until its end.
+    ///
+    /// Not in it: images, the marks of shell prompts, a cursor that the program saved itself
+    /// (ESC 7), and what the alternate screen had before the program left it.
+    pub fn picture(&self, has: Has) -> Result<Option<Vec<u8>>, Error> {
+        let terminal = &self.terminal;
+        let Some(unfinished) = terminal.unfinished()? else {
+            return Ok(None);
+        };
+        let modes = Modes::of(terminal)?;
+        let mut out = terminal.extras(ffi::FORMATTER_EXTRA_TABSTOPS)?;
+        out.extend(&modes.before);
+        if let Some(enter) = terminal.alternate()? {
+            let Some(normal) = terminal.normal()? else {
+                return Ok(None);
+            };
+            out.extend(normal.content(has)?);
+            // What the program gets back when it leaves the alternate screen: 1049 saves it here.
+            out.extend(normal.extras(CURSOR)?);
+            out.extend(format!("\x1b[?{enter}h").bytes());
+            // The alternate screen starts with the style and character sets of the normal one. A
+            // soft reset ends them, on this screen alone.
+            out.extend(b"\x1b[!p\x1b[H\x1b[2J");
+            out.extend(&modes.before);
+        }
+        out.extend(terminal.content(has)?);
+        out.extend(&modes.after);
+        out.extend(terminal.colors()?);
+        out.extend(terminal.cursor_shape()?);
+        // The modes are in this only to tell how the cursor's position counts (origin mode).
+        let rest = terminal.extras(ffi::FORMATTER_EXTRA_MODES | REGION | CURSOR)?;
+        out.extend(rest.strip_prefix(&modes.all[..]).unwrap_or(&rest));
+        // SAFETY: MOUSE_SHIFT_CAPTURE is a `bool`, and has no value until the program sets it.
+        if let Ok(taken) = unsafe { terminal.get::<bool>(ffi::TerminalData::MOUSE_SHIFT_CAPTURE) } {
+            out.extend(format!("\x1b[>{}s", u8::from(taken)).bytes());
+        }
+        let title = terminal.raw_title()?;
+        if !title.is_empty() {
+            out.extend(b"\x1b]2;");
+            out.extend(title);
+            out.extend(b"\x1b\\");
+        }
+        // Last: the output after this finishes it.
+        out.extend(unfinished);
+        Ok(Some(out))
+    }
+
     fn answers(&mut self) -> Vec<u8> {
         // SAFETY: It is valid until `Drop`, and no callback runs now.
         std::mem::take(unsafe { &mut *self.answers })
@@ -228,6 +286,90 @@ impl Screen {
     }
 }
 
+/// The cursor, and what the next character is written in.
+const CURSOR: ffi::FormatterExtras = ffi::FORMATTER_EXTRA_CURSOR
+    | ffi::FORMATTER_EXTRA_STYLE
+    | ffi::FORMATTER_EXTRA_HYPERLINK
+    | ffi::FORMATTER_EXTRA_PROTECTION
+    | ffi::FORMATTER_EXTRA_KITTY_KEYBOARD
+    | ffi::FORMATTER_EXTRA_CHARSETS;
+
+/// The scrolling region, and the rest that comes after the text.
+const REGION: ffi::FormatterExtras = ffi::FORMATTER_EXTRA_SCROLLING_REGION
+    | ffi::FORMATTER_EXTRA_PWD
+    | ffi::FORMATTER_EXTRA_KEYBOARD;
+
+/// The sequences of the modes that differ from those of a new terminal.
+struct Modes {
+    all: Vec<u8>,
+    /// How characters join into cells (2027), which the text needs.
+    before: Vec<u8>,
+    /// The others, which would change how the text is written.
+    after: Vec<u8>,
+}
+
+impl Modes {
+    fn of(terminal: &Handle) -> Result<Modes, Error> {
+        let all = terminal.extras(ffi::FORMATTER_EXTRA_MODES)?;
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for mode in all.split(|b| *b == 0x1b).filter(|mode| !mode.is_empty()) {
+            let to = match mode {
+                b"[?2027h" | b"[?2027l" => &mut before,
+                // The alternate screen is entered on its own, and 1048 would save the cursor.
+                b"[?47h" | b"[?1047h" | b"[?1048h" | b"[?1049h" => continue,
+                _ => &mut after,
+            };
+            to.push(0x1b);
+            to.extend(mode);
+        }
+        Ok(Modes { all, before, after })
+    }
+}
+
+/// How the library writes text.
+struct Format {
+    emit: ffi::FormatterFormat::Type,
+    /// A line that was too long for one row is one line.
+    unwrap: bool,
+    /// Without the spaces at the end of a line, and without empty rows at the end.
+    trim: bool,
+    extras: ffi::FormatterExtras,
+}
+
+impl Format {
+    fn plain(wrapped: Wrapped) -> Format {
+        Format {
+            emit: ffi::FormatterFormat::PLAIN,
+            unwrap: wrapped == Wrapped::Joined,
+            trim: true,
+            extras: ffi::FORMATTER_EXTRAS_NONE,
+        }
+    }
+
+    /// As terminal output. A line that was too long stays one, so it wraps again.
+    fn output(extras: ffi::FormatterExtras) -> Format {
+        Format {
+            emit: ffi::FormatterFormat::VT,
+            unwrap: true,
+            trim: false,
+            extras,
+        }
+    }
+}
+
+/// The bytes that the library made with its default allocator, which this frees.
+fn taken(data: *mut u8, len: usize) -> Vec<u8> {
+    if data.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: Every caller got `len` bytes at `data` from the library, and gives them only here.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(data, len).to_vec();
+        ffi::ghostty_free(ptr::null(), data, len);
+        bytes
+    }
+}
+
 impl Handle {
     fn write(&self, bytes: &[u8]) {
         // SAFETY: The terminal is valid, and `bytes` is for its length during the call.
@@ -247,14 +389,17 @@ impl Handle {
     }
 
     fn title(&self) -> Result<String, Error> {
+        Ok(harmless(&String::from_utf8_lossy(&self.raw_title()?)))
+    }
+
+    fn raw_title(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: TITLE is a string.
         let title: ffi::String = unsafe { self.get(ffi::TerminalData::TITLE) }?;
         if title.len == 0 {
-            return Ok(String::new());
+            return Ok(Vec::new());
         }
         // SAFETY: It is valid until the terminal changes, and copied before that.
-        let title = unsafe { std::slice::from_raw_parts(title.ptr, title.len) };
-        Ok(harmless(&String::from_utf8_lossy(title)))
+        Ok(unsafe { std::slice::from_raw_parts(title.ptr, title.len) }.to_vec())
     }
 
     /// The last rows before the screen in front.
@@ -281,28 +426,8 @@ impl Handle {
         last: u32,
         wrapped: Wrapped,
     ) -> Result<Vec<String>, Error> {
-        // SAFETY: COLS is a `uint16_t`.
-        let cols = unsafe { self.get::<u16>(ffi::TerminalData::COLS) }?;
-        let cell = |x, y| {
-            let coordinate = ffi::PointCoordinate { x, y };
-            let point = ffi::Point {
-                tag,
-                value: ffi::PointValue { coordinate },
-            };
-            let mut cell = ffi::GridRef::default();
-            // SAFETY: The terminal and the pointer to write to are valid. Nothing changes the
-            // terminal while the reference is used.
-            check("ghostty_terminal_grid_ref", unsafe {
-                ffi::ghostty_terminal_grid_ref(self.0, point, &raw mut cell)
-            })?;
-            Ok(cell)
-        };
-        let selection = ffi::Selection {
-            start: cell(0, first)?,
-            end: cell(cols - 1, last)?,
-            rectangle: false,
-        };
-        let text = self.format(&selection, wrapped)?;
+        let selection = self.selection(tag, first, last)?;
+        let text = self.format(Some(&selection), &Format::plain(wrapped))?;
         if text.is_empty() {
             return Ok(Vec::new());
         }
@@ -310,22 +435,203 @@ impl Handle {
         Ok(text.split('\n').map(harmless).collect())
     }
 
-    /// As plain text, without the spaces at the end of a line.
-    fn format(&self, selection: &ffi::Selection, wrapped: Wrapped) -> Result<Vec<u8>, Error> {
+    /// These rows, whole.
+    fn selection(
+        &self,
+        tag: ffi::PointTag::Type,
+        first: u32,
+        last: u32,
+    ) -> Result<ffi::Selection, Error> {
+        // SAFETY: COLS is a `uint16_t`.
+        let cols = unsafe { self.get::<u16>(ffi::TerminalData::COLS) }?;
+        Ok(ffi::Selection {
+            start: self.cell(tag, 0, first)?,
+            end: self.cell(tag, cols - 1, last)?,
+            rectangle: false,
+        })
+    }
+
+    /// Only until the terminal changes.
+    fn cell(&self, tag: ffi::PointTag::Type, x: u16, y: u32) -> Result<ffi::GridRef, Error> {
+        let coordinate = ffi::PointCoordinate { x, y };
+        let point = ffi::Point {
+            tag,
+            value: ffi::PointValue { coordinate },
+        };
+        let mut cell = ffi::GridRef::default();
+        // SAFETY: The terminal and the pointer to write to are valid.
+        check("ghostty_terminal_grid_ref", unsafe {
+            ffi::ghostty_terminal_grid_ref(self.0, point, &raw mut cell)
+        })?;
+        Ok(cell)
+    }
+
+    /// The text of the screen in front as terminal output.
+    fn content(&self, has: Has) -> Result<Vec<u8>, Error> {
+        let format = Format::output(ffi::FORMATTER_EXTRAS_NONE);
+        match has {
+            Has::All => self.format(None, &format),
+            Has::ScreenOnly => {
+                // SAFETY: ROWS is a `uint16_t`.
+                let rows = unsafe { self.get::<u16>(ffi::TerminalData::ROWS) }?;
+                let screen = self.selection(ffi::PointTag::ACTIVE, 0, u32::from(rows) - 1)?;
+                self.format(Some(&screen), &format)
+            }
+        }
+    }
+
+    /// Only the sequences of `extras`. The library gives them only around text, so this formats one
+    /// cell and takes that away.
+    fn extras(&self, extras: ffi::FormatterExtras) -> Result<Vec<u8>, Error> {
+        let cell = self.cell(ffi::PointTag::ACTIVE, 0, 0)?;
+        let cell = ffi::Selection {
+            start: cell,
+            end: cell,
+            rectangle: false,
+        };
+        let format = |extras| self.format(Some(&cell), &Format::output(extras));
+        let text = format(ffi::FORMATTER_EXTRAS_NONE)?.len();
+        let mut out = format(extras)?;
+        // The tab stops and the modes come before the text, everything else after it.
+        let before = extras & (ffi::FORMATTER_EXTRA_TABSTOPS | ffi::FORMATTER_EXTRA_MODES);
+        let start = match before {
+            0 => 0,
+            _ if before == extras => out.len() - text,
+            _ => format(before)?.len() - text,
+        };
+        out.drain(start..start + text);
+        Ok(out)
+    }
+
+    /// The mode with which the program entered the alternate screen, when that one is in front.
+    fn alternate(&self) -> Result<Option<ffi::Mode>, Error> {
+        use ffi::TerminalData as Data;
+        // SAFETY: ACTIVE_SCREEN is a `GhosttyTerminalScreen`.
+        let active = unsafe { self.get::<ffi::TerminalScreen::Type>(Data::ACTIVE_SCREEN) }?;
+        if active != ffi::TerminalScreen::ALTERNATE {
+            return Ok(None);
+        }
+        for mode in [1049, 1047, 47] {
+            let mut config = ffi::TerminalModeConfig { mode, value: false };
+            // SAFETY: MODE reads and writes a `GhosttyTerminalModeConfig` whose `mode` is set.
+            check("ghostty_terminal_get", unsafe {
+                ffi::ghostty_terminal_get(self.0, Data::MODE, (&raw mut config).cast())
+            })?;
+            if config.value {
+                return Ok(Some(mode));
+            }
+        }
+        Ok(Some(1049))
+    }
+
+    /// The start of a sequence or a character that the output has not finished. `None`: it is too
+    /// long, and the library dropped it.
+    fn unfinished(&self) -> Result<Option<Vec<u8>>, Error> {
+        let (mut data, mut len) = (ptr::null_mut(), 0);
+        // SAFETY: The terminal is valid, and so are the pointers to write to.
+        let code = unsafe {
+            ffi::ghostty_terminal_continuation_alloc(
+                self.0,
+                ptr::null(),
+                &raw mut data,
+                &raw mut len,
+            )
+        };
+        // For valid arguments, it documents only this reason for the code.
+        if code == ffi::Result::INVALID_VALUE {
+            return Ok(None);
+        }
+        check("ghostty_terminal_continuation_alloc", code)?;
+        Ok(Some(taken(data, len)))
+    }
+
+    /// The colours that the program changed (OSC 4, 10, 11, 12).
+    fn colors(&self) -> Result<Vec<u8>, Error> {
+        use ffi::TerminalData as Data;
+        let palette = |data| {
+            let mut colors = [ffi::ColorRgb::default(); 256];
+            // SAFETY: Both palettes are 256 colours.
+            check("ghostty_terminal_get", unsafe {
+                ffi::ghostty_terminal_get(self.0, data, (&raw mut colors).cast())
+            })?;
+            Ok::<_, Error>(colors)
+        };
+        let parts = |c: ffi::ColorRgb| (c.r, c.g, c.b);
+        let spec = |c: ffi::ColorRgb| format!("rgb:{:02x}/{:02x}/{:02x}", c.r, c.g, c.b);
+        let mut out = String::new();
+        let now = palette(Data::COLOR_PALETTE)?.into_iter();
+        for (n, (now, default)) in now.zip(palette(Data::COLOR_PALETTE_DEFAULT)?).enumerate() {
+            if parts(now) != parts(default) {
+                out += &format!("\x1b]4;{n};{}\x1b\\", spec(now));
+            }
+        }
+        for (code, now, default) in [
+            (10, Data::COLOR_FOREGROUND, Data::COLOR_FOREGROUND_DEFAULT),
+            (11, Data::COLOR_BACKGROUND, Data::COLOR_BACKGROUND_DEFAULT),
+            (12, Data::COLOR_CURSOR, Data::COLOR_CURSOR_DEFAULT),
+        ] {
+            // SAFETY: Each is a `GhosttyColorRgb`, or has no value.
+            let color = |data| unsafe { self.get::<ffi::ColorRgb>(data) }.ok();
+            let default = color(default).map(parts);
+            if let Some(now) = color(now).filter(|now| Some(parts(*now)) != default) {
+                out += &format!("\x1b]{code};{}\x1b\\", spec(now));
+            }
+        }
+        Ok(out.into_bytes())
+    }
+
+    /// The shape of the cursor (DECSCUSR), empty for the one of a new terminal.
+    fn cursor_shape(&self) -> Result<Vec<u8>, Error> {
+        use ffi::RenderStateData as Data;
+        let mut render = ptr::null_mut();
+        let (mut shape, mut blinks) = (ffi::CursorStyle::BLOCK, false);
+        // SAFETY: The render state is made, filled from the valid terminal, and freed here. The
+        // pointers to write to have the types that the library documents.
+        let read = unsafe {
+            let made = ffi::ghostty_render_state_new(ptr::null(), &raw mut render);
+            let read = check("ghostty_render_state_new", made)
+                .and_then(|()| {
+                    let updated = ffi::ghostty_render_state_update(render, self.0);
+                    check("ghostty_render_state_update", updated)
+                })
+                .and_then(|()| {
+                    let (style, to) = (Data::CURSOR_VISUAL_STYLE, (&raw mut shape).cast());
+                    let got = ffi::ghostty_render_state_get(render, style, to);
+                    check("ghostty_render_state_get", got)
+                })
+                .and_then(|()| {
+                    let (blinking, to) = (Data::CURSOR_BLINKING, (&raw mut blinks).cast());
+                    let got = ffi::ghostty_render_state_get(render, blinking, to);
+                    check("ghostty_render_state_get", got)
+                });
+            ffi::ghostty_render_state_free(render);
+            read
+        };
+        read?;
+        let steady = match shape {
+            ffi::CursorStyle::UNDERLINE => 4,
+            ffi::CursorStyle::BAR => 6,
+            _ if !blinks => return Ok(Vec::new()),
+            _ => 2,
+        };
+        Ok(format!("\x1b[{} q", steady - u8::from(blinks)).into_bytes())
+    }
+
+    /// Formats these cells, or all of the screen in front with the rows before it.
+    fn format(&self, selection: Option<&ffi::Selection>, how: &Format) -> Result<Vec<u8>, Error> {
         let mut formatter = ptr::null_mut();
         // SAFETY: The terminal is valid and lives longer than the formatter, which is freed below.
         check("ghostty_formatter_terminal_new", unsafe {
             ffi::ghostty_formatter_terminal_new(ptr::null(), &raw mut formatter, self.0)
         })?;
-        let emit: ffi::FormatterFormat::Type = ffi::FormatterFormat::PLAIN;
-        let (unwrap, trim) = (wrapped == Wrapped::Joined, true);
-        let options: [(ffi::FormatterOption::Type, *const c_void); 4] = [
-            (ffi::FormatterOption::EMIT, (&raw const emit).cast()),
-            (ffi::FormatterOption::UNWRAP, (&raw const unwrap).cast()),
-            (ffi::FormatterOption::TRIM, (&raw const trim).cast()),
+        let options: [(ffi::FormatterOption::Type, *const c_void); 5] = [
+            (ffi::FormatterOption::EMIT, (&raw const how.emit).cast()),
+            (ffi::FormatterOption::UNWRAP, (&raw const how.unwrap).cast()),
+            (ffi::FormatterOption::TRIM, (&raw const how.trim).cast()),
+            (ffi::FormatterOption::EXTRAS, (&raw const how.extras).cast()),
             (
                 ffi::FormatterOption::SELECTION,
-                ptr::from_ref(selection).cast(),
+                selection.map_or(ptr::null(), |cells| ptr::from_ref(cells).cast()),
             ),
         ];
         let set = options.into_iter().try_for_each(|(option, value)| {
@@ -348,16 +654,7 @@ impl Handle {
         });
         // SAFETY: It is freed once.
         unsafe { ffi::ghostty_formatter_free(formatter) };
-        done?;
-        if data.is_null() {
-            return Ok(Vec::new());
-        }
-        // SAFETY: The library gave `len` bytes of its default allocator, which are freed once.
-        unsafe {
-            let text = std::slice::from_raw_parts(data, len).to_vec();
-            ffi::ghostty_free(ptr::null(), data, len);
-            Ok(text)
-        }
+        done.map(|()| taken(data, len))
     }
 
     /// A copy that shows the normal screen, for a terminal that shows the alternate one. The library
@@ -435,6 +732,143 @@ mod tests {
         let mut screen = Screen::new(10, 3).unwrap();
         screen.write(output.as_bytes());
         screen
+    }
+
+    /// All that a terminal has and that a program or a person can see, on both screens.
+    fn all(screen: &Screen) -> Vec<String> {
+        let terminal = &screen.terminal;
+        let mut all = vec![dump(terminal)];
+        if terminal.alternate().unwrap().is_some() {
+            all.push(dump(&terminal.normal().unwrap().unwrap()));
+        }
+        all
+    }
+
+    fn dump(terminal: &Handle) -> String {
+        use ffi::TerminalData as Data;
+        let everything = Format::output(ffi::FORMATTER_EXTRAS_ALL);
+        let mut all = terminal.format(None, &everything).unwrap();
+        // The library's formatter leaves these out.
+        all.extend(terminal.cursor_shape().unwrap());
+        let title = terminal.title().unwrap();
+        // SAFETY: Each is a `GhosttyColorRgb`, or has no value.
+        let color = |data| unsafe { terminal.get::<ffi::ColorRgb>(data) }.ok();
+        let colors = [
+            Data::COLOR_FOREGROUND,
+            Data::COLOR_BACKGROUND,
+            Data::COLOR_CURSOR,
+        ]
+        .map(|data| color(data).map(|c| (c.r, c.g, c.b)));
+        // SAFETY: MOUSE_SHIFT_CAPTURE is a `bool`, or has no value.
+        let mouse = unsafe { terminal.get::<bool>(Data::MOUSE_SHIFT_CAPTURE) }.ok();
+        let all = String::from_utf8_lossy(&all).replace('\x1b', "\n^");
+        format!("{all}\n{title:?} {colors:?} {mouse:?}")
+    }
+
+    fn again(first: &Screen) -> Screen {
+        let picture = first.picture(Has::All).unwrap().unwrap();
+        let mut second = Screen::new(20, 5).unwrap();
+        assert_eq!(second.write(&picture), b"", "a picture asks for nothing");
+        second
+    }
+
+    #[test]
+    fn a_picture_makes_the_same_terminal_again() {
+        let lines: String = (0..40).map(|n| format!("line {n}\r\n")).collect();
+        let cases = [
+            "".to_owned(),
+            "hello\r\nworld".into(),
+            lines.clone(),
+            // A line that was too long, and rows that are empty at the end.
+            "0123456789012345678901234567890123\r\nx".into(),
+            "a\r\n\r\n\x1b[2;3H".into(),
+            format!("{lines}\x1b[H\x1b[J"),
+            format!("{lines}\x1b[Hx\x1b[J\x1b[4;2H"),
+            // Colours and styles, also at the end of a row.
+            "\x1b[41mred   \x1b[K\x1b[0m\r\nx".into(),
+            "\x1b[1;3;4:3;38;2;1;2;3mA\x1b[0mb\x1b[7;9;48;5;20mc".into(),
+            // Characters of two cells, and of several code points, and of two cells at the edge.
+            "漢字 e\u{301} 👨‍👩‍👧 x".into(),
+            "\x1b[?2027h👨‍👩‍👧 x".into(),
+            "0123456789012345678漢字".into(),
+            "\x1b]8;;https://a.b\x1b\\link\x1b]8;;\x1b\\ x".into(),
+            // Modes: of the keyboard and mouse, no wrapping, insert, origin.
+            "\x1b[?2004h\x1b[?1003h\x1b[?1006h\x1b[?1h\x1b=\x1b[?25lx".into(),
+            "\x1b[?7l0123456789012345678901234567890\r\nx".into(),
+            "abc\r\x1b[4h".into(),
+            "a\r\nb\r\nc\x1b[2;4r\x1b[?6h\x1b[2;2H".into(),
+            // A scrolling region.
+            "a\r\nb\r\nc\x1b[2;4r\x1b[3;2H".into(),
+            "\x1b[>5ux".into(),
+            "\x1b[>4;2mx".into(),
+            "\x1b[5 qx\x1b[2;2H".into(),
+            // The next character goes to the next row.
+            "01234567890123456789".into(),
+            "\x1b(0lqk".into(),
+            "\x1b[3g\x1b[1;5H\x1bH\r\tx".into(),
+            "\x1b]4;1;rgb:12/34/56\x1b\\\x1b]11;rgb:01/02/03\x1b\\x".into(),
+            "\x1b]10;rgb:0a/0b/0c\x1b\\\x1b]12;rgb:04/05/06\x1b\\x".into(),
+            "\x1b[>1sx".into(),
+            "\x1b]2;a title\x1b\\\x1b]7;file:///tmp\x1b\\x".into(),
+            // The alternate screen, in its three ways.
+            format!("{lines}\x1b[32mprompt\x1b[?1049h\x1b[2J\x1b[H\x1b[31mvim\x1b[?1000h\x1b[3;4H"),
+            "$ vi\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[2J\x1b[Hx\x1b[2;4r\x1b[3;1H".into(),
+            "abc\x1b[?47h\x1b[2;2Hdef".into(),
+            "abc\x1b[?1047h\x1b[2;2Hdef".into(),
+        ];
+        for output in cases {
+            let mut first = Screen::new(20, 5).unwrap();
+            first.write(output.as_bytes());
+            assert_eq!(all(&first), all(&again(&first)), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn the_output_after_a_picture_goes_on_where_it_stopped() {
+        // Every place to cut: inside sequences, characters, and both screens.
+        let output = "a\x1b[1;31mb漢\x1b]2;t\x1b\\c\x1b[?1049h\x1b[2;2Hd\x1b[0me\x1b[?1049lf\r\ng"
+            .as_bytes();
+        let mut whole = Screen::new(20, 5).unwrap();
+        whole.write(output);
+        for cut in 0..output.len() {
+            let mut first = Screen::new(20, 5).unwrap();
+            first.write(&output[..cut]);
+            let mut second = again(&first);
+            second.write(&output[cut..]);
+            assert_eq!(all(&whole), all(&second), "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_picture_can_be_without_the_rows_before_the_screen() {
+        let lines: String = (0..40).map(|n| format!("line {n}\r\n")).collect();
+        for more in ["\x1b[2;3H", "\x1b[?1049hfull\x1b[2;3H"] {
+            let mut first = Screen::new(20, 5).unwrap();
+            first.write((lines.clone() + more).as_bytes());
+            let picture = first.picture(Has::ScreenOnly).unwrap().unwrap();
+            let mut second = Screen::new(20, 5).unwrap();
+            second.write(&picture);
+            let [first, second] = [first, second].map(|s| s.shown(99, Wrapped::Rows).unwrap());
+            assert_eq!(first.screen, second.screen);
+            assert_eq!(
+                (first.cursor, first.alternate),
+                (second.cursor, second.alternate)
+            );
+            let covered = ["line 36", "line 37", "line 38", "line 39"];
+            let before = second.before.unwrap();
+            assert_eq!(before, if second.alternate { &covered[..] } else { &[] });
+        }
+    }
+
+    #[test]
+    fn there_is_no_picture_in_a_sequence_that_is_too_long() {
+        let mut screen = after("one\x1b]2;");
+        for _ in 0..3 {
+            screen.write(&vec![b'x'; MOST_UNFINISHED / 2]);
+        }
+        assert_eq!(screen.picture(Has::All), Ok(None));
+        screen.write(b"\x07");
+        assert!(screen.picture(Has::All).unwrap().is_some());
     }
 
     #[test]
