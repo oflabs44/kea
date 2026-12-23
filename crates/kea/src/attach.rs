@@ -104,7 +104,7 @@ pub async fn run(connection: &Connection, pane: PaneName) -> Result<Done, Error>
     // Before the terminal changes, so that no signal finds it changed.
     let signals = Signals::new().map_err(cannot)?;
     tty.enter().map_err(cannot)?;
-    let end = Attached {
+    let mut attached = Attached {
         size: tty.size(),
         tty: &mut tty,
         stream,
@@ -112,10 +112,13 @@ pub async fn run(connection: &Connection, pane: PaneName) -> Result<Done, Error>
         keys: Keys::default(),
         view: View::Shows,
         picture: 0,
-    }
-    .go(signals)
-    .await;
-    tty.leave();
+        out: Vec::new(),
+    };
+    let end = attached.go(signals).await;
+    // The filter counts what it passed, so the terminal must have all of that.
+    let mut last = std::mem::take(&mut attached.out);
+    last.extend(attached.filter.restart());
+    tty.leave(&last);
     match end {
         End::Detached => Ok(Done::said("Detached. The program goes on.\n")),
         End::Ended(exit) => Ok(Done {
@@ -140,6 +143,7 @@ pub async fn run(connection: &Connection, pane: PaneName) -> Result<Done, Error>
 
 struct Signals {
     resized: Signal,
+    stop: Signal,
     ends: [(i32, Signal); 4],
 }
 
@@ -148,6 +152,7 @@ impl Signals {
         let end = |kind: SignalKind| Ok::<_, std::io::Error>((kind.as_raw_value(), signal(kind)?));
         Ok(Signals {
             resized: signal(SignalKind::window_change())?,
+            stop: signal(SignalKind::from_raw(libc::SIGTSTP))?,
             ends: [
                 end(SignalKind::hangup())?,
                 end(SignalKind::interrupt())?,
@@ -179,37 +184,42 @@ struct Attached<'a> {
     size: Size,
     /// How many bytes of the picture are still to come.
     picture: u64,
+    /// What the terminal did not take yet. Only then comes more from the server, so that a slow
+    /// terminal gets a new picture, and not all that it missed.
+    out: Vec<u8>,
 }
 
 impl Attached<'_> {
-    async fn go(mut self, signals: Signals) -> End {
+    async fn go(&mut self, signals: Signals) -> End {
         let Signals {
             mut resized,
             mut ends,
+            // Taken and not looked at, or the shell would come back to a terminal in raw mode. Ctrl+Z
+            // is a key for the program.
+            stop: _stop,
         } = signals;
-        // What the terminal did not take yet. Only then comes more from the server, so that a slow
-        // terminal gets a new picture, and not all that it missed.
-        let mut out: Vec<u8> = Vec::new();
         loop {
             let until = match self.view {
                 View::Resizes(until) => Some(until),
                 View::Shows | View::Elsewhere => None,
             };
             let moment = [until, self.keys.until()].into_iter().flatten().min();
-            let Attached { tty, stream, .. } = &mut self;
+            let Attached {
+                tty, stream, out, ..
+            } = self;
             let typed = async {
                 let room = stream.input.room().await;
                 tty.read(room).await
             };
             tokio::select! {
                 signal = any(&mut ends) => return End::Signal(signal),
-                written = tty.write(&out), if !out.is_empty() => match written {
+                written = tty.write(out), if !out.is_empty() => match written {
                     Ok(some) => drop(out.drain(..some)),
                     Err(_) => return End::NoTerminal,
                 },
                 news = stream.output.next(), if out.is_empty() => match news {
                     Ok(news) => match self.show(news) {
-                        Ok(bytes) => out = bytes,
+                        Ok(bytes) => self.out = bytes,
                         Err(end) => return end,
                     },
                     Err(error) => return End::Lost(error),
@@ -231,13 +241,16 @@ impl Attached<'_> {
                     }
                 }
                 () = sleep_until(moment.unwrap_or_else(Instant::now)), if moment.is_some() => {
-                    if let Some(held) = self.keys.late() {
+                    let held = self.keys.late();
+                    if let (Some(held), View::Shows | View::Resizes(_)) = (held, &self.view) {
                         self.stream.input.send(&held).await;
                     }
                     if until.is_some_and(|until| until <= Instant::now()) {
                         self.view = View::Elsewhere;
-                        out.extend(tty::BEGIN);
-                        out.extend(ELSEWHERE.as_bytes());
+                        self.out.extend(self.filter.restart());
+                        self.out.extend(tty::begin().bytes());
+                        self.out.extend(tty::DRAWN);
+                        self.out.extend(ELSEWHERE.as_bytes());
                     }
                 }
             }
@@ -252,7 +265,7 @@ impl Attached<'_> {
                 self.sized(size);
                 if let View::Shows | View::Resizes(_) = self.view {
                     out.extend(self.filter.restart());
-                    out.extend(tty::BEGIN);
+                    out.extend(tty::begin().bytes());
                 }
                 self.picture = bytes;
                 if bytes == 0 {
@@ -300,6 +313,8 @@ impl Attached<'_> {
     async fn typed(&mut self, bytes: &[u8]) -> Result<(), End> {
         match self.keys.read(bytes) {
             Typed::Detach => return Err(End::Detached),
+            // One Ctrl+Q can be the first of two.
+            Typed::Keys(keys) if keys.is_empty() => {}
             // It only brings the pane back here. The person did not see what it would do.
             Typed::Keys(_) if matches!(self.view, View::Elsewhere) => {
                 self.view = View::Resizes(Instant::now() + SHORTLY);

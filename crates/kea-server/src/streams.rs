@@ -556,15 +556,12 @@ impl Streams {
         });
     }
 
-    pub fn close(&self, terminal: &Terminal) {
+    pub fn close(&self, terminal: &Terminal, why: &Refusal) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let streams = all.remove(terminal).map(|shown| shown.streams);
         drop(all);
         for stream in streams.unwrap_or_default() {
-            stream.end(Refusal {
-                reason: Reason::NoSuchPane,
-                why: "the terminal is gone".to_owned(),
-            });
+            stream.end(why.clone());
         }
     }
 

@@ -17,33 +17,72 @@ use tokio::io::unix::AsyncFd;
 /// The largest terminal that a pane can have.
 const MOST: (u16, u16) = (1000, 500);
 
-/// Keeps the title, and adds an entry of our own to the flags of the Kitty keyboard.
-const ENTER: &str = "\x1b[22;0t\x1b[>0u";
+/// At the end, input is dropped until none came for so long, and at most until the second one.
+const QUIET: Duration = Duration::from_millis(50);
+const LATEST: Duration = Duration::from_millis(200);
 
-/// All that a program can have changed. The sequences for the alternate screen come first, because
-/// it has keyboard flags of its own.
-macro_rules! normal {
-    () => {
-        concat!(
-            // The end of a string that did not end, and of a link.
-            "\x1b\\\x1b]8;;\x1b\\",
-            "\x1b[?2026l\x1b[?1049l\x1b[?1047l\x1b[?47l",
-            // Keys, the mouse, focus, and paste.
-            "\x1b[?1l\x1b>\x1b[?66l\x1b[>4m",
-            "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l",
-            "\x1b[?1015l\x1b[?1016l\x1b[?2004l",
-            // Margins, tab stops, character sets, wrapping, insertion, and colours.
-            "\x1b[?6l\x1b[?69l\x1b[r\x1b[?5W\x1b(B\x1b)B\x0f\x1b[?7h\x1b[?45l\x1b[4l\x1b[20l",
-            "\x1b[?5l\x1b[0m\x1b[0 q\x1b[?25h",
-            "\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\",
-        )
-    };
+/// Keeps the title, and adds an entry of our own to the flags of the Kitty keyboard.
+pub const ENTER: &str = "\x1b[22;0t\x1b[>0u";
+pub const LEAVE: &str = "\x1b[<u\x1b[23;0t";
+
+/// The modes that a program can change here, and what each one is in a new terminal. The filter
+/// passes no other one, because this puts back exactly these. Not here are those that are on in some
+/// terminals and off in others (such as 12 and 2027), those that make a terminal send something by
+/// itself (such as 2031, 2048, and 5522), and those that change its size.
+pub const MODES: [(u32, char); 23] = [
+    // The alternate screen comes first, because the others are for the normal one.
+    (2026, 'l'),
+    (1049, 'l'),
+    (1047, 'l'),
+    (47, 'l'),
+    // Keys, the mouse, focus, and paste.
+    (1, 'l'),
+    (66, 'l'),
+    (9, 'l'),
+    (1000, 'l'),
+    (1002, 'l'),
+    (1003, 'l'),
+    (1004, 'l'),
+    (1005, 'l'),
+    (1006, 'l'),
+    (1015, 'l'),
+    (1016, 'l'),
+    (2004, 'l'),
+    // Margins, wrapping, colours, and the cursor.
+    (6, 'l'),
+    (69, 'l'),
+    (7, 'h'),
+    (45, 'l'),
+    (1045, 'l'),
+    (5, 'l'),
+    (25, 'h'),
+];
+
+/// Puts back all that a program can have changed, but for the flags of the keyboard, which the
+/// filter counts.
+pub fn normal() -> String {
+    let modes = MODES.map(|(mode, normal)| format!("\x1b[?{mode}{normal}"));
+    [
+        // The end of a string that did not end, and of a link.
+        "\x1b\\\x1b]8;;\x1b\\",
+        &modes.concat(),
+        "\x1b>\x1b[>4m",
+        // Margins, tab stops, character sets, insertion, and how text looks.
+        "\x1b[r\x1b[?5W\x1b(B\x1b)B\x0f\x1b[4l\x1b[20l\x1b[0m\x1b[0\"q\x1b[0 q",
+        "\x1b]104\x1b\\",
+        &(110..=119)
+            .map(|colour| format!("\x1b]{colour}\x1b\\"))
+            .collect::<String>(),
+    ]
+    .concat()
 }
 
+pub const EMPTY: &str = "\x1b[H\x1b[2J";
 /// An empty screen. The terminal shows it only with [`DRAWN`], when it can wait for that.
-pub const BEGIN: &[u8] = concat!(normal!(), "\x1b[?2026h\x1b[H\x1b[2J").as_bytes();
+pub fn begin() -> String {
+    format!("{}\x1b[?2026h{EMPTY}", normal())
+}
 pub const DRAWN: &[u8] = b"\x1b[?2026l";
-const LEAVE: &str = concat!(normal!(), "\x1b[<u\x1b[23;0t");
 
 pub struct Tty {
     /// Opened again, so that it need not block, while the shell keeps its own as it is.
@@ -134,15 +173,38 @@ impl Tty {
         Ok(())
     }
 
-    /// Puts all back. The text of the pane stays, and the next line comes below it.
+    /// Puts all back, after `first`, which comes from the filter. The text of the pane stays,
+    /// and the next line comes below it.
     #[expect(unsafe_code, reason = "the standard library cannot change a terminal")]
-    pub fn leave(&mut self) {
+    pub fn leave(&mut self, first: &[u8]) {
         if let Before::Was(before) = std::mem::replace(&mut self.before, Before::Same) {
             let last = self.size().rows;
-            self.write_now(format!("{LEAVE}\x1b[{last};1H\r\n").as_bytes());
+            let normal = normal();
+            let back = format!("{normal}{LEAVE}\x1b[{last};1H\r\n");
+            self.write_now(&[first, back.as_bytes()].concat());
+            self.drop_late_input();
             // What was typed for the program must not go to the shell.
             // SAFETY: the descriptor is open, and `before` is what `tcgetattr` gave.
             unsafe { libc::tcsetattr(self.file.as_raw_fd(), libc::TCSAFLUSH, &raw const before) };
+        }
+    }
+
+    /// An answer of the terminal can still be on its way, and the shell would take it as typed text.
+    /// None should come, because the filter passes no question. This is for what it does not know.
+    fn drop_late_input(&self) {
+        let mut bytes = [0; 4096];
+        let end = Instant::now() + LATEST;
+        let mut quiet = Instant::now() + QUIET;
+        while Instant::now() < end.min(quiet) {
+            match self.file.get_ref().read(&mut bytes) {
+                Ok(0) => return,
+                Ok(_) => quiet = Instant::now() + QUIET,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
         }
     }
 
@@ -180,7 +242,7 @@ impl Tty {
 /// Also after a panic.
 impl Drop for Tty {
     fn drop(&mut self) {
-        self.leave();
+        self.leave(b"");
     }
 }
 

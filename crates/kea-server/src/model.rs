@@ -48,7 +48,7 @@ const OTHERS_OF_ONE: usize = MAX_JSON / 16;
 const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 
 /// Why a command is not done.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Refusal {
     pub reason: Reason,
     pub why: String,

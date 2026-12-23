@@ -410,6 +410,29 @@ fn a_server_that_ends_says_so_and_a_killed_one_is_lost() {
     });
 }
 
+/// The pane is still there, so the reason is the same as in all commands.
+#[test]
+fn a_killed_worker_ends_a_stream_with_its_reason() {
+    let (home, _server) = home();
+    let pane = tab(&home, r#"echo $PPID > "$0worker"; echo old; exec cat"#);
+    block_on(async {
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("old").await;
+        let worker = fs::read_to_string(home.path.join("worker")).unwrap();
+        signal(worker.trim(), "-KILL");
+        let news = loop {
+            if let Some(news) = view.next().await {
+                break news;
+            }
+        };
+        let News::Over { reason, .. } = news else {
+            panic!("{news:?}");
+        };
+        assert_eq!(reason, Reason::NoWorker);
+    });
+}
+
 /// The clients of a server that lives must not notice that its connection to a worker was new.
 #[test]
 fn a_reset_and_a_stopped_worker_leave_a_right_screen() {
@@ -449,6 +472,44 @@ fn memory(server: &Server) -> u64 {
         .trim_end_matches(" kB")
         .parse()
         .unwrap()
+}
+
+/// Only the last size counts, so nothing piles up, and nobody waits for the others.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flood_of_sizes_piles_up_nowhere() {
+    let (home, server) = home_alone();
+    let pane = tab(&home, SIZES);
+    let mut client = server.client();
+    let stream = StreamId(1);
+    let attach = Ask::Attach {
+        stream,
+        pane: PaneName::Id(PaneId(pane)),
+        size: Some(size(80, 24)),
+        from: None,
+    };
+    client.ask(&attach).unwrap();
+    let resize = |cols| {
+        let size = size(cols, 24);
+        Tell::Resize { stream, size }.encode().unwrap()
+    };
+    let two = [resize(81), resize(82)].concat().repeat(500);
+    let before = memory(&server);
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut sent = 0;
+    while Instant::now() < until {
+        client.send(&two);
+        sent += 1000;
+    }
+    client.send(&resize(90));
+    let most = memory(&server);
+    let begin = Instant::now();
+    home.run(&["capture", &pane.to_string()]);
+    let took = begin.elapsed();
+    println!("{sent} sizes: {before} KiB, then {most} KiB, and a capture in {took:?}");
+    assert!(most < before + (8 << 10), "{before} KiB, then {most} KiB");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    shows(&home, pane, "24 90");
 }
 
 /// One that takes nothing, and one that takes 1 KiB in a second, both beside a flood that a good

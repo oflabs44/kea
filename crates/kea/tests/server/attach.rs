@@ -112,6 +112,8 @@ fn a_signal_or_a_lost_server_puts_the_terminal_back() {
     let outer = attaches(&home, &kea, inner);
     shows(&home, outer, "ready");
     let attach = fs::read_to_string(home.path.join("attach")).unwrap();
+    // This one does nothing, or the shell would get a terminal in raw mode.
+    signal(attach.trim(), "-TSTP");
     signal(attach.trim(), "-TERM");
     shows(&home, outer, "code 143");
     assert!(!screen_has(&home, outer, "changed"));
@@ -167,6 +169,61 @@ fn an_attached_pane_follows_the_terminal() {
         drop(other);
         person.input.send(DETACH).await;
         person.shows("code 0").await;
+    });
+}
+
+/// It can be the first of two, so it takes the pane from nobody.
+#[test]
+fn one_ctrl_q_does_nothing_while_another_client_has_the_pane() {
+    let (home, _server) = home();
+    let kea = home.own_kea();
+    let inner = tab(&home, r#"stty raw -echo; echo ready; exec cat > "$0typed""#);
+    let outer = attaches(&home, &kea, inner);
+    shows(&home, outer, "ready");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut person = person(&connection, outer).await;
+        let _other = View::attach(&connection, inner, Some(size(120, 40))).await;
+        let elsewhere = "Another client uses this pane, with another size.";
+        person.shows(elsewhere).await;
+        person.input.send(b"\x11").await;
+        // Longer than the second one can take.
+        sleep(Duration::from_millis(800)).await;
+        assert_eq!(capture(&home, inner, &[])["cols"], 120);
+        // A key takes the pane back, and what was held before it goes nowhere either.
+        person.input.send(b"\x11").await;
+        sleep(Duration::from_millis(50)).await;
+        person.input.send(b"x").await;
+        person.shows("ready").await;
+        assert_eq!(capture(&home, inner, &[])["cols"], 80);
+        person.input.send(b"y").await;
+        let typed = || fs::read(home.path.join("typed")).unwrap();
+        while typed().is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(typed(), b"y");
+    });
+}
+
+/// What a terminal answers just after a detach must not look typed to the shell.
+#[test]
+fn an_answer_that_comes_late_is_not_typed_into_the_shell() {
+    let (home, _server) = home();
+    let kea = home.own_kea();
+    let inner = tab(&home, "echo ready; exec sleep 1000");
+    let script = format!(r#"stty -echo; "{kea}" attach {inner}; echo over; exec cat"#);
+    let outer = tab(&home, &script);
+    shows(&home, outer, "ready");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut person = person(&connection, outer).await;
+        person.shows("ready").await;
+        person.input.send(DETACH).await;
+        sleep(Duration::from_millis(10)).await;
+        person.input.send(b"\x1b]5522;late\x1b\\").await;
+        person.shows("over").await;
+        person.input.send(b"end\r").await;
+        person.shows("end").await;
     });
 }
 
