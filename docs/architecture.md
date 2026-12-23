@@ -55,7 +55,7 @@ Machine: pc
 - `kea .` opens a project with that one folder. More folders can be added later.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, is the foreground program of its terminal, and has no background jobs. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
+- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
 
@@ -258,6 +258,12 @@ See section 8. A view can be in one of three places. The plugin can suggest one,
 
 The core stays small because everything else is a plugin. You describe what you want, an agent writes it, and it is there without a restart.
 
+**The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
+
+- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea skill`, and the documentation are written for an agent that has never seen Kea.
+- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
+- **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
+
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 | Part | Runs | For |
@@ -287,7 +293,9 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
-The Claude Code integration of `kea-v1` (its IDE server and its hooks) becomes a plugin. Without it, Claude still runs, with fewer extras.
+**Claude Code, Pi, and Codex always run as they are, in a terminal pane. Kea never replaces them.** What every agent gets is part of Kea and not of a plugin: the pane, the commands, `kea skill`, and the status.
+
+**The editor link for Claude Code** is a plugin, and comes from the IDE server and the hooks of `kea-v1`. With it, Claude sees the file and the selected lines in the editor, and can open a file there.
 
 ## 9. Several machines
 
