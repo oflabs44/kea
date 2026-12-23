@@ -39,7 +39,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
-pub use machine::{Machine, Start};
+pub use machine::{Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use stream::{Input, News, Output, Stream};
 use task::{Carrier, Job, Listener, Shared, Task};
@@ -103,6 +103,15 @@ impl fmt::Display for Theirs {
 }
 
 impl Error {
+    /// The connection or the server is gone, and a new one can go on.
+    pub fn is_lost(&self) -> bool {
+        match self {
+            Error::NoServer | Error::Ended(_) => true,
+            Error::Refused(refused) => refused.reason == Reason::Stopped,
+            _ => false,
+        }
+    }
+
     /// Only an update of one side helps.
     fn needs_update(&self) -> bool {
         matches!(self, Error::ServerTooOld(_) | Error::ServerTooNew(_))

@@ -9,11 +9,14 @@ mod tty;
 use std::ffi::OsString;
 use std::time::Duration;
 
-use kea_client::{Connection, Error, Exit, News, PaneName, Reason, Size, Stream};
+use kea_client::{
+    Connection, Error, Exit, Machine, News, PaneName, Reason, Role, Size, Status, Stream,
+};
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::time::{Instant, sleep_until};
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::cli::{Done, Failure, clean, exit_code, how_it_ended};
+use crate::cli::{Done, Failure, clean, clean_lines, exit_code, how_it_ended};
 use filter::Filter;
 use keys::{Keys, Typed};
 use tty::Tty;
@@ -28,6 +31,9 @@ goes to the program after that time.
 
 The pane takes the size of this terminal. When another client uses the pane, it
 gets the size of that one, and this shows nothing until you press a key here.
+
+When the connection to another machine is lost, this says so and connects again.
+What you type until then goes nowhere, and is not sent later.
 
 Options:
   --on <machine>    A pane of another machine: see 'kea --help'
@@ -99,14 +105,21 @@ pub fn check(words: &[OsString], is_far: bool) -> Result<(), Failure> {
     }
 }
 
-/// Attaches, and gives how it ended when the terminal is back as it was.
-pub async fn run(connection: &Connection, pane: PaneName) -> Result<Done, Error> {
+/// Attaches, and gives how it ended when the terminal is back as it was. `far`: the machine of the
+/// pane, when it is another one. A lost connection then comes back.
+pub async fn run(
+    connection: Connection,
+    pane: PaneName,
+    far: Option<&Machine>,
+) -> Result<Done, Error> {
     let cannot = |e| Error::Lost(format!("cannot use this terminal: {e}"));
     let mut tty = Tty::open().map_err(cannot)?;
     let from = std::env::var("KEA_PANE").ok();
-    let stream = connection.attach(pane, Some(tty.size()), from).await?;
+    let stream = connection
+        .attach(pane.clone(), Some(tty.size()), from.clone())
+        .await?;
     // Before the terminal changes, so that no signal finds it changed.
-    let signals = Signals::new().map_err(cannot)?;
+    let mut signals = Signals::new().map_err(cannot)?;
     tty.enter().map_err(cannot)?;
     let mut attached = Attached {
         size: tty.size(),
@@ -118,7 +131,17 @@ pub async fn run(connection: &Connection, pane: PaneName) -> Result<Done, Error>
         picture: 0,
         out: Vec::new(),
     };
-    let end = attached.go(signals).await;
+    let end = loop {
+        let end = attached.go(&mut signals).await;
+        let lost = match (end, far) {
+            (End::Lost(error), Some(machine)) if error.is_lost() => (machine, error.to_string()),
+            (End::Over(Reason::Stopped, why), Some(machine)) => (machine, why),
+            (end, _) => break end,
+        };
+        if let Err(end) = attached.away(&mut signals, lost, &pane, &from).await {
+            break end;
+        }
+    };
     // The filter counts what it passed, so the terminal must have all of that.
     let mut last = std::mem::take(&mut attached.out);
     last.extend(attached.filter.restart());
@@ -194,10 +217,10 @@ struct Attached<'a> {
 }
 
 impl Attached<'_> {
-    async fn go(&mut self, signals: Signals) -> End {
+    async fn go(&mut self, signals: &mut Signals) -> End {
         let Signals {
-            mut resized,
-            mut ends,
+            resized,
+            ends,
             // Taken and not looked at, or the shell would come back to a terminal in raw mode. Ctrl+Z
             // is a key for the program.
             stop: _stop,
@@ -216,7 +239,7 @@ impl Attached<'_> {
                 tty.read(room).await
             };
             tokio::select! {
-                signal = any(&mut ends) => return End::Signal(signal),
+                signal = any(ends) => return End::Signal(signal),
                 written = tty.write(out), if !out.is_empty() => match written {
                     Ok(some) => drop(out.drain(..some)),
                     Err(_) => return End::NoTerminal,
@@ -261,6 +284,101 @@ impl Attached<'_> {
         }
     }
 
+    /// Until there is a connection again. The person sees that there is none, and can leave. No key
+    /// is kept for later: nobody would see what it does.
+    async fn away(
+        &mut self,
+        signals: &mut Signals,
+        (machine, lost): (&Machine, String),
+        pane: &PaneName,
+        from: &Option<String>,
+    ) -> Result<(), End> {
+        let Signals { resized, ends, .. } = signals;
+        (self.keys, self.picture) = (Keys::default(), 0);
+        let (tell, mut told) = watch::channel(format!("{lost}\nTrying again."));
+        let asked = self.size;
+        let back = async {
+            loop {
+                let connection = machine.reconnect(Role::CommandLine, |status| {
+                    if let Status::Waiting { pause, why, .. } = status {
+                        let next = format!("The next try is in {} s.", pause.as_secs_f32());
+                        tell.send_replace(format!("{why}\n{next}"));
+                    }
+                });
+                let connection = connection.await?;
+                match connection
+                    .attach(pane.clone(), Some(asked), from.clone())
+                    .await
+                {
+                    // It was lost again, or that server just looks for its workers.
+                    Err(why) if why.is_lost() || is_early(&why) => {
+                        tell.send_replace(format!("{why}\nTrying again."));
+                        sleep(SHORTLY).await;
+                    }
+                    attached => return attached,
+                }
+            }
+        };
+        tokio::pin!(back);
+        self.says_away(machine, &told.borrow());
+        loop {
+            let held = self.keys.until();
+            let Attached { tty, out, .. } = &mut *self;
+            tokio::select! {
+                signal = any(ends) => return Err(End::Signal(signal)),
+                written = tty.write(out), if !out.is_empty() => match written {
+                    Ok(some) => drop(out.drain(..some)),
+                    Err(_) => return Err(End::NoTerminal),
+                },
+                back = &mut back => {
+                    self.stream = back.map_err(|error| match error {
+                        Error::Refused(refused) => End::Over(refused.reason, refused.why),
+                        error => End::Lost(error),
+                    })?;
+                    self.view = View::Shows;
+                    self.keys = Keys::default();
+                    if self.size != asked {
+                        self.stream.input.resize(self.size);
+                        self.view = View::Resizes(Instant::now() + SHORTLY);
+                    }
+                    return Ok(());
+                }
+                typed = tty.read(4096) => match typed {
+                    Ok(bytes) if !bytes.is_empty() => match self.keys.read(&bytes) {
+                        Typed::Detach => return Err(End::Detached),
+                        // One Ctrl+Q can be the first of two.
+                        Typed::Keys(keys) if keys.is_empty() => {}
+                        Typed::Keys(_) => self.out.push(BELL),
+                    },
+                    _ => return Err(End::NoTerminal),
+                },
+                () = sleep_until(held.unwrap_or_else(Instant::now)), if held.is_some() => {
+                    if self.keys.late().is_some() {
+                        self.out.push(BELL);
+                    }
+                }
+                _ = resized.recv() => {
+                    self.size = self.tty.size();
+                    self.says_away(machine, &told.borrow());
+                }
+                Ok(()) = told.changed() => self.says_away(machine, &told.borrow_and_update()),
+            }
+        }
+    }
+
+    fn says_away(&mut self, machine: &Machine, why: &str) {
+        self.out.extend(self.filter.restart());
+        self.out.extend(tty::begin().bytes());
+        self.out.extend(tty::DRAWN);
+        let text = format!(
+            "Not connected to {}. The program goes on there.\n{}\n\
+             What you type now is not sent. Ctrl+Q twice leaves.\n",
+            machine.name(),
+            clean_lines(why)
+        );
+        self.out.extend(text.replace('\n', "\r\n").bytes());
+    }
+
     /// What the terminal gets for this.
     fn show(&mut self, news: News) -> Result<Vec<u8>, End> {
         let mut out = Vec::new();
@@ -297,8 +415,7 @@ impl Attached<'_> {
             }
             News::Ended(exit) => return Err(End::Ended(exit)),
             News::Over { reason, why } => return Err(End::Over(reason, why)),
-            // A bell, as terminals do when they cannot take a key.
-            News::InputDropped { .. } => out.push(7),
+            News::InputDropped { .. } => out.push(BELL),
         }
         Ok(out)
     }
@@ -329,6 +446,14 @@ impl Attached<'_> {
         }
         Ok(())
     }
+}
+
+/// As terminals do when they cannot take a key.
+const BELL: u8 = 7;
+
+/// A server that just started can still look for the worker of the pane.
+fn is_early(why: &Error) -> bool {
+    matches!(why, Error::Refused(refused) if refused.reason == Reason::NoAnswer)
 }
 
 const ELSEWHERE: &str = "Another client uses this pane, with another size.\r\n\

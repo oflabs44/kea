@@ -13,3 +13,4 @@
 2 {"jsonrpc":"2.0","method":"stream.show","params":{"stream":1}}
 2 {"jsonrpc":"2.0","method":"stream.taken","params":{"stream":1,"bytes":16384}}
 2 {"jsonrpc":"2.0","method":"stream.detach","params":{"stream":1}}
+2 {"jsonrpc":"2.0","method":"connection.alive","params":{}}

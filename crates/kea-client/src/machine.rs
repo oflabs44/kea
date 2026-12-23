@@ -9,7 +9,7 @@ use std::time::Duration;
 use kea_protocol::client::Role;
 use kea_protocol::hello::{Hello, MachineId};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::ssh::{Failed, Ssh};
 use crate::task::Carrier;
@@ -23,6 +23,26 @@ const LIMIT_WITH_START: Duration = Duration::from_secs(30);
 /// not its whole time. The idea is that of RFC 8305 ("Happy Eyeballs"), with a longer time: the order
 /// is a wish of the person, and SSH needs several round trips.
 const HEAD_START: Duration = Duration::from_secs(1);
+
+/// The longest pause between two tries.
+const LONGEST_PAUSE: Duration = Duration::from_secs(10);
+
+/// A connection to a machine that comes back by itself: every state that it can have. It begins with
+/// `Trying` when one was lost. `Trying` becomes `Connected`, `Waiting`, or `Over`, and `Waiting` becomes
+/// `Trying`. The other two are the end.
+pub enum Status {
+    /// The try with this number, from 1 on.
+    Trying(u32),
+    /// The try with this number failed. The next one begins after the pause.
+    Waiting {
+        tried: u32,
+        pause: Duration,
+        why: Error,
+    },
+    Connected(Connection),
+    /// No try can help: another Kea is there now, or one side needs an update.
+    Over(Error),
+}
 
 /// Whether a server may be started there. Only for a command that somebody gave, and never for a
 /// reconnect, which would undo a `server stop`.
@@ -123,6 +143,35 @@ impl Machine {
         }
     }
 
+    /// Connects again, for as long as it takes, and tells each state. It starts no server there. What was
+    /// asked on the connection before is not asked again: only the caller knows if it may be.
+    pub async fn reconnect(&self, role: Role, tell: impl Fn(&Status)) -> Result<Connection, Error> {
+        let mut status = Status::Trying(1);
+        loop {
+            tell(&status);
+            status = match status {
+                Status::Trying(tried) => match self.connect(role.clone(), Start::Never).await {
+                    Ok(connection) => Status::Connected(connection),
+                    Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
+                        Status::Over(why)
+                    }
+                    // Also a refused key: after a sleep, a program that keeps keys can be locked.
+                    Err(why) => Status::Waiting {
+                        tried,
+                        pause: pause(tried),
+                        why,
+                    },
+                },
+                Status::Waiting { tried, pause, .. } => {
+                    sleep(pause).await;
+                    Status::Trying(tried.saturating_add(1))
+                }
+                Status::Connected(connection) => return Ok(connection),
+                Status::Over(why) => return Err(why),
+            }
+        }
+    }
+
     async fn over(
         &self,
         address: &str,
@@ -210,6 +259,12 @@ impl Machine {
             _ => Error::Unreachable(format!("cannot reach {}:{why}", self.name)),
         }
     }
+}
+
+/// Half a second, and then each time twice as long.
+fn pause(tried: u32) -> Duration {
+    let pause = Duration::from_millis(250).saturating_mul(1 << tried.min(10));
+    pause.min(LONGEST_PAUSE)
 }
 
 /// Whole or not at all, and never in the place of one that is there.

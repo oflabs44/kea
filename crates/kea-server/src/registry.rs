@@ -354,6 +354,12 @@ impl Argument for Keys {
 /// A time that somebody types: `30s`, `5m`, `1h`, or a number of seconds.
 pub struct Time(pub Duration);
 
+/// An argument that is a time, such as the limit of `pane.wait`. For a client that asks again with
+/// what is left of it.
+pub fn time(value: &Value) -> Option<Duration> {
+    Time::read(value.clone()).map(|Time(time)| time)
+}
+
 impl Argument for Time {
     const WRONG: &str = "is not a time, such as 30s, 5m, 1h, or 0.5";
 

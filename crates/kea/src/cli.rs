@@ -9,11 +9,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Machine, Pane,
-    Profile, Project, Reason, Role, ScreenState, Start, Terminal, Text, Worker, WorkerState,
+    Axis, Called, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Machine,
+    Pane, Profile, Project, Reason, Role, ScreenState, Start, Status, Terminal, Text, Worker,
+    WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
+use tokio::time::{Instant, timeout_at};
 
 /// The options that every command has. No argument of a command can have one of these names.
 #[derive(Default)]
@@ -166,9 +168,34 @@ impl Place {
         }
     }
 
-    fn is_far(&self) -> bool {
-        matches!(self, Place::There(_))
+    fn far(&self) -> Option<&Machine> {
+        match self {
+            Place::Here(_) => None,
+            Place::There(machine) => Some(machine),
+        }
     }
+
+    fn is_far(&self) -> bool {
+        self.far().is_some()
+    }
+}
+
+/// Connects again to a machine, for a command that only looks, and says so to the person.
+pub async fn again(machine: &Machine, lost: &Error) -> Result<Connection, Error> {
+    let name = machine.name();
+    let say = |text: &str| {
+        let _ = writeln!(io::stderr(), "kea: {}", clean_lines(text));
+    };
+    say(&format!("not connected to {name}: {lost}. Trying again"));
+    let connection = machine.reconnect(Role::CommandLine, |status| {
+        // The next ones say the same most of the time.
+        if let Status::Waiting { tried: 1, why, .. } = status {
+            say(&format!("{why}\nTrying again until it works"));
+        }
+    });
+    let connection = connection.await?;
+    say(&format!("connected to {name} again"));
+    Ok(connection)
 }
 
 impl From<Error> for Failure {
@@ -352,14 +379,14 @@ async fn once(
             };
         }
         Wanted::Events => {
-            crate::events::follow(met?.0, json).await?;
+            crate::events::follow(met?.0, place.far(), json).await?;
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
         Wanted::Machines(_) => return Ok(Done::said("")),
         Wanted::Attach(words) => {
             let pane = crate::attach::read(words, place.is_far()).map_err(Failure::Usage)?;
-            let attached = crate::attach::run(&met?.0, pane).await;
+            let attached = crate::attach::run(met?.0, pane, place.far()).await;
             return attached.map_err(|error| match error {
                 Error::NoServer => failure(error),
                 error => crate::attach::failed(error),
@@ -378,8 +405,14 @@ async fn once(
         Asked::Call(command, args) => (command, args),
         Asked::Help(text) => return Ok(Done::said(text)),
     };
-    let called = connection.call(command.name.clone(), args).await;
-    let called = called.map_err(failure)?;
+    let called = match (place.far(), tells_exit(command)) {
+        // It changes nothing, so it can be asked again.
+        (Some(machine), Some(_)) => wait(connection, machine, command, args).await?,
+        _ => {
+            let called = connection.call(command.name.clone(), args).await;
+            called.map_err(failure)?
+        }
+    };
     if !called.saved {
         let warning = "kea: done, but the server cannot write its state to disk now";
         let _ = writeln!(io::stderr(), "{warning}");
@@ -398,6 +431,39 @@ async fn once(
         false => show_result(&mut text, command, called.result),
     }
     Ok(Done { text, code })
+}
+
+/// Waits for the end of a program on another machine, also over a lost connection. The time that it
+/// takes to come back counts for the limit.
+async fn wait(
+    mut connection: Connection,
+    machine: &Machine,
+    command: &Command,
+    mut args: Map<String, Value>,
+) -> Result<Called, Failure> {
+    const LIMIT: &str = "timeout";
+    let limit = args.get(LIMIT).and_then(kea_server::time);
+    let until = limit.map(|limit| Instant::now() + limit);
+    loop {
+        let called = connection.call(command.name.clone(), args.clone()).await;
+        let lost = match called {
+            Err(error) if error.is_lost() => error,
+            called => return Ok(called?),
+        };
+        let back = again(machine, &lost);
+        connection = match until {
+            None => back.await?,
+            Some(until) => {
+                let back = timeout_at(until, back).await.map_err(|_| {
+                    let why = format!("the time was over, and {} is not reached", machine.name());
+                    Failure::Refused(Reason::TimeLimit, why)
+                })??;
+                let left = until.saturating_duration_since(Instant::now());
+                args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
+                back
+            }
+        };
+    }
 }
 
 /// How often a command starts a server, when others stop it again.
@@ -1096,7 +1162,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// The same for a text of several lines, such as a help or an error. Another machine can have written it.
-fn clean_lines(text: &str) -> String {
+pub fn clean_lines(text: &str) -> String {
     text.split('\n').map(clean).collect::<Vec<_>>().join("\n")
 }
 

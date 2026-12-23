@@ -6,7 +6,8 @@ use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
 use kea_client::{
-    Connection, Content, Layout, Pane, PaneId, Project, StateCopy, TabId, Text, Worker, WorkerState,
+    Changed, Connection, Content, Error, Layout, Machine, Pane, PaneId, Position, Project,
+    StateCopy, TabId, Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -15,48 +16,111 @@ use crate::cli::{Failure, clean, folder, program};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
-pub async fn follow(connection: Connection, json: bool) -> Result<(), Failure> {
-    let cannot_write = |e| Failure::Other(format!("cannot write the output: {e}"));
-    let output = Output::new().map_err(cannot_write)?;
-    let mut changes = connection.subscribe(None).await?;
-    let mut copy = StateCopy::default();
+///
+/// `far`: the machine of the server, when it is another one. A lost connection then comes back, and
+/// the server gives what changed since the last event, or everything when it is a new one.
+pub async fn follow(
+    mut connection: Connection,
+    far: Option<&Machine>,
+    json: bool,
+) -> Result<(), Failure> {
+    let mut follower = Follower {
+        output: Output::new().map_err(cannot_write)?,
+        json,
+        last: None,
+        copy: StateCopy::default(),
+    };
     loop {
-        let changed = tokio::select! {
-            changed = changes.next() => changed?,
-            () = output.closed() => return Ok(()),
+        let lost = match follower.follow(&connection).await {
+            Ok(()) => return Ok(()),
+            Err(Stop::Failed(why)) => return Err(why),
+            Err(Stop::Lost(why)) => why,
         };
-        let text = if json {
-            let line = serde_json::to_string(&changed);
-            line.map_err(|e| Failure::Other(e.to_string()))? + "\n"
-        } else {
-            let revision = changed.position.revision;
-            let is_first = copy.position().is_none();
-            let before = copy.projects().to_vec();
-            let workers = copy.workers().to_vec();
-            copy.apply(changed)?;
-            let mut text = match is_first {
-                true => format!("{revision}  projects now: {}\n", copy.projects().len()),
-                false => lines(revision, &before, copy.projects()),
-            };
-            for worker in copy.workers().iter().filter(|now| !workers.contains(now)) {
-                text += &trouble(revision, worker);
-            }
-            text
+        let Some(machine) = far else {
+            return Err(lost.into());
         };
-        match output.write(text.as_bytes()).await {
-            Ok(()) => {}
-            // Linux says "reset" when a reader closed its socket with something unread in it, and
-            // macOS can say "not connected".
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
-                ) =>
-            {
-                return Ok(());
-            }
-            Err(e) => return Err(cannot_write(e)),
+        connection = tokio::select! {
+            back = crate::cli::again(machine, &lost) => back?,
+            () = follower.output.closed() => return Ok(()),
+        };
+    }
+}
+
+fn cannot_write(e: io::Error) -> Failure {
+    Failure::Other(format!("cannot write the output: {e}"))
+}
+
+struct Follower {
+    output: Output,
+    json: bool,
+    /// What the output has.
+    last: Option<Position>,
+    /// The state at that moment. Only for a person, who gets the differences.
+    copy: StateCopy,
+}
+
+enum Stop {
+    Lost(Error),
+    Failed(Failure),
+}
+
+impl From<Error> for Stop {
+    fn from(error: Error) -> Stop {
+        match error.is_lost() {
+            true => Stop::Lost(error),
+            false => Stop::Failed(error.into()),
         }
+    }
+}
+
+impl Follower {
+    async fn follow(&mut self, connection: &Connection) -> Result<(), Stop> {
+        let mut changes = connection.subscribe(self.last.clone()).await?;
+        loop {
+            let changed = tokio::select! {
+                changed = changes.next() => changed?,
+                () = self.output.closed() => return Ok(()),
+            };
+            let position = changed.position.clone();
+            let text = self.text(changed).map_err(Stop::Failed)?;
+            match self.output.write(text.as_bytes()).await {
+                Ok(()) => self.last = Some(position),
+                // Linux says "reset" when a reader closed its socket with something unread in it, and
+                // macOS can say "not connected".
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::BrokenPipe
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::NotConnected
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(Stop::Failed(cannot_write(e))),
+            }
+        }
+    }
+
+    fn text(&mut self, changed: Changed) -> Result<String, Failure> {
+        if self.json {
+            let line = serde_json::to_string(&changed);
+            return Ok(line.map_err(|e| Failure::Other(e.to_string()))? + "\n");
+        }
+        let copy = &mut self.copy;
+        let revision = changed.position.revision;
+        let is_first = copy.position().is_none();
+        let before = copy.projects().to_vec();
+        let workers = copy.workers().to_vec();
+        copy.apply(changed)?;
+        let mut text = match is_first {
+            true => format!("{revision}  projects now: {}\n", copy.projects().len()),
+            false => lines(revision, &before, copy.projects()),
+        };
+        for worker in copy.workers().iter().filter(|now| !workers.contains(now)) {
+            text += &trouble(revision, worker);
+        }
+        Ok(text)
     }
 }
 

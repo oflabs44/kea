@@ -124,6 +124,8 @@ One Cargo workspace, in Rust.
 
 Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, the app and the server share one protocol definition and one terminal engine, and that engine is a native library, which takes away most of Go's easy cross-building. The protocol itself must not depend on Rust, so that another client stays possible.
 
+`toml` reads the settings. It is in `kea-client` only, so the worker and the server do not have it.
+
 **tokio** (decided on 23 December 2026): the server and the client use it. The worker and `kea-protocol` never do, and the same check enforces it.
 
 ## 5. The protocol
@@ -134,6 +136,23 @@ The reference, with every message, is [`docs/protocol.md`](protocol.md).
 **Connection.** Local: a Unix socket that only the user's account can open. Remote: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
 
 A machine can have more than one address, such as one in the home network and one in Tailscale. Kea tries them all, and uses the first one where the right server answers. It chooses again at each reconnect. The app keeps one connection to each machine.
+
+The person writes the machines into the settings file of the profile, `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`):
+
+```toml
+[machines.pc]
+addresses = ["oflabs-pc", "ssh://me@pc.example.org:2222"]
+kea = "/home/me/bin/kea"
+profile = "dev"
+```
+
+- **Addresses** go to `ssh` in this order. The next one begins when the one before failed, or after 1 second, so a dead one does not cost its whole 10 seconds. Keys, ports, and ways around, such as a Cloudflare tunnel, are in `~/.ssh/config`.
+- **`kea`** is only for a place where Kea does not look. It looks on the PATH, which is short for a command over SSH, and then in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
+- **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before anything is sent, so nobody types into the wrong machine. `kea machine forget <name>` is for a machine that really has a new Kea.
+
+**What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 come later. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
+
+**No shared SSH connection** (`ControlMaster`): after a sleep, a dead one would hold up every new one. The price is that each command signs in again.
 
 **Framing.** A length, a kind, and the content: a JSON-RPC 2.0 message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 
@@ -195,11 +214,16 @@ A machine can have more than one address, such as one in the home network and on
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |
 | `kea events` | Prints each change as it comes |
+| `kea project list --on pc` | Every command does its work on another machine with `--on` |
+| `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
+| `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
+
+**With `--on`, a pane and a path are of the other machine.** So a pane must be given, also in a pane of Kea, and a path must be a whole one. `--env NAME` still takes the value from here.
 
 **What comes after `--` is a program** and its arguments, word for word. No shell reads them.
 

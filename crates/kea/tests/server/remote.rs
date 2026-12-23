@@ -3,15 +3,18 @@
 //! one: it runs what it is given with a short PATH and nothing else of the environment.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use kea_client::{Connection, Role};
 use serde_json::{Value, json};
 
-use crate::client::{Home, Way, eventually};
-use crate::screens::home;
+use crate::client::{Home, Server, Way, eventually};
+use crate::screens::{capture, home, signal};
+use crate::streams::{View, block_on, open, size};
 use crate::workers::tab;
 
 /// `$2` is the address and `$3` the command, after the options. A file with the name of the address says
@@ -22,7 +25,9 @@ echo "$*" >> "$near/calls"
 while [ "$1" != -- ]; do shift; done
 echo "$2" >> "$near/tried"
 command=$3
-far() { env -i HOME="$near/.." PATH=/usr/bin:/bin XDG_STATE_HOME="$near/../state" sh -c "$command"; }
+# As one process, so that its end is the end of the connection.
+echo $$ > "$near/ssh"
+far() { exec env -i HOME="$near/.." PATH=/usr/bin:/bin XDG_STATE_HOME="$near/../state" sh -c "$command"; }
 if [ -e "$near/hosts/$2" ]; then . "$near/hosts/$2"; else far; fi
 "#;
 
@@ -108,8 +113,54 @@ impl Near<'_> {
         tried.lines().map(str::to_owned).collect()
     }
 
+    fn known(&self) -> PathBuf {
+        self.path.join("state/kea-near/machines/pc")
+    }
+
+    /// From now on, no new connection works, and the one of now ends.
+    fn cut(&self) {
+        self.host("pc", "exit 255");
+        self.signal_ssh("-KILL");
+    }
+
+    fn signal_ssh(&self, name: &str) {
+        let ssh = fs::read_to_string(self.path.join("ssh")).unwrap();
+        signal(ssh.trim(), name);
+    }
+
+    /// A server here, whose panes are the terminals of a person at this machine.
+    fn serve(&self) -> Server {
+        let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
+        kea.arg("serve");
+        let server = Server::start(kea, self.path.join("state/kea-near/socket"));
+        let new = self.kea(&["project", "new", "here", "--folder", "/"]);
+        assert!(new.status.success(), "{new:?}");
+        server
+    }
+
+    /// `kea attach` for a far pane in a new terminal here, as the person sees it. It has a view of its own
+    /// size, and `attach` in the folder has its process.
+    async fn person(&self, server: &Server, pane: u64) -> View {
+        let near = self.path.display();
+        let script = format!(
+            r#"export PATH="{near}/bin:$PATH" XDG_CONFIG_HOME="{near}/config"
+            before=$(stty -g); sh -c 'echo $$ > "{near}/attach"; exec "$0" attach {pane} --on pc' "{}"
+            code=$?; [ "$before" = "$(stty -g)" ] || echo changed; echo "code $code"; exec sleep 1000"#,
+            env!("CARGO_BIN_EXE_kea")
+        );
+        let mark = format!("{near}/");
+        let tab = [
+            "--json", "tab", "new", "here", "--", "sh", "-c", &script, &mark,
+        ];
+        let out = self.kea(&tab);
+        assert!(out.status.success(), "{out:?}");
+        let tab: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let connection = Connection::open(&server.socket, Role::App).await.unwrap();
+        View::attach(&connection, tab["pane"].as_u64().unwrap(), None).await
+    }
+
     fn remembered(&self) -> Option<String> {
-        fs::read_to_string(self.path.join("state/kea-near/machines/pc")).ok()
+        fs::read_to_string(self.known()).ok()
     }
 }
 
@@ -288,7 +339,7 @@ fn another_kea_in_the_place_of_the_known_one_gets_nothing() {
     assert_eq!(first, real);
     // As if this were another one from now on.
     let wrong = "0123456789abcdef".repeat(2);
-    fs::write(near.path.join("state/kea-near/machines/pc"), &wrong).unwrap();
+    fs::write(near.known(), &wrong).unwrap();
     near.tried();
     let (code, reason, why) = near.fails(&["project", "new", "secret"]);
     assert_eq!((code, &*reason), (3, "wrong_machine"));
@@ -391,4 +442,231 @@ fn neither_direction_waits_for_the_other() {
         .matches(r#""jsonrpc""#)
         .count();
     assert_eq!(answers, 24);
+}
+
+// ---- A connection that is lost ----
+
+/// A far program that writes down each byte that it gets.
+const TYPED: &str = r#"stty raw -echo; echo ready; exec cat > "$0typed""#;
+
+const AWAY: &str = "Not connected to pc. The program goes on there.";
+
+/// It lets the client work meanwhile.
+async fn typed(far: &Home, is: &str) {
+    let path = far.path.join("typed");
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let typed = fs::read_to_string(&path).unwrap_or_default();
+        if typed == is {
+            return;
+        }
+        assert!(Instant::now() < until, "{typed:?} and not {is:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// The ways to lose it: `ssh` ends, everything hangs, and the far server ends.
+#[test]
+fn an_attached_pane_comes_back_and_gets_no_key_from_between() {
+    let (far, server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let here = near.serve();
+    let pane = tab(&far, TYPED);
+    block_on(async {
+        let mut person = near.person(&here, pane).await;
+        person.shows("ready").await;
+        person.input.send(b"a").await;
+        typed(&far, "a").await;
+
+        near.cut();
+        person.shows(AWAY).await;
+        person.input.send(b"lost").await;
+        // The keys are read before the way is free again.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        near.host("pc", "far");
+        person.until(|rows| rows == ["ready"]).await;
+        person.input.send(b"b").await;
+        typed(&far, "ab").await;
+
+        // No byte and no end, as when the network is gone.
+        near.host("pc", "exit 255");
+        near.signal_ssh("-STOP");
+        let begin = Instant::now();
+        person.shows(AWAY).await;
+        assert!(
+            begin.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            begin.elapsed()
+        );
+        near.host("pc", "far");
+        person.until(|rows| rows == ["ready"]).await;
+        person.input.send(b"c").await;
+        typed(&far, "abc").await;
+
+        server.kill();
+        person.shows(AWAY).await;
+        // It is not started for this.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!far.kea(&["events"]).status.success());
+        let server = far.serve();
+        person.until(|rows| rows == ["ready"]).await;
+        person.input.send(b"d").await;
+        typed(&far, "abcd").await;
+
+        // Also when it is stopped in good order. Then the person has enough.
+        far.run(&["server", "stop"]);
+        person.shows(AWAY).await;
+        person.input.send(b"\x11\x11").await;
+        person.shows("code 0").await;
+        assert!(!person.rows().contains(&"changed".to_owned()));
+        drop(server);
+    });
+}
+
+#[test]
+fn a_pane_comes_back_only_from_the_same_kea() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let here = near.serve();
+    let pane = tab(&far, TYPED);
+    block_on(async {
+        let mut person = near.person(&here, pane).await;
+        person.shows("ready").await;
+        near.cut();
+        person.shows(AWAY).await;
+        fs::write(near.known(), "0123456789abcdef".repeat(2)).unwrap();
+        near.host("pc", "far");
+        person.shows("code 125").await;
+        let rows = person.rows().join("");
+        assert!(rows.contains("kea machine forget pc"), "{rows}");
+    });
+}
+
+/// The near machine sleeps, so nothing tells the far server that its client is gone.
+#[test]
+fn a_client_that_sleeps_gives_the_pane_back() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let here = near.serve();
+    let pane = tab(&far, "echo ready; exec sleep 1000");
+    block_on(async {
+        let connection = open(&far).await;
+        let _other = View::attach(&connection, pane, Some(size(120, 40))).await;
+        let mut person = near.person(&here, pane).await;
+        person.shows("ready").await;
+        assert_eq!(capture(&far, pane, &[])["cols"], 80);
+        let attach = fs::read_to_string(near.path.join("attach")).unwrap();
+        // Longer than it takes to be found dead, when nothing is wrong.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(capture(&far, pane, &[])["cols"], 80);
+        signal(attach.trim(), "-STOP");
+        eventually("the other client has it", || {
+            capture(&far, pane, &[])["cols"] == 120
+        });
+        signal(attach.trim(), "-CONT");
+        person.shows("ready").await;
+        eventually("it is back", || capture(&far, pane, &[])["cols"] == 80);
+    });
+}
+
+#[test]
+fn events_go_on_without_a_hole() {
+    let (far, server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let output = near.path.join("events");
+    let errors = near.path.join("errors");
+    let mut follow = near.command(env!("CARGO_BIN_EXE_kea"));
+    follow.args(["events", "--on", "pc"]);
+    follow.stdout(fs::File::create(&output).unwrap());
+    let mut follow = follow
+        .stderr(fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let has = |path: &PathBuf, text: &str| {
+        eventually(text, || fs::read_to_string(path).unwrap().contains(text));
+    };
+    has(&output, "projects now: 1");
+    near.cut();
+    has(&errors, "not connected to pc");
+    far.run(&["project", "new", "between"]);
+    near.host("pc", "far");
+    has(&errors, "connected to pc again");
+    has(&output, "between: new project");
+    // A new server knows nothing of what this client saw.
+    server.kill();
+    let _server = far.serve();
+    far.run(&["project", "new", "later"]);
+    has(&output, "later: new project");
+    let output = fs::read_to_string(&output).unwrap();
+    assert_eq!(
+        output.matches("between").count(),
+        1,
+        "nothing comes twice: {output}"
+    );
+    assert_eq!(output.matches("projects now").count(), 1);
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+}
+
+#[test]
+fn a_wait_goes_on_and_its_time_too() {
+    let (far, server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let pane = tab(&far, r#"until [ -e "$0go" ]; do sleep 0.02; done; exit 7"#).to_string();
+    let wait = |more: &[&str]| {
+        let mut wait = near.command(env!("CARGO_BIN_EXE_kea"));
+        let _ = fs::remove_file(near.path.join("ssh"));
+        let wait = wait
+            .args(["--on", "pc", "wait", &pane])
+            .args(more)
+            .spawn()
+            .unwrap();
+        eventually("it is connected", || near.path.join("ssh").exists());
+        std::thread::sleep(Duration::from_millis(300));
+        wait
+    };
+    let mut limited = wait(&["--timeout", "2s"]);
+    near.cut();
+    assert_eq!(limited.wait().unwrap().code(), Some(124));
+    // The end comes while nobody is connected, and with another server.
+    near.host("pc", "far");
+    let mut wait = wait(&[]);
+    near.cut();
+    server.kill();
+    let _server = far.serve();
+    fs::write(far.path.join("go"), "").unwrap();
+    near.host("pc", "far");
+    assert_eq!(wait.wait().unwrap().code(), Some(7));
+}
+
+/// On this machine, a socket that closed with the request unread says that nothing was done, and the
+/// command asks again. `ssh` can have passed it on, so here that would type a text twice.
+#[test]
+fn a_command_that_was_lost_on_the_way_is_not_done_again() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let pane = tab(&far, TYPED).to_string();
+    near.run(&["project", "list"]);
+    near.tried();
+    let mut send = near.command(env!("CARGO_BIN_EXE_kea"));
+    let _ = fs::remove_file(near.path.join("ssh"));
+    send.args(["--on", "pc", "pane", "send", &pane, "-"]);
+    send.stdin(Stdio::piped()).stderr(Stdio::piped());
+    let mut send = send.spawn().unwrap();
+    // It is connected when it asks for the text.
+    eventually("it is connected", || near.path.join("ssh").exists());
+    std::thread::sleep(Duration::from_millis(500));
+    near.signal_ssh("-STOP");
+    let mut text = send.stdin.take().unwrap();
+    text.write_all(b"once").unwrap();
+    drop(text);
+    std::thread::sleep(Duration::from_millis(500));
+    near.signal_ssh("-KILL");
+    let out = send.wait_with_output().unwrap();
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.code() == Some(1) && why.contains("lost"),
+        "{why}"
+    );
+    assert_eq!(near.tried().len(), 1);
 }
