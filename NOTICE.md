@@ -4,6 +4,7 @@ Code in this repository that comes from other projects.
 
 | Where | From |
 | --- | --- |
+| `open_terminal`, `resize`, and `foreground` in `crates/kea-worker/src/sys.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/pty.rs`, changed |
 | `crates/kea-protocol/src/frame.rs`, `Text` in `crates/kea-protocol/src/text.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/protocol.rs`, changed |
 
 ## Kea v1

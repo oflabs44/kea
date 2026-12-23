@@ -6,6 +6,8 @@ What goes over a connection, for someone who writes one side of it in any langua
 
 Examples of every message, as they are on the wire: `crates/kea-protocol/tests/protocol/`.
 
+A worker listens on the Unix socket `socket` in its state folder. The lock on that folder also protects the socket, so two workers can never take each other's. The path of a socket has a limit of the system (107 bytes on Linux, 103 on macOS). With a longer one, the worker does not start, and says so.
+
 ## Frames
 
 | Bytes | What |
@@ -74,7 +76,7 @@ Each side sends one hello, before anything else. The side that connected starts.
 
 The hello has its own kind of frame and is not a JSON-RPC request: both sides send one, nobody answers it, and it must be readable for ever, also if the messages change.
 
-**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`.
+**Close the connection** when the first frame is not a hello, when the hello makes no sense, or when a second one comes. A worker also closes it, without a hello of its own, when `machine` is not its own or `role` is not `server`, or when no whole hello came in 5 seconds. Only 8 connections can wait without a hello: one more closes the oldest, so that silent ones cannot keep a server out.
 
 The hello does not say what each side can do. On this link, refusals do that job. Such a field is for the link to a client.
 
@@ -88,7 +90,7 @@ The hello does not say what each side can do. On this link, refusals do that job
 
 - The numbers count for one link. A change between client and server does not make a worker old.
 - **A version alone never makes a server end a worker.** The server shows a worker that it cannot use.
-- When they do not fit, the worker keeps the connection, sends no `programs`, and refuses everything with `version`, except `become`. So a new server can still update a worker that is too old for it.
+- When they do not fit, the worker keeps the connection, sends no `programs`, and refuses everything with `version`, also input and a state, except `become`. So a new server can still update a worker that is too old for it.
 - **Frozen in every version:** the length and the kind of a frame, and the fields of the hello, the request `become`, and an error with its codes, both with their JSON-RPC envelope. None of them ever changes or goes away. A new optional field is allowed. Without this, two versions that do not fit could not find that out, or solve it.
 
 ### One server at a time
@@ -119,14 +121,15 @@ When the connection ends before the answer, the next list of programs says if a 
 
 - `program`: the ID of the program. In `start`, the ID that the new one gets.
 - `command`: a path, or a name to find on the `PATH` in `env`. `args`: the rest, without the command.
-- `folder`: an absolute path.
+- `folder`: an absolute path, or the start is refused with `invalid_params`.
+- The number of programs has a limit, because the system limits the open files of a process: about 500 with a terminal, or fewer when the hard limit of the system is lower. A start above it is refused with `system`. The worker raises only its own soft limit. A program gets the limits that the worker was started with.
 - `env`: pairs of name and value. A name is not empty and has no `=`, or the start is refused with `invalid_params`: the sender leaves such a variable out. See [The environment](#the-environment).
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
 
 The worker knows no notifications from the server, and skips each one.
 
-**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. Input has no number and no other answer, because each key is one.
+**Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program ends while input still waits for it, one `input_dropped` has the bytes of all that waited. Input for a program that closed its terminal waits there, until a process opens it again. Input has no number and no other answer, because each key is one.
 
 **State (kind 5)** is a picture of the whole terminal at a place, written as plain terminal output. The worker keeps it, drops the output before that place, and never reads it. It ignores one that is older than what it has, for a place that its output does not have, or for a program that is unknown or plain. There is no answer. A state has no time, because the server never answers a question in it.
 
@@ -136,7 +139,7 @@ The worker knows no notifications from the server, and skips each one.
 
 After `become`, the server sends nothing until the next hello, or until a refusal that is not `way_back`. It keeps typed keys until then, because what waits in a connection that ends is lost.
 
-**End of a worker:** a new worker waits for its first program. If it has none when its server connection closes, and no new server took its place, it ends. This does not count for a `become`. When its last program is forgotten, it sends the result of that `forget` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
+**End of a worker:** a new worker waits 10 seconds for its first server, and then for its first program. If no server comes, or if it has no program when its server connection closes and no new server took its place, it ends. A server that comes too late starts a new one: nothing is lost. This does not count for a `become`. When its last program is forgotten, it sends the result of that `forget` and ends. A `start` that comes at that moment gets no answer, only the end of the connection. The server then starts a new worker.
 
 ## From the worker to the server
 
@@ -148,14 +151,14 @@ The answers to requests, and these notifications:
 | `size` | `program`, `at`, `size` | The output from this place on is for this size |
 | `cut` | `program`, `from`, `to` | The output between these places is lost |
 | `ended` | `program`, `exit`, `end` | The program ended, and all that it wrote is before `end` |
-| `input_dropped` | `program`, `bytes`, `reason` | One frame of input did not reach the program: `input_full`, `ended`, `no_terminal`, `no_such_place`, or `no_such_program` |
+| `input_dropped` | `program`, `bytes`, `reason` | Input did not reach the program: `input_full`, `ended`, `no_terminal`, `no_such_place`, or `no_such_program` |
 
 - `project` is the server's name for the project, which it gave when it started the worker.
 - `reason` is the name of a [reason](#reasons).
 - A worker sends no requests in this version.
 - An answer that makes no sense, such as one with a result and an error, still ends the request with its `id`. The server then does not know if it was done, as when the connection ends.
 - `size`, `cut`, output, and state go only to a server that watches the program, in the order of the output. `ended` and `input_dropped` can come at any time after the list.
-- **`ended` comes after the last output.** The worker says it, and puts it in `state`, only after it took in everything that the terminal or pipe held when the program ended. `end` is the place after that. A server that watches gets all output before `end` first. More can follow when another process still has the terminal open.
+- **`ended` comes after the last output.** The worker says it, and puts it in `state`, only after it took in everything that the terminal or pipe held when the program ended. `end` is the place after that. A server that watches gets all output before `end` first. More can follow when another process still has the terminal open. Between the end of the process and `ended`, the program is still `running` in the list and for `forget`, but input and `resize` are already refused with `ended`.
 - The programs come after the hello and not in it, so that a server can always read the hello, also when a newer worker describes its programs in another way.
 
 ### What `watch` sends
@@ -165,16 +168,18 @@ A second `watch` for a program replaces the first. The worker does this, in this
 1. It sends the result `{}`: after the last frame of the old watch, and before the first of the new one.
 2. If the output at `from` is gone and there is a state for a later place, it sends the state and goes on from there.
 3. If the output at the place where it is now is gone too, it sends `cut` from there to the start of the log, and goes on from there.
-4. For a terminal, it sends `size`: before the first output, and again after each `cut`. A plain program has no size.
+4. For a terminal, it sends `size`: before the first output, also after a state, and again after each `cut`. It does not wait for output to do so. A plain program has no size.
 5. It sends the output, with a new `size` where it changed.
 
 **A program waits while its watcher is slow.** The worker then stops reading, and the terminal fills. A full log drops its oldest output, but never what a connected watcher did not get yet. So output is lost only when nobody watches the program, also after the worker closed a connection that took nothing for 5 seconds.
+
+**What a program wrote last is not lost when it ends while it waits.** Linux keeps it. macOS drops it 0.6 seconds after the last process closed the terminal, so the worker keeps the program's side open too, on both systems. On macOS, such a program then ends only when the worker has read everything. If `Ctrl+S` holds its output, `kill` lets the output go on, so that it can end.
 
 ### The time of output
 
 The server does not answer a question that is older than 1 second, because a late answer can land in a shell as typed text. So each output frame has a time, in ms: **when the worker read its first byte.**
 
-- A frame does not mix output that the worker read more than 250 ms apart.
+- A frame does not mix output that the worker read more than 250 ms apart. The worker keeps one time for such a piece, and a frame that starts inside it has the time of the piece. So a time can be up to 250 ms before the read, and never after it.
 - **Output that waited because the worker did not read** (a slow server, `become`) gets the time when the worker stopped reading, until the worker has caught up. It can be that old, and nobody knows better.
 - The log keeps the times, also through `become` and a way back. Old output that a new server gets has its old time.
 
@@ -263,7 +268,7 @@ We ran bash, zsh, and fish on Linux. A program in the foreground has a group of 
 - A process in the session need not be a job: a helper of the prompt looks the same. The pane is then hidden and not closed, which loses nothing. The names are there so that the server can learn about such helpers.
 - A program that made a session of its own (`setsid`) is not in the list. Closing the terminal does not end it either.
 
-After the program ended, `inspect` lists what is left of its session, without the program itself, and `foreground` is null.
+After the program ended, `inspect` lists what is left of its session, without the program itself, and `foreground` is null. A process that ended, and that its parent did not collect yet, is never in the list.
 
 **For a plain program**, `inspect` gives the same list, and `foreground` is always null. So the server can see language servers that outlive their Neovim.
 
@@ -291,14 +296,23 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 | --- | --- | --- |
 | `foreground` | Every process in the foreground group of the terminal | Stopping what runs now, and keeping the shell |
 | `program` | Only the process that the worker started | Asking Neovim to end, without its language servers |
-| `session` | Every process in the program's session. The worker looks again until it finds no new one. | Closing a pane |
+| `session` | Every process in the program's session. The worker looks again until it finds no new one. Done means that every process that it saw got the signal, not that none is left. | Closing a pane |
 
+- **`foreground` is a group only while a process of the session is in it.** Linux still names a group whose processes are all gone, and its number can then belong to a stranger. `inspect` gives null for it, and a signal reaches nobody.
 - After the program ended, `foreground` and `program` are refused with `ended`. `session` works until `forget`.
 - A signal to a `foreground` or `session` that has no process counts as done, with the result `{}`.
-- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it sends `kill` to the `session`. Then `forget`.
+- **"Close this pane and end its program"** sends `hup` to the `session`, then `cont` to the `session`, because a stopped process only acts on a signal when it goes on. If `ended` does not come in 2 seconds, it [kills what is left](#kill-until-nothing-is-left). Then `forget`.
 - Not `term`: an interactive bash ignores it.
-- **A program that handles or ignores `hup` goes on** when its shell ends in time, as with any terminal window: one with `nohup`, or a server that reads its settings again on `hup`. Before `forget`, the server can see it with `inspect`, and end it with `kill` to the `session`. After `forget`, it cannot.
+- **A program that handles or ignores `hup` goes on** when its shell ends in time, as with any terminal window: one with `nohup`, or a server that reads its settings again on `hup`. Before `forget`, the server can see it with `inspect`, and [kill it](#kill-until-nothing-is-left). After `forget`, it cannot.
 - What Kea does with such a program by default is a product decision for a later pull request.
+
+#### Kill until nothing is left
+
+One `kill` to the `session` can miss a process. So the server repeats two requests: `kill` to the `session`, then `inspect`. It stops when the list is empty, and only then sends `forget`, once `ended` came.
+
+- **Why the worker cannot do it alone:** a process that is being made is in no list. On macOS, a `kill` can come while a program is starting another one. The program ends only after that, and the new process shows up when the worker has already looked for the last time. To be sure, the worker would have to wait, and all its programs with it. On Linux, `kill` also stops a start that is not finished.
+- **The limit:** 40 rounds with 50 ms between them, so about 2 seconds. Usually one or two rounds are enough. A process that is still there after 2 seconds hangs in the system, such as on a dead network drive, or new ones come faster than the server can end them. More rounds help with neither.
+- **At the limit**, the server counts the program of the pane as ended, and reports each process that is left, with its `pid` and `name`, so that a person can see it. It does not hunt it for ever. Then it sends `forget`. If the program itself is what is left, the worker refuses that with `running`, and the server sends it again when `ended` comes.
 
 ### Whose process ID is it?
 
@@ -311,6 +325,12 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 - **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again.
 - **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
+- **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
+- **Many requests at once** do not stop the programs: after about 10 ms of requests, or 64 KiB of answers, the programs get their turn. Then one frame of output goes behind the answers, also when a lot waits for the server already. In the same way, the worker listens again after it sent for 10 ms. Only what an old connection still holds when it closes is done in one go.
+
+### Known limits
+
+- **A folder on a dead network mount can stop a worker**, and so the output of all programs of the project, until the system gives up: a `start` waits until the system has entered the folder and started the command. To solve before remote folders.
 
 ## What a new version may do
 
