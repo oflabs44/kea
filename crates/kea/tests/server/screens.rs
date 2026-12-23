@@ -134,11 +134,11 @@ fn an_ended_pane_leaves_no_screen() {
         let text = String::from_utf8(out.unwrap().stdout).unwrap();
         text.trim().parse::<u64>().unwrap() >> 10
     };
-    // A colour in each cell, so about 16 MB.
-    let script = r#"perl -e '$x = join("", map { "\e[38;5;${_}mx" } 1..80) . "\n"; print $x for 1..5000'
+    // About 7 MB for each screen.
+    let script = r#"perl -e '$x = join("", map { "\e[38;5;${_}mx" } 1..80) . "\n"; print $x for 1..10000'
         printf '\033[0m\nend'; sleep 1000"#;
     let mut first = 0;
-    for n in 0..8 {
+    for n in 0..10 {
         let pane = tab(&home, script);
         shows(&home, pane, "end");
         if n == 0 {
@@ -148,7 +148,7 @@ fn an_ended_pane_leaves_no_screen() {
     }
     let last = memory();
     assert!(
-        last < first + 40,
+        last < first + 30,
         "{first} MB with one, {last} MB after all"
     );
 }
@@ -404,7 +404,7 @@ fn a_new_connection_of_the_same_server_goes_on() {
     let (home, server) = home();
     let path = |name: &str| home.path.join(name);
     fs::write(path("asks.pl"), ASKS_TWICE).unwrap();
-    let asks = tab(&home, r#"exec perl "$0asks.pl" "$0""#);
+    let asks = tab(&home, r#"echo first; exec perl "$0asks.pl" "$0""#);
     let quiet = tab(
         &home,
         r#"n=0; while :; do n=$((n+1)); echo $n; sleep 0.02; done"#,
@@ -412,6 +412,10 @@ fn a_new_connection_of_the_same_server_goes_on() {
     let flood = tab(&home, "exec yes flood");
     shows(&home, flood, "flood");
     eventually("it runs", || path("ready").exists());
+    // So that the connection that ends below did not begin with the program.
+    server.kill();
+    let server = home.serve();
+    shows(&home, asks, "first");
     let server = server.process.id().to_string();
     signal(&server, "-STOP");
     sleep(Duration::from_secs(6));

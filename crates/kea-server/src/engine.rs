@@ -529,15 +529,54 @@ mod tests {
         }
     }
 
+    const HOW: How = How {
+        before: 0,
+        wrapped: Wrapped::Rows,
+    };
+
+    fn wait<T>(what: impl Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(what)
+    }
+
     fn read(engine: &Engine) -> Capture {
-        let how = How {
-            before: 0,
-            wrapped: Wrapped::Rows,
+        wait(engine.read(terminal(), HOW)).unwrap()
+    }
+
+    #[test]
+    fn a_terminal_does_not_wait_until_another_one_is_done() {
+        let engine = Engine::start().unwrap();
+        let other = (terminal().0, ProgramId(2));
+        for terminal in [terminal(), other.clone()] {
+            engine.open(terminal, None, Link::to_nobody().0);
+        }
+        // Resets, which take about 0.4 s together.
+        engine.tell(terminal(), output(0, &b"\x1bc".repeat(5000)), None);
+        let first = wait(async {
+            tokio::select! {
+                biased;
+                _ = engine.read(terminal(), HOW) => "the busy one",
+                _ = engine.read(other, HOW) => "the other one",
+            }
+        });
+        assert_eq!(first, "the other one");
+    }
+
+    #[test]
+    fn only_output_that_is_far_from_normal_is_too_much() {
+        let frame = 64 << 10;
+        // Random bytes on a slow machine, for more than two minutes.
+        let mut pace = Pace::KeepsUp(Duration::ZERO);
+        let slow = Duration::from_nanos(200) * frame;
+        assert!((0..10_000).all(|_| !pace.is_too_much(slow, frame as usize)));
+        // Resets: first it has patience, then little.
+        let took = Duration::from_millis(5);
+        let mut until_skip = || {
+            let slices = (1..).find(|_| pace.is_too_much(took, 128)).unwrap();
+            pace.skipped();
+            slices
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime.block_on(engine.read(terminal(), how)).unwrap()
+        assert_eq!((until_skip(), until_skip()), (202, 11));
     }
 
     /// No command can change a size yet, so nothing from outside can test this.
