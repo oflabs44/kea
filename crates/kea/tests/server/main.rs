@@ -3,9 +3,12 @@
 mod alone;
 mod arrange;
 mod client;
+mod crashes;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+#[path = "../common/room.rs"]
+mod room;
 mod screens;
 mod strange;
 mod workers;
@@ -858,7 +861,7 @@ fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
     let cases = [
         (good[..good.len() / 2].to_owned(), "broken"),
         (String::new(), "broken"),
-        (good.replace("\"version\":2", "\"version\":3"), "version 3"),
+        (good.replace("\"version\":3", "\"version\":4"), "version 4"),
         (good.replace("\"site\"", "\"shop\""), "rule"),
         (good.replace("\"id\":2", "\"id\":1"), "rule"),
         (good.replace("\"next_id\":3", "\"next_id\":2"), "rule"),
@@ -892,7 +895,9 @@ fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
         assert!(error.contains("move it away"), "{error}");
         assert_eq!(fs::read_to_string(home.state_file()).unwrap(), bad);
     }
-    fs::write(home.state_file(), good).unwrap();
+    // The one before is fine.
+    let before = good.replace("\"version\":3", "\"version\":2");
+    fs::write(home.state_file(), before).unwrap();
     assert_eq!(home.serve().client().state().projects.len(), 2);
 }
 

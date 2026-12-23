@@ -8,6 +8,7 @@
 //! It also watches each program that has a pane, and gives what it writes to the [`engine`].
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{ProjectId, WorkerId, WorkerState};
 use kea_protocol::worker::{
     Answer, Ask, FromWorker, Input, Kind, Listed, Place, ProgramId, ProgramState, Request, Size,
-    Start, Started, Tell, Time, Unread, VERSIONS,
+    Start, Started, State, Tell, Time, Unread, VERSIONS,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -27,6 +28,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::core::Core;
+use crate::deaths::{Event, Takes};
 use crate::ending;
 use crate::engine::{self, News, Room, Terminal};
 use crate::launch;
@@ -47,6 +49,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(10);
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 /// The most output of one worker that waits for the engine, in bytes. Then its connection waits.
 const WAITS: usize = 256 << 10;
+/// So long after a new size, the same one is sent once more.
+const HOLDS: Duration = Duration::from_millis(200);
 /// The server answers no question that is older, in ms.
 const FRESH: u64 = 1000;
 
@@ -90,6 +94,21 @@ enum Job {
     List(Reply<Vec<ProgramId>>),
     /// What the terminal of a program says to it.
     Say(Said),
+    Resize(ProgramId, Size, Reply<Answer<Unread>>),
+    /// An empty screen from now on.
+    Reset(ProgramId, Reply<()>),
+    /// A picture of a terminal, for the next server.
+    Keep(Kept),
+}
+
+/// A whole terminal at a place, see [`kea_protocol::worker::State`].
+pub struct Kept {
+    pub program: ProgramId,
+    pub at: Place,
+    pub size: Size,
+    pub bytes: Vec<u8>,
+    /// It is from after all that the screen left out, so the next server need not leave it out.
+    pub passes: bool,
 }
 
 /// Bytes for a program, from its terminal.
@@ -107,9 +126,10 @@ impl Job {
         // Whoever asked can be gone.
         match self {
             Job::Start(_, _, reply) => drop(reply.send(Err(trouble))),
-            Job::Ask(_, reply) => drop(reply.send(Err(trouble))),
+            Job::Ask(_, reply) | Job::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
+            Job::Reset(_, reply) => drop(reply.send(Err(trouble))),
             Job::List(reply) => drop(reply.send(Err(trouble))),
-            Job::End(..) | Job::Say(_) => {}
+            Job::End(..) | Job::Say(_) | Job::Keep(_) => {}
         }
     }
 }
@@ -149,6 +169,18 @@ impl Link {
         // One that is not taken is dropped, and its reply too.
         let _ = self.0.send(job(reply));
         answer.await.unwrap_or(Err(Trouble::Gone))
+    }
+
+    pub async fn resize(&self, program: ProgramId, size: Size) -> Result<Answer<Unread>, Trouble> {
+        self.give(|reply| Job::Resize(program, size, reply)).await
+    }
+
+    pub async fn reset(&self, program: ProgramId) -> Result<(), Trouble> {
+        self.give(|reply| Job::Reset(program, reply)).await
+    }
+
+    pub fn keep(&self, kept: Kept) {
+        let _ = self.0.send(Job::Keep(kept));
     }
 
     pub fn say(&self, said: Said) {
@@ -406,10 +438,12 @@ impl Task {
         let mut watch = Vec::new();
         let ending = core.learn(|model| {
             let ending = model.worker_has(&id, pid, listed);
-            // What no pane has cannot be read either.
-            terminals.retain(|(program, _)| model.has_pane(&id, *program));
+            // What no pane has cannot be read either. Nobody watches one whose screen is off, so
+            // its worker drops the old output by itself.
             for (program, known) in terminals {
-                watch.push((program, self.open_screen(program, Some(known))));
+                if let Some(takes) = model.takes(&id, program) {
+                    watch.push((program, self.open_screen(program, Some(known), takes)));
+                }
             }
             ending
         });
@@ -425,6 +459,7 @@ impl Task {
             open: BTreeMap::new(),
             programs,
             waiting: Vec::new(),
+            again: Vec::new(),
         };
         let end = talk.go(is_new).await;
         let open = std::mem::take(&mut talk.open);
@@ -436,12 +471,15 @@ impl Task {
                 (Pending::Start(_, reply), End::Silent) => {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
-                (Pending::Watch(_), _) => {}
-                (Pending::Ask(reply) | Pending::Forget(_, reply), End::Silent) => {
-                    let _ = reply.send(Err(Trouble::NoAnswer));
-                }
-                (Pending::Ask(reply) | Pending::Forget(_, reply), _) => {
-                    let _ = reply.send(Err(Trouble::Gone));
+                (Pending::Watch(_) | Pending::ResizeAgain, _) => {}
+                (
+                    Pending::Ask(reply) | Pending::Forget(_, reply) | Pending::Resize(_, _, reply),
+                    end,
+                ) => {
+                    let _ = reply.send(Err(match end {
+                        End::Silent => Trouble::NoAnswer,
+                        End::Over | End::Released => Trouble::Gone,
+                    }));
                 }
             }
         }
@@ -450,9 +488,14 @@ impl Task {
 
     /// Makes the screen of a program, or tells the engine about a new connection. Gives the place
     /// from where on it needs the output.
-    fn open_screen(&mut self, program: ProgramId, known: Option<engine::Known>) -> Place {
-        let link = self.link.clone();
-        self.core.engine.open(self.terminal(program), known, link);
+    fn open_screen(
+        &mut self,
+        program: ProgramId,
+        known: Option<engine::Known>,
+        takes: Takes,
+    ) -> Place {
+        let (terminal, link) = (self.terminal(program), self.link.clone());
+        self.core.engine.open(terminal, known, takes, link);
         *self.given.entry(program).or_insert(Place(0))
     }
 
@@ -473,6 +516,8 @@ enum Pending {
     Start(ProgramId, Reply<()>),
     Forget(ProgramId, Reply<Answer<Unread>>),
     Ask(Reply<Answer<Unread>>),
+    Resize(ProgramId, Size, Reply<Answer<Unread>>),
+    ResizeAgain,
     Watch(ProgramId),
 }
 
@@ -490,6 +535,8 @@ struct Talk<'a> {
     watch: Vec<(ProgramId, Place)>,
     /// Output that waits until the engine has room. Nothing more is read until then.
     held: Option<(ProgramId, News)>,
+    /// The sizes to send once more, and when.
+    again: Vec<(Instant, ProgramId, Size)>,
 }
 
 impl Talk<'_> {
@@ -512,6 +559,7 @@ impl Talk<'_> {
                 .filter(|open| matches!(open.reply, Pending::Forget(..)))
                 .count();
             let hears = forgets == 0 || forgets < self.programs.len();
+            let again = self.again.first().map(|(when, _, _)| *when);
             let held = self.held.as_ref().map_or(0, |(_, news)| news.len());
             let room = self.task.room.clone();
             tokio::select! {
@@ -540,6 +588,13 @@ impl Talk<'_> {
                 () = sleep_until(oldest.unwrap_or_else(Instant::now)), if oldest.is_some() => {
                     return End::Silent;
                 }
+                () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() && hears => {
+                    let (_, program, size) = self.again.remove(0);
+                    let resize = Ask::Resize { program, size };
+                    if let Err(end) = self.ask(resize, Pending::ResizeAgain).await {
+                        return end;
+                    }
+                }
             }
         }
     }
@@ -559,6 +614,16 @@ impl Talk<'_> {
                 return Ok(());
             }
             Job::Say(said) => return self.say(said).await,
+            Job::Keep(kept) => return self.keep(kept).await,
+            Job::Reset(program, reply) => {
+                let _ = reply.send(self.reset(program));
+                return Ok(());
+            }
+            Job::Resize(program, size, reply) => {
+                self.again.retain(|(_, id, _)| *id != program);
+                let resize = Ask::Resize { program, size };
+                (resize, Pending::Resize(program, size, reply))
+            }
             Job::Start(start, size, reply) => {
                 let program = start.program;
                 let start = *start;
@@ -570,6 +635,40 @@ impl Talk<'_> {
             Job::Ask(ask, reply) => (ask, Pending::Ask(reply)),
         };
         self.ask(ask, reply).await
+    }
+
+    /// The worker drops the output before it, and says nothing.
+    async fn keep(&mut self, kept: Kept) -> Result<(), End> {
+        let state = State {
+            program: kept.program,
+            at: kept.at,
+            size: kept.size,
+            bytes: &kept.bytes,
+        };
+        // The engine makes none that is too long.
+        let Ok(frame) = state.encode() else {
+            return Ok(());
+        };
+        self.write(&frame).await?;
+        if kept.passes {
+            let (core, id) = (&self.task.core, &self.task.id);
+            core.learn(|model| model.screen(id, kept.program, Event::Passed));
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self, program: ProgramId) -> Result<(), Trouble> {
+        if !self.programs.contains_key(&program) {
+            return Err(Trouble::NoWorker("the worker does not have it".to_owned()));
+        }
+        let (terminal, link) = (self.task.terminal(program), self.task.link.clone());
+        self.task.core.engine.reset(terminal, link);
+        // One that was off begins at the start, and leaves the old output out.
+        if let Entry::Vacant(new) = self.task.given.entry(program) {
+            new.insert(Place(0));
+            self.watch.push((program, Place(0)));
+        }
+        Ok(())
     }
 
     /// A late answer can land in a shell as typed text, so this looks at the time last.
@@ -599,10 +698,10 @@ impl Talk<'_> {
                 let trouble = Trouble::Refused(refusal);
                 match reply {
                     Pending::Start(_, reply) => drop(reply.send(Err(trouble))),
-                    Pending::Ask(reply) | Pending::Forget(_, reply) => {
-                        drop(reply.send(Err(trouble)));
-                    }
-                    Pending::Watch(_) => {}
+                    Pending::Ask(reply)
+                    | Pending::Forget(_, reply)
+                    | Pending::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
+                    Pending::Watch(_) | Pending::ResizeAgain => {}
                 }
                 return Ok(());
             }
@@ -671,7 +770,7 @@ impl Talk<'_> {
                     self.programs.insert(program, false);
                     core.learn(|model| model.program_started(worker, program, pid));
                     // Before whoever asked knows of it, so that its screen can be read at once.
-                    let from = self.task.open_screen(program, None);
+                    let from = self.task.open_screen(program, None, Takes::Everything);
                     self.watch.push((program, from));
                 });
                 let _ = reply.send(started);
@@ -690,6 +789,18 @@ impl Talk<'_> {
                 let _ = reply.send(answer);
             }
             Pending::Ask(reply) => drop(reply.send(answer)),
+            Pending::Resize(program, size, reply) => {
+                // A shell that is just drawing its prompt can put the old size back, as bash 3.2
+                // does, the one of macOS. The worker cannot tell. When the size held, the system
+                // does nothing.
+                let is_newest = !(self.open.values())
+                    .any(|open| matches!(open.reply, Pending::Resize(id, ..) if id == program));
+                if answer.is_ok() && is_newest {
+                    self.again.push((Instant::now() + HOLDS, program, size));
+                }
+                let _ = reply.send(answer);
+            }
+            Pending::ResizeAgain => {}
             // Nothing of it will come.
             Pending::Watch(program) if answer.is_err() => self.task.close_screen(program),
             Pending::Watch(_) => {}

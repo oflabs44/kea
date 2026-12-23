@@ -286,6 +286,40 @@ fn a_server_that_closes_the_connection_is_no_server() {
     }
 }
 
+/// The command line knows the commands of the server that it would start.
+#[test]
+fn only_a_good_command_starts_a_server() {
+    let (home, kea) = home(Way::Session);
+    for (args, named) in [
+        (&["help"][..], "'help'"),
+        (&["nonsense"], "'nonsense'"),
+        (&["pane", "nonsense"], "kea pane split <pane>"),
+        (&["project", "new"], "<name> is missing"),
+        (&["project", "list", "--nope"], "'--nope'"),
+    ] {
+        let out = run(&home, &kea, args);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {error}");
+        assert!(error.contains(named), "{args:?}: {error}");
+    }
+    for (args, has) in [
+        (&["--help"][..], "kea pane split <pane>"),
+        (&["pane", "--help"], "kea pane split <pane>"),
+        (&["split", "--help"], "Usage: kea pane split <pane>"),
+        (&["server", "show", "--help"], "Usage: kea server show"),
+        (&["--help", "--json"], r#""name":"pane.split""#),
+    ] {
+        let out = run(&home, &kea, args);
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{args:?}");
+        assert!(help.contains(has), "{args:?}: {help}");
+    }
+    assert_eq!(servers(&home), 0);
+    assert!(!home.folder().exists(), "they make no folder");
+    assert!(run(&home, &kea, &["project", "list"]).status.success());
+    assert_eq!(servers(&home), 1);
+}
+
 #[test]
 fn a_wrong_word_after_server_starts_none() {
     let home = Home::new();
@@ -479,7 +513,10 @@ fn the_server_and_each_worker_have_a_group_of_their_own() {
 
 /// A home whose login shell reads this file.
 fn home_with_login(startup: &str) -> Home {
-    let home = Home::with_workers(Way::Session);
+    with_login(Home::with_workers(Way::Session), startup)
+}
+
+fn with_login(home: Home, startup: &str) -> Home {
     fs::write(home.path.join(".bash_profile"), startup).unwrap();
     home
 }
@@ -572,14 +609,22 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
             "BOTH=first",
             "--env",
             "BOTH=last",
-            // These are Kea's.
-            "--env",
-            "KEA_PANE=9@00000000",
-            "--env",
-            "TERM=dumb",
-            "--env",
-            "TMUX=x",
         ];
+        // These belong to the pane, and silence would let the caller believe that they arrived.
+        for (theirs, name) in [
+            ("KEA_PANE=9@00000000", "KEA_PANE"),
+            ("TERM=dumb", "TERM"),
+            ("TMUX=xyzzy", "TMUX"),
+            ("KEA_ONE=1", "KEA_ONE"),
+        ] {
+            let out = home.kea(&[command, &["--env", theirs][..]].concat());
+            let error = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{error}");
+            assert!(
+                error.contains(&format!("`{name}`")) && !error.contains("xyzzy"),
+                "{error}"
+            );
+        }
         let out = asks(file, &[command, &given].concat());
         assert!(out.status.success(), "{out:?}");
         exists(&home, file);
@@ -597,18 +642,14 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         assert_eq!(all("BOTH"), ["last"]);
         assert_eq!(all("TERM"), ["xterm-256color"]);
         assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
-        assert!(all("KEA_PANE").len() == 1 && !env.contains("9@00000000"));
+        assert_eq!(all("KEA_PANE").len(), 1);
     }
     // A name as bytes is the same name.
-    let script = r#"env > "$0bytes_"; mv "$0bytes_" "$0bytes"; sleep 1000"#;
     let args = json!({
         "project": "shop", "app": "terminal", "env": [[b"TMUX", "x"]],
-        "program": ["sh", "-c", script, home.mark()],
+        "program": ["sh", "-c", "sleep 1000", home.mark()],
     });
-    server.client().call("tab.new", args).unwrap();
-    exists(&home, "bytes");
-    let env = fs::read_to_string(home.path.join("bytes")).unwrap();
-    assert!(!env.contains("TMUX"), "{env}");
+    assert!(server.client().call("tab.new", args).is_err());
 
     let before = home.run(&["project", "list"]).to_string();
     for (wrong, why) in [
@@ -871,7 +912,7 @@ fn an_environment_is_whole_or_not_taken() {
 fn a_startup_file_that_prints_much_stops_nobody() {
     let waits = "until [ -e ~/go ]; do sleep 0.02; done";
     let much = "head -c 7500000 /dev/zero | tr '\\0' x";
-    let home = home_with_login(&format!("{waits}; {much}\n"));
+    let home = with_login(Home::alone(Way::Session), &format!("{waits}; {much}\n"));
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
     fs::write(home.path.join("go"), "").unwrap();

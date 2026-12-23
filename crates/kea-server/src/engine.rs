@@ -7,23 +7,32 @@
 //! still, and all other programs of the project with it. See [`Pace`].
 //!
 //! A crash of the library ends the whole server, and the next one reads the same output again. So
-//! does a panic here: a server without this thread would go on without screens. All that can crash
-//! goes through [`Screens::with`].
+//! does a panic here: a server without this thread would go on without screens. So all that can
+//! crash goes through [`Guard::with`], and [`deaths`](crate::deaths) says what the next server does.
+//! Only two things do not: a server that ends frees all its screens, when nothing can be lost any
+//! more, and a map that gets a new screen would free an old one, which is never there.
+//!
+//! Now and then, the worker gets a picture of a screen, and drops the output before it. So the next
+//! server has little to read.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
 use std::io;
 use std::process;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kea_protocol::frame::MAX_FRAME;
 use kea_protocol::state::WorkerId;
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
-use kea_term::{Error, Screen, Shown, Wrapped};
+use kea_term::{Error, Has, Screen, Shown, Wrapped};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use crate::commands::first_size;
-use crate::link::{Link, Said};
+use crate::deaths::Takes;
+use crate::link::{Kept, Link, Said};
+use crate::mark::Guard;
 use crate::sys;
 
 /// The library reads so many bytes at once, and nothing can stop it in between. The slowest that are
@@ -43,6 +52,17 @@ const LITTLE_PATIENCE: Duration = Duration::from_millis(50);
 const CALM: Duration = Duration::from_secs(1);
 /// The newest bytes are never skipped: after a flood, they have the prompt of the shell.
 const NEWEST: u64 = 1 << 10;
+
+/// After so much new output, the worker gets a picture: half of what it keeps without one.
+const MUCH: u64 = 4 << 20;
+/// The shortest time between two pictures of a terminal.
+const SELDOM: Duration = Duration::from_secs(1);
+/// And so many times as long as the last one took: a few terminals full of colours need 0.3 s.
+const RESTS: u32 = 20;
+/// The largest picture that fits in a frame, with room for what is around it.
+const MOST_PICTURE: usize = MAX_FRAME - 256;
+/// The library reads so much of a picture in one call.
+const PIECE: usize = 64 << 10;
 
 pub type Terminal = (WorkerId, ProgramId);
 /// Held while output waits here.
@@ -111,7 +131,9 @@ pub struct Capture {
 type Reader = (How, oneshot::Sender<Result<Capture, String>>);
 
 enum Job {
-    Open(Option<Known>, Link),
+    Open(Option<Known>, Takes, Link),
+    /// An empty screen from now on.
+    Reset(Link),
     /// The room is free again when this is done.
     Tell(News, Option<Room>),
     Read(Reader),
@@ -122,9 +144,19 @@ enum Job {
 pub struct Engine(mpsc::Sender<(Terminal, Job)>);
 
 impl Engine {
-    pub fn start() -> io::Result<Engine> {
+    /// `mark` is for the terminal that it works on, see [`Guard`].
+    pub fn start(mark: File) -> io::Result<Engine> {
         let (give, jobs) = mpsc::channel();
-        spawn(move || Screens::default().run(&jobs))?;
+        let (tell, begun) = mpsc::channel();
+        spawn(move || match Guard::new(mark) {
+            Ok(guard) => {
+                let _ = tell.send(Ok(()));
+                Screens::new(guard).run(&jobs);
+            }
+            Err(e) => drop(tell.send(Err(e))),
+        })?;
+        let gone = |_| Err(io::Error::other("the thread of the screens ended"));
+        begun.recv().unwrap_or_else(gone)?;
         Ok(Engine(give))
     }
 
@@ -134,8 +166,14 @@ impl Engine {
     }
 
     /// Makes a screen, or goes on with the one that is there, after a new connection.
-    pub fn open(&self, terminal: Terminal, known: Option<Known>, link: Link) {
-        self.give(terminal, Job::Open(known, link));
+    pub fn open(&self, terminal: Terminal, known: Option<Known>, takes: Takes, link: Link) {
+        self.give(terminal, Job::Open(known, takes, link));
+    }
+
+    /// Makes an empty screen, also in the place of one, whose modes it takes over. It gets no output
+    /// from before now.
+    pub fn reset(&self, terminal: Terminal, link: Link) {
+        self.give(terminal, Job::Reset(link));
     }
 
     pub fn tell(&self, terminal: Terminal, news: News, room: Option<Room>) {
@@ -225,9 +263,24 @@ enum Phase {
     Live,
 }
 
+/// What a screen has of the output from before it was made.
+#[derive(Clone, Copy)]
+enum Past {
+    /// All that the worker kept.
+    Has,
+    /// Nothing that was written until this moment, and no older picture either when it is to take
+    /// nothing. The next server must not read that, so the worker needs a picture from after it.
+    LeftOut { until: Time, takes: Takes },
+}
+
 struct State {
     screen: Screen,
     size: Size,
+    past: Past,
+    /// The place of the last picture. Before the first one, the start.
+    kept: Place,
+    /// Not before this moment comes the next one.
+    rests: Instant,
     at: Place,
     /// Where the output of this connection began. What the program asked before gets no answer: it
     /// has one already, or asked while nobody was there.
@@ -237,29 +290,56 @@ struct State {
     link: Link,
 }
 
-#[derive(Default)]
 struct Screens {
+    guard: Guard,
     states: BTreeMap<Terminal, State>,
     rows: BTreeMap<Terminal, Row>,
     /// Whose row has something, the next one first.
     turns: VecDeque<Terminal>,
+    /// Which worker needs a picture of a terminal, and when.
+    pictures: BTreeMap<Terminal, Instant>,
 }
 
 impl Screens {
+    fn new(guard: Guard) -> Screens {
+        Screens {
+            guard,
+            states: BTreeMap::new(),
+            rows: BTreeMap::new(),
+            turns: VecDeque::new(),
+            pictures: BTreeMap::new(),
+        }
+    }
+
     fn run(mut self, jobs: &mpsc::Receiver<(Terminal, Job)>) {
         loop {
             if self.turns.is_empty() {
-                match jobs.recv() {
+                let job = match self.pictures.values().min() {
+                    None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    Some(next) => jobs.recv_timeout(next.duration_since(Instant::now())),
+                };
+                match job {
                     Ok((terminal, job)) => self.put(terminal, job),
+                    Err(RecvTimeoutError::Timeout) => {}
                     // The server ends.
-                    Err(_) => return,
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
             while let Ok((terminal, job)) = jobs.try_recv() {
                 self.put(terminal, job);
             }
+            self.give_pictures();
             if let Some(terminal) = self.turns.pop_front() {
                 self.turn(terminal);
+            }
+        }
+    }
+
+    fn give_pictures(&mut self) {
+        let now = Instant::now();
+        for (terminal, _) in self.pictures.extract_if(.., |_, when| *when <= now) {
+            if let Some(state) = self.states.get_mut(&terminal) {
+                state.give_picture(&self.guard, &terminal);
             }
         }
     }
@@ -292,10 +372,16 @@ impl Screens {
                 return;
             };
             match job {
-                Job::Open(known, link) => self.open(&terminal, known, link),
+                Job::Open(known, takes, link) => self.open(&terminal, known, takes, link),
+                Job::Reset(link) => self.reset(&terminal, link),
                 Job::Tell(News::Output { at, time, bytes }, room) => {
                     if let Some(state) = self.states.get_mut(&terminal) {
-                        let done = state.follow(&terminal, row, (at, time, &bytes), until);
+                        let output = (at, time, &bytes[..]);
+                        let done = state.follow(&self.guard, &terminal, row, output, until);
+                        if state.wants_picture() {
+                            let when = self.pictures.entry(terminal.clone());
+                            when.or_insert(state.rests);
+                        }
                         if done < bytes.len() {
                             let (at, bytes) = (Place(at.0 + done as u64), bytes[done..].to_vec());
                             let rest = News::Output { at, time, bytes };
@@ -307,7 +393,8 @@ impl Screens {
                 Job::Read(reader) => self.read(&terminal, reader),
                 Job::Close => {
                     let state = self.states.remove(&terminal);
-                    Screens::with(&terminal, || drop(state));
+                    self.pictures.remove(&terminal);
+                    self.guard.with(&terminal, |_| drop(state));
                 }
             }
             let waits = self
@@ -321,31 +408,13 @@ impl Screens {
         }
     }
 
-    /// The one place where the library does something, so that it can be known for which terminal.
-    fn with<R>(_terminal: &Terminal, act: impl FnOnce() -> R) -> R {
-        act()
-    }
-
-    fn open(&mut self, terminal: &Terminal, known: Option<Known>, link: Link) {
+    fn open(&mut self, terminal: &Terminal, known: Option<Known>, takes: Takes, link: Link) {
         let known = known.unwrap_or(Known {
             size: first_size(),
             end: Place(0),
         });
         if !self.states.contains_key(terminal) {
-            let Ok(screen) = Screens::with(terminal, || blank(known.size)) else {
-                // There is no memory. Readers hear that there is no screen.
-                return;
-            };
-            let state = State {
-                screen,
-                size: known.size,
-                at: Place(0),
-                begin: Place(0),
-                lost: false,
-                phase: Phase::Live,
-                link: link.clone(),
-            };
-            self.states.insert(terminal.clone(), state);
+            self.make(terminal, known.size, takes, link.clone());
         }
         let Some(state) = self.states.get_mut(terminal) else {
             return;
@@ -356,7 +425,56 @@ impl Screens {
             Phase::CatchesUp(_, readers) => Phase::CatchesUp(known.end, readers),
             Phase::Live => Phase::CatchesUp(known.end, Vec::new()),
         };
-        state.go_on(terminal);
+        state.go_on(&self.guard, terminal);
+    }
+
+    fn make(&mut self, terminal: &Terminal, size: Size, takes: Takes, link: Link) {
+        let Ok(screen) = self.guard.with(terminal, |_| blank(size)) else {
+            // There is no memory. Readers hear that there is no screen.
+            return;
+        };
+        let until = sys::now();
+        let state = State {
+            screen,
+            size,
+            past: match takes {
+                Takes::Everything => Past::Has,
+                Takes::Picture | Takes::Nothing => Past::LeftOut { until, takes },
+            },
+            kept: Place(0),
+            rests: Instant::now(),
+            at: Place(0),
+            begin: Place(0),
+            lost: takes == Takes::Nothing,
+            phase: Phase::Live,
+            link,
+        };
+        self.states.insert(terminal.clone(), state);
+    }
+
+    /// The rows that wait can have output from before. It is left out by its time.
+    fn reset(&mut self, terminal: &Terminal, link: Link) {
+        let old = self.states.remove(terminal);
+        self.pictures.remove(terminal);
+        let known = (old.as_ref()).map(|old| (old.size, old.at, old.begin));
+        // The program goes on and is told nothing, so what it set must stay. One that hears new
+        // sizes by a mode would never draw again without it.
+        let modes = self.guard.with(terminal, |calls| {
+            let modes = old.as_ref().map(|old| old.screen.modes());
+            calls.next();
+            // Whoever still waits for the old one hears that it is gone.
+            drop(old);
+            modes
+        });
+        let (size, at, begin) = known.unwrap_or((first_size(), Place(0), Place(0)));
+        self.make(terminal, size, Takes::Nothing, link);
+        if let Some(state) = self.states.get_mut(terminal) {
+            (state.at, state.kept, state.begin) = (at, at, begin);
+            if let Some(Ok(modes)) = modes {
+                // The answer is the size, which the program knows.
+                self.guard.with(terminal, |_| state.screen.write(&modes));
+            }
+        }
     }
 
     fn hear(&mut self, terminal: &Terminal, news: News) {
@@ -366,21 +484,27 @@ impl Screens {
         let after = news.after(state.at);
         match news {
             News::Output { .. } => unreachable!("it goes to `State::follow`"),
+            News::State { .. } if state.takes_nothing() => state.kept = after,
             News::State { size, bytes, .. } => {
-                let made = Screens::with(terminal, || {
+                let made = self.guard.with(terminal, |calls| {
                     let mut screen = blank(size)?;
-                    screen.write(&bytes);
+                    for piece in bytes.chunks(PIECE) {
+                        calls.next();
+                        screen.write(piece);
+                    }
+                    calls.next();
                     state.screen = screen;
                     state.size = size;
                     Ok::<_, Error>(())
                 });
                 // Without one, the old screen goes on, and what was between is missing in it.
                 state.lost = made.is_err();
+                state.kept = after;
             }
             // It comes again with each connection.
             News::Size(size) if size == state.size => {}
             News::Size(size) => {
-                let resized = Screens::with(terminal, || {
+                let resized = self.guard.with(terminal, |_| {
                     let cell = (size.cell_width, size.cell_height);
                     state.screen.resize(size.cols.get(), size.rows.get(), cell)
                 });
@@ -392,10 +516,10 @@ impl Screens {
                     (Err(_), _) => state.lost = true,
                 }
             }
-            News::Cut { .. } => state.lose(terminal),
+            News::Cut { .. } => state.lose(&self.guard, terminal),
         }
         state.at = after;
-        state.go_on(terminal);
+        state.go_on(&self.guard, terminal);
     }
 
     fn read(&mut self, terminal: &Terminal, reader: Reader) {
@@ -403,7 +527,7 @@ impl Screens {
         if let Some(state) = self.states.get_mut(terminal) {
             match &mut state.phase {
                 Phase::CatchesUp(_, readers) => readers.push(reader),
-                Phase::Live => state.show(terminal, reader),
+                Phase::Live => state.show(&self.guard, terminal, reader),
             }
         }
     }
@@ -417,49 +541,111 @@ impl State {
     /// Reads output, slice by slice, until `until`. Gives how many bytes are done.
     fn follow(
         &mut self,
+        guard: &Guard,
         terminal: &Terminal,
         row: &mut Row,
         (at, time, bytes): (Place, Time, &[u8]),
         until: Instant,
     ) -> usize {
         let to_skip = |row: &Row| (row.skip.0.saturating_sub(at.0) as usize).min(bytes.len());
+        if let Past::LeftOut { until, .. } = self.past {
+            if time <= until {
+                self.lose(guard, terminal);
+                self.at = Place(at.0 + bytes.len() as u64);
+                self.go_on(guard, terminal);
+                return bytes.len();
+            }
+            self.leave_behind(guard, terminal);
+        }
         let first = to_skip(row);
         let mut done = first;
         let begin = sys::busy();
-        while done < bytes.len() {
-            let slice = &bytes[done..bytes.len().min(done + SLICE)];
-            self.write(terminal, Place(at.0 + done as u64), time, slice);
-            done += slice.len();
-            if Instant::now() >= until {
-                break;
+        let trap = done + guard.trap(&bytes[done..]);
+        guard.with(terminal, |calls| {
+            while done < bytes.len() {
+                let slice = &bytes[done..bytes.len().min(done + SLICE)];
+                calls.next();
+                if trap < done + slice.len() {
+                    guard.spring(&bytes[trap..]);
+                }
+                self.write(terminal, Place(at.0 + done as u64), time, slice);
+                done += slice.len();
+                if Instant::now() >= until {
+                    break;
+                }
             }
-        }
+        });
         let took = sys::busy().saturating_sub(begin);
         let newest = Place(row.end.0.saturating_sub(NEWEST));
         if row.pace.is_too_much(took, done - first) && newest.0 > at.0 + done as u64 {
             row.skip = newest;
             row.pace.skipped();
-            self.lose(terminal);
+            self.lose(guard, terminal);
             done = done.max(to_skip(row));
         }
         self.at = Place(at.0 + done as u64);
-        self.go_on(terminal);
+        self.go_on(guard, terminal);
         done
     }
 
     /// The output between two places is missing.
-    fn lose(&mut self, terminal: &Terminal) {
-        Screens::with(terminal, || self.screen.cancel());
+    fn lose(&mut self, guard: &Guard, terminal: &Terminal) {
+        guard.with(terminal, |_| self.screen.cancel());
         self.lost = true;
     }
 
+    fn takes_nothing(&self) -> bool {
+        let takes = Takes::Nothing;
+        matches!(self.past, Past::LeftOut { takes: now, .. } if now == takes)
+    }
+
+    /// Not while it leaves output out: such a picture would stand for output that is not in it yet.
+    fn wants_picture(&self) -> bool {
+        matches!(self.past, Past::Has) && self.at.0.saturating_sub(self.kept.0) >= MUCH
+    }
+
+    /// All that was to be left out is behind this screen. With a picture, that is so for the next
+    /// server too.
+    fn leave_behind(&mut self, guard: &Guard, terminal: &Terminal) {
+        if let Past::LeftOut { .. } = self.past
+            && self.give_picture(guard, terminal)
+        {
+            self.past = Past::Has;
+        }
+    }
+
+    /// Gives the worker the whole screen as it is now. When that is too large, it has no rows from
+    /// before the screen. `false`: the worker keeps the picture before, if it has one.
+    fn give_picture(&mut self, guard: &Guard, terminal: &Terminal) -> bool {
+        let begin = sys::busy();
+        let mut wanted = [Has::All, Has::ScreenOnly].into_iter();
+        let fits = wanted.find_map(|has| {
+            let picture = guard.with(terminal, |_| self.screen.picture(has));
+            let picture = picture.ok().flatten()?;
+            (picture.len() <= MOST_PICTURE).then_some(picture)
+        });
+        let took = sys::busy().saturating_sub(begin);
+        self.rests = Instant::now() + SELDOM.max(took * RESTS);
+        let Some(bytes) = fits else {
+            return false;
+        };
+        self.kept = self.at;
+        self.link.keep(Kept {
+            program: terminal.1,
+            at: self.at,
+            size: self.size,
+            bytes,
+            passes: matches!(self.past, Past::LeftOut { .. }),
+        });
+        true
+    }
+
+    /// Only inside of [`Guard::with`].
     fn write(&mut self, terminal: &Terminal, at: Place, time: Time, bytes: &[u8]) {
         let old = self.begin.0.saturating_sub(at.0).min(bytes.len() as u64);
         let (old, new) = bytes.split_at(old as usize);
-        let answers = Screens::with(terminal, || {
-            self.screen.write(old);
-            self.screen.write(new)
-        });
+        self.screen.write(old);
+        let answers = self.screen.write(new);
         self.at = Place(at.0 + bytes.len() as u64);
         self.say(terminal, answers, time);
     }
@@ -479,19 +665,20 @@ impl State {
     }
 
     /// Lets the readers read when it has caught up.
-    fn go_on(&mut self, terminal: &Terminal) {
+    fn go_on(&mut self, guard: &Guard, terminal: &Terminal) {
         if let Phase::CatchesUp(until, _) = self.phase
             && self.at >= until
             && let Phase::CatchesUp(_, readers) = std::mem::replace(&mut self.phase, Phase::Live)
         {
+            self.leave_behind(guard, terminal);
             for reader in readers {
-                self.show(terminal, reader);
+                self.show(guard, terminal, reader);
             }
         }
     }
 
-    fn show(&self, terminal: &Terminal, (how, tell): Reader) {
-        let shown = Screens::with(terminal, || self.screen.shown(how.before, how.wrapped));
+    fn show(&self, guard: &Guard, terminal: &Terminal, (how, tell): Reader) {
+        let shown = guard.with(terminal, |_| self.screen.shown(how.before, how.wrapped));
         let capture = shown.map(|shown| Capture {
             shown,
             lost: self.lost,
@@ -510,6 +697,10 @@ mod tests {
     use super::*;
 
     const PROGRAM: ProgramId = ProgramId(1);
+
+    fn engine() -> Engine {
+        Engine::start(File::options().write(true).open("/dev/null").unwrap()).unwrap()
+    }
 
     fn terminal() -> Terminal {
         (WorkerId::try_from("00000001".to_owned()).unwrap(), PROGRAM)
@@ -545,10 +736,10 @@ mod tests {
 
     #[test]
     fn a_terminal_does_not_wait_until_another_one_is_done() {
-        let engine = Engine::start().unwrap();
+        let engine = engine();
         let other = (terminal().0, ProgramId(2));
         for terminal in [terminal(), other.clone()] {
-            engine.open(terminal, None, Link::to_nobody().0);
+            engine.open(terminal, None, Takes::Everything, Link::to_nobody().0);
         }
         // Resets, which take about 0.4 s together.
         engine.tell(terminal(), output(0, &b"\x1bc".repeat(5000)), None);
@@ -579,17 +770,16 @@ mod tests {
         assert_eq!((until_skip(), until_skip()), (202, 11));
     }
 
-    /// No command can change a size yet, so nothing from outside can test this.
     #[test]
     fn a_new_size_is_shown_and_told_only_to_a_program_that_is_there_now() {
-        let engine = Engine::start().unwrap();
+        let engine = engine();
         let (link, mut said) = Link::to_nobody();
         let asks = b"\x1b[?2048h";
         let known = Known {
             size: first_size(),
             end: Place(asks.len() as u64 + 1),
         };
-        engine.open(terminal(), Some(known), link);
+        engine.open(terminal(), Some(known), Takes::Everything, link);
         engine.tell(terminal(), output(0, asks), None);
         engine.tell(terminal(), News::Size(size(100, 30)), None);
         engine.tell(terminal(), output(asks.len() as u64, b"x"), None);
@@ -602,8 +792,8 @@ mod tests {
 
     #[test]
     fn a_sequence_whose_end_is_lost_takes_nothing_with_it() {
-        let engine = Engine::start().unwrap();
-        engine.open(terminal(), None, Link::to_nobody().0);
+        let engine = engine();
+        engine.open(terminal(), None, Takes::Everything, Link::to_nobody().0);
         engine.tell(terminal(), output(0, b"a\x1b]2;title"), None);
         engine.tell(terminal(), News::Cut { to: Place(100) }, None);
         engine.tell(terminal(), output(100, b"b"), None);
@@ -620,9 +810,12 @@ mod tests {
             return;
         }
         let name = "engine::tests::a_panic_in_the_thread_ends_the_server";
-        let mut again = Command::new(std::env::current_exe().unwrap());
+        // The system need not keep an image of this crash.
+        let mut again = Command::new("sh");
         let out = again
-            .args(["--exact", name])
+            .args(["-c", r#"ulimit -c 0; exec "$0" --exact "$1""#])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
             .env("KEA_TEST_PANICS", "1")
             .output();
         assert_eq!(out.unwrap().status.signal(), Some(libc::SIGABRT));

@@ -10,6 +10,7 @@ mod background;
 mod commands;
 mod connection;
 mod core;
+mod deaths;
 mod ending;
 mod engine;
 mod environment;
@@ -18,6 +19,7 @@ mod launch;
 mod launchd;
 mod link;
 mod login;
+mod mark;
 mod model;
 mod registry;
 mod shell;
@@ -37,6 +39,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
+
+use kea_protocol::client::Command;
 
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
@@ -61,6 +65,11 @@ pub struct Config {
     /// The `kea` that runs the workers.
     pub binary: PathBuf,
     pub begun: Begun,
+}
+
+/// What a server of this program can do, without one.
+pub fn commands() -> Vec<Command> {
+    commands::all().list()
 }
 
 /// How this server was started. Nothing depends on it: it is only shown.
@@ -114,7 +123,9 @@ pub fn run(config: Config) -> io::Result<()> {
     take(&lock)?;
     let places = MOST_CLIENTS.min(sys::most_open_files()?.saturating_sub(OWN_FILES));
     let machine = file::machine(&folder)?;
-    let state = file::load(&folder)?;
+    let mut state = file::load(&folder)?;
+    // Before the engine makes a new mark.
+    deaths::count(&folder, &mut state);
     let socket = folder.join("socket");
     let left = launchd::left(&folder, &profile);
     let starter = Starter {
@@ -163,6 +174,7 @@ pub fn run(config: Config) -> io::Result<()> {
         let _ = fs::remove_file(&socket);
         core.enter(Phase::Closed);
         let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
+        mark::remove(&core.starter.folder);
         Ok(())
     })
 }

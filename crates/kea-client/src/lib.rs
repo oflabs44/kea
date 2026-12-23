@@ -26,8 +26,8 @@ use kea_protocol::frame::{self, Malformed};
 use kea_protocol::hello::Agreement;
 pub use kea_protocol::rpc::{Reason, Refused};
 pub use kea_protocol::state::{
-    Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, TabId, Terminal,
-    Worker, WorkerState,
+    Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, ScreenState, TabId,
+    Terminal, Worker, WorkerState,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

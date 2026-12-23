@@ -12,11 +12,12 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, Part, Project, ProjectId,
-    Tab, TabId, Terminal, Was, Worker, WorkerId, WorkerState,
+    ScreenState, Tab, TabId, Terminal, Was, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
 
+use crate::deaths::{self, Event, Takes};
 use crate::file;
 
 /// The whole of a split.
@@ -170,6 +171,7 @@ impl Model {
                 command,
                 interactive,
                 state: Life::Starting,
+                screen: ScreenState::On,
             }),
         };
         Pane {
@@ -495,6 +497,7 @@ impl Model {
                     command: found.command.clone(),
                     interactive: false,
                     state: life_of(found),
+                    screen: ScreenState::On,
                 }),
             };
             let left = room.checked_sub(size_of_json(&pane));
@@ -635,21 +638,42 @@ impl Model {
             .collect()
     }
 
-    /// Whether a pane has this program.
-    pub fn has_pane(&self, worker: &WorkerId, program: ProgramId) -> bool {
-        self.terminal(worker, program).is_some()
-    }
-
     fn terminal(&self, worker: &WorkerId, program: ProgramId) -> Option<(PaneId, Life)> {
         let all = self.terminals(self.project_of(worker)?);
         let found = all.into_iter().find(|(_, id, _)| *id == program);
         found.map(|(pane, _, state)| (pane, state))
     }
 
+    /// Changes what the server does with the screen of a program. `None`: no pane has it.
+    pub fn screen(
+        &mut self,
+        worker: &WorkerId,
+        program: ProgramId,
+        event: Event,
+    ) -> Option<(PaneId, ScreenState)> {
+        let (pane, _) = self.terminal(worker, program)?;
+        let terminal = self.terminal_mut(pane)?;
+        terminal.screen = deaths::next(terminal.screen, event);
+        Some((pane, terminal.screen))
+    }
+
+    /// What a new screen of this program takes. `None`: no pane has it, or its screen is off.
+    pub fn takes(&self, worker: &WorkerId, program: ProgramId) -> Option<Takes> {
+        let (pane, _) = self.terminal(worker, program)?;
+        match &self.find(pane).ok()?.1.content {
+            Content::Terminal(terminal) => deaths::takes(terminal.screen),
+            Content::Empty | Content::Unknown(_) => None,
+        }
+    }
+
     fn set(&mut self, id: PaneId, state: Life) {
-        let Ok((place, _)) = self.find(id) else {
-            return;
-        };
+        if let Some(terminal) = self.terminal_mut(id) {
+            terminal.state = state;
+        }
+    }
+
+    fn terminal_mut(&mut self, id: PaneId) -> Option<&mut Terminal> {
+        let (place, _) = self.find(id).ok()?;
         let project = Arc::make_mut(&mut self.projects[place.project()]);
         let pane = match place {
             Place::Tab(_, tab_at) => pane_mut(&mut project.tabs[tab_at].layout, id),
@@ -657,12 +681,9 @@ impl Model {
                 (project.hidden.get_mut(hidden_at)).map(|hidden| &mut hidden.pane)
             }
         };
-        if let Some(Pane {
-            content: Content::Terminal(terminal),
-            ..
-        }) = pane
-        {
-            terminal.state = state;
+        match &mut pane?.content {
+            Content::Terminal(terminal) => Some(terminal),
+            Content::Empty | Content::Unknown(_) => None,
         }
     }
 

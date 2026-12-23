@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Waits until its input ends, which also happens when the process of the tests is killed. Then it
-/// ends each worker with its programs, also those that ignore a hang-up, and all else that has the
-/// mark in its arguments. Again until nothing is found: a program that starts others all the time
+/// ends each worker with its programs, also those that ignore a hang-up, and all else that is of the
+/// test by its arguments. Again until nothing is found: a program that starts others all the time
 /// can win a round. Then no job of launchd runs any more, and it takes those off the list that a
 /// killed server left.
 ///
@@ -24,7 +24,7 @@ while [ $rounds -lt 50 ]; do
         kill -s STOP $worker
         for program in $(pgrep -P $worker); do kill -s KILL -- -$program; done
     done
-    pkill -KILL -f "$MARK" || break
+    pkill -KILL -f "$ALL" || break
 done
 for job in "$JOBS"/*.plist; do
     [ -e "$job" ] || continue
@@ -57,16 +57,22 @@ pub fn run() -> String {
 pub struct Guard(Child);
 
 impl Guard {
-    /// `mark`: a pattern for what only the processes of this test have in their arguments. `units`:
-    /// a pattern for the services of its workers, or nothing. `jobs`: the folder of the job files
-    /// for launchd, or nothing.
-    pub fn new(mark: &str, units: &str, jobs: &Path) -> Guard {
+    /// `mark`: a pattern for what only the processes of this test have in their arguments. `profile`:
+    /// one that only this test uses, or nothing. A server that a command started has only that.
+    /// `units`: a pattern for the services of its workers, or nothing. `jobs`: the folder of the job
+    /// files for launchd, or nothing.
+    pub fn new(mark: &str, profile: Option<&str>, units: &str, jobs: &Path) -> Guard {
+        let all = match profile {
+            Some(profile) => format!("{mark}|--profile {profile}( |$)"),
+            None => mark.to_owned(),
+        };
         let mut guard = Command::new("sh");
         // Not in its arguments, or it would find itself. And in a group of its own, because Ctrl+C
         // goes to the whole group of the tests.
         guard.args(["-c", SCRIPT]).process_group(0);
         guard
             .env("MARK", mark)
+            .env("ALL", all)
             .env("UNITS", units)
             .env("JOBS", jobs);
         guard.env("TESTS", run());

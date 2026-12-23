@@ -11,37 +11,60 @@ use serde_json::{Value, json};
 use crate::client::{Home, Server, Way, eventually};
 use crate::workers::tab;
 
-fn home() -> (Home, Server) {
-    let home = Home::with_workers(Way::Session);
+pub fn home() -> (Home, Server) {
+    with_project(Home::with_workers(Way::Session))
+}
+
+/// For a test that floods or has a limit: no other test runs meanwhile.
+pub fn home_alone() -> (Home, Server) {
+    with_project(Home::alone(Way::Session))
+}
+
+fn with_project(home: Home) -> (Home, Server) {
     let server = home.serve();
     home.run(&["project", "new", "shop", "--folder", &home.mark()]);
     (home, server)
 }
 
-fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
+#[track_caller]
+pub fn capture(home: &Home, pane: u64, more: &[&str]) -> Value {
     // Not `run`: a notice that output was lost is no error.
     let out = home.kea(&[&["capture", &pane.to_string(), "--json"], more].concat());
     assert!(out.status.success(), "{out:?}");
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// For the first second of a costly flood, before the server skips: it needs that second of
+/// processor time, and on a busy machine `capture` can give up before. Then ask again.
+fn skipped(home: &Home, pane: u64) -> Option<Value> {
+    let out = home.kea(&["capture", &pane.to_string(), "--json"]);
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("\"no_answer\""), "{why}");
+        return None;
+    }
+    let found: Value = serde_json::from_slice(&out.stdout).unwrap();
+    (found["lost"] == json!(true)).then_some(found)
+}
+
 /// The rows of the screen that have something.
-fn screen(home: &Home, pane: u64) -> Vec<String> {
+#[track_caller]
+pub fn screen(home: &Home, pane: u64) -> Vec<String> {
     texts(&capture(home, pane, &[])["screen"])
 }
 
-fn texts(rows: &Value) -> Vec<String> {
+pub fn texts(rows: &Value) -> Vec<String> {
     let rows = rows.as_array().unwrap().iter();
     let rows = rows.map(|row| row.as_str().unwrap().to_owned());
     rows.filter(|row| !row.is_empty()).collect()
 }
 
-fn signal(process: &str, name: &str) {
+pub fn signal(process: &str, name: &str) {
     let done = Command::new("kill").args([name, process]).status();
     assert!(done.unwrap().success());
 }
 
-fn shows(home: &Home, pane: u64, text: &str) {
+pub fn shows(home: &Home, pane: u64, text: &str) {
     eventually(text, || screen(home, pane).iter().any(|row| row == text));
 }
 
@@ -85,6 +108,9 @@ fn a_full_screen_program_is_read_with_what_it_covers() {
         (&json!(true), &json!(false))
     );
     assert_eq!(found["lines"], json!(["before"]));
+    // An optional field that is not there is left out.
+    let fields = found.as_object().unwrap();
+    assert!(!fields.contains_key("title") && !fields.contains_key("lines_hidden"));
     let rows = texts(&found["screen"]);
     assert_eq!((rows[0].len(), rows[1].len(), rows.len()), (80, 20, 24));
     assert_eq!(rows[22], "row 20 漢字");
@@ -116,7 +142,7 @@ fn a_new_server_has_the_same_screen() {
 /// A read right after the start waits until the server has read all that the worker kept.
 #[test]
 fn the_first_read_of_a_new_server_has_everything() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     let pane = tab(&home, "seq 900000; echo end; sleep 1000");
     shows(&home, pane, "end");
     server.kill();
@@ -127,7 +153,7 @@ fn the_first_read_of_a_new_server_has_everything() {
 /// The library gives the memory back, so many panes one after the other need no more than one.
 #[test]
 fn an_ended_pane_leaves_no_screen() {
-    let (home, server) = home();
+    let (home, server) = home_alone();
     let pid = server.process.id().to_string();
     let memory = || {
         let out = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output();
@@ -146,11 +172,17 @@ fn an_ended_pane_leaves_no_screen() {
         }
         home.run(&["pane", "end", &pane.to_string()]);
     }
-    let last = memory();
-    assert!(
-        last < first + 30,
-        "{first} MB with one, {last} MB after all"
-    );
+    // macOS takes the memory back some seconds later.
+    let until = Instant::now() + Duration::from_secs(15);
+    let mut last = memory();
+    while last >= first + 30 {
+        assert!(
+            Instant::now() < until,
+            "{first} MB with one, {last} MB after all"
+        );
+        sleep(Duration::from_millis(100));
+        last = memory();
+    }
 }
 
 #[test]
@@ -197,7 +229,7 @@ fn output_that_was_lost_is_told() {
 
 #[test]
 fn a_flood_stops_no_other_terminal() {
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     let mut floods: Vec<_> = (0..3).map(|_| tab(&home, "exec yes flood")).collect();
     let quiet = tab(
         &home,
@@ -256,7 +288,7 @@ fn a_costly_flood_stops_nobody(project: &str) {
         // A reset.
         r#"$x = "\ec" x 32768"#,
     ];
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     home.run(&["project", "new", "other", "--folder", &home.mark()]);
     fs::write(home.path.join("asks.pl"), ASKS_ON).unwrap();
     tab(&home, r#"exec perl "$0asks.pl" "$0""#);
@@ -282,9 +314,7 @@ fn a_costly_flood_stops_nobody(project: &str) {
             &home.mark(),
         ];
         let pane = home.run(&run)["pane"].as_u64().unwrap();
-        eventually("some is skipped", || {
-            capture(&home, pane, &[])["lost"] == json!(true)
-        });
+        eventually("some is skipped", || skipped(&home, pane).is_some());
         let before = answers();
         eventually("programs get answers", || answers() > before + 3);
         for _ in 0..10 {
@@ -315,11 +345,13 @@ fn a_costly_flood_stops_no_program_of_its_project() {
 /// What a flood left out is not what a person looks for after it.
 #[test]
 fn the_end_of_a_costly_flood_is_shown() {
-    let (home, _server) = home();
+    let (home, _server) = home_alone();
     let script = r#"perl -e 'print "\ec" x 300000'; printf '\r\nthe prompt'; sleep 1000"#;
     let pane = tab(&home, script);
-    shows(&home, pane, "the prompt");
-    assert_eq!(capture(&home, pane, &[])["lost"], json!(true));
+    eventually("the prompt", || {
+        let found = skipped(&home, pane);
+        found.is_some_and(|found| texts(&found["screen"]) == ["the prompt"])
+    });
 }
 
 /// Asks for the place of the cursor all the time, each time from another place, and notes when it
@@ -429,17 +461,24 @@ fn a_new_connection_of_the_same_server_goes_on() {
     fs::write(path("go"), "").unwrap();
     eventually("an answer", || path("heard").exists());
     assert_eq!(fs::read_to_string(path("heard")).unwrap(), "\x1b[1;9R");
-    let found = capture(&home, quiet, &["--lines", "10000"]);
-    let mut lines = texts(&found["lines"]);
-    lines.extend(texts(&found["screen"]));
+    let read = || {
+        let found = capture(&home, quiet, &["--lines", "10000"]);
+        let mut lines = texts(&found["lines"]);
+        lines.extend(texts(&found["screen"]));
+        lines
+    };
+    // A slow machine makes far fewer rounds: on a Mac, 98 in 5 seconds.
+    eventually("it wrote before, during, and after the pause", || {
+        read().len() > 200
+    });
+    let lines = read();
     let all: Vec<_> = (1..=lines.len()).map(|n| n.to_string()).collect();
-    assert!(lines.len() > 200, "{}", lines.len());
     assert_eq!(lines, all);
 }
 
 #[test]
 fn each_question_gets_one_answer_in_time_over_restarts() {
-    let (home, mut server) = home();
+    let (home, mut server) = home_alone();
     fs::write(home.path.join("asks.pl"), ASKS).unwrap();
     tab(&home, r#"exec perl "$0asks.pl" "$0""#);
     let log = || fs::read_to_string(home.path.join("asked")).unwrap_or_default();

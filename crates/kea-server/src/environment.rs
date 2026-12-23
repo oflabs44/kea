@@ -115,6 +115,15 @@ fn is_foreign(name: &Text) -> bool {
     matches!(name, Text::Utf8(name) if foreign(name))
 }
 
+/// The first name that nobody can give, because it belongs to the pane's terminal or to Kea.
+/// Silence would let somebody believe that the program has it.
+pub fn not_to_give(given: &Environment) -> Option<&str> {
+    given.0.iter().find_map(|(name, _)| match name {
+        Text::Utf8(name) if foreign(name) => Some(name.as_str()),
+        _ => None,
+    })
+}
+
 pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &WorkerId) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),

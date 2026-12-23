@@ -85,6 +85,8 @@ pub enum Reason {
     NoSuchWorker = 113,
     /// The server was stopped before the command was done.
     Stopped = 114,
+    /// The server switched the screen of the terminal off.
+    NoScreen = 115,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -93,7 +95,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 33] = [
+    const ALL: [Reason; 34] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -127,6 +129,7 @@ impl Reason {
         Reason::InUse,
         Reason::NoSuchWorker,
         Reason::Stopped,
+        Reason::NoScreen,
     ];
 
     fn from_code(code: i64) -> Reason {

@@ -19,6 +19,7 @@ use crate::engine::Engine;
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
+use crate::mark;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
@@ -88,15 +89,23 @@ enum Limit {
 
 impl Core {
     pub fn new(loaded: Loaded, starter: Starter, home: PathBuf, begun: Begun) -> io::Result<Core> {
-        let Loaded { revision, model } = loaded;
+        let Loaded {
+            revision,
+            saved,
+            model,
+        } = loaded;
+        let saver = Saver::start(&starter.folder, saved)?;
+        if saved < revision {
+            saver.save(revision, file::encode(revision, &model));
+        }
         Ok(Core {
-            saver: Saver::start(&starter.folder, revision)?,
+            saver,
             machine: starter.machine.clone(),
-            starter,
             registry: commands::all(),
             begun,
             login: Arc::new(Login::new(home.clone(), begun)),
-            engine: Engine::start()?,
+            engine: Engine::start(mark::open(&starter.folder)?)?,
+            starter,
             told_lingering: AtomicBool::new(false),
             phase: watch::Sender::new(Phase::Serving),
             home,

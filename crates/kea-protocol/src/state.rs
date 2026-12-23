@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::hello::MachineId;
 use crate::text::Text;
-use crate::worker::{Exit, Listed, ProgramId};
+use crate::worker::{Exit, Listed, ProgramId, Time};
 
 /// IDs of one server never meet: a project, a tab, and a pane never have the same number, and a
 /// number is never used again.
@@ -182,6 +182,33 @@ pub struct Terminal {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interactive: bool,
     pub state: Life,
+    #[serde(default, skip_serializing_if = "ScreenState::is_on")]
+    pub screen: ScreenState,
+}
+
+/// What the server does with the screen of a terminal, after a server died while it worked on it.
+/// `died` is when that began, on the clock of [`Time`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenState {
+    #[default]
+    On,
+    /// The next server reads everything again.
+    Once { died: Time },
+    /// The next server takes the saved picture, and skips the output until then.
+    Twice { died: Time },
+    /// That is done.
+    Recovered { died: Time },
+    /// There is no screen, and nobody answers the program. It goes on.
+    Off,
+    /// Somebody wanted an empty one. What the worker kept from before is still there.
+    Reset,
+}
+
+impl ScreenState {
+    fn is_on(&self) -> bool {
+        *self == ScreenState::On
+    }
 }
 
 /// What the server last knew of a program. If its worker can confirm it now is in [`WorkerState`].

@@ -10,16 +10,18 @@ use std::time::Duration;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Content, Direction, Life, PaneId, Project, ProjectId, TabId, Worker, WorkerId, WorkerState,
+    Content, Direction, Life, PaneId, Project, ProjectId, ScreenState, TabId, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
-use kea_protocol::worker::{Process, Size, Start};
+use kea_protocol::worker::{Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
+use crate::deaths::Event;
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -91,6 +93,17 @@ pub fn all() -> Registry {
         pane_capture,
     );
     all.short("pane.capture", "capture");
+    all.add_work(
+        "pane.reset",
+        "Start an empty screen for a terminal, from now on. What runs in it goes on. This also \
+         brings back a screen that the server switched off",
+        pane_reset,
+    );
+    all.add_work(
+        "pane.set-size",
+        "Set the size of a terminal, in columns and rows. Its program is told",
+        pane_set_size,
+    );
     all.add(
         "worker.list",
         "Show the processes that hold the programs of the projects",
@@ -207,7 +220,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
     }
 
@@ -248,7 +261,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
     }
 
@@ -385,6 +398,72 @@ fields! {
     }
 }
 
+fields! {
+    struct PaneReset {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+    }
+
+    struct PaneSetSize {
+        /// The pane. It can be hidden
+        pane: PaneRef,
+        /// The columns, from 1 to 1000
+        cols: u64,
+        /// The rows, from 1 to 500
+        rows: u64,
+    }
+}
+
+/// The largest size of a terminal, far above real ones: 500 by 150 is already a very large window.
+/// Up to here, no call of the library takes a second, and 10,000 of each would need 1 GB. A picture
+/// for the worker has room for about 390,000 cells that all have other 24-bit colours for text and
+/// background, so a screen of the largest size full of them has none.
+const MOST_COLS: u16 = 1000;
+const MOST_ROWS: u16 = 500;
+
+/// The wish is on disk before the screen is new, so that no server reads the old output again.
+async fn pane_reset(core: Arc<Core>, args: PaneReset) -> Result<Answer<Nothing>, Refusal> {
+    let (worker, program, before) = core.act(|draft| {
+        let (worker, program, before) = program(&draft.model, &args.pane)?;
+        draft.model.screen(&worker, program, Event::Reset);
+        Ok((worker, program, before))
+    })?;
+    core.settled().await;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.reset(program).await?;
+    let notices = match before {
+        ScreenState::Off => vec![
+            "the screen was off, so nobody knows how its program had set it. A full-screen \
+             program that does not draw again must be started again"
+                .to_owned(),
+        ],
+        _ => Vec::new(),
+    };
+    let result = Nothing {};
+    Ok(Answer { result, notices })
+}
+
+async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Nothing>, Refusal> {
+    let cells = |wanted: u64, most: u16| {
+        let wanted = u16::try_from(wanted).ok().filter(|n| *n <= most);
+        wanted.and_then(NonZeroU16::new)
+    };
+    let (Some(cols), Some(rows)) = (cells(args.cols, MOST_COLS), cells(args.rows, MOST_ROWS))
+    else {
+        let why = format!("a terminal has 1 to {MOST_COLS} columns and 1 to {MOST_ROWS} rows");
+        return refuse(Reason::InvalidParams, why);
+    };
+    let (worker, program, _) = core.look(|model| program(model, &args.pane))?;
+    let size = Size {
+        cols,
+        rows,
+        ..first_size()
+    };
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.resize(program, size).await?;
+    Ok(Nothing {}.into())
+}
+
 /// The most text in one answer, as JSON. Below the limit of a message.
 const MOST_TEXT: usize = MAX_JSON / 4 * 3;
 
@@ -457,6 +536,21 @@ async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::C
 
 /// The program of a pane, when its screen can be there.
 fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+    let (worker, program, screen) = program(model, pane)?;
+    if screen == ScreenState::Off {
+        let PaneId(pane) = model.resolve(pane)?;
+        let why = format!(
+            "the screen of this pane is off, because the server ended while it worked on it, and \
+             that could go on for ever. The program goes on. For an empty screen from now on: kea \
+             pane reset {pane}"
+        );
+        return refuse(Reason::NoScreen, why);
+    }
+    Ok((worker, program))
+}
+
+/// The worker and the program of a pane, when both can be there, and what its screen is.
+fn program(model: &Model, pane: &PaneRef) -> Result<(WorkerId, ProgramId, ScreenState), Refusal> {
     let (pane, worker) = model.look(model.resolve(pane)?)?;
     let Content::Terminal(terminal) = &pane.content else {
         return refuse(Reason::NoTerminal, "the pane has no terminal");
@@ -468,7 +562,7 @@ fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> 
         }
         (_, Some(worker)) => {
             model.usable(worker)?;
-            Ok((worker.clone(), terminal.program))
+            Ok((worker.clone(), terminal.program, terminal.screen))
         }
     }
 }
@@ -609,8 +703,15 @@ async fn open<R>(
             .act(|draft| place(draft, None))
             .map(|(_, new)| new.into());
     }
+    let env = env.unwrap_or_default();
+    if let Some(name) = environment::not_to_give(&env) {
+        let why = format!(
+            "`{name}` belongs to the terminal of the pane or to Kea, and `env` cannot set it"
+        );
+        return refuse(Reason::InvalidParams, why);
+    }
     let (login, failed) = core.login.get().await;
-    let env = environment::with(&login, env.unwrap_or_default());
+    let env = environment::with(&login, env);
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
