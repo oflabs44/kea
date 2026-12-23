@@ -447,11 +447,18 @@ fn a_new_connection_of_the_same_server_goes_on() {
     fs::write(path("go"), "").unwrap();
     eventually("an answer", || path("heard").exists());
     assert_eq!(fs::read_to_string(path("heard")).unwrap(), "\x1b[1;9R");
-    let found = capture(&home, quiet, &["--lines", "10000"]);
-    let mut lines = texts(&found["lines"]);
-    lines.extend(texts(&found["screen"]));
+    let read = || {
+        let found = capture(&home, quiet, &["--lines", "10000"]);
+        let mut lines = texts(&found["lines"]);
+        lines.extend(texts(&found["screen"]));
+        lines
+    };
+    // A slow machine makes far fewer rounds: on a Mac, 98 in 5 seconds.
+    eventually("it wrote before, during, and after the pause", || {
+        read().len() > 200
+    });
+    let lines = read();
     let all: Vec<_> = (1..=lines.len()).map(|n| n.to_string()).collect();
-    assert!(lines.len() > 200, "{}", lines.len());
     assert_eq!(lines, all);
 }
 

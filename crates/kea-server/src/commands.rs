@@ -221,7 +221,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
     }
 
@@ -262,7 +262,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
     }
 
@@ -768,8 +768,15 @@ async fn open<R>(
             .act(|draft| place(draft, None))
             .map(|(_, new)| new.into());
     }
+    let env = env.unwrap_or_default();
+    if let Some(name) = environment::not_to_give(&env) {
+        let why = format!(
+            "`{name}` belongs to the terminal of the pane or to Kea, and `env` cannot set it"
+        );
+        return refuse(Reason::InvalidParams, why);
+    }
     let login = core.login.get(&core.home, core.begun).await;
-    let env = environment::with(login, env.unwrap_or_default());
+    let env = environment::with(login, env);
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
