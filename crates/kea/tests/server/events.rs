@@ -126,6 +126,11 @@ fn events_say_what_another_client_changes() {
             "shop: folder /a\\u{1b}b removed",
         ),
         ("project.remove", json!({"project": "old"}), "old: removed"),
+        (
+            "project.new",
+            json!({"name": "bare"}),
+            "bare: new project 7",
+        ),
     ];
     for (command, args, what) in steps {
         let revision = agent.call(command, args).unwrap().revision;
@@ -220,9 +225,10 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
     assert!(status.success() && error.is_empty(), "{status}: {error}");
 }
 
-/// The flag that says so belongs to the pipe, and another program that has it can set it.
+/// Also when it does not block: the flag for that belongs to the pipe, and another program that has
+/// it can set it.
 #[test]
-fn events_come_whole_to_an_output_that_does_not_block() {
+fn events_come_whole_to_an_output_that_is_full() {
     let home = Home::new();
     let server = home.serve();
     let mut agent = server.client();
@@ -240,8 +246,13 @@ fn events_come_whole_to_an_output_that_does_not_block() {
     // SAFETY: the descriptor is open, and this only sets a flag of it.
     let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     assert_eq!(set, 0);
-    let outputs: [(OwnedFd, OwnedFd); 2] =
-        [(ours.into(), theirs.into()), (reader.into(), writer.into())];
+    // The end of a blocked write has an error of its own.
+    let blocking = UnixStream::pair().unwrap();
+    let outputs: [(OwnedFd, OwnedFd); 3] = [
+        (ours.into(), theirs.into()),
+        (reader.into(), writer.into()),
+        (blocking.0.into(), blocking.1.into()),
+    ];
     for (ours, theirs) in outputs {
         let follower = Follower::start(&home, &["--json"], theirs);
         let mut ours = BufReader::new(File::from(ours));

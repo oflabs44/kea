@@ -141,7 +141,13 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
     for new in now {
         match before.iter().find(|old| old.id == new.id) {
             Some(old) if old == new => {}
-            Some(old) => line(new, &differences(old, new).join(", ")),
+            Some(old) => {
+                let what = differences(old, new);
+                match what.is_empty() {
+                    true => line(new, "layout changed"),
+                    false => line(new, &what.join(", ")),
+                }
+            }
             None => {
                 let nothing = Project {
                     folders: Vec::new(),
@@ -158,7 +164,8 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
     text
 }
 
-/// What is different, and not each step: a client can get several changes as one.
+/// What is different, and not each step: a client can get several changes as one. Nothing when only
+/// the layout is.
 fn differences(old: &Project, new: &Project) -> Vec<String> {
     let mut found = Vec::new();
     if old.name != new.name {
@@ -207,9 +214,6 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
     }
     for id in old_tabs.keys().filter(|id| !new_tabs.contains_key(id)) {
         found.push(format!("tab {} closed", id.0));
-    }
-    if found.is_empty() {
-        found.push("layout changed".to_owned());
     }
     found
 }
