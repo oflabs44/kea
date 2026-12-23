@@ -9,7 +9,6 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kea_protocol::client::{Ask, RequestId};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
@@ -353,7 +352,7 @@ fn serve(home: &Home) -> crate::client::Server {
     crate::client::Server::start(serve, home.socket())
 }
 
-/// Starts programs that come without an environment, at the same time, and gives what they have.
+/// Starts two programs at the same time, and gives the environments that they have.
 fn environments(home: &Home, server: &crate::client::Server) -> [String; 2] {
     let files = ["one", "two"];
     thread::scope(|scope| {
@@ -372,7 +371,7 @@ fn environments(home: &Home, server: &crate::client::Server) -> [String; 2] {
 }
 
 #[test]
-fn a_program_without_an_environment_gets_the_one_of_the_login_shell() {
+fn a_program_gets_the_environment_of_the_login_shell() {
     // It prints, it asks a question that nobody answers, and it leaves a daemon with its output.
     let home = home_with_login(
         "echo A=1; read -r x; read -r y < /dev/tty; echo >> ~/reads; sleep 30 &\n\
@@ -380,7 +379,6 @@ fn a_program_without_an_environment_gets_the_one_of_the_login_shell() {
     );
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
-    assert_eq!(shown(&home)["environment"], "not_read");
     for env in environments(&home, &server) {
         assert!(env.contains("SECRET=two\nlines-7261\n"), "{env}");
         assert!(
@@ -400,6 +398,110 @@ fn a_program_without_an_environment_gets_the_one_of_the_login_shell() {
     assert!(!home.run(&["project", "list"]).to_string().contains("7261"));
 }
 
+/// Of the one who asks, a program gets only what is given on purpose.
+#[test]
+fn a_program_gets_a_variable_of_its_caller_only_by_name() {
+    let home = home_with_login("export FROM=login BOTH=login\n");
+    let server = serve(&home);
+    home.run(&["project", "new", "shop"]);
+    let asks = |file: &str, args: &[&str]| {
+        let script = format!(r#"env > "$0{file}_"; mv "$0{file}_" "$0{file}"; sleep 1000"#);
+        let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+        kea.env("GIVEN", "7261").env("OTHER", "7262");
+        kea.args(args)
+            .args(["--", "sh", "-c", &script, &home.mark()]);
+        kea.output().unwrap()
+    };
+    let new = ["tab", "new", "shop"];
+    let split = ["split", "3"];
+    for (file, command) in [("new", &new[..]), ("split", &split[..])] {
+        let given = [
+            "--env=SET=a=b",
+            "--env",
+            "GIVEN",
+            "--env",
+            "BOTH=first",
+            "--env",
+            "BOTH=last",
+            // These are Kea's.
+            "--env",
+            "KEA_PANE=9@00000000",
+            "--env",
+            "TERM=dumb",
+            "--env",
+            "TMUX=x",
+        ];
+        let out = asks(file, &[command, &given].concat());
+        assert!(out.status.success(), "{out:?}");
+        exists(&home, file);
+        let env = fs::read_to_string(home.path.join(file)).unwrap();
+        let all = |name: &str| -> Vec<&str> {
+            let lines = env.lines().filter_map(|line| line.split_once('='));
+            (lines
+                .filter(|(has, _)| *has == name)
+                .map(|(_, value)| value))
+            .collect()
+        };
+        assert_eq!(all("FROM"), ["login"]);
+        assert_eq!(all("SET"), ["a=b"]);
+        assert_eq!(all("GIVEN"), ["7261"]);
+        assert_eq!(all("BOTH"), ["last"]);
+        assert_eq!(all("TERM"), ["xterm-256color"]);
+        assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
+        assert!(all("KEA_PANE").len() == 1 && !env.contains("9@00000000"));
+    }
+    // A name as bytes is the same name.
+    let script = r#"env > "$0bytes_"; mv "$0bytes_" "$0bytes"; sleep 1000"#;
+    let args = json!({
+        "project": "shop", "app": "terminal", "env": [[b"TMUX", "x"]],
+        "program": ["sh", "-c", script, home.mark()],
+    });
+    server.client().call("tab.new", args).unwrap();
+    exists(&home, "bytes");
+    let env = fs::read_to_string(home.path.join("bytes")).unwrap();
+    assert!(!env.contains("TMUX"), "{env}");
+
+    let before = home.run(&["project", "list"]).to_string();
+    for (wrong, why) in [
+        ("--env=NOT_THERE", "'NOT_THERE', which is not set here"),
+        ("--env==7261", "needs a name"),
+    ] {
+        let out = asks("wrong", &[&new[..], &[wrong]].concat());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{error}");
+        assert!(error.contains(why) && !error.contains("7261"), "{error}");
+    }
+    let empty = ["--app", "empty", "--env", "A=7261", "--json"];
+    let out = home.kea(&[&new[..], &empty].concat());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.contains("no `env`") && !error.contains("7261"));
+    assert_eq!(home.run(&["project", "list"]).to_string(), before);
+    let saved = fs::read_to_string(home.state_file()).unwrap();
+    assert!(!before.contains("7261") && !saved.contains("7261"));
+}
+
+#[test]
+fn the_login_environment_is_read_when_the_server_starts() {
+    let home = home_with_login("until [ -e ~/go ]; do sleep 0.02; done; export MINE=1\n");
+    let server = serve(&home);
+    home.run(&["project", "new", "shop"]);
+    assert_eq!(shown(&home)["environment"], "not_read");
+    // A program that comes too early waits for it.
+    thread::scope(|scope| {
+        let early = scope.spawn(|| environments(&home, &server));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!early.is_finished());
+        fs::write(home.path.join("go"), "").unwrap();
+        for env in early.join().unwrap() {
+            assert!(env.lines().any(|line| line == "MINE=1"), "{env}");
+        }
+    });
+    server.kill();
+    // Nobody asks for a program here.
+    let _server = serve(&home);
+    eventually("it is read", || shown(&home)["environment"] == "login");
+}
+
 /// Writes its process, for [`is_gone`].
 const SAY: &str = "echo $$ > ~/shell_; mv ~/shell_ ~/shell; ";
 
@@ -417,9 +519,9 @@ fn is_gone(home: &Home) -> bool {
 fn a_login_shell_that_hangs_costs_5_seconds_once() {
     let hangs = "export SECRET=7261; while :; do sleep 0.1; done";
     let home = home_with_login(&format!("{SAY}{hangs}"));
+    let begin = Instant::now();
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
-    let begin = Instant::now();
     for env in environments(&home, &server) {
         assert!(env.contains("OWN=1") && !env.contains("7261"), "{env}");
     }
@@ -445,14 +547,6 @@ fn a_login_shell_that_hangs_costs_5_seconds_once() {
 fn a_login_shell_dies_with_its_server() {
     let home = home_with_login(&format!("{SAY}trap '' HUP TERM; while :; do :; done"));
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
-    let mut client = server.client();
-    let args = json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"]});
-    let ask = Ask::CallCommand {
-        command: "tab.new".to_owned(),
-        args: args.as_object().unwrap().clone(),
-    };
-    client.send(&ask.encode(&RequestId::Number(1)).unwrap());
     exists(&home, "shell");
     assert!(!is_gone(&home));
     server.kill();
@@ -513,9 +607,12 @@ fn an_environment_is_whole_or_not_taken() {
 
 #[test]
 fn a_startup_file_that_prints_much_stops_nobody() {
-    let home = home_with_login("head -c 7500000 /dev/zero | tr '\\0' x\n");
+    let waits = "until [ -e ~/go ]; do sleep 0.02; done";
+    let much = "head -c 7500000 /dev/zero | tr '\\0' x";
+    let home = home_with_login(&format!("{waits}; {much}\n"));
     let server = serve(&home);
     home.run(&["project", "new", "shop"]);
+    fs::write(home.path.join("go"), "").unwrap();
     let slowest = thread::scope(|scope| {
         let read = scope.spawn(|| environments(&home, &server));
         let mut client = server.client();

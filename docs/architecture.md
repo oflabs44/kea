@@ -191,6 +191,8 @@ A machine can have more than one address, such as one in the home network and on
 
 **What comes after `--` is a program** and its arguments, word for word. No shell reads them.
 
+**A program gets the environment of your login shell,** whoever starts it, and not the one of the caller: an agent's keys and settings must not spread to what it starts. `--env NAME` passes one variable of the caller, and `--env NAME=VALUE` sets one. The price: a virtual environment or direnv of the calling shell does not reach the new pane.
+
 Until access levels come, every program of the same user can use every command.
 
 **The server starts by itself** when a command needs it. It outlives the command and its terminal: on Linux it is a transient systemd user service, and without a user manager a child in a session of its own. `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.

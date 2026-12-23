@@ -1,14 +1,15 @@
 //! The command line: it runs a command of the server. It knows no command itself. It asks the
 //! server for the descriptions, and makes the arguments, the help, and the output from them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Command, Connection, Content, Environment, Error, Exit, Field, Kind, Layout, Life, Pane,
-    Profile, Project, Reason, Role, Terminal, Text, Worker, WorkerState,
+    Axis, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Pane, Profile,
+    Project, Reason, Role, Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -343,8 +344,7 @@ enum Parsed {
 /// Arguments that must be there can come by position, and each can come as `--name value`. A choice
 /// that need not be there can also come by position, after them.
 ///
-/// Two things come from the command line itself: the pane that it runs in, when none is given, and
-/// the environment of a program.
+/// One thing comes from the command line itself: the pane that it runs in, when none is given.
 fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
     let mut args = Map::new();
     let mut positions = Vec::new();
@@ -371,14 +371,15 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         if is_help(word) {
             return Ok(Parsed::Help);
         }
-        let Some(option) = text.strip_prefix("--") else {
+        let Some(option) = word.as_bytes().strip_prefix(b"--") else {
             positions.push(word);
             continue;
         };
-        let (name, joined) = match option.split_once('=') {
-            Some((name, value)) => (name, Some(OsString::from(value))),
-            None => (option, None),
-        };
+        let mut parts = option.splitn(2, |byte| *byte == b'=');
+        let name = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let joined = parts
+            .next()
+            .map(|value| OsStr::from_bytes(value).to_owned());
         let field = (command
             .args
             .iter()
@@ -415,11 +416,6 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             None => return Err(unknown_word(command, program, word)),
         }
     }
-    for field in &command.args {
-        if field.kind == Kind::Environment {
-            args.insert(field.name.clone(), json!(environment()));
-        }
-    }
     Ok(Parsed::Args(args))
 }
 
@@ -440,7 +436,7 @@ fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> 
 
 /// Whether somebody types it as an option.
 fn is_typed(field: &Field) -> bool {
-    !matches!(field.kind, Kind::Program | Kind::Environment)
+    field.kind != Kind::Program
 }
 
 /// Whether a word is meant as a pane, and not as the next argument.
@@ -448,18 +444,29 @@ fn is_pane(word: &OsString) -> bool {
     (word.to_str()).is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The one of this process. The server takes out what belongs to this terminal.
-fn environment() -> Environment {
-    let all = std::env::vars_os();
-    // Such a name cannot be passed on.
-    let fine = all.filter(|(name, _)| !name.is_empty() && !name.as_encoded_bytes().contains(&b'='));
-    Environment(
-        fine.map(|(name, value)| (name.into(), value.into()))
-            .collect(),
-    )
+/// `NAME=VALUE`, or `NAME` for the value that this process has. No error repeats a value.
+fn variable(word: &OsStr) -> Result<(Text, Text), String> {
+    let mut parts = word.as_bytes().splitn(2, |byte| *byte == b'=');
+    let mut part = || parts.next().map(|part| OsStr::from_bytes(part).to_owned());
+    let name = part().unwrap_or_default();
+    if name.is_empty() {
+        return Err("needs a name".to_owned());
+    }
+    match part().or_else(|| std::env::var_os(&name)) {
+        Some(value) => Ok((name.into(), value.into())),
+        None => Err(format!("has '{}', which is not set here", name.display())),
+    }
 }
 
 fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<(), String> {
+    if field.kind == Kind::Environment {
+        let pair = variable(word).map_err(|why| format!("'{}' {why}", field.name))?;
+        let all = args.entry(&field.name).or_insert_with(|| json!([]));
+        all.as_array_mut()
+            .expect("only this fills it")
+            .push(json!(pair));
+        return Ok(());
+    }
     let value = value(&field.kind, word).map_err(|why| format!("'{}' {why}", field.name))?;
     match args.insert(field.name.clone(), value) {
         None => Ok(()),
@@ -546,7 +553,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
         Kind::Program => "program".to_owned(),
-        Kind::Environment => "environment".to_owned(),
+        Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
@@ -562,7 +569,7 @@ fn command_help(command: &Command) -> String {
         if !fields.is_empty() {
             help += &format!("\n{title}:\n");
         }
-        for field in fields.iter().filter(|f| f.kind != Kind::Environment) {
+        for field in fields {
             let Field { name, about, .. } = field;
             let own = match field.kind == Kind::Pane && title == "Arguments" && !field.optional {
                 true => ". Without it, in a pane of Kea: that pane",

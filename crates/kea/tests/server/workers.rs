@@ -579,10 +579,7 @@ fn a_shell_that_gets_work_while_its_pane_closes_goes_on() {
     eventually("it looks idle", || {
         is_at_prompt(pid) && processes_of(pid) == 1
     });
-    // Nobody reads this pipe yet, so the disk stands still.
-    let new = home.folder().join("state.json.new");
-    let made = Command::new("mkfifo").arg(&new).status();
-    assert!(made.unwrap().success());
+    let (new, full) = home.stop_disk();
     let closed = thread::scope(|scope| {
         let mut other = server.client();
         let args = json!({"pane": pane});
@@ -593,10 +590,8 @@ fn a_shell_that_gets_work_while_its_pane_closes_goes_on() {
         fs::write(home.path.join("late/go"), "").unwrap();
         exists(&home, "late/busy");
         // It goes on, fails with a pipe, and then makes a real file.
-        let mut pipe = fs::File::open(&new).unwrap();
         fs::remove_file(&new).unwrap();
-        std::io::copy(&mut pipe, &mut std::io::sink()).unwrap();
-        drop(pipe);
+        drop(full);
         closed.join().unwrap()
     });
     assert_eq!(closed.result["closed"], "hidden");
@@ -715,10 +710,7 @@ fn nothing_starts_or_ends_before_it_is_on_disk() {
     let script = r#"trap 'echo > "$0heard"' HUP; echo > "$0up"; while :; do sleep 0.05; done"#;
     let (home, server, pane) = with_program(Way::Session, script);
     exists(&home, "up");
-    // The server writes its state here first, and nobody reads this pipe: the disk stands still.
-    let new = home.folder().join("state.json.new");
-    let made = Command::new("mkfifo").arg(&new).status();
-    assert!(made.unwrap().success());
+    let (new, _full) = home.stop_disk();
     let mut client = server.client();
     let script = json!(["sh", "-c", r#"echo > "$0started"; sleep 1000"#, home.mark()]);
     let start = json!({"project": "shop", "app": "terminal", "program": script});
@@ -784,12 +776,14 @@ fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
     let home = Home::with_workers(way);
     let mut server = home.serve();
     home.run(&["project", "new", "shop"]);
-    // With an environment, or each new server would first read the one of the login shell.
-    let env = json!([["PATH", std::env::var("PATH").unwrap()]]);
-    let args =
-        json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"], "env": env});
+    let args = json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"]});
     let mut found = Vec::new();
     for round in 0..12 {
+        // Or the start would wait for it, and each moment below would be before the start.
+        eventually("the login environment is read", || {
+            let shown = server.client().call("server.show", json!({})).unwrap();
+            shown.result["environment"] != "not_read"
+        });
         send(&server, "tab.new", args.clone());
         // At another moment of the start each time. The first start takes the longest.
         thread::sleep(Duration::from_millis(round * round));
@@ -870,7 +864,7 @@ fn a_program_knows_its_pane(way: Way) {
     let second: serde_json::Value = serde_json::from_str(&read("split")).unwrap();
     let second = second["pane"].as_u64().unwrap();
     let words = format!(
-        "a  b|$HOME|%h|--json||{}|x||xterm-256color|",
+        "a  b|$HOME|%h|--json||{}|||xterm-256color|",
         folder.display()
     );
     assert_eq!(read("words"), words);
@@ -924,13 +918,8 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
     let args = json!({"project": "shop", "app": "empty", "program": ["sh"]});
     let refusal = client.call("tab.new", args).unwrap_err();
     assert_eq!(refusal, Reason::InvalidParams);
-    // Without a program, it is the shell of the caller.
-    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
-    let out = kea
-        .env("SHELL", "/bin/sh")
-        .args(["tab", "new", "shop"])
-        .output();
-    assert!(out.unwrap().status.success());
+    // Without a program, it is the shell of the user.
+    home.run(&["tab", "new", "shop", "--env", "SHELL=/bin/sh"]);
     let state = client.state();
     let Content::Terminal(terminal) = &all(&state)[0].content else {
         panic!("{state:?}")

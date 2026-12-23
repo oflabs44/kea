@@ -993,10 +993,7 @@ fn a_full_error_output_does_not_stop_the_saving() {
 fn a_command_that_changes_nothing_does_not_wait_for_the_disk() {
     let home = Home::new();
     let server = home.serve();
-    // Opening it waits for a reader, who never comes.
-    let hangs = home.folder().join("state.json.new");
-    let made = home.command("mkfifo").arg(&hangs).status().unwrap();
-    assert!(made.success());
+    let _full = home.stop_disk();
     let mut waits = server.client();
     let command = "project.new".to_owned();
     let args = json!({"name": "shop"}).as_object().unwrap().clone();

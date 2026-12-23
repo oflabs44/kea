@@ -29,7 +29,7 @@ pub use kea_protocol::state::{
     Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, TabId, Terminal,
     Worker, WorkerState,
 };
-pub use kea_protocol::text::{Environment, Text};
+pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
 pub use kea_protocol::worker::Exit;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -290,16 +290,22 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 ### The environment
 
-**The start message has the whole environment, and the worker adds nothing.** A server that systemd or launchd started does not have the one of your shell. So:
+**The start message has the whole environment, and the worker adds nothing.** It has three layers, and a later one wins:
 
-| Who asks | Environment |
-| --- | --- |
-| `kea split -- claude` in a shell on the same machine | the one of that shell, which the command line sends |
-| The app, also on the same machine | the login environment of the server's machine |
-| Anyone on another machine | the same. An environment never goes from one machine to another: its paths are wrong there, and its secrets do not belong there. |
+1. **The login environment**, for every program, whoever starts it.
+2. **What somebody gives on purpose:** `--env NAME` passes the value that the variable has where the command runs, and `--env NAME=VALUE` sets one. Both can come more than once. The command line sends nothing else of its environment.
+3. **What belongs to the new pane**, such as `TERM` and `KEA_PANE`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these.
 
-- The login environment is what your login shell has. The server runs it once, when a program needs it first (`-l -i -c`), with no terminal and an empty input, and keeps the result until the server ends. The shell is killed then, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed. When that takes more than 5 seconds or fails, or there is no `PATH` in it, it keeps its own environment, and `server.show` says why. To read it again, stop the server.
-- The server then sets what belongs to the new pane, such as `TERM`, and removes what belonged to the pane that asked.
+Why not the environment of the caller: a program that an agent started got all of the agent's variables. One was an API key, and another one makes a new Claude take itself for a child of the first.
+
+**The price:** a virtual environment or direnv of the calling shell does not reach the new pane. A shell in the new pane sets its own up, and `--env` is the way for single values.
+
+**The login environment** is what your login shell has. The server runs that shell once, when it starts (`-l -i -c`), with no terminal and an empty input, and keeps the result until the server ends. A program that comes before the result waits for it.
+
+- The shell is killed after its answer, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed.
+- When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get the server's own environment, and `server.show` says why. To read it again, stop the server.
+- The shell starts with the environment of the server. A server that a command started has only a few variables of that command, such as `HOME` and `PATH`, and what systemd has. **A `kea serve` that you run by hand has all of its shell's,** and its programs get them too.
+
 - **Never log an environment, and never put a value from it in an error.** It can hold secrets. The same is true for input, output, and states.
 
 ### Ending a program
@@ -510,10 +516,10 @@ The words and arguments are in `commands.list`. This is what the commands promis
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
 - **`program` is separate words.** No shell reads them.
-- **`env` is the environment of whoever asks**, and the command line sends its own. Without it, it is the [login environment](#the-environment). The server takes out what belongs to the terminal, editor, or service of the sender (such as `TMUX`, `NVIM`, or `LISTEN_FDS`), and never logs it or repeats it in an error.
+- **`env` has variables on top of the [login environment](#the-environment)**, which every program gets. The command line fills it only from `--env`. The server never saves or logs it, or repeats a value in an error. An empty pane has none.
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
 - **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end, and so does an [idle shell](#is-the-shell-idle). When the worker does not answer, they hide.
-- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Two clients can end the same pane, and both get an answer when it is gone.
+- **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Only when the disk takes nothing, the program ends all the same, and a server that dies then has forgotten the wish. Two clients can end the same pane, and both get an answer when it is gone.
 - **A terminal has 80 columns and 24 rows** until a client can show it. Its output is kept by the worker. A question that the program asks its terminal gets no answer yet.
 
 ### The state

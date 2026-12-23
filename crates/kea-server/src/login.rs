@@ -1,6 +1,7 @@
-//! The environment of the user's login shell, for a program that nobody gives one: the server's own
-//! is the one of a service. Adapted from Kea v1 (`src/login_env.rs`, see `NOTICE.md`). It can hold
-//! secrets, so nothing here logs a value or puts one in an error.
+//! The environment of the user's login shell, for every program. The server's own is the one of a
+//! service, and the one of whoever asks can have what is meant only for them. Adapted from Kea v1
+//! (`src/login_env.rs`, see `NOTICE.md`). It can hold secrets, so nothing here logs a value or puts
+//! one in an error.
 
 use std::ffi::OsString;
 use std::io;
@@ -39,8 +40,8 @@ const SKIP: [&[u8]; 4] = [b"PWD", b"OLDPWD", b"SHLVL", b"_"];
 /// What a login starts with. The server can have the one of a project that somebody was in.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin";
 
-/// It is read once, when something needs it first. Also a failure is kept, or each new pane could
-/// wait for the limit.
+/// It is read once, when the server starts. Also a failure is kept, or each new pane could wait for
+/// the limit.
 #[derive(Default)]
 pub struct Login(OnceCell<Found>);
 

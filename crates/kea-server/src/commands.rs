@@ -114,7 +114,7 @@ enum WorkersAre {
     Unknown,
 }
 
-/// What a program gets that comes without an environment.
+/// The environment that programs get.
 enum EnvironmentIs {
     NotRead,
     Login,
@@ -198,7 +198,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// The environment of the program. Without it: the one of the login shell
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
         env: Option<Environment>,
     }
 
@@ -239,7 +239,7 @@ fields! {
         app: Option<App>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
-        /// The environment of the program. Without it: the one of the login shell
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM` and others of the terminal cannot be set
         env: Option<Environment>,
     }
 
@@ -317,7 +317,7 @@ fields! {
         workers: WorkersAre,
         /// Whether programs go on after you log out. When it is off: `loginctl enable-linger`
         lingering: Lingering,
-        /// What a program gets that comes without an environment: the one of the login shell, which is read when it is needed first, or the server's own
+        /// What programs get: the environment of the login shell, which is read when the server starts, or the server's own
         environment: EnvironmentIs,
         /// Why it is the server's own
         why: Option<String>,
@@ -443,17 +443,16 @@ async fn open<R>(
 ) -> Result<Answer<R>, Refusal> {
     let Opening { app, program, env } = opening;
     if let App::Empty = app.unwrap_or(App::Terminal) {
-        if program.is_some() {
-            return refuse(Reason::InvalidParams, "an empty pane has no `program`");
+        if program.is_some() || env.is_some() {
+            let why = "an empty pane has no `program` and no `env`";
+            return refuse(Reason::InvalidParams, why);
         }
         return core
             .act(|draft| place(draft, None))
             .map(|(_, new)| new.into());
     }
-    let env = match env {
-        Some(env) => env,
-        None => core.login.get(&core.home).await.clone(),
-    };
+    let login = core.login.get(&core.home).await;
+    let env = environment::with(login, env.unwrap_or_default());
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
