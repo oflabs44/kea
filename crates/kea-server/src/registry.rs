@@ -101,6 +101,8 @@ pub(crate) use fields;
 /// A type that a field can have.
 pub trait Argument: Sized {
     const OPTIONAL: bool = false;
+    /// What is said about a value that is not one.
+    const WRONG: &str = "has a wrong value";
 
     fn kind() -> Kind;
     /// `None`: it is not one.
@@ -124,7 +126,7 @@ pub fn describe<T: Argument>(name: &str, about: &str) -> Field {
 pub fn take<T: Argument>(from: &mut Object, name: &str) -> Result<T, Refusal> {
     let (read, why) = match from.remove(name) {
         None => (T::missing(), "is missing"),
-        Some(value) => (T::read(value), "has a wrong value"),
+        Some(value) => (T::read(value), T::WRONG),
     };
     match read {
         Some(value) => Ok(value),
@@ -148,6 +150,7 @@ pub fn nothing_left(left: &Object, known: &[Field]) -> Result<(), Refusal> {
 
 impl<T: Argument> Argument for Option<T> {
     const OPTIONAL: bool = true;
+    const WRONG: &str = T::WRONG;
 
     fn kind() -> Kind {
         T::kind()
@@ -190,6 +193,8 @@ impl Argument for ProjectRef {
 }
 
 impl Argument for Percent {
+    const WRONG: &str = "is not a number from 0.01 to 100";
+
     fn kind() -> Kind {
         Kind::Percent
     }

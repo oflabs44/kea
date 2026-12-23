@@ -372,7 +372,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 The words and arguments are in `commands.list`. This is what the commands promise beyond that:
 
 - **`pane.resize` is one saved change, so it is not for each step of a drag.** While a person drags a border, the app only draws it. At the end, it sends one `pane.resize` with the whole distance. Other clients see the border move once.
-- **A resize makes a pane larger.** The nearest border on that side of the pane moves away from it, and `by` is in percent of the split that has the border. So each border can move both ways: enlarge the pane before it, or the one behind it. Only the two parts at the border change. It stops when the part behind the border has 1 percent. When it cannot move at all, also at the edge of the tab, it is refused with `no_room`.
+- **A resize makes a pane larger.** The nearest border on that side of the pane moves away from it, and `by` is in percent of the split that has the border. So each border can move both ways: enlarge the pane before it, or the one behind it. Only the two parts at the border change. It stops when the part behind the border has 1 percent, and `moved` in the result says how far it got. When it cannot move at all, also at the edge of the tab, it is refused with `no_room`.
 - **A tab goes with its last pane**, also when that pane is hidden. Its name goes too.
 - **`tab.close` closes the whole tab or nothing.** Each pane ends or is hidden, by the rule for [closing a pane](architecture.md#rules), and the result has both lists.
 - **`pane.show` without `beside`** opens a new tab without a name, after the others. With `beside`, the pane takes half of that one, on the right when no `direction` says otherwise. Both are in the same project.
@@ -410,7 +410,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
 - **An event says what is, not each step.** Several changes can come as one, when the client was slow. Nothing waits for it, and nothing piles up.
-- `kea-client` has this rule as `StateCopy`, and `kea events` prints the events.
+- `kea-client` has this rule as `StateCopy`, and `kea events` prints the events. While nobody takes them, the client keeps one event, and joins each new one into it.
 - An event can come before the change is on disk. Only the answer to `commands.call` says that it is.
 - A second `events.subscribe` takes the place of the first.
 - **Do not put something into the project only to get it sent.** What changes often, or is a moment (the status of a program, a title, a bell), gets an event of its own. A client skips an event that it does not know.

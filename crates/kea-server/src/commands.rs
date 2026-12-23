@@ -221,6 +221,11 @@ fields! {
         /// How far, in percent of the split that the border is in, such as 5 or 2.5. It stops when 1 percent is left behind the border
         by: Percent,
     }
+
+    struct Resized {
+        /// How far the border moved, in percent. Less than `by` when it stopped early
+        moved: Percent,
+    }
 }
 
 fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusal> {
@@ -341,7 +346,7 @@ fn pane_end(draft: &mut Draft, args: PaneEnd) -> Result<Nothing, Refusal> {
     Ok(Nothing {})
 }
 
-fn pane_resize(draft: &mut Draft, args: PaneResize) -> Result<Nothing, Refusal> {
-    (draft.model).resize(args.pane, args.direction, args.by)?;
-    Ok(Nothing {})
+fn pane_resize(draft: &mut Draft, args: PaneResize) -> Result<Resized, Refusal> {
+    let moved = (draft.model).resize(args.pane, args.direction, args.by)?;
+    Ok(Resized { moved })
 }

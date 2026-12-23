@@ -292,19 +292,19 @@ impl Model {
         Ok(tab.id)
     }
 
-    /// Moves the border on one side of a pane outwards, so that the pane grows.
+    /// Moves the border on one side of a pane outwards, so that the pane grows. Gives how far.
     pub fn resize(
         &mut self,
         pane: PaneId,
         direction: Direction,
         by: Percent,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Percent, Refusal> {
         let (at, tab_at, _) = self.find_shown(pane)?;
         let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
         match resize(layout, pane, direction, by.0) {
             None => refuse(Reason::NoRoom, "the pane is at that edge of its tab"),
             Some(0) => refuse(Reason::NoRoom, "what is on that side is at its smallest"),
-            Some(_) => Ok(()),
+            Some(moved) => Ok(Percent(moved)),
         }
     }
 
@@ -618,6 +618,21 @@ mod tests {
         let hidden: Vec<_> = project.hidden.iter().map(|pane| pane.id.0).collect();
         assert_eq!(hidden, [3, 5]);
         assert_eq!(project.tabs, [tab(6, pane(7))]);
+    }
+
+    /// Such a tab must still be allowed, or its panes could not be closed.
+    #[test]
+    fn a_close_leaves_a_share_for_each_of_many_small_parts() {
+        let parts = (1..=6000).map(|n| Part {
+            share: if n == 1 { WHOLE - 5999 } else { 1 },
+            layout: pane(10 + n),
+        });
+        let parts = parts.collect();
+        let axis = Axis::Row;
+        let side = halves(Axis::Column, [pane(10), Layout::Split { axis, parts }]);
+        let layout = without(halves(Axis::Row, [pane(9), side]), PaneId(10)).unwrap();
+        assert_eq!(panes(&layout).len(), 6001);
+        assert!(check_layout(&layout, DEEPEST).is_ok());
     }
 
     /// No command gets there, because a tab has far fewer panes. It must end all the same: a loop

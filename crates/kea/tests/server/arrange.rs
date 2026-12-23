@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kea_client::StateCopy;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Project, State};
+use kea_protocol::state::{Layout, Project, State, Tab};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home};
@@ -115,6 +115,10 @@ fn a_tab_is_renamed_and_closed_with_all_its_panes() {
         tabs.into_iter().map(|tab| tab.name.unwrap()).collect()
     };
     assert_eq!(names(&mut client), ["work", "logs"]);
+    // A tab that loses a pane stays where it is.
+    home.call(&["pane", "split", "3", "right"]);
+    home.call(&["pane", "close", "7"]);
+    assert_eq!(names(&mut client), ["work", "logs"]);
     let closed = home.call(&["tab", "close", "2"]);
     assert_eq!(closed, json!({"ended": [3, 4], "hidden": []}));
     assert_eq!(names(&mut client), ["logs"]);
@@ -166,34 +170,47 @@ fn a_resize_moves_the_nearest_border_on_that_side() {
     let steps = [
         (
             ["3", "right", "12.5"],
+            12.5,
             "Row(6250:3 3750:Column(5000:4 5000:Row(5000:5 5000:6)))",
         ),
         // The one behind the border grows back.
         (
             ["4", "left", "2.5"],
+            2.5,
             "Row(6000:3 4000:Column(5000:4 5000:Row(5000:5 5000:6)))",
         ),
+        // As a binary number, this is a little less than 0.29.
         (
-            ["6", "up", "0.01"],
+            ["6", "up", "0.29"],
+            0.29,
+            "Row(6000:3 4000:Column(4971:4 5029:Row(5000:5 5000:6)))",
+        ),
+        (
+            ["4", "down", "0.28"],
+            0.28,
             "Row(6000:3 4000:Column(4999:4 5001:Row(5000:5 5000:6)))",
         ),
         (
             ["5", "right", "10"],
+            10.0,
             "Row(6000:3 4000:Column(4999:4 5001:Row(6000:5 4000:6)))",
         ),
         // Its own split has no border on the left, so it is the one of the split around it.
         (
             ["5", "left", "10"],
+            10.0,
             "Row(5000:3 5000:Column(4999:4 5001:Row(6000:5 4000:6)))",
         ),
         // As far as it goes: 1 percent stays.
         (
             ["6", "left", "100"],
+            59.0,
             "Row(5000:3 5000:Column(4999:4 5001:Row(100:5 9900:6)))",
         ),
     ];
-    for ([pane, direction, by], after) in steps {
-        home.call(&["pane", "resize", pane, direction, by]);
+    for ([pane, direction, by], moved, after) in steps {
+        let done = home.call(&["pane", "resize", pane, direction, by]);
+        assert_eq!(done, json!({"moved": moved}), "{pane} {direction} {by}");
         let after = format!("2={after}, hidden ");
         assert_eq!(first(&mut client), after, "{pane} {direction} {by}");
     }
@@ -214,7 +231,19 @@ fn a_resize_moves_the_nearest_border_on_that_side() {
         let refused = client.call("pane.resize", args.clone());
         assert_eq!(refused.unwrap_err(), reason, "{args}");
     }
+    let (_, _, why) = home.fails(&["pane", "resize", "3", "right", "-5"]);
+    assert_eq!(why, "`by` is not a number from 0.01 to 100");
     assert_eq!(client.state(), before);
+
+    // A close can leave a part with less than 1 percent, and it keeps what it has.
+    home.call(&["pane", "close", "4"]);
+    let small = "2=Row(5000:3 50:5 4950:6), hidden ";
+    assert_eq!(first(&mut client), small);
+    for (pane, direction) in [("3", "right"), ("6", "left")] {
+        let (_, reason, _) = home.fails(&["pane", "resize", pane, direction, "1"]);
+        assert_eq!(reason, "no_room");
+    }
+    assert_eq!(first(&mut client), small);
 }
 
 #[test]
@@ -293,6 +322,9 @@ type Known = BTreeMap<u64, (u64, bool)>;
 fn check(state: &State, known: &Known, step: usize) {
     let mut found = Known::new();
     for project in &state.projects {
+        // A new tab goes to the end, and an ID is higher than all before it.
+        let tabs = project.tabs.iter().map(|tab| tab.id);
+        assert!(tabs.is_sorted(), "step {step}: a tab moved");
         let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout, None));
         let shown = shown.map(|pane| (pane, false));
         for (pane, hidden) in shown.chain(project.hidden.iter().map(|pane| (pane, true))) {
@@ -307,7 +339,104 @@ fn check(state: &State, known: &Known, step: usize) {
     assert_eq!(found, *known, "step {step}");
 }
 
-const STEPS: usize = 1500;
+/// How near the series came to the limits.
+#[derive(Debug)]
+struct Reached {
+    panes: usize,
+    levels: usize,
+    share: u16,
+}
+
+impl Reached {
+    fn see(&mut self, state: &State) {
+        for tab in state.projects.iter().flat_map(|project| &project.tabs) {
+            self.panes = self.panes.max(panes(&tab.layout, None).len());
+            self.see_layout(&tab.layout, 0);
+        }
+    }
+
+    fn see_layout(&mut self, layout: &Layout, levels: usize) {
+        self.levels = self.levels.max(levels);
+        if let Layout::Split { parts, .. } = layout {
+            for part in parts {
+                self.share = self.share.min(part.share);
+                self.see_layout(&part.layout, levels + 1);
+            }
+        }
+    }
+}
+
+/// How often each command comes in one part of the series, in percent.
+struct Mix {
+    /// Works on the largest tab, and often on its newest pane. Only so do tabs get full and deep.
+    on_largest: bool,
+    commands: [(&'static str, usize); 14],
+}
+
+/// A bit of everything.
+const ANY: Mix = Mix {
+    on_largest: false,
+    commands: [
+        ("project.new", 4),
+        ("project.rename", 2),
+        ("project.remove", 3),
+        ("folder.add", 5),
+        ("folder.remove", 4),
+        ("tab.new", 7),
+        ("tab.rename", 3),
+        ("tab.close", 2),
+        ("pane.split", 25),
+        ("pane.close", 5),
+        ("pane.hide", 10),
+        ("pane.show", 12),
+        ("pane.end", 4),
+        ("pane.resize", 14),
+    ],
+};
+
+/// Fills a tab.
+const GROW: Mix = Mix {
+    on_largest: true,
+    commands: [
+        ("project.new", 0),
+        ("project.rename", 0),
+        ("project.remove", 0),
+        ("folder.add", 0),
+        ("folder.remove", 0),
+        ("tab.new", 1),
+        ("tab.rename", 1),
+        ("tab.close", 0),
+        ("pane.split", 82),
+        ("pane.close", 2),
+        ("pane.hide", 2),
+        ("pane.show", 4),
+        ("pane.end", 1),
+        ("pane.resize", 7),
+    ],
+};
+
+/// Empties a full tab again, and so joins splits.
+const SHRINK: Mix = Mix {
+    on_largest: true,
+    commands: [
+        ("project.new", 0),
+        ("project.rename", 0),
+        ("project.remove", 0),
+        ("folder.add", 0),
+        ("folder.remove", 0),
+        ("tab.new", 0),
+        ("tab.rename", 0),
+        ("tab.close", 0),
+        ("pane.split", 12),
+        ("pane.close", 28),
+        ("pane.hide", 14),
+        ("pane.show", 10),
+        ("pane.end", 14),
+        ("pane.resize", 22),
+    ],
+};
+
+const SERIES: [(&Mix, usize); 4] = [(&ANY, 800), (&GROW, 600), (&SHRINK, 400), (&ANY, 400)];
 
 /// Every command that changes something, in an order that is always the same.
 #[test]
@@ -329,17 +458,28 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
     let mut known = Known::new();
     let mut state = client.state();
     let mut done: BTreeMap<&str, usize> = BTreeMap::new();
-    for step in 0..STEPS {
-        let shown: Vec<u64> = (known.iter().filter(|(_, (_, hidden))| !hidden))
+    let mut reached = Reached {
+        panes: 0,
+        levels: 0,
+        share: 10_000,
+    };
+    let steps = (SERIES.iter()).flat_map(|(mix, steps)| std::iter::repeat_n(*mix, *steps));
+    for (step, mix) in steps.enumerate() {
+        let all: Vec<u64> = known.keys().copied().collect();
+        let hidden: Vec<u64> = (known.iter().filter(|(_, (_, hidden))| *hidden))
             .map(|(id, _)| *id)
             .collect();
-        let all: Vec<u64> = known.keys().copied().collect();
-        let hidden: Vec<u64> = (all.iter().copied())
-            .filter(|id| !shown.contains(id))
-            .collect();
-        let tabs: Vec<u64> = (state.projects.iter())
-            .flat_map(|project| project.tabs.iter().map(|tab| tab.id.0))
-            .collect();
+        let tabs = || state.projects.iter().flat_map(|project| &project.tabs);
+        let ids = |tab: &Tab| -> Vec<u64> {
+            let panes = panes(&tab.layout, None).into_iter();
+            panes.map(|pane| pane.id.0).collect()
+        };
+        let mut shown: Vec<u64> = match mix.on_largest {
+            true => tabs().map(ids).max_by_key(Vec::len).unwrap_or_default(),
+            false => tabs().flat_map(ids).collect(),
+        };
+        shown.sort();
+        let tabs: Vec<u64> = tabs().map(|tab| tab.id.0).collect();
         let projects: Vec<u64> = state.projects.iter().map(|p| p.id.0).collect();
         // 0 is the ID of nothing.
         let mut one = |of: &[u64]| match of.len() {
@@ -347,52 +487,61 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
             len => of[next(len)],
         };
         let (project, tab) = (one(&projects), one(&tabs));
-        let (pane, other, any, gone) = (one(&shown), one(&shown), one(&all), one(&hidden));
+        let (mut pane, other, any, gone) = (one(&shown), one(&shown), one(&all), one(&hidden));
+        if mix.on_largest && next(2) == 0 {
+            pane = shown.last().copied().unwrap_or(0);
+        }
         let direction = ["right", "left", "up", "down"][next(4)];
         let folder = format!("/f{}", next(5));
-        let (command, args) = match next(100) {
-            0..4 => ("project.new", json!({"name": format!("p{step}")})),
-            4..6 => (
-                "project.rename",
-                json!({"project": project, "name": format!("q{step}")}),
-            ),
-            6..9 => ("project.remove", json!({"project": project})),
-            9..14 => ("folder.add", json!({"project": project, "folder": folder})),
-            14..18 => (
-                "folder.remove",
-                json!({"project": project, "folder": folder}),
-            ),
-            18..25 => ("tab.new", json!({"project": project})),
-            25..28 => (
-                "tab.rename",
-                json!({"tab": tab, "name": format!("t{step}")}),
-            ),
-            28..30 => ("tab.close", json!({"tab": tab})),
-            30..55 => ("pane.split", json!({"pane": pane, "direction": direction})),
-            55..60 => ("pane.close", json!({"pane": pane})),
-            60..70 => ("pane.hide", json!({"pane": pane})),
-            70..74 => ("pane.show", json!({"pane": gone})),
-            74..82 => (
-                "pane.show",
-                json!({"pane": gone, "beside": other, "direction": direction}),
-            ),
-            82..86 => ("pane.end", json!({"pane": any})),
-            _ => {
+        let mut left = next(100);
+        let (command, _) = (mix.commands.iter())
+            .find(|(_, percent)| match left.checked_sub(*percent) {
+                Some(rest) => {
+                    left = rest;
+                    false
+                }
+                None => true,
+            })
+            .expect("a mix has 100 percent");
+        let args = match *command {
+            "project.new" => json!({"name": format!("p{step}")}),
+            "project.rename" => json!({"project": project, "name": format!("q{step}")}),
+            "project.remove" | "tab.new" => json!({"project": project}),
+            "folder.add" | "folder.remove" => json!({"project": project, "folder": folder}),
+            "tab.rename" => json!({"tab": tab, "name": format!("t{step}")}),
+            "tab.close" => json!({"tab": tab}),
+            "pane.split" => json!({"pane": pane, "direction": direction}),
+            "pane.close" | "pane.hide" => json!({"pane": pane}),
+            "pane.show" if next(3) == 0 => json!({"pane": gone}),
+            "pane.show" => json!({"pane": gone, "beside": other, "direction": direction}),
+            "pane.end" => json!({"pane": any}),
+            "pane.resize" => {
                 let by = next(4000) as f64 / 100.0;
-                let args = json!({"pane": pane, "direction": direction, "by": by});
-                ("pane.resize", args)
+                json!({"pane": pane, "direction": direction, "by": by})
             }
+            other => unreachable!("{other}"),
         };
         let before = state;
         let called = client.call(command, args);
         state = client.state();
         match called {
             // What a refusal means is in other tests. Here, it changes nothing.
-            Err(_) => assert_eq!(state, before, "step {step}: {command}"),
+            Err(reason) => {
+                assert_eq!(state, before, "step {step}: {command}");
+                let closes = ["pane.close", "pane.hide", "pane.end", "tab.close"];
+                let fine = matches!(
+                    reason,
+                    Reason::NoSuchPane | Reason::NoSuchTab | Reason::Hidden
+                );
+                assert!(
+                    fine || !closes.contains(command),
+                    "step {step}: a close is never refused: {command}: {reason:?}"
+                );
+            }
             Ok(called) => {
                 *done.entry(command).or_default() += 1;
                 let new = || called.result["pane"].as_u64().unwrap();
-                match command {
+                match *command {
                     "tab.new" => drop(known.insert(new(), (project, false))),
                     "pane.split" => drop(known.insert(new(), (known[&pane].0, false))),
                     "pane.close" => drop(known.remove(&pane)),
@@ -409,6 +558,7 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
             }
         }
         check(&state, &known, step);
+        reached.see(&state);
         while near_copy.position() != Some(&state.position) {
             near_copy.apply(near.changed()).unwrap();
         }
@@ -423,6 +573,10 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
     assert!(
         done.len() == 14 && done.values().all(|times| *times >= 5),
         "some command was hardly tried: {done:?}"
+    );
+    assert!(
+        reached.panes == 256 && reached.levels == 16 && reached.share < 100,
+        "it did not get to the limits: {reached:?}"
     );
     server.kill();
     assert_eq!(home.serve().client().state().projects, state.projects);
