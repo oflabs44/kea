@@ -3,6 +3,8 @@
 mod arrange;
 mod client;
 mod events;
+#[path = "../common/guard.rs"]
+mod guard;
 mod workers;
 
 use std::collections::BTreeSet;
@@ -666,7 +668,7 @@ fn the_server_passes_on_no_descriptor() {
     let home = Home::new();
     let mut shell = home.command("sh");
     let script = r#"exec 7</dev/null 8>&1; exec "$0" serve"#;
-    shell.args(["-c", script, env!("CARGO_BIN_EXE_kea")]);
+    shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
     let _client = server.client();
     let process = format!("/proc/{}/fdinfo", server.process.id());
@@ -1186,7 +1188,7 @@ fn too_many_clients_are_told_and_do_not_stop_the_saving() {
     let home = Home::new();
     let mut shell = home.command("sh");
     let script = r#"ulimit -n 64; exec "$0" serve"#;
-    shell.args(["-c", script, env!("CARGO_BIN_EXE_kea")]);
+    shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
     let mut first = server.client();
     let mut others: Vec<_> = (1..32).map(|_| server.client()).collect();

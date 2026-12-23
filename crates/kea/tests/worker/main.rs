@@ -4,6 +4,8 @@
 //! that it can see. Those that need real time need it for a rule of the protocol, in seconds.
 
 mod client;
+#[path = "../common/guard.rs"]
+mod guard;
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;

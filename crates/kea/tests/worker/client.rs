@@ -20,6 +20,8 @@ use kea_protocol::worker::{
     Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread, VERSIONS,
 };
 
+use crate::guard::Guard;
+
 /// Far more than anything here takes. A test that needs it has failed.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -47,6 +49,7 @@ pub struct Worker {
     pub process: Child,
     /// Its state folder. Short, because the path of a socket has at most 104 bytes on macOS.
     pub folder: PathBuf,
+    guard: Guard,
 }
 
 impl Worker {
@@ -68,8 +71,14 @@ impl Worker {
                 Err(e) => panic!("{}: {e}", folder.display()),
             }
         };
+        // Not the folder whose name only begins the same.
+        let guard = Guard::new(&format!("{}[ /]", folder.display()), "");
         let process = Worker::command(kea, &folder).spawn().unwrap();
-        Worker { process, folder }
+        Worker {
+            process,
+            folder,
+            guard,
+        }
     }
 
     pub fn command(mut kea: Command, state: &Path) -> Command {
@@ -133,7 +142,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Its programs lose their terminals, and end.
+        // Its programs too. Not each one ends when it loses its terminal.
+        self.guard.end();
         let _ = self.process.kill();
         let _ = self.process.wait();
         let _ = fs::remove_dir_all(&self.folder);

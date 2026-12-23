@@ -18,6 +18,8 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
+use crate::guard::Guard;
+
 /// Far more than anything here takes. A test that needs it has failed.
 pub const LIMIT: Duration = Duration::from_secs(60);
 
@@ -25,7 +27,10 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 pub struct Home {
     pub path: PathBuf,
     profile: String,
+    /// The name of the folder with the state of the profiles.
+    state: &'static str,
     way: Way,
+    guard: Guard,
 }
 
 /// How the server of a home starts workers.
@@ -65,15 +70,17 @@ impl Way {
 impl Home {
     /// The server has the profile `dev`.
     pub fn new() -> Home {
-        Home::with(Way::Session, |_| "dev".to_owned())
+        Home::with(Way::Session, "state", |_| "dev".to_owned())
     }
 
     /// For real workers. They have a profile of their own, because their services share one place.
+    /// Their folder has the name of a variable, which systemd must not replace.
     pub fn with_workers(way: Way) -> Home {
-        Home::with(way, |count| format!("test-{}-{count}", std::process::id()))
+        let profile = |count| format!("test-{}-{count}", std::process::id());
+        Home::with(way, "$HOME", profile)
     }
 
-    fn with(way: Way, profile: impl Fn(u32) -> String) -> Home {
+    fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // Short, because the path of a socket has at most 103 bytes on macOS. A run that was
         // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
@@ -85,7 +92,18 @@ impl Home {
             match fs::create_dir(&path) {
                 Ok(()) => {
                     let profile = profile(count);
-                    return Home { path, profile, way };
+                    let units = match way {
+                        Way::Systemd => format!("kea-{profile}-*"),
+                        Way::Session => String::new(),
+                    };
+                    let guard = Guard::new(&format!("{}/", path.display()), &units);
+                    return Home {
+                        path,
+                        profile,
+                        state,
+                        way,
+                        guard,
+                    };
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("{}: {e}", path.display()),
@@ -94,7 +112,7 @@ impl Home {
     }
 
     pub fn folder(&self) -> PathBuf {
-        self.path.join(format!("state/kea-{}", self.profile))
+        (self.path.join(self.state)).join(format!("kea-{}", self.profile))
     }
 
     pub fn profile(&self) -> &str {
@@ -109,12 +127,23 @@ impl Home {
         self.folder().join("state.json")
     }
 
+    /// The real `kea`, by a path in this home. For a shell that becomes it, so that the guard finds
+    /// it all the same.
+    pub fn own_kea(&self) -> String {
+        let kea = self.path.join("kea");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+        kea.to_str().unwrap().to_owned()
+    }
+
     /// Any program, which sees this home and no profile.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let mut command = Command::new(&program);
+        // The home is in its arguments, so that the guard finds it.
+        let name = Path::new(&program).file_name().unwrap();
         command
+            .arg0(self.path.join(name))
             .env("HOME", &self.path)
-            .env("XDG_STATE_HOME", self.path.join("state"))
+            .env("XDG_STATE_HOME", self.path.join(self.state))
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
             .current_dir(&self.path)
@@ -199,23 +228,9 @@ impl Home {
 }
 
 impl Drop for Home {
-    /// Ends all that the test started, also when it failed. The worker of a test, and each program
-    /// that outlives its terminal, has the path of this home in its arguments.
+    /// Ends all that the test started, also when it failed.
     fn drop(&mut self) {
-        if self.way == Way::Systemd {
-            let units = format!("kea-{}-*", self.profile);
-            let mut end = Command::new("systemctl");
-            let end = end.args(["--user", "kill", "--signal=KILL", &units]);
-            let _ = end.output();
-        }
-        // Again until it finds none: a program that starts others all the time can win a round.
-        for _ in 0..50 {
-            let mut end = Command::new("pkill");
-            match end.args(["-KILL", "-f", &self.mark()]).output() {
-                Ok(out) if out.status.success() => {}
-                _ => break,
-            }
-        }
+        self.guard.end();
         let _ = fs::remove_dir_all(&self.path);
     }
 }
