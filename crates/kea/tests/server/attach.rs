@@ -15,10 +15,10 @@ use crate::workers::tab;
 const DETACH: &[u8] = b"\x11\x11";
 
 /// A pane that attaches to another one, and then says how that ended and whether its terminal is
-/// as before.
+/// as before. With job control, as a shell of a person, so that a signal can stop it.
 fn attaches(home: &Home, kea: &str, pane: u64) -> u64 {
     let script = format!(
-        r#"before=$(stty -g)
+        r#"set -m; before=$(stty -g)
         sh -c 'echo $$ > "$0attach"; exec "$1" attach {pane}' "$0" "{kea}"; code=$?
         [ "$before" = "$(stty -g)" ] || echo changed
         echo "code $code"; exec sleep 1000"#
@@ -220,7 +220,8 @@ fn an_answer_that_comes_late_is_not_typed_into_the_shell() {
         person.shows("ready").await;
         person.input.send(DETACH).await;
         sleep(Duration::from_millis(10)).await;
-        person.input.send(b"\x1b]5522;late\x1b\\").await;
+        // Text, so that it would be seen.
+        person.input.send(b"late").await;
         person.shows("over").await;
         person.input.send(b"end\r").await;
         person.shows("end").await;
