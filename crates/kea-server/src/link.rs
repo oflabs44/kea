@@ -47,6 +47,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(10);
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 /// The most output of one worker that waits for the engine, in bytes. Then its connection waits.
 const WAITS: usize = 256 << 10;
+/// The server answers no question that is older, in ms.
+const FRESH: u64 = 1000;
 
 /// Why a job is not done.
 #[derive(Debug)]
@@ -117,6 +119,17 @@ impl Job {
 pub struct Link(mpsc::UnboundedSender<Job>);
 
 impl Link {
+    /// One without a worker, and what the engine says over it.
+    #[cfg(test)]
+    pub fn to_nobody() -> (Link, impl FnMut() -> Option<Vec<u8>>) {
+        let (give, mut jobs) = mpsc::unbounded_channel();
+        let said = move || match jobs.try_recv() {
+            Ok(Job::Say(said)) => Some(said.bytes),
+            _ => None,
+        };
+        (Link(give), said)
+    }
+
     pub async fn start(&self, start: Start, size: Size) -> Result<(), Trouble> {
         self.give(|reply| Job::Start(Box::new(start), size, reply))
             .await
@@ -567,7 +580,7 @@ impl Talk<'_> {
             bytes: &said.bytes,
         };
         match input.encode() {
-            Ok(frame) if engine::is_fresh(said.asked, sys::now()) => self.write(&frame).await,
+            Ok(frame) if sys::now().0 <= said.asked.0 + FRESH => self.write(&frame).await,
             // One that is too long for a frame answers more than any program can read.
             Ok(_) | Err(_) => Ok(()),
         }

@@ -3,6 +3,7 @@ use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::time::Duration;
 
 use kea_protocol::worker::Time;
 
@@ -52,6 +53,17 @@ pub fn now() -> Time {
     // SAFETY: Writes to a local. It cannot fail: both systems have the clock.
     unsafe { libc::clock_gettime(CLOCK, &mut time) };
     Time(time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
+}
+
+/// How long this thread has used a processor. A busy machine does not make it longer.
+pub fn busy() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: Writes to a local. It cannot fail: both systems have the clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 /// The shell in the user's record.
