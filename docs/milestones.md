@@ -1,0 +1,80 @@
+# Kea: milestones
+
+Seven steps, A to G. Each ends with something Oladayo can try, and with a clear check. The next one starts after Oladayo says yes to the one before.
+
+The rules for all of them:
+
+- Every action is a command from its first day, and the main tests drive Kea through commands.
+- Remote is not added later: from B on, each check runs on one machine and between the Mac and the PC.
+- While we build, Kea uses its own profile (`dev`): its own socket, settings, and state folders. `kea-v1` is installed on the Mac and must keep working.
+- Before each milestone, look at `docs/references.md` and write down what we copy, what we adapt, and what we do differently.
+
+## A. Prove the risky parts
+
+Small throwaway trials, in `trials/`, not the product. Each ends with a short record in `docs/decisions/`: the question, what we measured, the decision.
+
+1. **A plugin that reloads live.** A view in Rune's script engine changes while the app runs, keeps its state, and survives a broken version. Its background part runs in its own process. Decides: the view engine, and the runtime of the plugin host.
+2. **Typing delay.** A key goes from the Mac to a program on the PC and back to the screen, at home and over Tailscale's relay, compared with Rex on the same path. Decides: the limit we accept, and if typing prediction is needed early.
+3. **Kea owns the layout, Neovim edits.** Two editor panes from one Neovim, in a layout that Kea controls. `:split`, `:q`, and `Ctrl+W` move Kea's panes. Decides: how an editor pane maps to a Neovim window.
+4. **Work outlives the server.** A worker keeps a program running while its server is killed and started again, on Linux under systemd and on macOS. Decides: how the server starts workers.
+
+**Done when:** the four records are written, and `docs/architecture.md` has no "(to prove)" left.
+
+## B. The server, without a window
+
+The workspace, the protocol, the server, the worker, and the `kea` command line. Projects, tabs, panes, folders, hidden panes, and terminals. State on disk. Events. Status reports from programs. Connection over SSH.
+
+**You can try:** start Claude in a project on the PC with `kea`, close everything, and attach to it from the Mac's terminal.
+
+**Done when:**
+- a program goes on through a server restart, and through closing the Mac;
+- a client that was away gets the right state again;
+- `kea agents --on pc` shows each agent and its status;
+- one very noisy terminal does not slow another down.
+
+## C. The app
+
+The Rune window: machines and projects in a sidebar, tabs, panes, native terminals, floating panes, hidden panes. The leader, the hints, the command panel. Settings and themes that apply when saved.
+
+**You can try:** a day of terminal and agent work in Kea in place of Rex, on the Mac, with projects on the PC.
+
+**Done when:**
+- typing is within the limit from A;
+- you never press `i` in a terminal;
+- no key and no colour is hardcoded;
+- each action in the window exists as a command.
+
+## D. The editor
+
+Neovim, drawn natively, one per folder, with Kea's layout. The shared leader with your own mappings in the hints. Command line, messages, completion, hover cards. Much of this comes from `kea-v1`.
+
+**You can try:** read and edit code in a project with two repositories, one of them on the PC.
+
+**Done when:** your own Neovim setup works in it, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
+
+## E. Plugins
+
+The plugin host, the manifest, permissions, live reload, views in the three places, and the ready parts (code, diff, lists). `kea skill` teaches an agent to write one. Two real plugins prove it: the Claude Code integration, and a pull request watcher.
+
+**You can try:** tell an agent in a pane what you want, and watch the plugin appear.
+
+**Done when:**
+- Claude Code, Pi, and Codex can each write a small plugin that works;
+- a broken plugin harms nothing, and the agent can read why;
+- the pull request watcher works from the command line with no view open.
+
+## F. Machines that work together
+
+Servers as clients of each other, messages between panes with a receipt, the three access levels, and granting access in the app.
+
+**You can try:** an orchestrator on the Mac asks one on the PC for its state and gets the answer.
+
+**Done when:** an agent with the default level cannot read a screen or type on the other machine, and a message to a sleeping machine is reported as not delivered.
+
+## G. Your daily tool
+
+Resume after a reboot, install and update on both machines, a diff plugin, polish, and speed. The `dev` profile becomes the normal one, and `kea-v1` is retired.
+
+**You can try:** a full week in Kea, without Rex and without `kea-v1`.
+
+**Done when:** you say so.

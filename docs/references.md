@@ -1,0 +1,48 @@
+# On the shoulders of giants
+
+Before you build a part, look at how these projects did it. Then write down one of three answers in the task or the decision record:
+
+- **Copy:** it fits as it is.
+- **Adapt:** the idea fits, and this is what we change.
+- **Differ:** it does not fit, and this is why.
+
+## The projects
+
+| Project | Where (on the PC) | Licence | How we may use it |
+| --- | --- | --- | --- |
+| **Kea v1** | `~/code/oflabs44/kea-v1` | MIT, ours | Copy. Never edit it. |
+| **Pi Roam** | `~/code/research/pi`, `apps/roam` | MIT | Copy with its notice |
+| **OpenCode** | `~/code/research/opencode`, `packages/desktop` | MIT | Copy with its notice |
+| **Rune** | the Cargo checkout, or github.com/anomalyco/rune | MIT | Our UI library |
+| **Rex** | https://www.superlogical.com/rex/docs/llms.txt | closed | Learn from its docs and behaviour |
+
+- The local clones can be old. In the research clones, `main` or `dev` is behind the remote: run `git fetch`, then read with `git show origin/main:<path>` (Pi) or `git show origin/dev:<path>` (OpenCode). Do not switch their branches: they have other users.
+- In the older Pi commits, Pi Roam is named `p4` (`apps/p4`).
+- The OpenCode desktop app on Rune exists only on the newer `dev`. The older checkout still has the Electron one.
+- When you copy code, add its notice to `NOTICE.md` in the same commit.
+
+## Where to look
+
+| Question | Look at |
+| --- | --- |
+| How does a server run one process per unit of work, and restart it? | Pi Roam: `docs/base.md` ("Session workers and the runner"), `src/supervisor.ts`, `src/worker.ts` |
+| How does a process hold terminals and hand them to a new owner? | OpenCode: `packages/process-daemon` (`README.md`, `SPEC.md`), and `packages/desktop/apps/desktop/src/workspace/servers/sidecar/pty_handoff.rs` |
+| How do we hold a terminal's state and give it to a later client? | Kea v1: branch `kea-serve`, `crates/serve/src/` (`screen.rs`, `protocol.rs`, `pty.rs`) |
+| How does a Rune app talk to several servers and reconnect? | OpenCode: `packages/desktop/crates/opencode-servers`, `crates/opencode-kit` |
+| How does a plugin look, load, and reload? | Pi Roam: `docs/plugins.md`, `docs/writing-plugins.md`. OpenCode: `packages/desktop/crates/opencode-plugin-spec/docs/` |
+| How do we show script views in Rune? | Rune: `crates/rune-psychoscript/README.md`, `examples/psychoscript-panel`. OpenCode: `packages/desktop/crates/opencode-plugin-runtime` |
+| How do we draw code and diffs natively? | OpenCode: `packages/desktop/crates/opencode-code-view` |
+| How do we draw a terminal in Rune? | Kea v1: `src/vt.rs`, `src/pane.rs`. OpenCode: `packages/desktop/crates/terminal` |
+| How do we draw Neovim natively? | Kea v1: `src/nvim.rs`, `src/cells.rs`, `src/overlays.rs`, `src/editor.lua`, `src/chrome.lua` |
+| How do agents drive the app, and learn how? | Kea v1: `src/commands.rs`, `src/control.rs`, `src/skill.rs`. Rex: `rex skill show`, its CLI and Server API docs |
+| How do keys, sequences, and settings work? | Rex: Key Sequences, Key Modes, Configuration File. Kea v1: `src/hints.rs`, `src/settings.rs` |
+| How do programs report status, and resume? | Rex docs: Program Status Protocol, Program Resume Protocol. Kea v1: `status.rs`, `resume.rs` in `crates/serve/src/` on `kea-serve` |
+| How does Rex reach another machine, and forward ports? | Rex docs: the Server section |
+| How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
+
+## What we already chose to do differently
+
+- **From Pi Roam:** our workers outlive the server, because a terminal cannot start again from a store. We leave out people, roles, sharing, and places inside places.
+- **From OpenCode:** the owner of the terminals is not one connection. When it goes, the programs go on, with no time limit.
+- **From Kea v1:** the server owns the layout, not Neovim. A project is not a folder. There is no Normal mode in terminals. The command line has no `ctl`.
+- **From Rex:** the editor is native, and plugins can bring their own views.
