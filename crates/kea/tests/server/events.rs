@@ -193,6 +193,8 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
     let args = json!({"name": "shop", "folder": folder});
     agent.call("project.new", args).unwrap();
     let mut slow = Follower::start(&home, &["--json"], Stdio::piped());
+    let (never, theirs) = UnixStream::pair().unwrap();
+    let full = Follower::start(&home, &["--json"], OwnedFd::from(theirs));
     let mut output = slow.output();
     let mut copy = StateCopy::default();
     let mut follow = |copy: &mut StateCopy| {
@@ -221,14 +223,18 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
         agent.call("project.rename", args).unwrap();
     }
     drop(output);
-    let (status, error) = slow.end();
-    assert!(status.success() && error.is_empty(), "{status}: {error}");
+    // And one that never read, while a line waits that has no room at all. Linux has an error of
+    // its own for that.
+    drop(never);
+    for follower in [slow, full] {
+        let (status, error) = follower.end();
+        assert!(status.success() && error.is_empty(), "{status}: {error}");
+    }
 }
 
-/// Also when it does not block: the flag for that belongs to the pipe, and another program that has
-/// it can set it.
+/// The flag that says so belongs to the pipe, and another program that has it can set it.
 #[test]
-fn events_come_whole_to_an_output_that_is_full() {
+fn events_come_whole_to_an_output_that_does_not_block() {
     let home = Home::new();
     let server = home.serve();
     let mut agent = server.client();
@@ -246,13 +252,8 @@ fn events_come_whole_to_an_output_that_is_full() {
     // SAFETY: the descriptor is open, and this only sets a flag of it.
     let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     assert_eq!(set, 0);
-    // The end of a blocked write has an error of its own.
-    let blocking = UnixStream::pair().unwrap();
-    let outputs: [(OwnedFd, OwnedFd); 3] = [
-        (ours.into(), theirs.into()),
-        (reader.into(), writer.into()),
-        (blocking.0.into(), blocking.1.into()),
-    ];
+    let outputs: [(OwnedFd, OwnedFd); 2] =
+        [(ours.into(), theirs.into()), (reader.into(), writer.into())];
     for (ours, theirs) in outputs {
         let follower = Follower::start(&home, &["--json"], theirs);
         let mut ours = BufReader::new(File::from(ours));
