@@ -174,11 +174,11 @@ impl Task {
             return;
         };
         for asked in self.asked.into_values() {
-            use io::ErrorKind::{BrokenPipe, ConnectionReset};
+            use io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
             // The other side was closed before it got all of the request, or with the request
             // still unread in it. macOS does not tell the second from an end after the reading.
             // When something was written after it, that can be what was not read.
-            let not_read = matches!(end, End::Io(BrokenPipe | ConnectionReset, _));
+            let not_read = matches!(end, End::Io(BrokenPipe | ConnectionReset | NotConnected, _));
             asked
                 .waiting
                 .fail(match not_read && asked.end == self.total {

@@ -120,6 +120,13 @@ impl Filter {
                     out.push(byte);
                 }
             }
+            // No sequence has these. One could be a control character of 2 bytes, so nothing of the
+            // sequence goes out.
+            State::Dcs if !byte.is_ascii() => self.to(State::Dropped(Text::Inside)),
+            State::Escape | State::Csi if !byte.is_ascii() => {
+                self.to(State::Text);
+                self.byte(byte, out);
+            }
             State::Escape => {
                 self.held.push(byte);
                 match (byte, self.held.len()) {
@@ -377,6 +384,9 @@ mod tests {
         assert_eq!(passed("\x1bPq#0\x1b[6nx"), "\x1bPq#0\x1b\\x");
         assert_eq!(passed("\x1b]0;a\u{9c}\u{9b}6n\x07y"), "y");
         assert_eq!(passed("\x1bPq\u{9c}\u{9b}6n\x1b\\y"), "\x1bPq6n\x1b\\y");
+        assert_eq!(passed("\x1bP\u{9b}6n\x1b\\y"), "y");
+        assert_eq!(passed("\x1b[\u{9b}>q"), ">q");
+        assert_eq!(passed("\x1b(\u{9b}6né"), "6né");
         assert_eq!(passed("\x1b_G\x1b[6nx"), "x");
         assert_eq!(passed("\x1b\r[6nx"), "\rx");
         assert_eq!(passed("\x1b\x7f[6nx"), "x");

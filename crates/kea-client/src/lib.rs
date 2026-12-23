@@ -105,7 +105,9 @@ impl Connection {
                 io::ErrorKind::NotFound
                 | io::ErrorKind::ConnectionRefused
                 // It ended before it accepted this one.
-                | io::ErrorKind::ConnectionReset => Error::NoServer,
+                | io::ErrorKind::ConnectionReset
+                // On macOS.
+                | io::ErrorKind::NotConnected => Error::NoServer,
                 _ => e.into(),
             })?;
         let build = env!("CARGO_PKG_VERSION").to_owned();
