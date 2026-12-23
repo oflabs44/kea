@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kea_protocol::frame;
@@ -551,13 +551,19 @@ fn nobody_sees_the_worker_die_when_the_copy_takes_over() {
 
 // ---- The hand-over, from the side of an old binary ----
 
-/// Runs the new binary, gives it this, and says what it answers. It must leave everything alone.
-fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover::Tell> {
-    let worker = old();
-    let folder = worker.folder.join("other");
-    fs::create_dir(&folder).unwrap();
+/// Runs the new binary in this folder and gives it this, with program 7, which is this process.
+/// Gives its connection and what it answers.
+fn hand_over(
+    folder: &Path,
+    pid: u32,
+    change: impl Fn(&mut handover::Worker),
+    more: &[u8],
+) -> (Child, UnixStream, Option<handover::Tell>) {
+    fs::create_dir(folder).unwrap();
     let listener = UnixListener::bind(folder.join("socket")).unwrap();
-    let lock = File::open(&folder).unwrap();
+    // As a real worker has it.
+    listener.set_nonblocking(true).unwrap();
+    let lock = File::open(folder).unwrap();
     let (output, _program) = std::io::pipe().unwrap();
     let output = OwnedFd::from(output);
     let (mut ours, theirs) = UnixStream::pair().unwrap();
@@ -583,12 +589,12 @@ fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover
             Ok(())
         });
     }
-    let mut kea = kea.spawn().unwrap();
+    let kea = kea.spawn().unwrap();
     drop(theirs);
 
     let mut about = handover::Worker {
         versions: handover::VERSIONS,
-        state: folder.clone().into_os_string().into(),
+        state: folder.as_os_str().to_owned().into(),
         project: "shop".into(),
         machine: MachineId::try_from(MACHINE.to_owned()).unwrap(),
         listener: kept[0],
@@ -601,7 +607,7 @@ fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover
     let handed = handover::Program {
         listed: wire::Program {
             program,
-            pid: kea.id(),
+            pid,
             command: text("true"),
             folder: text("/"),
             kind: wire::Kind::Plain,
@@ -636,7 +642,15 @@ fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover
         },
         _ => None,
     };
-    // Nobody says that it is the worker now.
+    (kea, ours, answer)
+}
+
+/// What the new binary answers. Nobody says that it is the worker now, so it must leave everything
+/// alone.
+fn offer(change: impl Fn(&mut handover::Worker), more: &[u8]) -> Option<handover::Tell> {
+    let worker = old();
+    let folder = worker.folder.join("other");
+    let (mut kea, ours, answer) = hand_over(&folder, std::process::id(), change, more);
     drop(ours);
     let until = Instant::now() + Duration::from_secs(10);
     while kea.try_wait().unwrap().is_none() && Instant::now() < until {
@@ -673,6 +687,55 @@ fn a_new_binary_skips_what_it_does_not_know_and_refuses_what_it_cannot_read() {
         bytes: b"x",
     };
     assert_eq!(offer(|_| {}, &hole.encode().unwrap()), None);
+}
+
+/// A process that is gone when the test ends, also when that fails.
+struct Guarded(Child);
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_process_that_started_at_another_time_is_a_stranger() {
+    let around = old();
+    let mut stranger = Command::new("sleep");
+    stranger.arg("1000");
+    #[expect(
+        unsafe_code,
+        reason = "a signal to the session must be able to reach it"
+    )]
+    // SAFETY: Between `fork` and `exec` it only makes a session.
+    unsafe {
+        stranger.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut stranger = Guarded(stranger.spawn().unwrap());
+    let folder = around.folder.join("other");
+    let (process, mut ours, answer) = hand_over(&folder, stranger.0.id(), |_| {}, &[]);
+    let worker = Worker { process, folder };
+    let go = handover::Tell::Go { copy: 1 }.encode().unwrap();
+    std::io::Write::write_all(&mut ours, &go).unwrap();
+
+    let (mut server, programs) = worker.serve();
+    let program = ProgramId(7);
+    let inspect = server.ask(Ask::Inspect { program }).map(|_| ());
+    let signal = server.signal(7, Target::Session, Signal::Kill);
+    let only = server.signal(7, Target::Program, Signal::Kill);
+    assert!(answer.is_some());
+    assert_eq!(
+        (inspect, signal),
+        (Err(Reason::Unproven), Err(Reason::Unproven))
+    );
+    assert_eq!(only, Err(Reason::Ended));
+    assert_eq!(programs[0].state, ProgramState::Ended(Exit::Unknown));
+    let lives = stranger.0.try_wait().unwrap().is_none();
+    assert!(lives, "nobody touched it");
 }
 
 // ---- How long it takes ----

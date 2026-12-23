@@ -321,6 +321,9 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 | --- | --- |
 | field 22 of `/proc/<pid>/stat`, in steps of 10 ms | `proc_pidinfo` with `PROC_PIDTBSDINFO`, in µs |
 
+- The worker checks it right before each signal, and right after it made a list. A program without this time is never proven.
+- **A gap stays:** between the check and the signal, the program can end and its ID go to another process. It is a very short time, and the IDs would have to come round in it. On Linux, `pidfd_send_signal` can close it later.
+- A signal to the `session` looks for new processes only while the program itself lives.
 - Why not a handle (`pidfd`, `kqueue`): a `kqueue` goes through neither `fork` nor `exec`, so a second update could not keep the proof on macOS. A number goes through both, and through the hand-over.
 - `foreground` and `program` are refused with `ended` after the end, as always. So `unproven` comes for `session` and `inspect` then.
 - Nothing tells the worker about the end of such a program, so it looks once a second. `ended` can come that much later.

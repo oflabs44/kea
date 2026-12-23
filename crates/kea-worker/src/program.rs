@@ -394,7 +394,12 @@ impl Program {
         }
     }
 
-    /// Whether the process ID is still the one of this program, for sure.
+    /// Whether the process ID is still the one of this program, for sure. Everything that uses the
+    /// ID asks this last: right before a signal, and right after a list, which is then of this
+    /// program too.
+    ///
+    /// Between this and the signal is a very short time in which the program can end and its ID go
+    /// to a stranger. On Linux, `pidfd_send_signal` can close this gap later.
     fn prove(&self) -> Result<(), No> {
         let proven = match self.tie {
             Tie::Child => true,
@@ -408,24 +413,30 @@ impl Program {
             .ok_or_else(|| no(Reason::Unproven, why))
     }
 
+    /// Every process in the session of this program.
+    fn session(&self) -> Result<Vec<Process>, No> {
+        let all = sys::session(self.pid).map_err(|e| system(&e))?;
+        self.prove()?;
+        Ok(all)
+    }
+
     pub fn signal(&self, to: Target, signal: Signal) -> Result<(), No> {
-        let over = self.ended().is_some();
-        if !over || to == Target::Session {
-            self.prove()?;
-        }
-        let sent = match to {
+        let to = match to {
             Target::Foreground if matches!(self.kind, Kind::Plain) => {
                 return Err(no(Reason::NoTerminal, "the program has no terminal"));
             }
-            Target::Foreground | Target::Program if over => return Err(ended()),
-            Target::Foreground => sys::session(self.pid).and_then(|all| {
-                self.foreground(&all)
-                    .map_or(Ok(()), |group| sys::signal(Receiver::Group(group), signal))
-            }),
-            Target::Program => sys::signal(Receiver::Process(self.pid), signal),
-            Target::Session => self.signal_session(signal),
+            Target::Foreground | Target::Program if self.ended().is_some() => return Err(ended()),
+            Target::Foreground => match self.foreground(&self.session()?) {
+                Some(group) => Receiver::Group(group),
+                None => return Ok(()),
+            },
+            Target::Program => {
+                self.prove()?;
+                Receiver::Process(self.pid)
+            }
+            Target::Session => return self.signal_session(signal),
         };
-        sent.map_err(|e| system(&e))
+        sys::signal(to, signal).map_err(|e| system(&e))
     }
 
     /// The group in the foreground of the terminal, if one of these processes of the session is in
@@ -439,16 +450,24 @@ impl Program {
     /// Signals every process of the session, and looks again until there is no new one. An error
     /// only when no process could get it: one of another user, such as `sudo`, cannot.
     ///
-    /// Between the list and the signal is a very short time in which a process can end and its
-    /// number go to a stranger. On Linux, a `pidfd` can close this gap later.
-    fn signal_session(&self, signal: Signal) -> io::Result<()> {
+    /// After a way back, it can look again only while the program itself lives. The gap of
+    /// [`Program::prove`] is here for each process of the list.
+    fn signal_session(&self, signal: Signal) -> Result<(), No> {
         /// A program that starts others all the time must not hold up the worker.
         const MOST_LOOKS: usize = 20;
         let mut known = BTreeSet::new();
         let (mut reached, mut denied) = (false, None);
         for _ in 0..MOST_LOOKS {
             let mut found = false;
-            for process in sys::session(self.pid)? {
+            let all = match self.session() {
+                // The signal ended the program, and with it the proof.
+                Err(No {
+                    reason: Reason::Unproven,
+                    ..
+                }) if !known.is_empty() => break,
+                all => all?,
+            };
+            for process in all {
                 if known.insert(process.pid) {
                     found = true;
                     match sys::signal(Receiver::Process(process.pid), signal) {
@@ -462,14 +481,13 @@ impl Program {
             }
         }
         match denied {
-            Some(e) if !reached => Err(e),
+            Some(e) if !reached => Err(system(&e)),
             _ => Ok(()),
         }
     }
 
     pub fn inspect(&self) -> Result<Processes, No> {
-        self.prove()?;
-        let mut processes = sys::session(self.pid).map_err(|e| system(&e))?;
+        let mut processes = self.session()?;
         let foreground = match (&self.kind, self.life) {
             (Kind::Terminal { .. }, Life::Running) => self.foreground(&processes),
             _ => None,
