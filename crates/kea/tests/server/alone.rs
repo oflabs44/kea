@@ -23,6 +23,7 @@ both_ways! {
     a_server_that_cannot_start_says_why
     a_command_waits_for_a_server_that_somebody_else_started
     a_server_keeps_no_file_of_its_command
+    a_server_has_the_folder_of_its_command
     a_stopped_server_leaves_the_programs
 }
 
@@ -234,6 +235,18 @@ fn a_server_keeps_no_file_of_its_command(way: Way) {
     eventually("the lock is free", || {
         fs::File::open(&path).unwrap().try_lock().is_ok()
     });
+}
+
+/// The user's systemd can have variables that the command does not have. This sees it only where it
+/// has this one.
+fn a_server_has_the_folder_of_its_command(way: Way) {
+    let (home, kea) = home(way);
+    let mut start = home.command(&kea);
+    start.env_remove("XDG_STATE_HOME");
+    let out = start.args(["server", "start"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let folder = format!(".local/state/kea-{}/socket", home.profile());
+    assert!(home.path.join(folder).exists());
 }
 
 /// A server that is just ending, at two moments.

@@ -126,9 +126,14 @@ impl Launch<'_> {
         let mut errors = OsString::from("--property=StandardError=truncate:");
         errors.push(&self.errors);
         run.arg(errors);
-        for name in self.env.iter().filter(|name| env::var_os(name).is_some()) {
-            // Without the value, which others could read in the arguments.
-            run.args(["--setenv", name]);
+        for name in self.env {
+            match env::var_os(name) {
+                // Without the value, which others could read in the arguments.
+                Some(_) => run.args(["--setenv", name]),
+                // systemd has some of its own. With another `XDG_STATE_HOME`, a server would have
+                // another folder, and nobody would find it.
+                None => run.arg(format!("--property=UnsetEnvironment={name}")),
+            };
         }
         let words = || std::iter::once(&self.binary).chain(self.args);
         let is_plain = |word: &&OsStr| !word.as_bytes().contains(&b'$');
