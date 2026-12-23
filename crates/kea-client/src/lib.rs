@@ -1,10 +1,20 @@
 //! The other end of the server: finds it, connects, and asks. The command line uses it, and the
 //! app will.
+//!
+//! # What the milestone of the app must change
+//!
+//! A [`Connection`] does one thing at a time: [`Connection::call`] and [`Connection::changed`] both
+//! need all of it. So the app could not follow the changes while a call is open, and a call that is
+//! dropped halfway can cost the connection. The app needs **one task that reads and writes, and a
+//! handle that can be copied**. The task then writes each request whole, also when nobody waits for
+//! its answer any more.
+//!
+//! The protocol does not change for that. Each request has an `id`, answers can come in any order,
+//! and events can come between them.
 
 mod copy;
 mod profile;
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -35,8 +45,18 @@ pub struct Connection {
     buffer: Vec<u8>,
     /// The ID of the last request.
     last: u64,
-    /// Changes that came while a request waited for its answer.
-    changes: VecDeque<Changed>,
+    requests: Requests,
+    /// What came while a request waited for its answer. One and not a list: nobody may ever take
+    /// it, and the server cannot see that, because this client reads everything.
+    waiting: Option<Changed>,
+}
+
+/// What the server got of the requests.
+enum Requests {
+    Whole,
+    /// The writing of one began and did not end. The server takes what comes next for the rest
+    /// of it, so nothing can be asked any more.
+    Cut,
 }
 
 #[derive(Debug)]
@@ -91,7 +111,8 @@ impl Connection {
             stream,
             buffer: Vec::new(),
             last: 0,
-            changes: VecDeque::new(),
+            requests: Requests::Whole,
+            waiting: None,
         };
         let build = env!("CARGO_PKG_VERSION").to_owned();
         let hello = Hello {
@@ -122,6 +143,9 @@ impl Connection {
         Ok(commands.commands)
     }
 
+    /// Do not drop it before it ends, for example with a time limit: when a part of the request
+    /// was written, the connection is of no use, and everything after that is refused with
+    /// [`Error::Lost`]. After a drop, open a new connection. The command can still have been done.
     pub async fn call(
         &mut self,
         command: String,
@@ -137,12 +161,14 @@ impl Connection {
         Ok(())
     }
 
-    /// Waits for the next change. It can be dropped at any moment without losing one.
+    /// Waits for the next change. Several that came during a call are one. It can be dropped at
+    /// any moment without losing one.
     pub async fn changed(&mut self) -> Result<Changed, Error> {
+        self.check()?;
+        if let Some(changed) = self.waiting.take() {
+            return Ok(changed);
+        }
         loop {
-            if let Some(changed) = self.changes.pop_front() {
-                return Ok(changed);
-            }
             match self.next().await? {
                 FromServer::Event(Event::Changed(changed)) => return Ok(changed),
                 FromServer::Refused(refused) if refused.id.is_none() => {
@@ -154,6 +180,7 @@ impl Connection {
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
+        self.check()?;
         self.last += 1;
         let asked = RequestId::Number(self.last);
         self.write(ask.encode(&asked)).await?;
@@ -170,7 +197,12 @@ impl Connection {
                 FromServer::Refused(refused) if refused.id.is_none() => {
                     return Err(Error::Lost(refused.why));
                 }
-                FromServer::Event(Event::Changed(changed)) => self.changes.push_back(changed),
+                FromServer::Event(Event::Changed(changed)) => {
+                    self.waiting = Some(match self.waiting.take() {
+                        Some(before) => copy::join(before, changed),
+                        None => changed,
+                    });
+                }
                 // For an earlier request that nobody waits for any more, or from a newer server.
                 FromServer::Answer { .. }
                 | FromServer::Refused(_)
@@ -181,9 +213,23 @@ impl Connection {
         }
     }
 
+    fn check(&self) -> Result<(), Error> {
+        match self.requests {
+            Requests::Whole => Ok(()),
+            Requests::Cut => {
+                let why = "a request before was not written whole, so a new connection is needed";
+                Err(Error::Lost(why.to_owned()))
+            }
+        }
+    }
+
     async fn write(&mut self, frame: Result<Vec<u8>, frame::TooLong>) -> Result<(), Error> {
         let frame = frame.map_err(|e| Error::Lost(e.to_string()))?;
-        Ok(self.stream.write_all(&frame).await?)
+        // It stays so when this is dropped, or fails.
+        self.requests = Requests::Cut;
+        self.stream.write_all(&frame).await?;
+        self.requests = Requests::Whole;
+        Ok(())
     }
 
     async fn next(&mut self) -> Result<FromServer, Error> {

@@ -510,16 +510,27 @@ pub fn folder(path: Text) -> String {
     clean(&OsString::from(path).to_string_lossy())
 }
 
-/// A text without the characters that a terminal would obey. A path can have some.
+/// A text without the characters that a terminal would obey, and without those that turn or hide
+/// text. A path or a name can have some.
 pub fn clean(text: &str) -> String {
     let mut clean = String::new();
     for c in text.chars() {
-        match c.is_control() {
+        match c.is_control() || turns_or_hides(c) {
             true => clean.extend(c.escape_default()),
             false => clean.push(c),
         }
     }
     clean
+}
+
+/// The Unicode characters for the direction of text, those without a width, and the two that end a
+/// line. They also join some emoji and some letters, which then come apart. That is better than
+/// a name that looks like another one.
+fn turns_or_hides(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 /// Any result, by its shape alone. A field without a value is left out: a word for it could also

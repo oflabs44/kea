@@ -5,6 +5,26 @@ use kea_protocol::state::{Position, Project};
 
 use crate::Error;
 
+/// Two changes as one, by the rule in `docs/protocol.md`, "Events": it says what is, and not each
+/// step. It is never larger than the state.
+pub fn join(before: Changed, after: Changed) -> Changed {
+    let Changed {
+        position,
+        projects,
+        mut changed,
+    } = after;
+    for old in before.changed {
+        if projects.contains(&old.id) && changed.iter().all(|new| new.id != old.id) {
+            changed.push(old);
+        }
+    }
+    Changed {
+        position,
+        projects,
+        changed,
+    }
+}
+
 /// A copy of the projects of a server, which each [`Changed`] brings up to date. The rule is in
 /// `docs/protocol.md`, "Events".
 #[derive(Default)]

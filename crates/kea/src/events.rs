@@ -1,7 +1,9 @@
 //! `kea events`: prints each change of the server as it comes.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{self, ErrorKind, Write};
+use std::os::fd::AsFd;
 
 use kea_client::{Connection, Layout, PaneId, Project, StateCopy, TabId, Text};
 use tokio::io::Interest;
@@ -12,14 +14,14 @@ use crate::cli::{Failure, clean, folder};
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
 pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failure> {
+    let cannot_write = |e| Failure::Other(format!("cannot write the output: {e}"));
+    let output = Output::new().map_err(cannot_write)?;
     connection.subscribe(None).await?;
     let mut copy = StateCopy::default();
-    let closed = output_closed();
-    tokio::pin!(closed);
     loop {
         let changed = tokio::select! {
             changed = connection.changed() => changed?,
-            () = &mut closed => return Ok(()),
+            () = output.closed() => return Ok(()),
         };
         let text = if json {
             let line = serde_json::to_string(&changed);
@@ -34,36 +36,95 @@ pub async fn follow(mut connection: Connection, json: bool) -> Result<(), Failur
                 false => lines(revision, &before, copy.projects()),
             }
         };
-        let mut out = io::stdout();
-        match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        match output.write(text.as_bytes()).await {
             Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::BrokenPipe => return Ok(()),
-            Err(e) => return Err(Failure::Other(format!("cannot write the output: {e}"))),
+            // Linux says "reset" when a reader closed its socket with something unread in it.
+            Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+                return Ok(());
+            }
+            Err(e) => return Err(cannot_write(e)),
         }
     }
 }
 
-/// Ends when the reader of the output is gone, as in `kea events | head -1`. Without it, that
-/// would wait for one more change. Never ends for an output that cannot tell, such as a file.
-#[expect(
-    unsafe_code,
-    reason = "tokio cannot check that a descriptor stays open"
-)]
-async fn output_closed() {
-    // Linux reports a closed pipe as an error, and macOS as the end of what can be read.
-    let interest = Interest::READABLE | Interest::ERROR;
-    // SAFETY: nothing in this program closes or replaces the standard output.
-    if let Ok(output) = unsafe { AsyncFd::register_with_interest(io::stdout(), interest) } {
-        while let Ok(mut guard) = output.ready(interest).await {
-            let ready = guard.ready();
-            if ready.is_error() || ready.is_read_closed() || ready.is_write_closed() {
-                return;
-            }
-            // Only input, such as keys in a terminal.
-            guard.clear_ready();
-        }
+/// The standard output, without a buffer.
+enum Output {
+    /// A pipe, a socket, or a terminal: the system tells when it can take more, and when its
+    /// reader is gone.
+    Watched(AsyncFd<File>),
+    /// The system has nothing to tell, as for a file.
+    Plain(File),
+}
+
+impl Output {
+    #[expect(
+        unsafe_code,
+        reason = "tokio cannot check that a descriptor stays open"
+    )]
+    fn new() -> io::Result<Output> {
+        let file = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+        // Only for writing: see `closed`.
+        // SAFETY: the file is a copy of the standard output that only the `AsyncFd` has, and it is
+        // never replaced.
+        let watched = unsafe { AsyncFd::register_with_interest(file, Interest::WRITABLE) };
+        Ok(match watched {
+            Ok(watched) => Output::Watched(watched),
+            Err(e) => Output::Plain(e.into_parts().0),
+        })
     }
-    std::future::pending().await
+
+    /// Writes all of it, also when the output does not block. We never choose that, but the flag
+    /// belongs to the pipe, and another program that has it can set it.
+    async fn write(&self, mut text: &[u8]) -> io::Result<()> {
+        while !text.is_empty() {
+            let mut file = match self {
+                Output::Watched(watched) => watched.get_ref(),
+                Output::Plain(file) => file,
+            };
+            let written = match (file.write(text), self) {
+                // Waits only after a try: `closed` may have used up the news that there is room.
+                (Err(e), Output::Watched(watched)) if e.kind() == ErrorKind::WouldBlock => {
+                    let write = |mut file: &File| file.write(text);
+                    watched.async_io(Interest::WRITABLE, write).await
+                }
+                (written, _) => written,
+            };
+            match written {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(len) => text = &text[len..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends when nobody can read the output any more, as in `kea events | head -1`. Without it,
+    /// that would wait for one more change. It can be dropped at any moment.
+    ///
+    /// It asks only about writing. That the other side of a socket will not *write* any more says
+    /// nothing about its reading. What the systems say about writing:
+    ///
+    /// | | Linux, `poll(2)` and `epoll_ctl(2)` | macOS, `EVFILT_WRITE` in `kqueue(2)` |
+    /// | --- | --- | --- |
+    /// | A pipe without a reader | `EPOLLERR` | `EV_EOF` |
+    /// | A Unix socket whose other end is closed | `EPOLLHUP` | `EV_EOF` |
+    /// | A terminal that is gone | `EPOLLHUP` | `EV_EOF` |
+    ///
+    /// Not seen here, but by the next write: a socket whose other side closed only its reading,
+    /// and a closed TCP connection, which looks as if only the writing was closed.
+    async fn closed(&self) {
+        if let Output::Watched(watched) = self {
+            while let Ok(mut guard) = watched.writable().await {
+                if guard.ready().is_write_closed() {
+                    return;
+                }
+                // Only room for more.
+                guard.clear_ready();
+            }
+        }
+        std::future::pending().await
+    }
 }
 
 /// A line for each project that is different.
@@ -123,7 +184,8 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
     for (id, name) in &new_tabs {
         let name = name.as_deref().map(clean).unwrap_or_default();
         match old_tabs.get(id) {
-            None => found.push(format!("tab {} opened", id.0)),
+            None if name.is_empty() => found.push(format!("tab {} opened", id.0)),
+            None => found.push(format!("tab {} opened as {name}", id.0)),
             Some(old) if *old != new_tabs[id] => {
                 found.push(format!("tab {} renamed to {name}", id.0));
             }
