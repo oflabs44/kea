@@ -208,6 +208,29 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
                 .unwrap(),
             )
             .unwrap();
+        // What the server says is read beside the writing, as a real worker does: a socket of macOS
+        // holds 8 KiB, so two sides that only write would both wait. All is skipped until the server
+        // is gone, but for one question, which is refused. The answers go out between the frames of
+        // the output, and only this thread writes.
+        let mut hears = stream.try_clone().unwrap();
+        let (answer, answers) = mpsc::channel();
+        let heard = thread::spawn(move || {
+            let mut buffer = Vec::new();
+            while let Ok(Some(frame)) = frame::read(&mut hears, &mut buffer) {
+                if let Ok(FromServer::Request(request)) = FromServer::decode(frame)
+                    && let Ask::Inspect { .. } = request.ask
+                {
+                    let refused = Refused {
+                        id: Some(request.id),
+                        reason: Reason::System,
+                        why: "it cannot look".to_owned(),
+                    };
+                    if answer.send(refused.encode().unwrap()).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
         for (index, bytes) in output.chunks(64 << 10).enumerate() {
             let output = Output {
                 program: ProgramId(5),
@@ -216,22 +239,17 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
                 bytes,
             };
             stream.write_all(&output.encode().unwrap()).unwrap();
-        }
-        tell.send(watch).unwrap();
-        // The rest is skipped until the server is gone, but for one question, which is refused.
-        let mut buffer = Vec::new();
-        while let Ok(Some(frame)) = frame::read(&mut stream, &mut buffer) {
-            if let Ok(FromServer::Request(request)) = FromServer::decode(frame)
-                && let Ask::Inspect { .. } = request.ask
-            {
-                let refused = Refused {
-                    id: Some(request.id),
-                    reason: Reason::System,
-                    why: "it cannot look".to_owned(),
-                };
-                stream.write_all(&refused.encode().unwrap()).unwrap();
+            for refused in answers.try_iter() {
+                stream.write_all(&refused).unwrap();
             }
         }
+        tell.send(watch).unwrap();
+        // Until the server is gone, which ends the thread that reads.
+        for refused in answers {
+            // The server can be gone before it has its answer.
+            let _ = stream.write_all(&refused);
+        }
+        heard.join().unwrap();
         drop(strange);
     });
     asked
