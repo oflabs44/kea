@@ -74,11 +74,19 @@ impl Home {
     }
 
     /// For real workers. They have a profile of their own, because their services share one place.
-    /// Their folder has a name that systemd must not replace. In a longer word, it does that only
-    /// with the brackets.
     pub fn with_workers(way: Way) -> Home {
-        let profile = |count| format!("test-{}-{count}", std::process::id());
-        Home::with(way, "${A}", profile)
+        Home::with(way, "state", Home::own_profile)
+    }
+
+    /// The folder of the workers has a name that systemd must not replace. In a longer word, it
+    /// does that only with the brackets. An old systemd gets it wrong when it reads its files again
+    /// at the moment of a start, so the one test that makes it do so is the one with this.
+    pub fn with_a_dollar(way: Way) -> Home {
+        Home::with(way, "${A}", Home::own_profile)
+    }
+
+    fn own_profile(count: u32) -> String {
+        format!("test-{}-{count}", std::process::id())
     }
 
     fn with(way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {

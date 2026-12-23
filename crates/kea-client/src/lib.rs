@@ -63,13 +63,16 @@ enum Requests {
 
 #[derive(Debug)]
 pub enum Error {
-    /// Nothing listens there.
+    /// Nothing listens there, or what did is just ending: it closed the connection before its hello,
+    /// or before it read what was asked. Nothing was done, so it can be asked again.
     NoServer,
     /// The server must be updated.
     ServerTooOld,
     /// This program must be updated.
     ServerTooNew,
-    /// The connection ended, or the server says what makes no sense.
+    /// The connection ended. Nobody knows if the last request was done.
+    Ended(io::Error),
+    /// The server says what makes no sense, or nothing.
     Lost(String),
     /// The server understood, and said no.
     Refused(Refused<RequestId>),
@@ -81,6 +84,7 @@ impl fmt::Display for Error {
             Error::NoServer => write!(f, "no Kea server runs"),
             Error::ServerTooOld => write!(f, "the Kea server is too old for this program"),
             Error::ServerTooNew => write!(f, "this program is too old for the Kea server"),
+            Error::Ended(why) => write!(f, "lost the Kea server: {why}"),
             Error::Lost(why) => write!(f, "lost the Kea server: {why}"),
             Error::Refused(refused) => write!(f, "{}", refused.why),
         }
@@ -91,7 +95,7 @@ impl std::error::Error for Error {}
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Error {
-        Error::Lost(e.to_string())
+        Error::Ended(e)
     }
 }
 
@@ -106,7 +110,10 @@ impl Connection {
         let stream = UnixStream::connect(socket)
             .await
             .map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Error::NoServer,
+                io::ErrorKind::NotFound
+                | io::ErrorKind::ConnectionRefused
+                // It ended before it accepted this one.
+                | io::ErrorKind::ConnectionReset => Error::NoServer,
                 _ => e.into(),
             })?;
         let mut connection = Connection {
@@ -129,6 +136,7 @@ impl Connection {
             Ok(Ok(FromServer::Hello(hello))) => hello.versions,
             Ok(Ok(FromServer::Refused(refused))) => return Err(Error::Refused(refused)),
             Ok(Ok(_)) => return Err(Error::Lost("it did not say hello".to_owned())),
+            Ok(Err(Error::Ended(_))) => return Err(Error::NoServer),
             Ok(Err(e)) => return Err(said.err().unwrap_or(e)),
             Err(_) => return Err(Error::Lost("it does not answer".to_owned())),
         };
@@ -182,6 +190,17 @@ impl Connection {
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
+        use io::ErrorKind::{BrokenPipe, ConnectionReset};
+        let answer = self.exchange(ask).await;
+        answer.map_err(|error| match error {
+            // The other side was closed before it got all of the request, or with the request
+            // still unread in it. macOS does not tell the second from an end after the reading.
+            Error::Ended(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) => Error::NoServer,
+            error => error,
+        })
+    }
+
+    async fn exchange<T: serde::de::DeserializeOwned>(&mut self, ask: &Ask) -> Result<T, Error> {
         self.check()?;
         self.last += 1;
         let asked = RequestId::Number(self.last);
@@ -244,7 +263,8 @@ impl Connection {
             }
             self.buffer.reserve(64 << 10);
             if self.stream.read_buf(&mut self.buffer).await? == 0 {
-                return Err(Error::Lost("it closed the connection".to_owned()));
+                let why = "it closed the connection";
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
             }
         }
     }

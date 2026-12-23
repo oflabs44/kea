@@ -199,6 +199,13 @@ fn listen(socket: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+/// Whether a process has the lock of its folder: a server, or a worker. This takes the lock for a
+/// moment when nobody has it.
+fn is_locked(folder: &Path) -> bool {
+    let folder = File::open(folder);
+    folder.is_ok_and(|folder| matches!(folder.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// Takes the lock of the profile. A process that a killed server was just starting shares its lock
 /// for some ms, until it runs its own program. So one that is taken gets a moment.
 fn take(lock: &File) -> io::Result<()> {

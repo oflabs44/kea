@@ -19,6 +19,8 @@ const MANAGER: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_millis(200);
 /// The first systemd with `ExitType=cgroup`.
 const OLDEST: u32 = 250;
+/// The first systemd that can leave `$NAME` in an argument alone.
+const VERBATIM: u32 = 254;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Way {
@@ -65,6 +67,15 @@ pub async fn way() -> Result<Way, String> {
     if !cfg!(target_os = "linux") {
         return Ok(Way::Session);
     }
+    Ok(match version().await? {
+        Some(version) if version >= OLDEST => Way::Systemd,
+        // No systemd, none for this user, or an old one.
+        Some(_) | None => Way::Session,
+    })
+}
+
+/// The version of the user's systemd.
+async fn version() -> Result<Option<u32>, String> {
     let mut ask = Command::new("systemctl");
     ask.args(["--user", "show", "-P", "Version"]);
     let version = match output(ask).await {
@@ -72,16 +83,12 @@ pub async fn way() -> Result<Way, String> {
         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
             return Err("the user's systemd does not answer".to_owned());
         }
-        // No systemd, or none for this user.
-        Ok(_) | Err(_) => return Ok(Way::Session),
+        Ok(_) | Err(_) => return Ok(None),
     };
     // Such as `262.2-1-arch`.
     let version = String::from_utf8_lossy(&version);
     let digits: String = version.chars().take_while(char::is_ascii_digit).collect();
-    Ok(match digits.parse::<u32>() {
-        Ok(version) if version >= OLDEST => Way::Systemd,
-        _ => Way::Session,
-    })
+    Ok(digits.parse().ok())
 }
 
 /// Kea only reads this, and never changes it.
@@ -123,8 +130,15 @@ impl Launch<'_> {
             // Without the value, which others could read in the arguments.
             run.args(["--setenv", name]);
         }
-        run.arg("--").arg(escaped(self.binary));
-        run.args(self.args.iter().map(|arg| escaped(arg)));
+        let words = || std::iter::once(&self.binary).chain(self.args);
+        let is_plain = |word: &&OsStr| !word.as_bytes().contains(&b'$');
+        if words().all(is_plain) {
+            run.arg("--").args(words());
+        } else if version().await? >= Some(VERBATIM) {
+            run.args(["--expand-environment=no", "--"]).args(words());
+        } else {
+            run.arg("--").args(words().map(|word| escaped(word)));
+        }
         match output(run).await {
             Ok(out) if out.status.success() => Ok(Started::Unit(self.unit)),
             Ok(out) => {
@@ -136,6 +150,8 @@ impl Launch<'_> {
     }
 
     fn child(self) -> io::Result<Started> {
+        // Such as a lock of the script that runs the command: the new one lives longer.
+        sys::keep_descriptors_from_children()?;
         let mut open = OpenOptions::new();
         let errors = (open.write(true).create(true).truncate(true))
             .mode(0o600)
@@ -191,7 +207,9 @@ async fn output(command: Command) -> io::Result<Output> {
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
-/// systemd puts variables in the place of `$NAME`, and takes `$$` for `$`.
+/// systemd puts variables in the place of `$NAME`, and takes `$$` for `$`. Not always: when it reads
+/// its files again (`daemon-reload`) between the start of a unit and that of its process, `$$` stays,
+/// and the process gets a wrong path. So only for a version that has no other way.
 fn escaped(arg: &OsStr) -> OsString {
     let mut escaped = Vec::new();
     for byte in arg.as_bytes() {

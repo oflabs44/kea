@@ -138,7 +138,8 @@ fn long_lists_of_workers_still_fit_in_a_message() {
     assert!(workers.iter().any(|worker| !worker.others.is_empty()));
     assert_eq!(client.subscribe(None).workers, workers);
     let list = String::from_utf8(home.kea(&["worker", "list"]).stdout).unwrap();
-    assert!(list.contains("left_out: 1"), "{}", list.len());
+    let all = list.lines().skip(1).filter(|line| line.ends_with(" 110"));
+    assert_eq!(all.count(), ids.len(), "{list}");
 }
 
 #[test]

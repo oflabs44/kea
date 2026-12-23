@@ -14,7 +14,7 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::launch::{self, Launch, Way};
-use crate::{Begun, Config, file, private_folder};
+use crate::{Begun, Config, file, is_locked, private_folder};
 
 /// How long all of it may take, also the wait for somebody else who starts it.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -46,6 +46,8 @@ pub enum Outcome {
     Started,
     /// Somebody else started it.
     RunsAlready,
+    /// It ended at once and had nothing to say, as when somebody stops it.
+    Ended,
 }
 
 /// Makes sure that a server listens. An error is for a person.
@@ -88,18 +90,20 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
     };
     let first = async {
         tokio::select! {
-            () = comes => true,
-            // A `kea serve` can have been faster.
-            () = started.over() => listens(&socket).await,
+            () = comes => Some(Outcome::Started),
+            () = started.over() => comes_from_another(folder, &socket).await,
         }
     };
     let why = match timeout_at(until, first).await {
-        Ok(true) => return Ok(Outcome::Started),
-        Ok(false) => said(&log),
+        Ok(Some(outcome)) => return Ok(outcome),
+        Ok(None) => match said(&log) {
+            Some(said) => said,
+            None => return Ok(Outcome::Ended),
+        },
         Err(_) => format!(
             "it does not listen after {} seconds. {}",
             LIMIT.as_secs(),
-            said(&log)
+            said(&log).unwrap_or_else(|| "It said nothing".to_owned())
         ),
     };
     Err(format!(
@@ -107,6 +111,22 @@ pub async fn start(config: &Config) -> Result<Outcome, String> {
         why.trim(),
         log.display()
     ))
+}
+
+/// Whether another server listens in the end: a `kea serve`, or one that somebody started and did
+/// not wait for. As long as it has the lock of the folder, it can still come.
+async fn comes_from_another(folder: &Path, socket: &Path) -> Option<Outcome> {
+    loop {
+        // First, or one that begins to listen in between is not seen.
+        let is_there = is_locked(folder);
+        if listens(socket).await {
+            return Some(Outcome::RunsAlready);
+        }
+        if !is_there {
+            return None;
+        }
+        sleep(PAUSE).await;
+    }
 }
 
 async fn listens(socket: &Path) -> bool {
@@ -131,19 +151,16 @@ async fn take(path: &Path, until: Instant) -> Result<File, String> {
     }
 }
 
-/// The last lines of its output.
-fn said(log: &Path) -> String {
+/// The last lines of its output, if there is any.
+fn said(log: &Path) -> Option<String> {
     let read = fs::read(log).or_else(|e| match e.kind() {
         io::ErrorKind::NotFound => Ok(Vec::new()),
         _ => Err(e),
     });
     let text = match read {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) => return format!("cannot read its output: {e}"),
+        Err(e) => return Some(format!("cannot read its output: {e}")),
     };
     let lines: Vec<_> = text.lines().collect();
-    match lines.is_empty() {
-        true => "it ended and said nothing".to_owned(),
-        false => lines[lines.len().saturating_sub(LINES)..].join("\n"),
-    }
+    (!lines.is_empty()).then(|| lines[lines.len().saturating_sub(LINES)..].join("\n"))
 }

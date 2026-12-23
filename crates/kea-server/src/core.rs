@@ -147,8 +147,8 @@ impl Core {
                     biased;
                     answer = run(self.clone(), args)? => answer?,
                     () = self.reaches(Phase::Closed) => {
-                        let why = "the server was stopped before this was done. What began goes \
-                                   on, also the end of a pane, when a server runs again";
+                        let why = "the server was stopped before this was done. If it had begun, \
+                                   such as the end of a pane, it goes on when a server runs again";
                         return refuse(Reason::Stopped, why);
                     }
                 };
