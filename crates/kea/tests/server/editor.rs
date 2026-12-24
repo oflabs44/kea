@@ -489,7 +489,9 @@ fn a_half_typed_command_outlives_the_server() {
             (":call confirm('sure?')", Some("enter"), "enter"),
         ] {
             editors.type_text(&pane, keys);
-            more.map(|more| editors.press(&pane, &[more]));
+            if let Some(more) = more {
+                editors.press(&pane, &[more]);
+            }
             let asks = editors.capture_waiting(&pane);
             assert!(keys == "q:" || rows(&asks) == rows(&before), "{keys}");
             editors.kill_server();
