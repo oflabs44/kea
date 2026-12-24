@@ -450,11 +450,11 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
     let script = r#"trap 'stty size' WINCH; echo ready; while :; do sleep 0.05; done"#;
     let pane = tab(&home, script);
     shows(&home, pane, "ready");
-    let set = |cols: &str, rows: &str| {
+    let set = |pane: u64, cols: &str, rows: &str| {
         let pane = pane.to_string();
         home.kea(&["pane", "set-size", &pane, cols, rows, "--json"])
     };
-    let has = |cols: u64, rows: u64| {
+    let has = |pane: u64, cols: u64, rows: u64| {
         let found = capture(&home, pane, &[]);
         let told = format!("{rows} {cols}");
         found["cols"] == json!(cols)
@@ -462,8 +462,8 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
             && texts(&found["screen"]).last() == Some(&told)
     };
     for (cols, rows) in [(100, 30), (1000, 500), (90, 20)] {
-        assert!(set(&cols.to_string(), &rows.to_string()).status.success());
-        eventually("the new size", || has(cols, rows));
+        assert!((set(pane, &cols.to_string(), &rows.to_string()).status).success());
+        eventually("the new size", || has(pane, cols, rows));
     }
     for (cols, rows) in [
         ("1001", "20"),
@@ -472,35 +472,37 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
         ("90", "0"),
         ("70000", "1"),
     ] {
-        let refused = String::from_utf8(set(cols, rows).stderr).unwrap();
+        let refused = String::from_utf8(set(pane, cols, rows).stderr).unwrap();
         assert!(
             refused.contains("1 to 1000 columns and 1 to 500 rows"),
             "{refused}"
         );
     }
     // The second of two comes before the first is sent again, which then does not happen. On a busy
-    // machine it can come too late, and then this says nothing.
+    // machine it can come too late, and then this says nothing. Each try has a new terminal: when
+    // the shell is still busy with the size of the try before, the bash of macOS tells this one twice.
     let until = Instant::now() + LIMIT;
-    for old in 61.. {
+    let pane = loop {
         assert!(Instant::now() < until, "never two sizes within 200 ms");
+        let pane = tab(&home, script);
+        shows(&home, pane, "ready");
         let begin = Instant::now();
-        set(&old.to_string(), "15");
+        set(pane, "61", "15");
         sleep(Duration::from_millis(100));
-        set("60", "10");
+        set(pane, "60", "10");
         if begin.elapsed() < Duration::from_millis(200) {
             sleep(Duration::from_millis(500));
             // Some rows are above the small screen by now.
             let found = capture(&home, pane, &["--lines", "100"]);
             let told = [texts(&found["lines"]), texts(&found["screen"])].concat();
-            let old = format!("15 {old}");
-            assert!(told.iter().filter(|row| **row == old).count() <= 1);
-            break;
+            assert!(told.iter().filter(|row| **row == "15 61").count() <= 1);
+            break pane;
         }
-    }
-    eventually("the last size", || has(60, 10));
+    };
+    eventually("the last size", || has(pane, 60, 10));
     server.kill();
     let _server = home.serve();
-    assert!(has(60, 10));
+    assert!(has(pane, 60, 10));
 }
 
 /// As bash 3.2 does when the size changes while it draws its prompt.
