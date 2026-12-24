@@ -562,6 +562,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.
 - **`pane.show` without `beside`** brings the pane back to where it was:
   - In its old tab, beside the same part, with the same share of their space. Rounding can change the shares a little.
+  - It gets an equal part of the split instead, from the parts that are larger than that, when the old share does not fit any more: a pane that was hidden before it came back first (`stale`), the first or the last pane of `beside` is not in the tab, or a part would get less than 1 percent.
   - When nothing of that part is in the tab any more, it goes to the edge of the whole tab, on the side where it was.
   - When the tab is gone, it opens a new tab without a name, after the others.
   - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
@@ -682,7 +683,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, and [others later](#choices-that-can-grow) |
 | Terminal | `program`: its ID on the link to the worker, `command`, `state`, `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out, and `screen`: [what is wrong with its screen](#when-the-terminal-engine-crashes), left out when nothing is |
-| Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share` |
+| Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share`, and `stale`, optional |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
 - **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). When a project has the worker, each program in a terminal gets a hidden pane instead, so these are only those without a terminal, those that cannot be read, and those for which the state has no room. `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
@@ -698,7 +699,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
-- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
+- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
