@@ -23,6 +23,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
+use crate::editor::NotOpen;
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -1284,24 +1285,33 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
                 "the pane was ended before its file was open",
             );
         };
-        editor
+        Ok(editor
             .open(pane, args.file, args.line, root.is_none())
-            .await
+            .await)
     };
-    match opened.await {
+    let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
+    match opened {
         Ok(notices) => Ok(Answer {
             result: NewPane { pane },
             notices,
         }),
-        // It can still open. A key can be the answer that its setup waits for.
-        Err(refusal) if refusal.reason == Reason::NoAnswer => {
+        // A key can be the answer that its setup waits for.
+        Err(NotOpen::Yet(refusal)) => {
             let why = format!("{}. The file is to open in pane {}", refusal.why, pane.0);
-            refuse(Reason::NoAnswer, why)
+            refuse(refusal.reason, why)
         }
-        Err(refusal) => {
-            // A Neovim that has no other pane has no text yet, so it can go.
-            if let Ok(Some((worker, program))) = core.act(|draft| draft.model.give_up(pane)) {
-                tokio::spawn(ending::finish(core.clone(), worker, program));
+        Err(NotOpen::Ever(refusal)) => {
+            // Its Neovim goes too when nothing else is in it.
+            if core.look(|model| model.runs_editor(pane)) {
+                let _ = close_editor(&core, pane).await;
+            }
+            if let Ok(Closed::Hidden) = core.act(|draft| draft.model.give_up(pane)) {
+                let why = format!(
+                    "{}. Its Neovim has other text that is not saved, or does not answer, so it \
+                     stays in the hidden pane {}",
+                    refusal.why, pane.0
+                );
+                return refuse(refusal.reason, why);
             }
             Err(refusal)
         }
@@ -1481,13 +1491,7 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, R
     if timeout(START, started).await.is_err() {
         return Err(Trouble::NoAnswer.into());
     }
-    let runs = core.look(|model| {
-        let running = |content: &Content| {
-            matches!(content, Content::Editor(e) if matches!(e.state, Life::Running { .. }))
-        };
-        model.look(pane).map(|(pane, _)| running(&pane.content))
-    })?;
-    if runs {
+    if core.look(|model| model.runs_editor(pane)) {
         let why = match close_editor(&core, pane).await? {
             editor::Closing::Closed => return Ok(EndedPane { left: Vec::new() }.into()),
             editor::Closing::Unsaved => {
@@ -1619,6 +1623,10 @@ async fn worker_end(core: Arc<Core>, args: WorkerEnd) -> Result<Answer<EndedWork
     }
     let link = core.link(&id).ok_or(Trouble::Gone)?;
     let programs = link.programs().await?;
+    for program in &programs {
+        let pid = core.look(|model| model.process_of_other(&id, *program));
+        editor::can_end(&core.starter.neovim_socket(&id, *program), pid).await?;
+    }
     let until = Instant::now() + END;
     // All at the same time, because each can need the 5 seconds.
     let ends: Vec<_> = (programs.into_iter())

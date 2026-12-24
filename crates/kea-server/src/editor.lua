@@ -6,6 +6,7 @@
 -- - `w:kea_turn`: when the window was entered last, as a number that grows.
 -- - `w:kea_swap`: the swap file that was there when its file opened.
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
+-- - `kea_kept.sizes`: the columns and rows of each pane, which Neovim's own layout does not change.
 --
 -- A pane shows one window: of those that belong to it, the one that was entered last. A window that
 -- Neovim opens by itself (`:split`, `:help`) belongs to the pane that it came from. So it covers that
@@ -15,6 +16,7 @@ local api = vim.api
 
 _G.kea_kept = _G.kea_kept or { turn = 0 }
 local kept = _G.kea_kept
+kept.sizes = kept.sizes or {}
 local M = {}
 _G.kea_editor = M
 
@@ -59,13 +61,14 @@ local function enter(win, pane)
 end
 
 -- Tells the server which pane shows which window, always all of them: so a lost message does no harm.
--- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of Neovim's own layout.
 local function tell()
   local panes = {}
   for pane, win in pairs(shown()) do
     local buf = api.nvim_win_get_buf(win)
     local name = vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) or ''
-    table.insert(panes, { pane, win, name, vim.fn.winwidth(win), vim.fn.winheight(win) })
+    -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
+    local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
+    table.insert(panes, { pane, win, name, size[1], size[2] })
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0)
@@ -104,6 +107,16 @@ api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost' },
   group = group,
   callback = tell_soon,
 })
+
+-- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
+local function is_unsaved(buf)
+  local kind = vim.bo[buf].buftype
+  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
+end
+
+function M.has_unsaved()
+  return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
+end
 
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
 -- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
@@ -169,12 +182,6 @@ function M.draw(pane)
   return { win, at[1], at[2] }
 end
 
--- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
-local function is_unsaved(buf)
-  local kind = vim.bo[buf].buftype
-  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
-end
-
 local function runs(buf)
   return vim.bo[buf].buftype == 'terminal' and vim.fn.jobwait({ vim.bo[buf].channel }, 0)[1] == -1
 end
@@ -220,17 +227,41 @@ function M.close(pane)
   return 'closed'
 end
 
--- Makes the tab page of `win` current for a moment, with no autocommand, and goes back.
-local back
+function M.keep_size(win, cols, rows)
+  kept.sizes[pane_of(win) or 0] = { cols, rows }
+end
+
+-- In a half-typed command, Neovim does not draw its windows. From the window with the last commands
+-- (`q:`) it goes to no other one. The server knows this error (`nvim.rs`).
+function M.can_draw()
+  if vim.fn.mode():sub(1, 1) == 'c' or vim.fn.getcmdwintype() ~= '' then
+    error('kea_waits', 0)
+  end
+end
+
+-- Makes the tab page of `win` current for a moment, with no autocommand, and goes back. The server
+-- also leaves when something between the two failed.
+local back, before
 function M.visit(win)
-  back = { vim.o.eventignore, api.nvim_get_current_tabpage() }
+  local page = api.nvim_win_get_tabpage(win)
+  back = { ignored = vim.o.eventignore, page = api.nvim_get_current_tabpage() }
   vim.o.eventignore = 'all'
-  api.nvim_set_current_tabpage(api.nvim_win_get_tabpage(win))
+  plainly(api.nvim_set_current_tabpage, page)
 end
 function M.leave()
-  vim.cmd('redraw')
-  api.nvim_set_current_tabpage(back[2])
-  vim.o.eventignore = back[1]
+  local was, small = back, before
+  back, before = nil, nil
+  if small then
+    pcall(api.nvim_set_option_value, 'statuscolumn', small.column, { win = small.win, scope = 'local' })
+    pcall(api.nvim_win_call, small.win, function()
+      vim.fn.winrestview(small.view)
+    end)
+  end
+  if was then
+    pcall(vim.cmd, 'redraw')
+    pcall(api.nvim_set_current_tabpage, was.page)
+    vim.o.eventignore = was.ignored
+  end
 end
 
 -- Neovim sends a new client only what changes, so a server that starts later has empty rows. Attaching
@@ -238,6 +269,7 @@ end
 -- (`docs/decisions/3-editor-layout.md`, point 7). So this makes it say again where the windows of each
 -- tab page are, and then each window is made as small as one cell, and large again (`shrink`, `grow`).
 function M.place_again()
+  M.can_draw()
   local ignored, here = vim.o.eventignore, api.nvim_get_current_tabpage()
   vim.o.eventignore = 'all'
   local ok, err = pcall(function()
@@ -257,20 +289,16 @@ function M.place_again()
 end
 
 -- What a grid gets back is new for Neovim, so it sends it. The one cell that stays gets another text
--- meanwhile. A small window scrolls, so it gets its view back. The server does all of it in one step.
-local before
+-- meanwhile. A small window scrolls, so `leave` gives it its view back. The server does all of it in one
+-- step.
 function M.shrink(win)
-  before = { api.nvim_win_call(win, vim.fn.winsaveview), vim.wo[win].statuscolumn }
+  local view = api.nvim_win_call(win, vim.fn.winsaveview)
+  before = { win = win, view = view, column = vim.wo[win].statuscolumn }
   api.nvim_set_option_value('statuscolumn', '\u{E000}', { win = win, scope = 'local' })
 end
 function M.grow(win)
   vim.cmd('redraw')
-  api.nvim_set_option_value('statuscolumn', before[2], { win = win, scope = 'local' })
-end
-function M.look_again(win)
-  api.nvim_win_call(win, function()
-    vim.fn.winrestview(before[1])
-  end)
+  api.nvim_set_option_value('statuscolumn', before.column, { win = win, scope = 'local' })
 end
 
 -- The first list says that all of this is there. It comes only after the setup of the person.

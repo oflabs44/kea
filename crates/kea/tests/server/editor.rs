@@ -50,7 +50,8 @@ fn neovims() -> Vec<PathBuf> {
     found
 }
 
-/// A server whose login shell finds the Neovim in `folder`, and only the setup of this test.
+/// A server whose login shell finds the Neovim in `folder`, and only the setup of this test. What the
+/// login shell sets is what Neovim gets, so no folder of the person is in it.
 struct Editors {
     home: Home,
     server: Option<Server>,
@@ -64,8 +65,8 @@ impl Editors {
         let at = home.path.display();
         let shell = home.path.join("login");
         let script = format!(
-            "#!/bin/sh\nexport PATH='{}:/usr/bin:/bin' XDG_CONFIG_HOME='{at}/config' \
-             XDG_DATA_HOME='{at}/data' XDG_CACHE_HOME='{at}/cache'\n\
+            "#!/bin/sh\nexport PATH='{}:/usr/bin:/bin' HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+             XDG_DATA_HOME='{at}/data' XDG_STATE_HOME='{at}/state' XDG_CACHE_HOME='{at}/cache'\n\
              for last; do :; done\nexec /bin/sh -c \"$last\"\n",
             folder.display()
         );
@@ -110,8 +111,32 @@ impl Editors {
         self.home.call(&[&["pane", "press", pane], keys].concat());
     }
 
+    /// Presses the keys of a text one by one.
+    fn type_text(&self, pane: &str, text: &str) {
+        let keys: Vec<_> = (text.chars())
+            .map(|key| match key {
+                ' ' => "space".to_owned(),
+                key => key.to_string(),
+            })
+            .collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        self.press(pane, &keys);
+    }
+
+    /// How many panes the project has.
+    fn panes(&self) -> usize {
+        let project = &self.home.client().state().projects[0];
+        super::panes(&project.tabs[0].layout, None).len() + project.hidden.len()
+    }
+
     fn capture(&self, pane: &str) -> Value {
         self.home.call(&["capture", pane])
+    }
+
+    /// The same while Neovim waits for a key, which is said beside it.
+    fn capture_waiting(&self, pane: &str) -> Value {
+        let out = self.home.kea(&["capture", pane, "--json"]);
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     /// Opens the long file, and changes it in the middle, still in Insert mode.
@@ -128,11 +153,7 @@ impl Editors {
         let copy = self.home.path.join("copy.txt");
         let _ = fs::remove_file(&copy);
         self.press(pane, &["escape"]);
-        let write = format!(":write {}", copy.display());
-        for key in write.chars() {
-            let key = key.to_string();
-            self.press(pane, &[if key == " " { "space" } else { &key }]);
-        }
+        self.type_text(pane, &format!(":write {}", copy.display()));
         self.press(pane, &["enter"]);
         eventually("the copy is there", || {
             fs::read_to_string(&copy).is_ok_and(|text| text.ends_with("line 100\n"))
@@ -416,4 +437,98 @@ fn an_old_neovim_or_none_is_refused_in_a_sentence() {
         project["project"]["tabs"][0]["layout"]["pane"]["content"],
         "empty"
     );
+}
+
+#[test]
+fn a_file_that_does_not_open_leaves_no_pane_that_stays_for_ever() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.press(&pane, &["g"]);
+        let (_, reason, _) = (editors.home).fails(&["edit", &editors.first, "shop/b.txt"]);
+        assert_eq!((reason.as_str(), editors.panes()), ("no_answer", 2));
+        editors.press(&pane, &["escape"]);
+        editors.edit("shop/b.txt", &[]);
+        assert_eq!(editors.panes(), 3);
+
+        // This one asks first, and fails only then, when nobody waits for it any more.
+        let asks = "autocmd BufReadPre c.txt call getchar() | throw 'no'";
+        editors.type_text(&pane, &format!(":{asks}"));
+        editors.press(&pane, &["enter"]);
+        fs::write(editors.home.path.join("shop/c.txt"), "more\n").unwrap();
+        let (_, reason, why) = (editors.home).fails(&["edit", &editors.first, "shop/c.txt"]);
+        assert_eq!((reason.as_str(), editors.panes()), ("no_answer", 4));
+        assert!(why.contains("is to open in pane"), "{why}");
+        editors.press(&pane, &["x"]);
+        eventually("the pane has gone", || editors.panes() == 3);
+    }
+}
+
+#[test]
+fn a_half_typed_command_outlives_the_server() {
+    for folder in neovims() {
+        let mut editors = Editors::new(&folder);
+        let pane = editors.changed();
+        editors.press(&pane, &["escape"]);
+        let before = editors.capture(&pane);
+        // The second one is the window with the last commands.
+        for (keys, end) in [(":set nu", "escape"), ("q:", "ctrl+c")] {
+            editors.type_text(&pane, keys);
+            editors.kill_server();
+            editors.serve(env!("CARGO_BIN_EXE_kea"));
+            let waiting = editors.capture_waiting(&pane);
+            assert!(waiting["waits"].is_array(), "{keys}: {waiting:#}");
+            editors.press(&pane, &[end]);
+            if keys == "q:" {
+                // It left the window, and the command is still there.
+                editors.press(&pane, &["escape"]);
+            }
+            eventually("Neovim draws again", || {
+                editors.capture_waiting(&pane)["waits"].is_null()
+            });
+            assert_eq!(editors.capture(&pane), before, "after {keys}");
+        }
+        editors.has_the_change(&pane);
+    }
+}
+
+#[test]
+fn a_stuck_neovim_holds_up_no_key_for_ever() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.type_text(&pane, ":lua while true do end");
+        editors.press(&pane, &["enter"]);
+        let (_, reason, _) = editors.home.fails(&["pane", "press", &pane, "x"]);
+        assert_eq!(reason, "no_answer");
+        let (_, reason, _) = editors.home.fails(&["pane", "send", &pane, "x"]);
+        assert_eq!(reason, "no_answer");
+    }
+}
+
+#[test]
+fn the_end_of_a_worker_loses_no_text_of_a_neovim_without_a_pane() {
+    for folder in neovims() {
+        let mut editors = Editors::new(&folder);
+        editors.changed();
+        editors.kill_server();
+        fs::remove_file(editors.home.state_file()).unwrap();
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        let workers = editors.home.call(&["worker", "list"]);
+        let worker = workers["workers"][0]["id"].as_str().unwrap();
+        let (_, reason, why) = editors.home.fails(&["worker", "end", worker]);
+        assert_eq!(reason, "unsaved", "{why}");
+        // What it says works.
+        let (_, save) = why.split_once("nvim --server ").unwrap();
+        let (save, _) = save.split_once(". To drop").unwrap();
+        let nvim = folder.join("nvim");
+        let saved = (editors.home.command("/bin/sh"))
+            .args(["-c", &format!("'{}' --server {save}", nvim.display())])
+            .output()
+            .unwrap();
+        assert!(saved.status.success(), "{saved:?}");
+        let file = fs::read_to_string(editors.home.path.join("shop/a.txt")).unwrap();
+        assert!(file.contains("hi< pasted <b>"));
+        editors.home.call(&["worker", "end", worker]);
+    }
 }

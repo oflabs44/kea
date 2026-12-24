@@ -132,6 +132,51 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
     ]
 }
 
+// ---- One Neovim without a server ----
+
+/// Refuses when a Neovim that no pane shows would lose text with its end. `pid`: its process.
+pub async fn can_end(socket: &Path, pid: Option<u32>) -> Result<(), Refusal> {
+    let Ok(stream) = UnixStream::connect(socket).await else {
+        // It has ended, or it is no Neovim.
+        return Ok(());
+    };
+    let nvim = Nvim::over(stream);
+    let asked = async {
+        // It can be from a server with an older script. No window attaches, so it does no harm.
+        let code = vec![LUA.into(), Value::Array(vec![0.into()])];
+        nvim.ask("nvim_exec_lua", code).await?;
+        nvim.lua("has_unsaved", vec![]).await
+    };
+    let kill = pid.map_or("end its process".to_owned(), |pid| format!("kill -9 {pid}"));
+    match asked.await {
+        Ok(Value::Boolean(false)) | Err(Trouble::Gone) => Ok(()),
+        Ok(_) => {
+            let why = format!(
+                "a Neovim of this worker has text that is not saved, and no pane shows it. {}. To \
+                 drop the text: {kill}",
+                how_to_save(socket)
+            );
+            refuse(Reason::Unsaved, why)
+        }
+        Err(trouble) => {
+            let why = format!(
+                "a Neovim of this worker can have text that is not saved, and nobody can ask it. \
+                 {}. To end it all the same: {kill}. Its swap file then has most of the text",
+                refusal(trouble).why
+            );
+            refuse(Reason::NoAnswer, why)
+        }
+    }
+}
+
+/// For a Neovim that Kea does not reach any more. This attaches no window to it.
+pub fn how_to_save(socket: &Path) -> String {
+    format!(
+        "To save it: nvim --server '{}' --remote-expr 'execute(\"wall\")'",
+        socket.display()
+    )
+}
+
 // ---- One Neovim ----
 
 /// How far this server is with a Neovim.
@@ -141,6 +186,9 @@ enum Stage {
     Connecting,
     /// Its setup runs. It can wait for a key there, for example after an error.
     SettingUp(Nvim),
+    /// It had a server before, and cannot send its rows again until somebody ends a command: a
+    /// half-typed one, or the window with the last ones (`q:`).
+    Held(Nvim),
     Ready(Nvim),
 }
 
@@ -169,6 +217,14 @@ pub struct Picture {
     /// Neovim waits for a key and cannot draw now, so the picture can be an old one. It has what
     /// Neovim shows meanwhile, such as a question.
     pub waits: Option<Vec<String>>,
+}
+
+/// Why a file is not open.
+pub enum NotOpen {
+    /// Neovim has the request, or gets it when its setup is done. So the file can still open.
+    Yet(Refusal),
+    /// It does not open any more.
+    Ever(Refusal),
 }
 
 /// What closing the window of a pane did.
@@ -232,10 +288,13 @@ impl Editor {
         let mut pause = CONNECT;
         loop {
             if let Ok(stream) = UnixStream::connect(self.socket()).await {
-                pause = CONNECT;
                 // Its end is news from the worker, which then ends this task.
                 let _ = self.talk(Nvim::over(stream)).await;
-                self.stage.send_replace(Stage::Connecting);
+                let was = self.stage.send_replace(Stage::Connecting);
+                // One that always fails before that must not be asked all the time.
+                if matches!(was, Stage::Ready(_)) {
+                    pause = CONNECT;
+                }
             }
             sleep(pause).await;
             pause = (pause * 2).min(MOST_PAUSE);
@@ -263,7 +322,7 @@ impl Editor {
             // Only a server that died in the middle leaves one.
             if let Window::Opening { line } = editor.window {
                 let own_folder = editor.root.is_none();
-                let _ = self.show(&nvim, pane, editor.file, line, own_folder).await;
+                let _ = (self.show(&nvim, pane, editor.file, line, own_folder)).await;
             }
         }
         self.learn(&nvim);
@@ -287,19 +346,23 @@ impl Editor {
         for shown in &windows {
             sizes(self).entry(shown.pane).or_insert(shown.size);
         }
-        self.until_free(|| nvim.lua("place_again", vec![])).await?;
-        for Shown { window, size, .. } in &windows {
+        self.until_free(nvim, || nvim.lua("place_again", vec![]))
+            .await?;
+        for Shown { pane, window, .. } in &windows {
             let grid = grid_of(nvim, *window)?;
+            // Somebody can have set another size meanwhile.
+            let size = sizes(self).get(pane).copied().unwrap_or(FIRST);
             let calls = vec![
+                call_lua("can_draw", *window),
                 call_lua("visit", *window),
                 call_lua("shrink", *window),
                 call_size(grid, (1, 1)),
                 call_lua("grow", *window),
-                call_size(grid, *size),
-                call_lua("look_again", *window),
+                call_size(grid, size),
                 call_lua("leave", *window),
             ];
-            self.until_free(|| all_at_once(nvim, calls.clone())).await?;
+            self.until_free(nvim, || all_at_once(nvim, calls.clone()))
+                .await?;
         }
         Ok(())
     }
@@ -307,11 +370,23 @@ impl Editor {
     /// Does it again until Neovim waits for no key: somebody can still press it.
     async fn until_free<R, F: Future<Output = Result<R, Trouble>>>(
         &self,
+        nvim: &Nvim,
         ask: impl Fn() -> F,
     ) -> Result<R, Trouble> {
         loop {
             match ask().await {
-                Err(Trouble::Waits | Trouble::Silent) => sleep(RETRY).await,
+                Err(Trouble::Waits) => {
+                    // Only the first time is news.
+                    self.stage.send_if_modified(|stage| {
+                        let is_new = !matches!(stage, Stage::Held(_));
+                        if is_new {
+                            *stage = Stage::Held(nvim.clone());
+                        }
+                        is_new
+                    });
+                    sleep(RETRY).await;
+                }
+                Err(Trouble::Silent) => sleep(RETRY).await,
                 done => return done,
             }
         }
@@ -341,8 +416,15 @@ impl Editor {
                 let now = stage.borrow_and_update().clone();
                 match now {
                     Stage::Ready(nvim) => return Ok(nvim),
-                    Stage::SettingUp(nvim) if nvim.waits().await == Ok(true) => {
+                    Stage::SettingUp(nvim) if nvim.asks().await == Ok(true) => {
                         return refused(Trouble::Waits);
+                    }
+                    // A key can just have ended the command, and the next try sees it.
+                    Stage::Held(_) => {
+                        if timeout(RETRY * 3, stage.changed()).await.is_err() {
+                            return refused(Trouble::Waits);
+                        }
+                        continue;
                     }
                     Stage::Connecting | Stage::SettingUp(_) => {}
                 }
@@ -369,10 +451,20 @@ impl Editor {
         file: Text,
         line: Option<u64>,
         own_folder: bool,
-    ) -> Result<Vec<String>, Refusal> {
-        let nvim = self.ready().await?;
-        let swap = self.show(&nvim, pane, file, line, own_folder).await;
-        let swap = swap.or_else(refused)?;
+    ) -> Result<Vec<String>, NotOpen> {
+        let nvim = self.ready().await.map_err(|refusal| match refusal.reason {
+            Reason::NoAnswer => NotOpen::Yet(refusal),
+            _ => NotOpen::Ever(refusal),
+        })?;
+        (nvim.is_free().await.or_else(refused)).map_err(NotOpen::Ever)?;
+        let swap = (self.show(&nvim, pane, file, line, own_folder).await).map_err(|trouble| {
+            let can_still = matches!(trouble, Trouble::Waits | Trouble::Silent);
+            let refusal = refusal(trouble);
+            match can_still {
+                true => NotOpen::Yet(refusal),
+                false => NotOpen::Ever(refusal),
+            }
+        })?;
         self.learn(&nvim);
         Ok(swap
             .map(|swap| {
@@ -386,6 +478,7 @@ impl Editor {
             .collect())
     }
 
+    /// The caller has looked whether Neovim is free.
     async fn show(
         &self,
         nvim: &Nvim,
@@ -400,9 +493,12 @@ impl Editor {
             line.map_or(Value::Nil, Value::from),
             own_folder.into(),
         ];
-        let swap = nvim.lua("open", args).await?;
+        let swap = nvim
+            .ask_now("nvim_exec_lua", nvim::lua("open", args))
+            .await?;
         if let Some(shown) = shown(nvim).iter().find(|shown| shown.pane == pane) {
-            self.fit(nvim, shown).await?;
+            // The file is open. A capture gives the window its size too.
+            let _ = self.fit(nvim, shown).await;
         }
         Ok(swap.as_str().map(str::to_owned))
     }
@@ -434,7 +530,8 @@ impl Editor {
             Ok(nvim) => nvim,
             Err(refusal) => {
                 // Its setup asks something. Then there is no window yet, but the question.
-                let Stage::SettingUp(nvim) = self.stage.borrow().clone() else {
+                let (Stage::SettingUp(nvim) | Stage::Held(nvim)) = self.stage.borrow().clone()
+                else {
                     return Err(refusal);
                 };
                 return Ok(nvim.screen(|screen| Picture {
@@ -506,6 +603,8 @@ impl Editor {
         match said.as_str() {
             Some("closed") => {
                 self.learn(&nvim);
+                // One that never opened has no window that could go.
+                self.core.learn(|model| drop(model.remove(pane)));
                 Ok(Closing::Closed)
             }
             // Its end takes the pane along. When Neovim changes its mind, the pane is still there.
@@ -551,6 +650,10 @@ impl Editor {
             }
             // Its setup asks something, and a key can be the answer.
             (Err(_), Stage::SettingUp(nvim)) if matches!(typed, Typed::Keys(_)) => nvim,
+            (Err(_), Stage::Held(nvim)) if matches!(typed, Typed::Keys(_)) => {
+                self.focus(&nvim, feed, pane).await.or_else(refused)?;
+                nvim
+            }
             (Err(refusal), _) => return Err(refusal),
         };
         match typed {
@@ -613,10 +716,14 @@ async fn empty(nvim: &Nvim, feed: &mut Feed) -> Result<(), Refusal> {
             Step::Mouse(event) => mouse(nvim, event),
             Step::Keys(keys) => {
                 let sent = keys.len();
-                let taken = nvim
-                    .send("nvim_input", vec![keys.into()])
-                    .await
-                    .or_else(refused)?;
+                let taken = match nvim.send_soon("nvim_input", vec![keys.into()]).await {
+                    Err(Trouble::Silent) => {
+                        let why = "Neovim does not answer: it is busy. It can still get these keys \
+                                   when it goes on";
+                        return refuse(Reason::NoAnswer, why);
+                    }
+                    taken => taken.or_else(refused)?,
+                };
                 let taken = taken
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
@@ -659,7 +766,7 @@ async fn ran_all(nvim: &Nvim) -> Result<(), Trouble> {
 }
 
 async fn frees_itself(nvim: &Nvim) -> Result<bool, Trouble> {
-    let info = nvim.send("nvim_get_api_info", vec![]).await?;
+    let info = nvim.send_soon("nvim_get_api_info", vec![]).await?;
     let version = info
         .as_array()
         .and_then(|info| field(info.get(1)?, "version"));
@@ -713,7 +820,9 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
 /// because the tab page of the window must be the current one for it.
 async fn resize(nvim: &Nvim, window: u64, size: (u16, u16)) -> Result<(), Trouble> {
     let grid = grid_of(nvim, window)?;
+    let kept = vec![window.into(), size.0.into(), size.1.into()];
     let calls = vec![
+        call("nvim_exec_lua", nvim::lua("keep_size", kept)),
         call_lua("visit", window),
         call_size(grid, size),
         call_lua("leave", window),
@@ -747,7 +856,9 @@ async fn all_at_once(nvim: &Nvim, calls: Vec<Value>) -> Result<(), Trouble> {
     match done.as_array().and_then(|done| done.get(1)?.as_array()) {
         Some(error) => {
             let why = error.get(2).and_then(Value::as_str).unwrap_or_default();
-            Err(Trouble::Refused(why.to_owned()))
+            // It stopped in the middle.
+            nvim.tell("nvim_exec_lua", nvim::lua("leave", vec![]));
+            Err(Trouble::of(why.to_owned()))
         }
         None => Ok(()),
     }
@@ -772,21 +883,33 @@ fn path(file: Text) -> Value {
     }
 }
 
-/// What a person reads.
 fn refused<T>(trouble: Trouble) -> Result<T, Refusal> {
-    match trouble {
-        Trouble::Waits => refuse(
+    Err(refusal(trouble))
+}
+
+/// What a person reads.
+fn refusal(trouble: Trouble) -> Refusal {
+    let (reason, why) = match trouble {
+        Trouble::Waits => (
             Reason::NoAnswer,
             "Neovim waits for a key, such as the answer to a question or the rest of a command. \
              'kea pane capture' shows it, and 'kea pane press escape' mostly ends it",
         ),
-        Trouble::Silent => refuse(Reason::NoAnswer, "Neovim does not answer: it is busy"),
-        Trouble::Gone => refuse(Reason::Ended, "Neovim has ended"),
+        Trouble::Silent => (Reason::NoAnswer, "Neovim does not answer: it is busy"),
+        Trouble::Gone => (Reason::Ended, "Neovim has ended"),
         Trouble::Refused(why) => {
             // After it come the places in the code.
             let why = why.lines().next().unwrap_or_default();
             let why = why.trim_start_matches("Lua: ");
-            refuse(Reason::System, format!("Neovim says: {why}"))
+            let why = format!("Neovim says: {why}");
+            return Refusal {
+                reason: Reason::System,
+                why,
+            };
         }
+    };
+    Refusal {
+        reason,
+        why: why.to_owned(),
     }
 }

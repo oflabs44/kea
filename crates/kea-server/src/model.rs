@@ -384,26 +384,33 @@ impl Model {
         Ok(())
     }
 
-    /// Takes away the pane of a file that did not open. Gives its Neovim when no other pane has it:
-    /// then it must end, and the pane goes with it.
-    pub fn give_up(&mut self, id: PaneId) -> Result<Option<(WorkerId, ProgramId)>, Refusal> {
+    /// Takes away the pane of a file that did not open. The last one of a Neovim that still runs is
+    /// hidden: nobody else can reach what is in it.
+    pub fn give_up(&mut self, id: PaneId) -> Result<Closed, Refusal> {
         let (place, pane) = self.find(id)?;
-        let at = place.project();
-        let alone = match &pane.content {
-            Content::Editor(editor) if self.sharing(at, editor.program) == 1 => matches!(
-                editor.state,
-                Life::Running { .. } | Life::Ended(_) | Life::Ending
-            )
-            .then_some(editor.program),
-            _ => None,
+        let is_last = match &pane.content {
+            Content::Editor(editor) => self.sharing(place.project(), editor.program) == 1,
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => false,
         };
-        match (alone, self.projects[at].worker.clone()) {
-            (Some(program), Some(worker)) => {
-                self.set(id, Life::Ending);
-                Ok(Some((worker, program)))
-            }
-            _ => self.remove(id).map(|()| None),
+        match is_last && self.runs_editor(id) {
+            true => self.hide(id).map(|()| Closed::Hidden),
+            false => self.remove(id).map(|()| Closed::Ended),
         }
+    }
+
+    /// Whether a pane has a Neovim that runs.
+    pub fn runs_editor(&self, id: PaneId) -> bool {
+        let runs = |pane: &Pane| matches!(&pane.content, Content::Editor(e) if matches!(e.state, Life::Running { .. }));
+        self.find(id).is_ok_and(|(_, pane)| runs(pane))
+    }
+
+    /// The process of a program that no pane has.
+    pub fn process_of_other(&self, worker: &WorkerId, program: ProgramId) -> Option<u32> {
+        let worker = self.workers.iter().find(|known| known.id == *worker)?;
+        worker.others.iter().find_map(|other| match other {
+            Listed::Program(other) if other.program == program => Some(other.pid),
+            _ => None,
+        })
     }
 
     fn is_editor(&self, id: PaneId) -> bool {

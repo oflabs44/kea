@@ -31,6 +31,18 @@ pub enum Trouble {
     Refused(String),
 }
 
+/// `editor.lua` raises it when somebody must end a command before Neovim can draw.
+const WAITS: &str = "kea_waits";
+
+impl Trouble {
+    pub fn of(why: String) -> Trouble {
+        match why.contains(WAITS) {
+            true => Trouble::Waits,
+            false => Trouble::Refused(why),
+        }
+    }
+}
+
 type Reply = oneshot::Sender<Result<Value, Trouble>>;
 
 /// What the last `kea_panes` of `editor.lua` said, as it came. `None`: nothing yet, so the setup of
@@ -139,20 +151,45 @@ impl Nvim {
         let _ = self.shared.out.send(rpc::notice(method, params));
     }
 
+    /// The same for one of the few requests that Neovim always does. Only one that is stuck, as in a
+    /// loop without an end, does not answer in time. It can still do it later.
+    pub async fn send_soon(&self, method: &str, params: Vec<Value>) -> Result<Value, Trouble> {
+        let answer = timeout(SILENT, self.send(method, params)).await;
+        answer.unwrap_or(Err(Trouble::Silent))
+    }
+
     /// Whether Neovim waits for a key.
     pub async fn waits(&self) -> Result<bool, Trouble> {
-        match timeout(SILENT, self.send("nvim_get_mode", vec![])).await {
-            Ok(mode) => Ok(field(&mode?, "blocking").and_then(Value::as_bool) == Some(true)),
-            Err(_) => Err(Trouble::Silent),
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        Ok(field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
+    pub async fn asks(&self) -> Result<bool, Trouble> {
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        let name = field(&mode, "mode").and_then(Value::as_str);
+        let line = name.is_some_and(|name| name.starts_with('c'));
+        Ok(line || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Refuses while Neovim waits for a key.
+    pub async fn is_free(&self) -> Result<(), Trouble> {
+        match self.waits().await? {
+            true => Err(Trouble::Waits),
+            false => Ok(()),
         }
     }
 
     /// Asks for something that Neovim does only while it waits for no key, and never waits longer
     /// than Neovim may. Neovim runs the keys that it has first.
     pub async fn ask(&self, method: &str, params: Vec<Value>) -> Result<Value, Trouble> {
-        if self.waits().await? {
-            return Err(Trouble::Waits);
-        }
+        self.is_free().await?;
+        self.ask_now(method, params).await
+    }
+
+    /// The same without a look before it. So Neovim has the request in any case, and can still do it
+    /// after [`Trouble::Waits`] and [`Trouble::Silent`].
+    pub async fn ask_now(&self, method: &str, params: Vec<Value>) -> Result<Value, Trouble> {
         let answer = self.send(method, params);
         tokio::pin!(answer);
         let until = Instant::now() + SILENT;
@@ -190,7 +227,7 @@ impl Shared {
                 if let Open::Live { waiting, .. } = &mut *lock(&self.open)
                     && let Some(reply) = waiting.remove(&id)
                 {
-                    let _ = reply.send(result.map_err(Trouble::Refused));
+                    let _ = reply.send(result.map_err(Trouble::of));
                 }
             }
             Message::Notice { name, args } if name == "redraw" => {
