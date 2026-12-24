@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab,
-    TabId, Terminal as Program,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab, TabId,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -22,11 +21,12 @@ use crate::agent::{self, Sign};
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
-use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
-use crate::leader::{self, Action, Leader, Then};
+use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
+use crate::leader::{self, Action, Leader, Press, Then};
 use crate::link::{Link, Server, Wake, Want, Work, about};
 use crate::pane::{Contact, Pane};
-use crate::sidebar::{self, Folded, Shimmer, Sidebar};
+use crate::panel::{Choice, Lists, Panel};
+use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
@@ -51,6 +51,9 @@ static CROSS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
 
+/// Between the name of a pane and what says that it is zoomed.
+const ZOOMED: f32 = 14.0;
+
 /// The timer for the footer's next minute.
 const MINUTE: WakeKey = WakeKey::new(1);
 
@@ -61,20 +64,23 @@ pub struct Window {
     server: Server,
     shown: Shown,
     pub folded: Folded,
+    /// A person can take it away.
+    has_sidebar: bool,
+    zoom: Zoom,
     /// The name of the machine.
     machine: String,
     /// In seconds since 1970, as the footer counts.
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
-    leader: Leader,
+    hears: Hears,
     clicked: Clicked,
     opens: Opens,
     moving: Moving,
     /// The panes of the tab that have a terminal.
     terminals: Vec<Terminal>,
-    /// The window, and the pixels of a point. `None` until the first layout.
-    area: Option<(Rect, f32)>,
+    /// The size of the window, and the pixels of a point. `None` until the first layout.
+    size: Option<((f32, f32), f32)>,
     /// Text that an input method has not finished. Empty: none.
     composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
@@ -128,6 +134,39 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
     Some(tab.id)
 }
 
+/// Whether one pane fills the tab. This is of the window alone, as the shown tab is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zoom {
+    Off,
+    On(PaneId),
+}
+
+impl Zoom {
+    /// The person asks for the other one.
+    fn turn(self, focus: Option<PaneId>, count: usize) -> Zoom {
+        match (self, focus) {
+            (Zoom::Off, Some(pane)) => Zoom::On(pane).after(focus, count),
+            (Zoom::Off, None) | (Zoom::On(_), _) => Zoom::Off,
+        }
+    }
+
+    /// After a change of the tab, which has so many panes. It ends when the keys go to another pane, and
+    /// when no other one is left.
+    fn after(self, focus: Option<PaneId>, count: usize) -> Zoom {
+        match self {
+            Zoom::On(pane) if focus == Some(pane) && count > 1 => self,
+            Zoom::On(_) | Zoom::Off => Zoom::Off,
+        }
+    }
+}
+
+/// What hears a key before the program does. The leader opens the panel, and a choice there, Esc, or a
+/// click elsewhere leads back.
+enum Hears {
+    Leader(Leader),
+    Panel(Box<Panel>),
+}
+
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
 /// once, at the end. `No` becomes `Held`, that becomes `Sent` or `No`, and `Sent` becomes `No`.
 enum Moving {
@@ -151,6 +190,8 @@ enum Opens {
     Nothing,
     Pane(Answer),
     Tab(Answer),
+    /// A hidden pane that comes back to a tab.
+    Hidden(PaneId, Answer),
 }
 
 /// Of a command that changes the tab. When it is in, the window has the state from after it.
@@ -202,8 +243,9 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
         .on_ime(on_ime)
         // Else a key after the way back to the window would still be Kea's.
         .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
-            if !has {
-                s.leader = Leader::Off;
+            // An open panel stays.
+            if !has && matches!(s.hears, Hears::Leader(_)) {
+                s.hears = Hears::Leader(Leader::Off);
             }
         })
         .run();
@@ -280,8 +322,11 @@ fn at(place: Rect) -> El {
 
 /// The place of the panes in a window of this size: above the footer, and beside the sidebar, where there
 /// is room for it.
-fn beside(w: f32, h: f32) -> Rect {
-    let x = if w < LEAST.0 { 0.0 } else { sidebar::WIDTH };
+fn beside((w, h): (f32, f32), has_sidebar: bool) -> Rect {
+    let x = match has_sidebar && w >= LEAST.0 {
+        true => sidebar::WIDTH,
+        false => 0.0,
+    };
     Rect {
         x,
         y: 0.0,
@@ -290,12 +335,17 @@ fn beside(w: f32, h: f32) -> Rect {
     }
 }
 
+/// Where a title begins beside the buttons of the window, which end here. As in the design.
+fn beside_buttons(end: f32) -> f32 {
+    end + 16.0
+}
+
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
-    let area = beside(w, h);
+    let area = beside((w, h), s.has_sidebar);
     // The buttons of the window, where the app has to leave room for them.
     let buttons = cx.chrome_insets();
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
@@ -324,7 +374,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         w,
         h: footer::HEIGHT,
     };
-    let hints = (s.leader.waits()).map(|menu| leader::hints(menu, (w, h), theme));
+    let over = match &s.hears {
+        Hears::Leader(leader) => leader
+            .waits()
+            .map(|menu| leader::hints(menu, (w, h), theme)),
+        Hears::Panel(panel) => Some(panel.view((w, h), theme)),
+    };
     let window = el()
         .w_full()
         .h_full()
@@ -343,26 +398,26 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
             .child(at(area).px(24.0).center().children(says))
-            .children(hints);
+            .children(over);
     };
-    let places = place(&layout, area);
+    let places = s.zoomed(place(&layout, area), area);
     let shows = Shows {
         theme,
         cell: cell(theme),
-        // While the leader waits, an input method does not get the keys either.
-        has_keys: cx.window_focused() && s.leader.waits().is_none(),
+        // Else an input method would still write into the terminal.
+        has_keys: cx.window_focused() && over.is_none(),
         is_lit: s.is_lit,
         composed: &s.composed,
         shimmer,
     };
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
-        let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
-        let taken = if is_under_buttons {
-            buttons.trailing
-        } else {
-            0.0
-        };
+        let is_top = place.y == 0.0;
+        let taken = |is_there, buttons| if is_top && is_there { buttons } else { 0.0 };
+        let taken = (
+            taken(place.x == 0.0, buttons.leading),
+            taken(place.x + place.w >= w, buttons.trailing),
+        );
         at(*place)
             .child(s.pane(pane, place.w, taken, &shows))
             .key(format!("pane-{}", pane.id.0))
@@ -384,19 +439,26 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             })
             .on_drag(move |s: &mut Window, drag, _| s.drag(&grabbed, drag))
     });
+    // With no sidebar, a Mac's window moves by the place around its buttons.
+    let handle = (area.x == 0.0 && buttons.leading > 0.0).then(|| {
+        el().absolute(0.0, 0.0)
+            .size(beside_buttons(buttons.leading), TITLE)
+            .window_drag()
+    });
     window
         .children(panes)
+        .children(handle)
         .children(lines)
         .children(active)
         .children(grabs)
-        .children(hints)
+        .children(over)
 }
 
 /// The panes take the size of the window.
 fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
     // This frame has the new places. The next output draws the rows for them.
     tx.live_only();
-    s.area = Some((beside(w, h), tx.scale()));
+    s.size = Some(((w, h), tx.scale()));
     s.resize();
 }
 
@@ -404,8 +466,22 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
     let press = leader::pressed(event, tx.key_repeat(), s.takes_text());
-    let (leader, then) = s.leader.press(press);
-    s.leader = leader;
+    let leader = match &s.hears {
+        Hears::Leader(leader) => *leader,
+        Hears::Panel(_) if press == Press::Leader => Leader::Off,
+        // The `f` that opened it is still held.
+        Hears::Panel(panel)
+            if press == Press::Repeat
+                && panel.is_empty()
+                && matches!(event.key, rune::Key::Text(_)) =>
+        {
+            return true;
+        }
+        // For its text field.
+        Hears::Panel(_) => return false,
+    };
+    let (leader, then) = leader.press(press);
+    s.hears = Hears::Leader(leader);
     match then {
         Then::Program => {}
         // The system still gets its own, such as Cmd+Q.
@@ -451,15 +527,17 @@ impl Window {
             server: Server::Connecting,
             shown,
             folded: Folded::default(),
+            has_sidebar: true,
+            zoom: Zoom::Off,
             machine,
             time: footer::time(),
             home: std::env::home_dir(),
-            leader: Leader::Off,
+            hears: Hears::Leader(Leader::Off),
             opens: Opens::Nothing,
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
-            area: None,
+            size: None,
             composed: String::new(),
             typed_at: 0.0,
             is_lit: true,
@@ -497,7 +575,7 @@ impl Window {
         let panes = panes.map_or(Vec::new(), |places| places.panes);
         let pane = panes.iter().find(|(pane, _)| Some(pane.id) == focus);
         let terminal = self.terminals.iter().find(|t| Some(t.id) == focus);
-        let folder = pane.map(|(pane, _)| {
+        let folder = pane.and_then(|(pane, _)| {
             let started = std::ffi::OsString::from(pane.folder.clone());
             let reported = terminal.map_or("", Terminal::folder);
             let home = self.home.as_deref();
@@ -561,11 +639,12 @@ impl Window {
         if self.focus() != focus {
             self.composed.clear();
         }
+        self.set_zoom(self.zoom.after(self.focus(), self.count()));
     }
 
     /// A person chose this tab.
     pub fn open(&mut self, tab: TabId, now: f64) {
-        self.leader = Leader::Off;
+        self.hears = Hears::Leader(Leader::Off);
         self.opens = Opens::Nothing;
         self.show(Shown::Tab(tab), now);
     }
@@ -576,6 +655,7 @@ impl Window {
             self.composed.clear();
             self.clicked = Clicked::No;
             self.moving = Moving::No;
+            self.zoom = Zoom::Off;
             self.shown = shown;
         }
         let Some(layout) = self.tab().map(|tab| tab.layout.clone()) else {
@@ -604,13 +684,17 @@ impl Window {
     /// Goes back to what the server says, where its answer is there.
     fn settle(&mut self, now: f64) -> bool {
         let mut is_new = false;
-        if let Opens::Pane(answer) | Opens::Tab(answer) = &mut self.opens
+        if let Opens::Pane(answer) | Opens::Tab(answer) | Opens::Hidden(_, answer) = &mut self.opens
             && let Some(result) = answer.take()
         {
             let id = |name| result.get(name).and_then(Value::as_u64);
             match std::mem::replace(&mut self.opens, Opens::Nothing) {
                 Opens::Pane(_) => id("pane").map(|id| self.choose(PaneId(id))),
                 Opens::Tab(_) => id("tab").map(|id| self.show(Shown::Tab(TabId(id)), now)),
+                Opens::Hidden(pane, _) => id("tab").map(|id| {
+                    self.show(Shown::Tab(TabId(id)), now);
+                    self.choose(pane);
+                }),
                 Opens::Nothing => None,
             };
             is_new = true;
@@ -619,6 +703,7 @@ impl Window {
             && answer.is_in()
         {
             self.clicked = Clicked::No;
+            self.set_zoom(self.zoom.after(self.focus(), self.count()));
             is_new = true;
         }
         if let Moving::Sent(_, answer) = &mut self.moving
@@ -643,7 +728,7 @@ impl Window {
     }
 
     fn click(&mut self, pane: PaneId) {
-        self.leader = Leader::Off;
+        self.hears = Hears::Leader(Leader::Off);
         self.choose(pane);
     }
 
@@ -658,17 +743,93 @@ impl Window {
         if let Some(answer) = self.call("pane.focus", Some(pane), about(pane)) {
             self.clicked = Clicked::Sent(pane, answer);
         }
+        self.set_zoom(self.zoom.after(self.focus(), self.count()));
+    }
+
+    /// The panes of the tab.
+    fn count(&self) -> usize {
+        self.tab()
+            .map_or(0, |tab| place(&tab.layout, Rect::default()).panes.len())
+    }
+
+    fn set_zoom(&mut self, zoom: Zoom) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.resize();
+        }
+    }
+
+    /// The places of the panes as they are drawn: a zoomed one has the whole area.
+    fn zoomed<'a>(&self, mut places: Places<'a>, area: Rect) -> Places<'a> {
+        if let Zoom::On(zoomed) = self.zoom {
+            places.panes.retain(|(pane, _)| pane.id == zoomed);
+            places.panes.iter_mut().for_each(|(_, at)| *at = area);
+            places.borders.clear();
+        }
+        places
+    }
+
+    /// Without the sidebar and the footer, and the pixels of a point.
+    fn area(&self) -> Option<(Rect, f32)> {
+        let (size, scale) = self.size?;
+        Some((beside(size, self.has_sidebar), scale))
     }
 
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self) -> bool {
+        if matches!(self.hears, Hears::Panel(_)) {
+            return true;
+        }
         let Some(tab) = self.tab() else {
             return !matches!(self.server, Server::Known(_));
         };
         let panes = place(&tab.layout, Rect::default()).panes;
         let focus = panes.iter().find(|(pane, _)| Some(pane.id) == self.focus());
         focus.is_none_or(|(pane, _)| !matches!(pane.content, Content::Empty))
+    }
+
+    /// Opens the panel.
+    pub fn find(&mut self, lists: Lists) {
+        if let Server::Known(work) = &self.server {
+            // It belongs to the pane below.
+            self.composed.clear();
+            self.hears = Hears::Panel(Box::new(Panel::new(work, lists)));
+        }
+    }
+
+    pub fn panel(&mut self) -> Option<&mut Panel> {
+        match &mut self.hears {
+            Hears::Panel(panel) => Some(panel),
+            Hears::Leader(_) => None,
+        }
+    }
+
+    /// The key that closes it can still be held, and its repeats are not for the program.
+    pub fn close_panel(&mut self) {
+        self.hears = Hears::Leader(Leader::Ended);
+    }
+
+    /// A person chose this in the panel.
+    pub fn pick(&mut self, choice: Choice, tx: &mut Tx) {
+        self.close_panel();
+        match choice {
+            Choice::Show(tab, agent) => {
+                self.go(tab, tx);
+                let is_there =
+                    |pane: &PaneId| self.tab().is_some_and(|tab| has(&tab.layout, *pane));
+                if let Some(pane) = agent.filter(is_there) {
+                    self.choose(pane);
+                }
+            }
+            Choice::BringBack(pane) => self.bring_back(pane),
+            Choice::Act(action) => self.act(action, tx),
+        }
+    }
+
+    fn bring_back(&mut self, pane: PaneId) {
+        let answer = self.call("pane.show", self.focus(), about(pane));
+        self.opens = answer.map_or(Opens::Nothing, |answer| Opens::Hidden(pane, answer));
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -682,7 +843,8 @@ impl Window {
                 self.opens = answer.map_or(Opens::Nothing, Opens::Pane);
             }
             Action::Focus(side) => {
-                let (Some(pane), Some(layout), Some((area, _))) = (focus, self.layout(), self.area)
+                let (Some(pane), Some(layout), Some((area, _))) =
+                    (focus, self.layout(), self.area())
                 else {
                     return;
                 };
@@ -707,6 +869,30 @@ impl Window {
             }
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
+            Action::Find => self.find(Lists::Everything),
+            Action::NextWaiting => {
+                let Server::Known(work) = &self.server else {
+                    return;
+                };
+                match sidebar::next_waiting(work, focus) {
+                    Some(Waiting::Shown(tab, pane)) => {
+                        self.go(tab, tx);
+                        self.choose(pane);
+                    }
+                    Some(Waiting::Hidden(pane)) => self.bring_back(pane),
+                    None => {}
+                }
+            }
+            Action::Zoom => self.set_zoom(self.zoom.turn(focus, self.count())),
+            Action::Sidebar => {
+                self.has_sidebar = !self.has_sidebar;
+                self.resize();
+            }
+            Action::Fold => {
+                if let Some(project) = self.project().map(|(project, _)| project.id) {
+                    self.folded.turn(project);
+                }
+            }
         }
     }
 
@@ -732,8 +918,20 @@ impl Window {
             project.tabs.get(next as usize)
         });
         if let Some(tab) = next.map(|tab| tab.id) {
+            self.go(tab, tx);
+        }
+    }
+
+    /// Goes to a tab, if it is still there.
+    fn go(&mut self, tab: TabId, tx: &mut Tx) {
+        let Server::Known(work) = &self.server else {
+            return;
+        };
+        let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
+        if tabs.any(|there| there.id == tab) {
             let before = self.shown;
-            self.open(tab, tx.clock());
+            self.show(Shown::Tab(tab), tx.clock());
+            self.opens = Opens::Nothing;
             self.reveal(before, tx);
         }
     }
@@ -749,13 +947,18 @@ impl Window {
 
     /// Each terminal gets the size of its place.
     fn resize(&mut self) {
-        let Some((area, scale)) = self.area else {
+        let Some((area, scale)) = self.area() else {
             return;
         };
         let cell = cell(&self.theme);
         let sizes = self.layout().map_or(Vec::new(), |layout| {
             let panes = place(&layout, area).panes.into_iter();
-            let sizes = panes.map(|(pane, at)| (pane.id, layout::size(at, cell, scale)));
+            // Those behind a zoomed one keep their size, so nothing in them moves.
+            let sizes = panes.map(|(pane, at)| {
+                let is_zoomed = self.zoom == Zoom::On(pane.id);
+                let at = if is_zoomed { area } else { at };
+                (pane.id, layout::size(at, cell, scale))
+            });
             sizes.collect()
         });
         for (pane, size) in sizes {
@@ -846,13 +1049,12 @@ impl Window {
     }
 
     /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
-    /// take of it, at the right end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: f32, shows: &Shows) -> El {
+    /// take of it, at the left and the right end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: (f32, f32), shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
         let agent = self.agent(Some(id));
-        let app = agent.and_then(|agent| agent.app.as_deref());
-        let title = app.map_or_else(|| title(&pane.content), |app| agent::name(app).to_owned());
+        let title = agent::title(&pane.content, agent);
         let close = el()
             .key("close")
             .label(format!("Close {title}"))
@@ -869,7 +1071,7 @@ impl Window {
                     .group_color(rgb(theme.ink)),
             )
             .on_press(move |s: &mut Window| {
-                s.leader = Leader::Off;
+                s.hears = Hears::Leader(Leader::Off);
                 s.call("pane.close", Some(id), about(id));
             });
         let status = agent.map(|agent| agent.status);
@@ -882,10 +1084,19 @@ impl Window {
             true => (theme.strong, theme.ink),
             false => (theme.font, theme.quiet),
         };
+        let zoomed = (self.zoom == Zoom::On(id)).then(|| {
+            let says = format!("zoomed, {} more", self.count() - 1);
+            (advance(&says, theme.font), says)
+        });
+        let left = match buttons.0 > 0.0 {
+            true => beside_buttons(buttons.0),
+            false => 12.0,
+        };
         let name = match status {
             Some(ProgramStatus::Working) => {
-                // Between the sign and the button that closes it.
-                let room = width - (12.0 + 20.0 + 8.0) - (24.0 + 8.0 + buttons);
+                // Between the sign and what is right of the name.
+                let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
+                let room = width - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1);
                 shows.shimmer.over(&title, font, theme.ink, room)
             }
             _ => text(title).font(font).color(rgb(color)).truncate(),
@@ -893,14 +1104,18 @@ impl Window {
         let bar = row()
             .w_full()
             .h(TITLE)
-            .pl(12.0)
-            .pr(8.0 + buttons)
+            .pl(left)
+            .pr(8.0 + buttons.1)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
             .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
             .child(sign)
             .child(name.ml(8.0))
+            .children(zoomed.map(|(_, says)| {
+                let says = text(says).font(theme.font).color(rgb(theme.quiet));
+                says.ml(ZOOMED)
+            }))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
@@ -979,25 +1194,12 @@ impl Window {
     }
 }
 
-/// The name of what is in a pane.
-pub fn title(content: &Content) -> String {
-    match content {
-        Content::Terminal(Program { command, .. }) => {
-            let path = std::ffi::OsString::from(command.clone());
-            let name = std::path::Path::new(&path).file_name().unwrap_or(&path);
-            name.to_string_lossy().into_owned()
-        }
-        Content::Empty => "Empty".to_owned(),
-        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
     use crate::pane::Reader;
-    use kea_client::{Axis, ProjectId};
+    use kea_client::{Axis, HiddenPane, ProjectId};
     use tokio::sync::{mpsc, watch};
 
     pub fn tab(id: u64, panes: &[u64]) -> Tab {
@@ -1022,6 +1224,14 @@ pub mod tests {
             hidden: Vec::new(),
             worker: None,
         }
+    }
+
+    pub fn hidden(panes: &[u64]) -> Vec<HiddenPane> {
+        let hidden = panes.iter().map(|id| match with_programs(pane(*id)) {
+            Layout::Pane(pane) => HiddenPane { pane, was: None },
+            Layout::Split { .. } => unreachable!(),
+        });
+        hidden.collect()
     }
 
     /// Without a screen and without a server. The panes have 1000 by 660 points.
@@ -1349,7 +1559,10 @@ pub mod tests {
         fake.frame();
         fake.mouse((100.0, 600.0), (100.0, 600.0));
         assert_eq!(fake.called(), []);
-        assert!(fake.window.state.leader.waits().is_some());
+        assert!(matches!(
+            fake.window.state.hears,
+            Hears::Leader(Leader::Waits(_))
+        ));
         fake.mouse((100.0, 100.0), (100.0, 100.0));
         fake.called();
         fake.presses("x");
@@ -1405,6 +1618,83 @@ pub mod tests {
     }
 
     #[test]
+    fn a_hidden_pane_comes_back_from_the_panel_and_gets_the_keys() {
+        let mut fake = Fake::empty();
+        let projects = |tabs, panes: &[u64]| {
+            let mut shop = project(1, "shop", tabs);
+            shop.hidden = hidden(panes);
+            vec![shop]
+        };
+        let field = |fake: &mut Fake| {
+            let panel = fake.window.state.panel().map(|panel| panel.chosen());
+            panel.flatten()
+        };
+        fake.has(projects(vec![tab(10, &[1]), tab(11, &[2])], &[3, 4]));
+        fake.frame();
+        // The row below the two tabs.
+        fake.mouse((-100.0, 147.0), (-100.0, 147.0));
+        assert_eq!(field(&mut fake), Some(Choice::BringBack(PaneId(3))));
+        fake.called();
+        // While it is open, no key goes to the program or to the leader.
+        fake.presses("x ");
+        assert!(fake.typed_into().is_empty());
+        fake.window
+            .update(|s, tx| s.pick(Choice::BringBack(PaneId(4)), tx));
+        assert_eq!(fake.called(), [("pane.show", json!({ "pane": 4 }))]);
+        assert_eq!(field(&mut fake), None);
+        fake.has(projects(vec![tab(10, &[1]), tab(11, &[2, 4])], &[3]));
+        fake.did(json!({ "tab": 11 }));
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 4 }))]);
+        fake.presses("a");
+        assert_eq!(fake.typed_into(), [4]);
+        // The leader closes the panel, and a tab that is gone is no choice.
+        fake.presses("^f^");
+        assert!(fake.window.state.panel().is_none());
+        fake.presses("f");
+        fake.window
+            .update(|s, tx| s.pick(Choice::Show(TabId(99), None), tx));
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
+    }
+
+    #[test]
+    fn zoom_lasts_until_the_keys_go_to_another_pane() {
+        let (one, two) = (Some(PaneId(1)), Some(PaneId(2)));
+        let on = Zoom::Off.turn(one, 2);
+        assert_eq!(on, Zoom::On(PaneId(1)));
+        assert_eq!(on.turn(one, 2), Zoom::Off);
+        assert_eq!(on.after(one, 3), on);
+        assert_eq!(on.after(two, 3), Zoom::Off);
+        // An only pane fills the tab already.
+        assert_eq!(on.after(one, 1), Zoom::Off);
+        assert_eq!(Zoom::Off.turn(one, 1), Zoom::Off);
+        assert_eq!(Zoom::Off.turn(None, 0), Zoom::Off);
+    }
+
+    #[test]
+    fn a_zoomed_pane_gets_the_whole_space_and_the_others_keep_their_size() {
+        let mut fake = Fake::new(1, nested());
+        let sizes = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+        };
+        let before = sizes(&mut fake);
+        fake.presses("^z");
+        let zoomed = sizes(&mut fake);
+        assert!(zoomed[0].0 > before[0].0);
+        assert_eq!(zoomed[1..], before[1..]);
+        // Without the sidebar, there is more room.
+        fake.presses("^b");
+        assert!(sizes(&mut fake)[0].0 > zoomed[0].0);
+        fake.presses("^b");
+        // The panes behind it are still where they were.
+        fake.called();
+        fake.presses("^l");
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 3 }))]);
+        assert_eq!(sizes(&mut fake), before);
+    }
+
+    #[test]
     fn a_space_is_the_leader_only_where_no_program_is() {
         let mut fake = Fake::new(1, nested());
         fake.called();
@@ -1428,7 +1718,7 @@ pub mod tests {
         fake.called();
         let first = |fake: &Fake| {
             let layout = fake.window.state.layout().unwrap().into_owned();
-            let area = fake.window.state.area.unwrap().0;
+            let area = fake.window.state.area().unwrap().0;
             place(&layout, area).panes[0].1.w
         };
         fake.mouse((600.0, 300.0), (500.0, 300.0));

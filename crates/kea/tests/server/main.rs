@@ -688,7 +688,10 @@ fn the_server_passes_on_no_descriptor() {
     for entry in fs::read_dir(process).unwrap() {
         let path = entry.unwrap().path();
         let fd: u32 = path.file_name().unwrap().to_str().unwrap().parse().unwrap();
-        let info = fs::read_to_string(&path).unwrap();
+        // The server can have closed it since the list was read.
+        let Ok(info) = fs::read_to_string(&path) else {
+            continue;
+        };
         let flags = info
             .lines()
             .find_map(|line| line.strip_prefix("flags:"))

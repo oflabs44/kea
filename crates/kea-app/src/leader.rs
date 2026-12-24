@@ -19,6 +19,16 @@ pub enum Action {
     NewTab,
     NextTab,
     PreviousTab,
+    /// Opens the panel.
+    Find,
+    /// Goes to the next agent that waits for the person.
+    NextWaiting,
+    /// One pane fills the tab, or all have their places again.
+    Zoom,
+    /// Shows the sidebar, or takes it away.
+    Sidebar,
+    /// Folds the project, or opens it.
+    Fold,
 }
 
 /// What can come next, as the hints list it.
@@ -27,8 +37,8 @@ pub type Menu = &'static [Hint];
 /// One line of the hints: keys, and what they do.
 #[derive(Debug)]
 pub struct Hint {
-    says: &'static str,
-    keys: &'static [(char, Action)],
+    pub says: &'static str,
+    pub keys: &'static [(char, Action)],
 }
 
 const fn hint(says: &'static str, keys: &'static [(char, Action)]) -> Hint {
@@ -40,7 +50,8 @@ const ANYWHERE: char = 'b';
 /// The leader alone, where nothing takes text.
 const PLAIN: char = ' ';
 
-/// All keys after the leader. Each letter is in the same place on a German and on a US keyboard.
+/// All keys after the leader, in the order of the design. They go by the letter, not by its place: `z`
+/// has another one on a German keyboard.
 pub const KEYS: Menu = &[
     hint(
         "Move between panes",
@@ -51,15 +62,20 @@ pub const KEYS: Menu = &[
             ('l', Action::Focus(Direction::Right)),
         ],
     ),
+    hint("Next waiting agent", &[('a', Action::NextWaiting)]),
     hint(
         "Split to the right",
         &[('v', Action::Split(Direction::Right))],
     ),
     hint("Split down", &[('s', Action::Split(Direction::Down))]),
+    hint("Zoom this pane", &[('z', Action::Zoom)]),
     hint("Close this pane", &[('x', Action::Close)]),
+    hint("New tab", &[('c', Action::NewTab)]),
     hint("Next tab", &[('n', Action::NextTab)]),
     hint("Previous tab", &[('p', Action::PreviousTab)]),
-    hint("New tab", &[('c', Action::NewTab)]),
+    hint("Find anything", &[('f', Action::Find)]),
+    hint("Sidebar on or off", &[('b', Action::Sidebar)]),
+    hint("Fold this project", &[('o', Action::Fold)]),
 ];
 
 /// Where the leader is.
@@ -147,6 +163,11 @@ pub fn pressed(event: &KeyEvent, is_repeat: bool, takes_text: bool) -> Press {
         Some(c) => Press::Letter(c.to_ascii_lowercase()),
         None => Press::Other,
     }
+}
+
+/// How the panel names the way to do something by keys.
+pub fn written(key: char) -> String {
+    format!("ctrl+{ANYWHERE} {key}")
 }
 
 /// The room of the hints from the edges of the window, and their width.
@@ -238,11 +259,8 @@ mod tests {
             // With a clash, the first one would win.
             let (_, then) = types(Leader::Waits(KEYS), way);
             assert_eq!(then, Then::Act(*action), "{way}");
-            // These have another place, or need another key, on a German keyboard.
-            assert!(
-                way.chars()
-                    .all(|c| c.is_ascii_lowercase() && !"yz".contains(c))
-            );
+            // Others need a second key on a German keyboard.
+            assert!(way.chars().all(|c| c.is_ascii_lowercase()));
         }
         let sides = [
             Direction::Left,
@@ -257,6 +275,11 @@ mod tests {
             Action::NewTab,
             Action::NextTab,
             Action::PreviousTab,
+            Action::Find,
+            Action::NextWaiting,
+            Action::Zoom,
+            Action::Sidebar,
+            Action::Fold,
         ];
         for action in focus.iter().chain(&splits).chain(&others) {
             assert!(all.iter().any(|(_, has)| has == action), "{action:?}");
