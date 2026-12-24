@@ -30,9 +30,9 @@ use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Reason, Refused};
 pub use kea_protocol::state::{
-    Agent, Axis, Content, Direction, HiddenPane, Layout, Life, Need, Pane, PaneId, PaneStatus,
-    Part, Position, Project, ProjectId, Reported, ScreenState, Status as ProgramStatus, Tab, TabId,
-    Terminal, Worker, WorkerState,
+    Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Need, Pane, PaneId,
+    PaneStatus, Part, Position, Project, ProjectId, Reported, ScreenState, Status as ProgramStatus,
+    Tab, TabId, Terminal, Worker, WorkerState,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

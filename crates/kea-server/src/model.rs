@@ -3,7 +3,7 @@
 //! A command changes a copy. [`Model::check`] then says if the copy may become the state, and it
 //! also checks what was on disk. So a rule is in one place, and a refused command changes nothing.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +11,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus, Part,
-    Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Worker, WorkerId,
-    WorkerState,
+    Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus,
+    Part, Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Window, Worker,
+    WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -293,6 +293,11 @@ impl Model {
         let state = match &pane.content {
             Content::Empty => None,
             Content::Terminal(terminal) => Some(terminal.state),
+            // Neovim closed the window before, or the worker forgot the program already.
+            Content::Editor(editor) => match editor.state {
+                Life::Running { .. } | Life::Ended(_) => None,
+                state => Some(state),
+            },
             Content::Unknown(_) => return unknown_content(),
         };
         match (state, &self.projects[at].worker) {
@@ -319,6 +324,205 @@ impl Model {
                     .remove(hidden_at);
                 Ok(())
             }
+        }
+    }
+
+    // ---- Editors ----
+
+    /// The Neovim of a project for this folder, when one runs or starts.
+    pub fn neovim_for(&self, pane: PaneId, root: Option<&Text>) -> Result<Option<Editor>, Refusal> {
+        let at = self.find(pane)?.0.project();
+        let mut editors = (self.panes_in(at)).filter_map(|pane| match &pane.content {
+            Content::Editor(editor) => Some(editor),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+        });
+        let lives =
+            |editor: &&Editor| matches!(editor.state, Life::Starting | Life::Running { .. });
+        Ok(editors
+            .find(|editor| editor.root.as_ref() == root && lives(editor))
+            .cloned())
+    }
+
+    /// The folders of the pane's project.
+    pub fn folders_of(&self, pane: PaneId) -> Result<Vec<Text>, Refusal> {
+        Ok(self.projects[self.find(pane)?.0.project()].folders.clone())
+    }
+
+    /// Makes an empty pane an editor. `like`: the Neovim that runs already, or `None` for a new one.
+    pub fn put_editor(
+        &mut self,
+        id: PaneId,
+        like: Option<Editor>,
+        (command, root): (Text, Option<Text>),
+        file: Text,
+        line: Option<u64>,
+    ) -> Result<(), Refusal> {
+        let window = Window::Opening { line };
+        let editor = match like {
+            Some(like) => Editor {
+                file,
+                window,
+                ..like
+            },
+            None => Editor {
+                program: ProgramId(self.id()),
+                command,
+                root,
+                state: Life::Starting,
+                file,
+                window,
+            },
+        };
+        let place = self.find(id)?.0;
+        let project = Arc::make_mut(&mut self.projects[place.project()]);
+        if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
+            pane.content = Content::Editor(editor);
+        }
+        Ok(())
+    }
+
+    /// Takes away the pane of a file that did not open. The last one of a Neovim that still runs is
+    /// hidden: nobody else can reach what is in it.
+    pub fn give_up(&mut self, id: PaneId) -> Result<Closed, Refusal> {
+        let (place, pane) = self.find(id)?;
+        let is_last = match &pane.content {
+            Content::Editor(editor) => self.sharing(place.project(), editor.program) == 1,
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => false,
+        };
+        match is_last && self.runs_editor(id) {
+            true => self.hide(id).map(|()| Closed::Hidden),
+            false => self.remove(id).map(|()| Closed::Ended),
+        }
+    }
+
+    /// Whether a pane has a Neovim that runs.
+    pub fn runs_editor(&self, id: PaneId) -> bool {
+        let runs = |pane: &Pane| matches!(&pane.content, Content::Editor(e) if matches!(e.state, Life::Running { .. }));
+        self.find(id).is_ok_and(|(_, pane)| runs(pane))
+    }
+
+    /// The process of a program that no pane has.
+    pub fn process_of_other(&self, worker: &WorkerId, program: ProgramId) -> Option<u32> {
+        let worker = self.workers.iter().find(|known| known.id == *worker)?;
+        worker.others.iter().find_map(|other| match other {
+            Listed::Program(other) if other.program == program => Some(other.pid),
+            _ => None,
+        })
+    }
+
+    fn is_editor(&self, id: PaneId) -> bool {
+        self.find(id)
+            .is_ok_and(|(_, pane)| matches!(pane.content, Content::Editor(_)))
+    }
+
+    /// Refuses a hidden pane.
+    pub fn is_shown(&self, id: PaneId) -> Result<(), Refusal> {
+        self.find_shown(id).map(drop)
+    }
+
+    /// Every Neovim that runs.
+    pub fn neovims(&self) -> BTreeSet<(WorkerId, ProgramId)> {
+        let mut found = BTreeSet::new();
+        for (at, project) in self.projects.iter().enumerate() {
+            let Some(worker) = &project.worker else {
+                continue;
+            };
+            for pane in self.panes_in(at) {
+                if let Content::Editor(editor) = &pane.content
+                    && let Life::Running { .. } = editor.state
+                {
+                    found.insert((worker.clone(), editor.program));
+                }
+            }
+        }
+        found
+    }
+
+    /// The panes of a Neovim.
+    pub fn editors(&self, worker: &WorkerId, program: ProgramId) -> Vec<(PaneId, Editor)> {
+        let panes = self.project_of(worker).map(|at| self.panes_in(at));
+        let editors = panes
+            .into_iter()
+            .flatten()
+            .filter_map(|pane| match &pane.content {
+                Content::Editor(editor) if editor.program == program => {
+                    Some((pane.id, editor.clone()))
+                }
+                _ => None,
+            });
+        editors.collect()
+    }
+
+    /// Takes over what a Neovim says that its windows show. A pane goes with its last window.
+    pub fn editors_show(
+        &mut self,
+        worker: &WorkerId,
+        program: ProgramId,
+        shown: &BTreeMap<PaneId, Text>,
+    ) {
+        // One without windows is ending, and says so by its end.
+        if shown.is_empty() {
+            return;
+        }
+        for (id, editor) in self.editors(worker, program) {
+            match (shown.get(&id), editor.window) {
+                (Some(file), _) => self.change_editor(id, |editor| {
+                    editor.window = Window::Open;
+                    if *file != Text::Utf8(String::new()) {
+                        editor.file = file.clone();
+                    }
+                }),
+                (None, Window::Open) => drop(self.remove(id)),
+                (None, Window::Opening { .. }) => {}
+            }
+        }
+    }
+
+    fn change_editor(&mut self, id: PaneId, change: impl FnOnce(&mut Editor)) {
+        let Ok((place, _)) = self.find(id) else {
+            return;
+        };
+        let project = Arc::make_mut(&mut self.projects[place.project()]);
+        for pane in panes_mut(project) {
+            if let Content::Editor(editor) = &mut pane.content
+                && pane.id == id
+            {
+                return change(editor);
+            }
+        }
+    }
+
+    /// How many panes have a window of this Neovim.
+    fn sharing(&self, at: usize, program: ProgramId) -> usize {
+        let of_it =
+            |pane: &&Pane| matches!(&pane.content, Content::Editor(e) if e.program == program);
+        self.panes_in(at).filter(of_it).count()
+    }
+
+    fn panes_in(&self, at: usize) -> impl Iterator<Item = &Pane> {
+        let project = &self.projects[at];
+        let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
+        shown.chain(project.hidden.iter().map(|hidden| &hidden.pane))
+    }
+
+    /// Takes away the pane of a program, or all of them when it is a Neovim.
+    fn remove_all(&mut self, id: PaneId) {
+        let Ok((place, pane)) = self.find(id) else {
+            return;
+        };
+        let all = match &pane.content {
+            Content::Editor(editor) => {
+                let program = editor.program;
+                let of_it = |pane: &&Pane| matches!(&pane.content, Content::Editor(e) if e.program == program);
+                (self.panes_in(place.project()).filter(of_it))
+                    .map(|pane| pane.id)
+                    .collect()
+            }
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => vec![id],
+        };
+        for id in all {
+            // It was just found.
+            let _ = self.remove(id);
         }
     }
 
@@ -443,7 +647,14 @@ impl Model {
                 .position(|other| id_of(other) == Some(program));
             match (place.map(|place| others.remove(place)), state) {
                 (Some(_), Life::Ending) => ending.push(program),
-                (Some(Listed::Program(found)), _) => self.set(pane, life_of(&found)),
+                (Some(Listed::Program(found)), _) => {
+                    self.set(pane, life_of(&found));
+                    if let Life::Ended(exit) = life_of(&found)
+                        && self.neovim_ended(pane, exit)
+                    {
+                        ending.push(program);
+                    }
+                }
                 // It is there, and this server cannot read more about it.
                 (Some(Listed::Unreadable { .. }), _) => {}
                 (None, state) => self.lose_one(pane, state),
@@ -547,10 +758,14 @@ impl Model {
         }
     }
 
-    pub fn program_ended(&mut self, worker: &WorkerId, program: ProgramId, exit: Exit) {
+    /// `true`: nobody needs what is left of it, so the worker can forget it.
+    pub fn program_ended(&mut self, worker: &WorkerId, program: ProgramId, exit: Exit) -> bool {
         match self.terminal(worker, program) {
             Some((_, Life::Ending)) => {}
-            Some((pane, _)) => self.set(pane, Life::Ended(exit)),
+            Some((pane, _)) => {
+                self.set(pane, Life::Ended(exit));
+                return self.neovim_ended(pane, exit);
+            }
             None => {
                 let worker = self.workers.iter_mut().find(|known| known.id == *worker);
                 for other in worker.into_iter().flat_map(|worker| &mut worker.others) {
@@ -562,6 +777,20 @@ impl Model {
                 }
             }
         }
+        false
+    }
+
+    /// `true`: it is a Neovim, and then the worker forgets it at once. Until then the system still has
+    /// its process ID, and another Neovim believes that it runs and says nothing about its swap file.
+    ///
+    /// One that somebody left, as with `:q` in its last window, takes its panes along. After any other
+    /// end they stay, because then there can be unsaved text in swap files.
+    fn neovim_ended(&mut self, pane: PaneId, exit: Exit) -> bool {
+        let is_neovim = self.is_editor(pane);
+        if is_neovim && exit == Exit::Code(0) {
+            self.set(pane, Life::Ending);
+        }
+        is_neovim
     }
 
     /// A program says what it does, or that it has no status any more.
@@ -653,9 +882,11 @@ impl Model {
 
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
-        if let Some((pane, _)) = self.terminal(worker, program) {
-            // It was just found.
-            let _ = self.remove(pane);
+        if let Some((pane, state)) = self.terminal(worker, program) {
+            // The pane of a Neovim that did not end by itself says so until somebody closes it.
+            if !(matches!(state, Life::Ended(_)) && self.is_editor(pane)) {
+                self.remove_all(pane);
+            }
             return;
         }
         if let Some(worker) = self.workers.iter_mut().find(|known| known.id == *worker) {
@@ -699,18 +930,22 @@ impl Model {
         match state {
             Life::Starting | Life::Running { .. } => self.set(pane, Life::Lost),
             // Nothing is left to end.
-            Life::Ending => drop(self.remove(pane)),
+            Life::Ending => self.remove_all(pane),
             Life::Ended(_) | Life::Lost => {}
         }
     }
 
-    /// Every pane of a project that has a program.
+    /// Every program of a project, with its pane. A Neovim has the first of its panes.
     fn terminals(&self, at: usize) -> Vec<(PaneId, ProgramId, Life)> {
-        let project = &self.projects[at];
-        let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
-        (shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)))
+        let mut neovims = HashSet::new();
+        self.panes_in(at)
             .filter_map(|pane| match &pane.content {
                 Content::Terminal(terminal) => Some((pane.id, terminal.program, terminal.state)),
+                Content::Editor(editor) => (neovims.insert(editor.program.0)).then_some((
+                    pane.id,
+                    editor.program,
+                    editor.state,
+                )),
                 Content::Empty | Content::Unknown(_) => None,
             })
             .collect()
@@ -740,13 +975,33 @@ impl Model {
         let (pane, _) = self.terminal(worker, program)?;
         match &self.find(pane).ok()?.1.content {
             Content::Terminal(terminal) => deaths::takes(terminal.screen),
-            Content::Empty | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         }
     }
 
+    /// The state of the program in a pane. A Neovim has it in each of its panes.
     fn set(&mut self, id: PaneId, state: Life) {
-        if let Some(terminal) = self.terminal_mut(id) {
-            terminal.state = state;
+        let Ok((place, pane)) = self.find(id) else {
+            return;
+        };
+        let at = place.project();
+        match &pane.content {
+            Content::Terminal(_) => {
+                if let Some(terminal) = self.terminal_mut(id) {
+                    terminal.state = state;
+                }
+            }
+            Content::Editor(editor) => {
+                let program = editor.program;
+                for pane in panes_mut(Arc::make_mut(&mut self.projects[at])) {
+                    if let Content::Editor(editor) = &mut pane.content
+                        && editor.program == program
+                    {
+                        editor.state = state;
+                    }
+                }
+            }
+            Content::Empty | Content::Unknown(_) => {}
         }
     }
 
@@ -761,7 +1016,7 @@ impl Model {
         };
         match &mut pane?.content {
             Content::Terminal(terminal) => Some(terminal),
-            Content::Empty | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         }
     }
 
@@ -905,6 +1160,7 @@ impl Model {
                 }
             }
             let mut fine = is_new(project.id.0);
+            let mut neovims = HashSet::new();
             for tab in &project.tabs {
                 if let Some(name) = &tab.name {
                     check_name(name)?;
@@ -928,8 +1184,13 @@ impl Model {
                     return unknown_content();
                 }
                 fine &= is_new(pane.id.0);
-                if let Content::Terminal(terminal) = &pane.content {
-                    fine &= is_new(terminal.program.0);
+                match &pane.content {
+                    Content::Terminal(terminal) => fine &= is_new(terminal.program.0),
+                    // The panes of one Neovim have the same.
+                    Content::Editor(editor) if neovims.insert(editor.program) => {
+                        fine &= is_new(editor.program.0);
+                    }
+                    Content::Empty | Content::Editor(_) | Content::Unknown(_) => {}
                 }
             }
             fine &= (project.worker.as_ref()).is_none_or(|worker| workers.insert(worker));
@@ -1020,6 +1281,24 @@ pub fn panes(layout: &Layout) -> Vec<&Pane> {
         Layout::Pane(pane) => vec![pane],
         Layout::Split { parts, .. } => (parts.iter()).flat_map(|p| panes(&p.layout)).collect(),
     }
+}
+
+/// Every pane of a project.
+fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
+    fn of<'a>(layout: &'a mut Layout, all: &mut Vec<&'a mut Pane>) {
+        match layout {
+            Layout::Pane(pane) => all.push(pane),
+            Layout::Split { parts, .. } => {
+                parts.iter_mut().for_each(|part| of(&mut part.layout, all));
+            }
+        }
+    }
+    let mut all = Vec::new();
+    for tab in &mut project.tabs {
+        of(&mut tab.layout, &mut all);
+    }
+    all.extend(project.hidden.iter_mut().map(|hidden| &mut hidden.pane));
+    all
 }
 
 fn pane_mut(layout: &mut Layout, id: PaneId) -> Option<&mut Pane> {

@@ -91,7 +91,8 @@ impl From<Trouble> for Refusal {
 type Reply<T> = oneshot::Sender<Result<T, Trouble>>;
 
 enum Job {
-    Start(Box<Start>, Size, Reply<()>),
+    /// Without a size, it gets no terminal.
+    Start(Box<Start>, Option<Size>, Reply<()>),
     Ask(Ask, Reply<Answer<Unread>>),
     /// Waits until the program ended. One that the worker does not have has ended.
     End(ProgramId, oneshot::Sender<()>),
@@ -209,7 +210,7 @@ impl Link {
         (Link::new(give), said)
     }
 
-    pub async fn start(&self, start: Start, size: Size) -> Result<(), Trouble> {
+    pub async fn start(&self, start: Start, size: Option<Size>) -> Result<(), Trouble> {
         self.give(|reply| Job::Start(Box::new(start), size, reply))
             .await
     }
@@ -560,10 +561,10 @@ impl Task {
         let open = std::mem::take(&mut talk.open);
         for (_, Open { reply, .. }) in open {
             match (reply, &end) {
-                (Pending::Start(program, reply), End::Over | End::Released) => {
+                (Pending::Start(program, _, reply), End::Over | End::Released) => {
                     self.unclear.insert(program, reply);
                 }
-                (Pending::Start(_, reply), End::Silent) => {
+                (Pending::Start(_, _, reply), End::Silent) => {
                     let _ = reply.send(Err(Trouble::NoAnswer));
                 }
                 (Pending::Watch(_) | Pending::ResizeAgain, _) => {}
@@ -620,7 +621,8 @@ struct Open {
 }
 
 enum Pending {
-    Start(ProgramId, Reply<()>),
+    /// Whether it has a terminal, too.
+    Start(ProgramId, bool, Reply<()>),
     Forget(ProgramId, Reply<Answer<Unread>>),
     Ask(Reply<Answer<Unread>>),
     Resize(ProgramId, Size, Reply<Answer<Unread>>),
@@ -824,7 +826,12 @@ impl Talk<'_> {
             Job::Start(start, size, reply) => {
                 let program = start.program;
                 let start = *start;
-                (Ask::Start { start, size }, Pending::Start(program, reply))
+                let has_screen = size.is_some();
+                let ask = match size {
+                    Some(size) => Ask::Start { start, size },
+                    None => Ask::StartPlain { start },
+                };
+                (ask, Pending::Start(program, has_screen, reply))
             }
             Job::Ask(ask @ Ask::Forget { program }, reply) => {
                 (ask, Pending::Forget(program, reply))
@@ -940,7 +947,7 @@ impl Talk<'_> {
                 };
                 let trouble = Trouble::Refused(refusal);
                 match reply {
-                    Pending::Start(_, reply) => drop(reply.send(Err(trouble))),
+                    Pending::Start(_, _, reply) => drop(reply.send(Err(trouble))),
                     Pending::Ask(reply)
                     | Pending::Forget(_, reply)
                     | Pending::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
@@ -989,7 +996,9 @@ impl Talk<'_> {
         let worker = &self.task.id.clone();
         let (id, answer) = match said {
             Heard::Ended(program, exit) => {
-                core.learn(|model| model.program_ended(worker, program, exit));
+                if core.learn(|model| model.program_ended(worker, program, exit)) == Some(true) {
+                    tokio::spawn(ending::finish(core.clone(), worker.clone(), program));
+                }
                 core.streams.ended(&self.task.terminal(program), exit);
                 core.tell_end(self.task.terminal(program), exit);
                 if let Some(ended) = self.programs.get_mut(&program) {
@@ -1032,7 +1041,7 @@ impl Talk<'_> {
             return false;
         };
         match reply {
-            Pending::Start(program, reply) => {
+            Pending::Start(program, has_screen, reply) => {
                 // An answer that makes no sense still says that it runs. The next list has more.
                 let started = answer.map(|answer| {
                     let pid = answer
@@ -1040,9 +1049,11 @@ impl Talk<'_> {
                         .map_or(0, |started| started.result.pid);
                     self.programs.insert(program, false);
                     // Before anybody knows that it runs, so that its screen can be read at once.
-                    let from = self.task.open_screen(program, None, Takes::Everything);
+                    if has_screen {
+                        let from = self.task.open_screen(program, None, Takes::Everything);
+                        self.watch.push((program, from));
+                    }
                     core.learn(|model| model.program_started(worker, program, pid));
-                    self.watch.push((program, from));
                 });
                 let _ = reply.send(started);
             }

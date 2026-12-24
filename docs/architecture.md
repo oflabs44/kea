@@ -55,7 +55,7 @@ Machine: pc
 - `kea .` opens a project with that one folder. More folders can be added later.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. The app always shows how many hidden panes a project has.
+- **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. An editor counts as running work while it has text that is not saved, and ending it is then refused. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
 
@@ -87,7 +87,7 @@ A running shell or Claude Code ends when the owner of its terminal ends. So:
 - The server builds the screen from them and answers the programs. So a crash of the terminal engine costs a server restart, not the running programs. After such a crash, the server must be able to skip the terminal that caused it, or it would crash again on the same output. While no server runs, a program that asks its terminal a question gets no answer. The server does not answer a question older than 1 second, because a late answer can land in a shell as typed text.
 - A change to the worker is a risk. A running worker can replace itself with a new binary (`exec`) and keep its programs. The new binary first rehearses with the real state, and a copy of the old worker goes on if the new one does not take over (the way back). A crash after that ends the programs. So change the worker rarely.
 - **Two things must be in the first worker, because they cannot be added later:** the rehearsal and the way back, which the old worker does, and the exit code "unknown" in the protocol, for a program that ended during a way back.
-- The worker starts Neovim without a terminal and keeps it alive, but does not read its messages. Neovim listens on a socket of its own, and the server attaches to that.
+- The worker starts Neovim without a terminal and keeps it alive, but does not read its messages. Neovim listens on a socket of its own, in the worker's folder that only the user can open, and the server attaches to that. Its setup waits until the server is there, for 10 seconds at most, because a setup can ask about the window.
 - On Linux, the server starts each worker as a transient systemd user service of its own. On macOS, a launchd job that runs once starts each worker, in a session of its own, and ends. The reason: macOS can end every process that an app ever started when that app is quit, and a new session (`setsid`) does not leave this group. A job of launchd gets a group of its own. Either way, a worker gets no environment and no open file of the server, except a file for its errors.
 - Apple's manual advises against a job that starts another process and ends, so a new macOS can break this. [Decision 4](decisions/4-workers-outlive-server.md#macos-the-group-of-an-app) has the evidence, and how to see the group.
 - A `kea serve` that somebody runs by hand is in the group of its terminal app, and can end when that app is quit. Its workers are not in that group.
@@ -204,6 +204,7 @@ profile = "dev"
 | `kea split -- claude` | A new pane with a program, on the right of the one that you are in. `split` is short for `pane split` |
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
+| `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit` |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
@@ -284,6 +285,7 @@ Neovim runs in the background, and Kea draws its text, cursor, command line, mes
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
 - Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
+- It is the Neovim of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.
 - Neovim draws only its current tab page. So the server asks it to draw a hidden one when an agent reads it, and on a timer only while a client shows that tab. When Neovim cannot draw now, because it waits for a key, the answer has a field that says the picture is an old one.
 
 ### Views from plugins

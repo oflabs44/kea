@@ -11,11 +11,12 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
-use kea_protocol::worker::Exit;
+use kea_protocol::worker::{Exit, ProgramId};
 use tokio::sync::{broadcast, watch};
 
 use crate::Begun;
 use crate::commands;
+use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
@@ -76,6 +77,8 @@ struct Current {
     to_save: u64,
     /// One for each worker of the model.
     links: BTreeMap<WorkerId, Link>,
+    /// One for each Neovim that runs.
+    editors: BTreeMap<(WorkerId, ProgramId), editor::Kept>,
 }
 
 /// How long a command can take.
@@ -137,6 +140,7 @@ impl Core {
                 model,
                 to_save: revision,
                 links: BTreeMap::new(),
+                editors: BTreeMap::new(),
             }),
         })
     }
@@ -325,6 +329,7 @@ impl Core {
         current.revision = revision;
         current.model = model;
         self.link_workers(&mut current, revision);
+        self.link_editors(&mut current);
         self.revision.send_replace(revision);
         let effect = match same_projects {
             true => Effect::Nothing,
@@ -349,6 +354,22 @@ impl Core {
         }
     }
 
+    /// The same for each Neovim that runs. It finds one that ran before this server.
+    fn link_editors(self: &Arc<Self>, current: &mut Current) {
+        let running = current.model.neovims();
+        current.editors.retain(|id, _| running.contains(id));
+        for (worker, program) in running {
+            (current.editors.entry((worker.clone(), program)))
+                .or_insert_with(|| editor::connect(self.clone(), worker, program));
+        }
+    }
+
+    pub fn editor(&self, worker: &WorkerId, program: ProgramId) -> Option<Editor> {
+        let current = self.current();
+        let kept = current.editors.get(&(worker.clone(), program));
+        kept.map(|kept| kept.editor.clone())
+    }
+
     /// Looks for the workers that run. It waits for none of them. Once, at the start.
     pub fn find_workers(self: &Arc<Self>) -> io::Result<()> {
         let folders = self.starter.folders()?;
@@ -363,6 +384,7 @@ impl Core {
             // No client saw anything yet, so this is still the first revision. It is made from
             // the saved one at each start, so it need not be saved.
             current.model = model;
+            self.link_editors(&mut current);
         }
         Ok(())
     }

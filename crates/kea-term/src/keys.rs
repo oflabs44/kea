@@ -17,6 +17,14 @@ pub struct Key {
     text: Option<char>,
 }
 
+/// A text to paste, with a space for each control character that is a key: U+0010 is Ctrl+P.
+pub fn without_keys(text: &str) -> String {
+    text.replace(
+        |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r'),
+        " ",
+    )
+}
+
 /// The keys that type no character, and their names. The first name of each is the one to show.
 const NAMED: [(&str, ffi::Key::Type); 16] = [
     ("enter", ffi::Key::ENTER),
@@ -224,9 +232,8 @@ impl Screen {
     /// the tab, and the end of a line is Enter for a program that does not know of pastes.
     pub fn paste(&self, text: &str) -> Result<Vec<u8>, Error> {
         let brackets = self.mode(2004)?;
-        // The library lets some control characters through, and they are keys: U+0010 is Ctrl+P.
-        let is_key = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
-        let mut text = text.replace(is_key, " ").into_bytes();
+        // The library lets some control characters through.
+        let mut text = without_keys(text).into_bytes();
         // The brackets take 12 bytes, and nothing else gets longer.
         let mut out = vec![0; text.len() + 32];
         let mut len = 0;
