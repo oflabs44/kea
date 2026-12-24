@@ -83,6 +83,17 @@ impl Sign {
         }
     }
 
+    /// Before it runs, only its command says what it is.
+    pub fn opens(command: Option<&[String]>) -> Self {
+        let program = command.and_then(|command| command.first());
+        let name = program.and_then(|program| std::path::Path::new(program).file_name());
+        match name.and_then(|name| name.to_str()) {
+            Some("pi") => Self::Pi,
+            Some("claude" | "codex" | "opencode") => Self::Agent,
+            _ => Self::Terminal,
+        }
+    }
+
     /// What needs no person now is quiet, unless it is the active one. A logo keeps the colours of its
     /// file.
     pub fn view(self, status: Option<ProgramStatus>, is_active: bool, theme: &Theme) -> El {

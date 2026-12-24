@@ -190,6 +190,63 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
     }
 }
 
+/// Room for a new pane, and the line between it and the pane that gives it.
+pub struct Room {
+    pub at: Rect,
+    /// `None`: it is one of the borders already.
+    pub line: Option<Rect>,
+}
+
+impl Places<'_> {
+    /// The pane gives half of its place on this side, as the server does it at a split. No other pane and no
+    /// border moves. `None`: there is no such pane.
+    pub fn make_room(&mut self, pane: PaneId, side: Direction) -> Option<Room> {
+        let (_, old) = self.panes.iter_mut().find(|(there, _)| there.id == pane)?;
+        let all = *old;
+        let (first, second, line) = match side {
+            Direction::Left | Direction::Right => {
+                let w = (all.w / 2.0).round();
+                let x = all.x + w;
+                let line = Rect {
+                    x: x - LINE,
+                    w: LINE,
+                    ..all
+                };
+                (
+                    Rect { w, ..all },
+                    Rect {
+                        x,
+                        w: all.w - w,
+                        ..all
+                    },
+                    line,
+                )
+            }
+            Direction::Up | Direction::Down => {
+                let h = (all.h / 2.0).round();
+                let y = all.y + h;
+                let line = Rect { y, h: LINE, ..all };
+                (
+                    Rect { h, ..all },
+                    Rect {
+                        y,
+                        h: all.h - h,
+                        ..all
+                    },
+                    line,
+                )
+            }
+        };
+        let (kept, at) = match side {
+            Direction::Right | Direction::Down => (first, second),
+            Direction::Left | Direction::Up => (second, first),
+        };
+        *old = kept;
+        let line = Some(line);
+        Some(Room { at, line })
+    }
+}
+
 /// The thin line around the active pane. It is on the lines that separate the panes from each other and
 /// from the sidebar and the footer, and inside the window where there is no sidebar.
 pub fn frame(pane: Rect) -> Rect {
@@ -217,10 +274,9 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
     }
 }
 
-/// The pane on this side of another one: of those that touch it there, the one beside most of it, and
+/// The pane on this side of a place: of those that touch it there, the one beside most of it, and
 /// then the first. `None`: it is at that edge.
-pub fn neighbour(panes: &[(&Pane, Rect)], from: PaneId, side: Direction) -> Option<PaneId> {
-    let (_, here) = panes.iter().find(|(pane, _)| pane.id == from)?;
+pub fn neighbour(panes: &[(&Pane, Rect)], here: &Rect, side: Direction) -> Option<PaneId> {
     let beside = panes.iter().filter_map(|(pane, there)| {
         // The first one is left of the second, or above it.
         let (a, b) = match side {
@@ -358,7 +414,8 @@ pub mod tests {
         use Direction::*;
         let next = |layout: &Layout, from, side| {
             let panes = place(layout, AREA).panes;
-            neighbour(&panes, PaneId(from), side).map(|pane| pane.0)
+            let from = panes.iter().find(|(pane, _)| pane.id.0 == from);
+            neighbour(&panes, &from.unwrap().1, side).map(|pane| pane.0)
         };
         for (from, side, to) in [
             // 3 is beside more of 1 than 2 is, and 4 does not touch it.

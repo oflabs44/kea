@@ -69,8 +69,8 @@ pub enum Taken {
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
     Goes(At, Option<On<TabId>>, Option<On<PaneId>>),
-    /// The server did not do it, and the pane says why.
-    Refused,
+    /// The server did not do it, and this is why.
+    Refused(String),
     /// No answer came.
     Late,
     /// The connection ended.
@@ -133,7 +133,7 @@ impl Order {
         };
         let end = match wait.answer.take() {
             Some(Ended::Did(result)) => wait.to.goes(wait.machine, &result),
-            Some(Ended::Refused) => End::Refused,
+            Some(Ended::Refused(why)) => End::Refused(why),
             Some(Ended::Lost) => End::Lost,
             None if now >= wait.since + LONGEST => End::Late,
             None => return None,

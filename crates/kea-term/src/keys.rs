@@ -92,6 +92,20 @@ impl Key {
         text: None,
     };
 
+    pub const ESCAPE: Key = Key {
+        code: ffi::Key::ESCAPE,
+        ..Key::ENTER
+    };
+    pub const BACKSPACE: Key = Key {
+        code: ffi::Key::BACKSPACE,
+        ..Key::ENTER
+    };
+
+    /// The character that it types.
+    pub fn types(&self) -> Option<char> {
+        self.text.filter(|_| self.is_for_writing())
+    }
+
     /// Whether a person presses it while writing: it types a character, or it is one such as Enter,
     /// without Ctrl, Alt, or Super. A window that takes such a key for itself takes it from every program.
     pub fn is_for_writing(&self) -> bool {
