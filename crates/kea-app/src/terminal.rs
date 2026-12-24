@@ -259,6 +259,11 @@ impl Terminal {
             .children(composed)
     }
 
+    #[cfg(all(feature = "timing", target_os = "macos"))]
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
     /// What the first cell shows.
     #[cfg(feature = "timing")]
     pub fn first(&self) -> Option<String> {

@@ -30,7 +30,10 @@ Options:
 ";
 
 fn main() -> ExitCode {
-    let (profile, pane) = match parse(std::env::args_os().skip(1)) {
+    let args = std::env::args_os().skip(1);
+    #[cfg(all(feature = "timing", target_os = "macos"))]
+    let args = timing::press::args(args);
+    let (profile, pane) = match parse(args) {
         Ok(Some(asked)) => asked,
         // Not `print!`: it panics when the reader is gone.
         Ok(None) => {

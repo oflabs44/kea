@@ -62,7 +62,7 @@ The look follows [the design](design/README.md) that Oladayo accepted as the sta
 
 From the trials: the typing limit is measured at the same moment as plain SSH on the same network.
 
-From Oladayo on 24 December 2026, keyboards: Kea uses the layout that the system has set, also when it changes while Kea runs, and has no layout setting of its own. Text, dead keys, and input methods come from the system. A shortcut goes by the letter on the key, not by its place, and on a layout without Latin letters by the Latin letter of the same key. A default shortcut needs no character that is hard to reach on a common layout, such as `[` on the German one. On a Mac, Option makes the layout's character; Alt on the Mac's own keyboard comes with the settings.
+From Oladayo on 24 December 2026, keyboards: Kea uses the layout that the system has set, and has no layout setting of its own. German and US layouts must work. On a Mac, Option makes the layout's character. A default shortcut uses keys that are easy on both.
 
 Tests do not wait for a person: the app's test build presses keys itself.
 

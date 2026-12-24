@@ -589,6 +589,14 @@ impl Window {
         true
     }
 
+    /// How the active pane is connected. `None`: the window has no pane yet.
+    #[cfg(all(feature = "timing", target_os = "macos"))]
+    pub fn contact(&self) -> Option<crate::pane::Contact> {
+        let focus = self.focus()?;
+        let terminal = self.terminals.iter().find(|t| t.id == focus)?;
+        Some(terminal.contact().clone())
+    }
+
     /// What the first cell of the active pane shows.
     #[cfg(feature = "timing")]
     pub fn first(&self) -> Option<String> {
