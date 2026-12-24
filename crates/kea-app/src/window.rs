@@ -21,7 +21,7 @@ use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
 use crate::link::{Link, Server, Wake, Want, Work, about};
 use crate::pane::Pane;
-use crate::sidebar::{self, Folded, Sidebar};
+use crate::sidebar::{self, Folded, Shimmer, Sidebar};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
@@ -260,6 +260,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             folded: &s.folded,
             has_top: buttons.height > 0.0,
             height: h,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
         };
         sidebar.view(theme)
     });
