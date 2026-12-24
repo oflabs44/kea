@@ -192,6 +192,14 @@ struct Inner {
     rests: Instant,
 }
 
+impl Inner {
+    fn tells_passed(&mut self, stream: StreamId) -> Next {
+        self.passed_told = self.passed;
+        let bytes = self.passed;
+        Next::Frame(Event::Taken { stream, bytes }.encode())
+    }
+}
+
 pub struct Stream {
     pub id: StreamId,
     pub terminal: Terminal,
@@ -250,9 +258,7 @@ impl Stream {
             return Next::Frame(dropped.encode());
         }
         if inner.passed - inner.passed_told >= TELL_AFTER {
-            inner.passed_told = inner.passed;
-            let bytes = inner.passed;
-            return Next::Frame(Event::Taken { stream, bytes }.encode());
+            return inner.tells_passed(stream);
         }
         let on_way = inner.sent - inner.taken;
         let kept = match &mut inner.view {
@@ -290,6 +296,11 @@ impl Stream {
             View::Follows(kept) | View::Behind { rest: kept, .. } | View::Ends(kept, _) => kept,
         };
         let Some(item) = kept.pop() else {
+            // Also a few keys, when nothing else goes out. Else a client that loses the connection must
+            // think that they are lost too.
+            if inner.passed > inner.passed_told {
+                return inner.tells_passed(stream);
+            }
             return Next::Nothing(None);
         };
         let (bytes, at) = match item {

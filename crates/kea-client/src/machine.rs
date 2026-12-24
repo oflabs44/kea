@@ -32,9 +32,10 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(10);
 /// the longest pause, so a far side that is sick is never asked more often than one that is dead.
 const LIVES: Duration = LONGEST_PAUSE;
 
-/// The way back to a machine: every state that it can have. A [`Link`] that was lost begins with `Trying`, or
-/// with `Waiting` when it did not live long after the last way back. `Trying` becomes `Connected`,
-/// `Waiting`, or `Over`, and `Waiting` becomes `Trying`. The other two are the end of this way.
+/// The way to a machine: every state that it can have. The first one begins with `Trying`. So does a
+/// [`Link`] that was lost, or with `Waiting` when it did not live long after the last way back. `Trying`
+/// becomes `Connected`, `Waiting`, or `Over`, and `Waiting` becomes `Trying`. The other two are the end of
+/// this way.
 pub enum Status {
     /// The try with this number, from 1 on.
     Trying(u32),
@@ -164,6 +165,57 @@ impl Machine {
             None => self.remember(&met.machine)?,
         };
         Ok((met.begin(), contact))
+    }
+
+    /// Connects as [`Machine::connect`] does, for as long as it takes, and tells each state. For a program
+    /// that stays open: the machine can sleep now and come later. It starts no server there.
+    pub async fn wait(&self, role: Role, mut tell: impl FnMut(&Status)) -> Result<Link, Error> {
+        self.reach(&role, Status::Trying(1), None, &mut tell).await
+    }
+
+    /// The way to it, from this state to its end. `only`: the one Kea that is right, whatever is remembered.
+    async fn reach(
+        &self,
+        role: &Role,
+        mut status: Status,
+        only: Option<&MachineId>,
+        tell: &mut impl FnMut(&Status),
+    ) -> Result<Link, Error> {
+        loop {
+            tell(&status);
+            status = match status {
+                Status::Trying(tried) => {
+                    let connection = match only {
+                        Some(_) => {
+                            (self.meet(role.clone(), Start::Never, only).await).map(Met::begin)
+                        }
+                        None => (self.connect(role.clone(), Start::Never).await)
+                            .map(|(connection, _)| connection),
+                    };
+                    match connection {
+                        Ok(connection) => Status::Connected(Link {
+                            tried,
+                            ..Link::new(self.clone(), role.clone(), connection)
+                        }),
+                        Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
+                            Status::Over(why)
+                        }
+                        // Also a refused key: after a sleep, a program that keeps keys can be locked.
+                        Err(why) => Status::Waiting {
+                            tried,
+                            pause: pause(tried),
+                            why,
+                        },
+                    }
+                }
+                Status::Waiting { tried, pause, .. } => {
+                    sleep(pause).await;
+                    Status::Trying(tried.saturating_add(1))
+                }
+                Status::Connected(link) => return Ok(link),
+                Status::Over(why) => return Err(why),
+            }
+        }
     }
 
     /// `expected`: the only Kea that is right.
@@ -334,7 +386,7 @@ impl Link {
             since,
             tried,
         } = self;
-        let mut status = match tried {
+        let status = match tried {
             1.. if since.elapsed() < LIVES => Status::Waiting {
                 tried,
                 pause: pause(tried),
@@ -342,38 +394,8 @@ impl Link {
             },
             _ => Status::Trying(1),
         };
-        loop {
-            tell(&status);
-            status = match status {
-                Status::Trying(tried) => {
-                    let expected = Some(&connection.machine);
-                    match machine.meet(role.clone(), Start::Never, expected).await {
-                        Ok(met) => Status::Connected(Link {
-                            machine: machine.clone(),
-                            role: role.clone(),
-                            connection: met.begin(),
-                            since: Instant::now(),
-                            tried,
-                        }),
-                        Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
-                            Status::Over(why)
-                        }
-                        // Also a refused key: after a sleep, a program that keeps keys can be locked.
-                        Err(why) => Status::Waiting {
-                            tried,
-                            pause: pause(tried),
-                            why,
-                        },
-                    }
-                }
-                Status::Waiting { tried, pause, .. } => {
-                    sleep(pause).await;
-                    Status::Trying(tried.saturating_add(1))
-                }
-                Status::Connected(link) => return Ok(link),
-                Status::Over(why) => return Err(why),
-            }
-        }
+        let only = Some(&connection.machine);
+        machine.reach(&role, status, only, &mut tell).await
     }
 }
 

@@ -145,6 +145,12 @@ impl Input {
         }
     }
 
+    /// Whether the server took all that was sent. When the connection ends before that, nobody knows if
+    /// the program got the rest.
+    pub fn is_taken(&self) -> bool {
+        *self.taken.borrow() >= self.sent
+    }
+
     /// The client has a new size.
     pub fn resize(&self, size: Size) {
         let stream = self.open.id;

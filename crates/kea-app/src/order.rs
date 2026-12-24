@@ -5,6 +5,7 @@ use kea_client::{PaneId, TabId};
 use serde_json::{Map, Value};
 
 use crate::link::{Answer, Ended};
+use crate::machine::{At, On};
 use crate::panel::Choice;
 
 /// The window says that it waits only after this time, in seconds. Mostly it is over before.
@@ -25,6 +26,8 @@ pub enum Order {
 
 pub struct Wait {
     to: To,
+    /// The one that does the action.
+    machine: At,
     answer: Answer,
     /// On the clock of the window.
     since: f64,
@@ -65,7 +68,7 @@ pub enum Taken {
 #[derive(Debug, PartialEq)]
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
-    Goes(Option<TabId>, Option<PaneId>),
+    Goes(At, Option<On<TabId>>, Option<On<PaneId>>),
     /// The server did not do it, and the pane says why.
     Refused,
     /// No answer came.
@@ -76,10 +79,11 @@ pub enum End {
 
 impl Order {
     /// The keys wait for this answer. An action before it that still waits counts more.
-    pub fn wait(&mut self, to: To, answer: Answer, now: f64) {
+    pub fn wait(&mut self, to: To, machine: At, answer: Answer, now: f64) {
         if let Order::Direct = self {
             *self = Order::Waits(Wait {
                 to,
+                machine,
                 answer,
                 since: now,
                 is_slow: false,
@@ -91,6 +95,15 @@ impl Order {
     pub fn take(&mut self, did: Did) -> Taken {
         match self {
             Order::Direct => Taken::Now(did),
+            // An Enter too much after the choice in the panel. The pane that comes back can hold a
+            // question of an agent, and nobody has seen it yet.
+            Order::Waits(wait)
+                if matches!(wait.to, To::Back(_))
+                    && wait.kept.is_empty()
+                    && matches!(&did, Did::Key(key) if *key == kea_term::Key::ENTER) =>
+            {
+                Taken::Kept
+            }
             Order::Waits(wait) if wait.kept.len() < MOST => {
                 wait.kept.push(did);
                 Taken::Kept
@@ -100,12 +113,17 @@ impl Order {
     }
 
     /// Somebody clicked elsewhere. With no key before that, nothing has to wait.
-    pub fn click(&mut self) {
-        if let Order::Waits(wait) = self
-            && wait.kept.is_empty()
-        {
-            *self = Order::Direct;
+    /// Nor does one machine wait for another: then the keys before it are dropped. True: some were.
+    pub fn click(&mut self, machine: At) -> bool {
+        let Order::Waits(wait) = self else {
+            return false;
+        };
+        let drops = !wait.kept.is_empty();
+        if drops && wait.machine == machine {
+            return false;
         }
+        *self = Order::Direct;
+        drops
     }
 
     /// Ends the waiting when it is over. Gives what was kept, which the caller does now, in this order.
@@ -114,7 +132,7 @@ impl Order {
             return None;
         };
         let end = match wait.answer.take() {
-            Some(Ended::Did(result)) => wait.to.goes(&result),
+            Some(Ended::Did(result)) => wait.to.goes(wait.machine, &result),
             Some(Ended::Refused) => End::Refused,
             Some(Ended::Lost) => End::Lost,
             None if now >= wait.since + LONGEST => End::Late,
@@ -157,13 +175,18 @@ impl Order {
 
 impl To {
     /// `result`: of the command.
-    fn goes(self, result: &Map<String, Value>) -> End {
+    fn goes(self, machine: At, result: &Map<String, Value>) -> End {
         let id = |name| result.get(name).and_then(Value::as_u64);
+        let tab = id("tab").map(|tab| machine.on(TabId(tab)));
         match self {
-            To::NewPane => End::Goes(None, id("pane").map(PaneId)),
-            To::NewTab => End::Goes(id("tab").map(TabId), None),
-            To::Back(pane) => End::Goes(id("tab").map(TabId), Some(pane)),
-            To::Next => End::Goes(None, None),
+            To::NewPane => End::Goes(
+                machine,
+                None,
+                id("pane").map(|pane| machine.on(PaneId(pane))),
+            ),
+            To::NewTab => End::Goes(machine, tab, None),
+            To::Back(pane) => End::Goes(machine, tab, Some(machine.on(pane))),
+            To::Next => End::Goes(machine, None, None),
         }
     }
 }

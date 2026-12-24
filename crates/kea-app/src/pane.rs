@@ -2,15 +2,16 @@
 //! the output, so a program that writes a lot does not stop the window. The window has the [`Pane`], and
 //! takes what there is when it draws.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kea_client::{Connection, Exit, Input, News, Output, PaneId, PaneName, Size, Stream};
+use kea_client::{Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream};
 use kea_term::{Colors, Screen, View};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::link::Wake;
+use crate::link::{Line, Wake};
 
 /// How long a program can hold back what it draws, as in Alacritty. One that crashed never ends that.
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
@@ -18,17 +19,26 @@ const LONGEST_HOLD: Duration = Duration::from_millis(150);
 /// The least time between two new sizes, for a window that somebody resizes. The last one counts.
 const SIZES: Duration = Duration::from_millis(50);
 
+/// A server that just started can still look for the worker of the pane. Then it is asked again after this.
+const EARLY: Duration = Duration::from_millis(500);
+
 pub const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
+/// It was on its way when the connection ended.
+const INPUT_UNSURE: &str = "Some of the input may not have reached the program.";
 
 /// What a program sends when it begins to draw.
 const BEGIN: &[u8] = b"\x1b[?2026h";
 
-/// The connection to the pane. `Connecting` becomes `Showing` with the first screen, and both can become
-/// `Over`, which is the end.
+/// The connection to the pane. `Connecting` becomes `Showing` with the first screen. `Showing` becomes `Lost`
+/// with the connection to its machine, and that becomes `Showing` with the first screen of the next one. All
+/// can become `Over`, which is the end.
 #[derive(Clone, PartialEq)]
 pub enum Contact {
     Connecting,
     Showing,
+    /// This is for the person. The last screen stays, and what somebody types is dropped: nobody would see
+    /// what it does later.
+    Lost(String),
     /// Nothing comes any more, for this reason. The last screen stays.
     Over(String),
 }
@@ -216,36 +226,114 @@ impl Reader {
         (size, String::from_utf8(typed).unwrap())
     }
 
-    /// Shows the pane, from when it has a size until the window drops its half.
-    pub async fn run(self, connection: Connection, pane: PaneId, wake: Wake) {
-        let Reader {
-            shown,
-            told,
-            mut size,
-            colors,
-        } = self;
-        let first = match size.wait_for(Option::is_some).await {
-            Ok(size) => *size,
-            Err(_) => return,
-        };
-        let stream = connection.attach(PaneName::Id(pane), first, None).await;
-        let (whole, is_whole) = watch::channel(false);
-        let why = match stream {
-            Err(why) => format!("Not connected: {why}"),
-            // Apart, because input can wait for the server, and output must not wait for that.
-            Ok(Stream { output, input }) => tokio::select! {
-                why = read(&shown, &colors, &wake, output, &whole) => {
-                    why.unwrap_or_else(|e| e.to_string())
+    /// Shows the pane, from when it has a size until the window drops its half. When the connection comes
+    /// back, so does the pane.
+    pub async fn run(mut self, mut line: watch::Receiver<Line>, pane: PaneId, wake: Wake) {
+        if self.size.wait_for(Option::is_some).await.is_err() {
+            return;
+        }
+        let why = loop {
+            let now = line.borrow_and_update().clone();
+            match now {
+                Line::Over(why) => break why,
+                Line::Down(why) => {
+                    self.says(Contact::Lost(why), &wake);
+                    if !self.waits(&mut line, &wake).await {
+                        return;
+                    }
                 }
-                why = send(&shown, input, told, size, is_whole) => why,
-            },
+                Line::Up(connection) => {
+                    let size = *self.size.borrow_and_update();
+                    match connection.attach(PaneName::Id(pane), size, None).await {
+                        Ok(stream) => match self.show(stream, &wake).await {
+                            Stop::Lost => {}
+                            Stop::Over(why) => break why,
+                        },
+                        Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
+                            sleep(EARLY).await;
+                            continue;
+                        }
+                        Err(why @ Error::Refused(_)) if !why.is_lost() => {
+                            break format!("Not connected: {why}");
+                        }
+                        Err(_) => {}
+                    }
+                    // With the connection. The next state of the line says how it goes on.
+                    drop(connection);
+                    if !self.waits(&mut line, &wake).await {
+                        return;
+                    }
+                }
+            }
         };
-        let mut shown = lock(&shown);
-        shown.contact = Contact::Over(why);
+        self.says(Contact::Over(why), &wake);
+    }
+
+    fn says(&self, contact: Contact, wake: &Wake) {
+        let mut shown = lock(&self.shown);
+        shown.contact = contact;
         shown.is_new = true;
         drop(shown);
         wake();
     }
+
+    fn trouble(&self, says: &str, wake: &Wake) {
+        let mut shown = lock(&self.shown);
+        shown.trouble = Some(says.to_owned());
+        shown.is_new = true;
+        drop(shown);
+        wake();
+    }
+
+    /// Until the line changes. False: the window is gone.
+    async fn waits(&mut self, line: &mut watch::Receiver<Line>, wake: &Wake) -> bool {
+        loop {
+            tokio::select! {
+                changed = line.changed() => return changed.is_ok(),
+                tell = self.told.recv() => match tell {
+                    Some(Tell::Input(_)) => self.trouble(INPUT_DROPPED, wake),
+                    // The next screen can be drawn again.
+                    Some(Tell::Failed(_)) => {}
+                    None => return false,
+                },
+            }
+        }
+    }
+
+    async fn show(&mut self, stream: Stream, wake: &Wake) -> Stop {
+        let Stream { output, mut input } = stream;
+        let (whole, is_whole) = watch::channel(false);
+        // Input that waits for the first screen.
+        let holds = AtomicBool::new(false);
+        let Reader {
+            shown,
+            told,
+            size,
+            colors,
+        } = self;
+        // Apart, because input can wait for the server, and output must not wait for that.
+        let stop = tokio::select! {
+            stop = read(shown, colors, wake, output, &whole) => {
+                stop.unwrap_or_else(|e| Stop::Over(e.to_string()))
+            }
+            why = send(shown, &mut input, told, size, is_whole, &holds) => Stop::Over(why),
+        };
+        if matches!(stop, Stop::Lost) {
+            if holds.load(Ordering::Relaxed) {
+                self.trouble(INPUT_DROPPED, wake);
+            } else if !input.is_taken() {
+                self.trouble(INPUT_UNSURE, wake);
+            }
+        }
+        stop
+    }
+}
+
+/// Why a stream ended.
+enum Stop {
+    /// With its connection.
+    Lost,
+    Over(String),
 }
 
 /// `whole`: hears whether the screen has all that the server sent of it at first.
@@ -255,7 +343,7 @@ async fn read(
     wake: &Wake,
     mut output: Output,
     whole: &watch::Sender<bool>,
-) -> Result<String, kea_term::Error> {
+) -> Result<Stop, kea_term::Error> {
     let all = shown;
     loop {
         let until = match lock(all).draws {
@@ -275,7 +363,7 @@ async fn read(
                 // Before more output holds it again.
                 shown.picture()?;
             }
-            Some(Err(lost)) => return Ok(format!("Not connected: {lost}")),
+            Some(Err(_)) => return Ok(Stop::Lost),
             Some(Ok(News::Screen { size, bytes, .. })) => {
                 let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
                 screen.set_colors(colors)?;
@@ -285,22 +373,32 @@ async fn read(
                     bytes => Draws::AfterPicture(bytes),
                 };
             }
-            Some(Ok(News::Output(bytes))) => shown.read(&bytes)?,
+            Some(Ok(News::Output(bytes))) => {
+                #[cfg(feature = "timing")]
+                crate::timing::came();
+                shown.read(&bytes)?;
+            }
             Some(Ok(News::Size(size))) => {
                 let cell = (size.cell_width, size.cell_height);
                 // The server answers here too.
                 let _answers = (shown.screen).resize(size.cols.get(), size.rows.get(), cell)?;
             }
             Some(Ok(News::Ended(exit))) => {
-                return Ok(match exit {
+                return Ok(Stop::Over(match exit {
                     Exit::Code(code) => format!("The program ended with code {code}."),
                     Exit::Signal(signal) => {
                         format!("The program was ended by signal {signal}.")
                     }
                     Exit::Unknown => "The program ended, and nobody saw how.".to_owned(),
+                }));
+            }
+            Some(Ok(News::Over { reason, why })) => {
+                return Ok(match reason {
+                    // The connection ends right after it.
+                    Reason::Stopped => Stop::Lost,
+                    _ => Stop::Over(format!("Not connected: {why}")),
                 });
             }
-            Some(Ok(News::Over { why, .. })) => return Ok(format!("Not connected: {why}")),
             Some(Ok(News::InputDropped { .. })) => {
                 shown.trouble = Some(INPUT_DROPPED.to_owned());
                 shown.is_new = true;
@@ -324,10 +422,11 @@ async fn read(
 /// Until the window is gone, or cannot draw. Gives why, for a person.
 async fn send(
     shown: &Mutex<Shown>,
-    mut input: Input,
-    mut told: mpsc::UnboundedReceiver<Tell>,
-    mut size: watch::Receiver<Option<Size>>,
+    input: &mut Input,
+    told: &mut mpsc::UnboundedReceiver<Tell>,
+    size: &mut watch::Receiver<Option<Size>>,
     mut is_whole: watch::Receiver<bool>,
+    holds: &AtomicBool,
 ) -> String {
     let mut next = Instant::now();
     loop {
@@ -346,6 +445,7 @@ async fn send(
             }
             tell = told.recv() => match tell {
                 Some(Tell::Input(encode)) => {
+                    holds.store(true, Ordering::Relaxed);
                     // Before that, nobody knows what the program asked for.
                     let _ = is_whole.wait_for(|is_whole| *is_whole).await;
                     let bytes = encode(&lock(shown).screen);
@@ -353,6 +453,7 @@ async fn send(
                     if let Ok(bytes) = bytes {
                         input.send(&bytes).await;
                     }
+                    holds.store(false, Ordering::Relaxed);
                 }
                 Some(Tell::Failed(why)) => return why,
                 None => return String::new(),

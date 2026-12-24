@@ -700,3 +700,21 @@ fn a_slow_client_costs_little_and_gets_the_present_screen() {
         }
     }
 }
+
+/// Else a client that loses the connection must say that keys are lost that arrived long ago.
+#[test]
+fn a_client_learns_that_a_few_keys_arrived() {
+    let (home, _server) = home();
+    let pane = tab(&home, "stty raw -echo; echo ready; exec sleep 1000");
+    shows(&home, pane, "ready");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("ready").await;
+        view.input.send(b"abc").await;
+        assert!(!view.input.is_taken());
+        while !view.input.is_taken() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    });
+}

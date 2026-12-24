@@ -1,8 +1,9 @@
 //! How long keys and frames take, on the standard output, one a line and in microseconds:
 //!
-//! - `key <drawn> <shown>`: from the moment Rune got a key to the first frame with another character
+//! - `key <drawn> <shown> <came>`: from the moment Rune got a key to the first frame with another character
 //!   in the first cell, where the program of the test (`timing/echo.py`) answers. `drawn`: it was given to the GPU. `shown`: the system says that it was on the
-//!   screen, or 0 when it does not say.
+//!   screen, or 0 when it does not say. `came`: the first output after the key was here. In a quiet pane, that is
+//!   the answer.
 //! - `frame <time>`: a frame was drawn, that long after the start.
 //! - `gap <start> <length> ...`: in the first seconds, no frame was drawn for that long. Then the longest
 //!   wait for a drawable, the longest try to draw, and the tries that drew nothing with Rune's reason.
@@ -13,9 +14,11 @@
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
 //! <pane>`, and type. `timing/attach.py kea attach <pane>` does the same with the command line.
 //!
+//! `timing/pairs.py <machine>` compares a pane of another machine with plain SSH, typed at the same moment.
+//!
 //! On a Mac, the app can press the keys itself, and then it quits (`timing/press.rs`): `--press delay
 //! <pane>` prints the times of 200 letters, and `--press keys <pane>` presses a fixed list, for a pane
-//! with `echo.py keys`. On Linux, `wtype` presses them from outside.
+//! with `echo.py keys`. `--press pairs <pane>` is for `pairs.py`. On Linux, `wtype` presses them from outside.
 //!
 //! One key must be done before the next comes. Adapted from Kea v1 (`src/timing.rs`, see `NOTICE.md`).
 
@@ -24,6 +27,7 @@ pub mod press;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::{App, FrameOutcome, FrameStage, StageBoundary, Tx};
@@ -63,6 +67,9 @@ impl Longest {
     }
 }
 
+/// When a key was made, its answer came, and its frame was drawn.
+type Drawn = (Instant, Option<Instant>, Instant);
+
 thread_local! {
     static SINCE: RefCell<Since> = RefCell::default();
     /// From when a key event was made to when it came to the window, in microseconds.
@@ -74,12 +81,22 @@ thread_local! {
     static TIMES: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
     static LAST_FRAME: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     static ANSWER: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Keys whose frame was drawn and is not on the screen yet.
-    static DRAWN: RefCell<HashMap<u64, (Instant, Instant)>> = RefCell::default();
+    /// The frames that were drawn for a key and are not on the screen yet.
+    static DRAWN: RefCell<HashMap<u64, Drawn>> = RefCell::default();
+}
+
+/// The first output after the last key. The thread of the connection writes it.
+static CAME_BACK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Output of a pane is here.
+pub fn came() {
+    let mut came = CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
+    came.get_or_insert_with(Instant::now);
 }
 
 pub fn pressed(tx: &Tx) {
     GOT.set(GOT.get() + 1);
+    *CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner) = None;
     PRESSED.set(Some(tx.input_time().unwrap_or_else(Instant::now)));
 }
 
@@ -118,16 +135,20 @@ pub fn watch(app: App<Window>) -> App<Window> {
         if ANSWER.replace(answer.clone()) != answer
             && let (Some(pressed), Some((frame, at))) = (PRESSED.take(), LAST_FRAME.get())
         {
-            DRAWN.with_borrow_mut(|drawn| drawn.insert(frame, (pressed, at)));
+            let came = *CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
+            DRAWN.with_borrow_mut(|drawn| drawn.insert(frame, (pressed, came, at)));
         }
     })
     .on_frame_presented(|frame| {
-        if let Some((pressed, drawn)) = DRAWN.with_borrow_mut(|d| d.remove(&frame.seq())) {
+        if let Some((pressed, came, drawn)) = DRAWN.with_borrow_mut(|d| d.remove(&frame.seq())) {
             let shown = frame
                 .presented_at()
                 .map_or(0, |at| (at - pressed).as_micros());
             let drawn = (drawn - pressed).as_micros();
-            println!("key {drawn} {shown}");
+            let came = came.map_or(0, |came| {
+                came.saturating_duration_since(pressed).as_micros()
+            });
+            println!("key {drawn} {shown} {came}");
             TIMES.with_borrow_mut(|times| times.push(drawn));
         }
     })

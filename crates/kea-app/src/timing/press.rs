@@ -1,4 +1,5 @@
-//! The app presses keys itself, on macOS: `--press delay` or `--press keys`.
+//! The app presses keys itself, on macOS: `--press delay`, `--press keys`, or `--press pairs`, which presses
+//! one for each line on the standard input, until that ends.
 //!
 //! A key is a place on the keyboard (a key code), and the system says which characters it gives on the
 //! present layout. The event goes to the app's own queue and takes the way of a person's key. This needs
@@ -20,7 +21,7 @@ use rune_objc::{AnyObject, NSPoint, NSString, Retained, class, msg_send, objc_bo
 use crate::pane::Contact;
 use crate::window::Window;
 
-/// `delay` or `keys`.
+/// `delay`, `keys`, or `pairs`.
 static RUN: OnceLock<OsString> = OnceLock::new();
 
 /// What a person presses, its key code, and what is held.
@@ -57,9 +58,9 @@ unsafe extern "C" {
 pub fn args(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
     let mut args = args.peekable();
     if args.next_if(|arg| arg == "--press").is_some() {
-        match args.next_if(|run| run == "delay" || run == "keys") {
+        match args.next_if(|run| run == "delay" || run == "keys" || run == "pairs") {
             Some(run) => RUN.get_or_init(|| run),
-            None => fail("it needs 'delay' or 'keys'"),
+            None => fail("it needs 'delay', 'keys', or 'pairs'"),
         };
     }
     args
@@ -79,7 +80,7 @@ pub fn start(app: AppHandle<Window>) {
             thread::sleep(Duration::from_millis(100));
             ask(&app, |s| match s.contact() {
                 Some(Contact::Over(why)) => fail(&why),
-                Some(Contact::Connecting) | None => false,
+                Some(Contact::Connecting | Contact::Lost(_)) | None => false,
                 Some(Contact::Showing) => focused().is_some(),
             })
         });
@@ -99,6 +100,13 @@ pub fn start(app: AppHandle<Window>) {
             }
             thread::sleep(Duration::from_millis(500));
             ask(&app, |_| super::summary(LETTERS)).unwrap_or_else(|why| fail(&why));
+        } else if run == "pairs" {
+            for line in std::io::stdin().lines() {
+                line.unwrap_or_else(|why| fail(&why.to_string()));
+                ask(&app, |_| press(LETTER)).unwrap_or_else(|why| fail(&why));
+                // As above.
+                ask(&app, |_| ());
+            }
         } else {
             for key in KEYS {
                 let before = ask(&app, |_| super::GOT.get());

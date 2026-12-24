@@ -76,6 +76,8 @@ impl Changes {
 #[derive(Default)]
 pub struct Shared {
     pub changes: Changes,
+    /// Nothing has come from the other machine for [`SILENT`] seconds, and it is not given up yet.
+    pub silent: watch::Sender<bool>,
     /// Why the connection ended.
     end: OnceLock<End>,
 }
@@ -143,6 +145,9 @@ pub enum Carrier {
 /// How long the last words may take when nobody has a handle any more. It reads nothing then, so the
 /// other side can wait for that, for ever.
 const LAST: Duration = Duration::from_secs(1);
+
+/// The other side says something each second. After so many without a word, the line is slow or cut.
+const SILENT: u32 = 2;
 
 pub struct Task {
     stream: UnixStream,
@@ -269,6 +274,10 @@ impl Task {
                         }
                         Ok(_) => {
                             heard = true;
+                            if missed >= SILENT {
+                                missed = 0;
+                                self.shared.silent.send_replace(false);
+                            }
                             continue;
                         }
                         Err(e) => e,
@@ -286,6 +295,9 @@ impl Task {
                 },
                 _ = alive.tick(), if is_far => {
                     missed = if std::mem::take(&mut heard) { 0 } else { missed + 1 };
+                    if missed == SILENT {
+                        self.shared.silent.send_replace(true);
+                    }
                     if missed >= ALIVE_MISSED {
                         let seconds = (ALIVE_EVERY * ALIVE_MISSED).as_secs();
                         let why = format!("it said nothing for {seconds} seconds");
