@@ -73,7 +73,7 @@ pub struct Shows<'a> {
     pub is_lit: bool,
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
-    /// For the sign of an agent that works.
+    /// For the name of an agent that works.
     pub shimmer: Shimmer,
 }
 

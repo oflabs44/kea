@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, Reported, Tab, TabId, Terminal as Program,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Reported, Tab, TabId,
+    Terminal as Program,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -17,7 +18,7 @@ use rune::{
 use serde_json::json;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
-use crate::agent;
+use crate::agent::{self, Sign};
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
@@ -325,13 +326,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
         let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
-        let room = if is_under_buttons {
+        let taken = if is_under_buttons {
             buttons.trailing
         } else {
             0.0
         };
         at(*place)
-            .child(s.pane(pane, room, &shows))
+            .child(s.pane(pane, place.w, taken, &shows))
             .key(format!("pane-{}", pane.id.0))
     });
     let borders = places.borders.iter();
@@ -684,12 +685,11 @@ impl Window {
         sent.then_some(Answer(answer))
     }
 
-    /// The title bar, and the terminal under it. `room`: what the buttons of the window take at the right
-    /// end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, room: f32, shows: &Shows) -> El {
+    /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
+    /// take of it, at the right end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: f32, shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
-        let ink = rgb(if is_active { theme.ink } else { theme.quiet });
         let agent = self.agent(Some(id));
         let app = agent.and_then(|agent| agent.app.as_deref());
         let title = app.map_or_else(|| title(&pane.content), |app| agent::name(app).to_owned());
@@ -712,28 +712,34 @@ impl Window {
                 s.call("pane.close", id, about(id));
             });
         let status = agent.map(|agent| agent.status);
-        let sign = agent::sign(status, is_active, theme.surface, theme, shows.shimmer);
+        let sign = Sign::of(agent).view(status, is_active, theme);
         let sign = match status {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
+        };
+        let (font, color) = match is_active {
+            true => (theme.strong, theme.ink),
+            false => (theme.font, theme.quiet),
+        };
+        let name = match status {
+            Some(ProgramStatus::Working) => {
+                // Between the sign and the button that closes it.
+                let room = width - (12.0 + 20.0 + 8.0) - (24.0 + 8.0 + buttons);
+                shows.shimmer.over(&title, font, theme.ink, room)
+            }
+            _ => text(title).font(font).color(rgb(color)).truncate(),
         };
         let bar = row()
             .w_full()
             .h(TITLE)
             .pl(12.0)
-            .pr(8.0 + room)
+            .pr(8.0 + buttons)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
             .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
             .child(sign)
-            .child(
-                text(title)
-                    .font(if is_active { theme.strong } else { theme.font })
-                    .color(ink)
-                    .ml(8.0)
-                    .truncate(),
-            )
+            .child(name.ml(8.0))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);

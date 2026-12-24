@@ -1,16 +1,15 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
-use kea_client::{Need, ProgramStatus};
+use kea_client::{Need, ProgramStatus, Reported};
 use kea_term::Rgb;
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
-use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
-/// The signs of the design (`docs/design/app.js`). Every agent has the same one: the terms of the Claude
-/// and Pi logos do not allow what the design does with them (see `NOTICE.md`).
+/// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
+/// own logo (see `NOTICE.md`).
 static AGENT: Icon = Icon::svg(
     "agent",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m8 2 6 6-6 6-6-6zM6 8h4"/></svg>"#,
@@ -18,6 +17,13 @@ static AGENT: Icon = Icon::svg(
 static TERMINAL: Icon = Icon::svg(
     "terminal",
     r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
+);
+
+/// The file of Pi's press kit for a dark surface, unchanged. No light, dot, or other colour on it: its
+/// rules forbid that. A light theme needs the kit's file for a light one.
+static PI: Icon = Icon::svg(
+    "pi",
+    include_str!("../logos/pi-logo-monochrome-on-dark.svg"),
 );
 
 /// As a person knows it. `app`: as it calls itself.
@@ -45,40 +51,50 @@ pub fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
-/// An agent and what it does: a dot, or a shimmer while it works. Without a status, it is a
-/// terminal. `behind`: the colour under the sign.
-pub fn sign(
-    status: Option<ProgramStatus>,
-    is_active: bool,
-    behind: Rgb,
-    theme: &Theme,
-    shimmer: Shimmer,
-) -> El {
-    let calm = match is_active {
-        true => theme.ink,
-        false => theme.quiet,
-    };
-    let shape = if status.is_some() { &AGENT } else { &TERMINAL };
-    let still = |color| icon(shape, 16.0).color(rgb(color));
-    let (dot, sign) = match status {
-        Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), still(theme.ink)),
-        Some(ProgramStatus::Error) => (Some(theme.failed), still(theme.ink)),
-        Some(ProgramStatus::Working) => (None, shimmer.over(shape, theme.ink)),
-        Some(ProgramStatus::Done) => (Some(theme.done), still(calm)),
-        Some(ProgramStatus::Idle) | None => (None, still(calm)),
-    };
-    let round = |x, y, size: f32, color| {
-        let round = el().absolute(x, y).size(size, size).radius(size / 2.0);
-        round.fill(rgb(color))
-    };
-    el().size(20.0, 20.0)
-        .center()
-        .child(sign)
-        .children(dot.into_iter().flat_map(|color| {
-            // The outer one cuts the sign off around the dot.
-            [
-                round(12.0, -3.0, 12.0, behind),
-                round(14.0, -1.0, 8.0, color),
-            ]
-        }))
+/// What a pane or a tab runs. `app`: the agent in it, as it calls itself.
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
+pub enum Sign {
+    Terminal,
+    Agent,
+    Pi,
+}
+
+impl Sign {
+    pub fn of(agent: Option<&Reported>) -> Self {
+        match agent.map(|agent| agent.app.as_deref()) {
+            None => Self::Terminal,
+            Some(Some("pi")) => Self::Pi,
+            Some(_) => Self::Agent,
+        }
+    }
+
+    /// What needs no person now is quiet, unless it is the active one. A logo keeps the colours of its
+    /// file.
+    pub fn view(self, status: Option<ProgramStatus>, is_active: bool, theme: &Theme) -> El {
+        let is_calm = matches!(
+            status,
+            None | Some(ProgramStatus::Done | ProgramStatus::Idle)
+        );
+        let color = match is_calm && !is_active {
+            true => theme.quiet,
+            false => theme.ink,
+        };
+        let sign = match self {
+            Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
+            Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
+            // With a quarter of its width free on each side, as its rules ask.
+            Self::Pi => icon(&PI, 12.0),
+        };
+        el().size(20.0, 20.0).center().child(sign)
+    }
+}
+
+/// The colour of the dot of an agent that needs a person, is done, or has failed.
+pub fn dot(status: ProgramStatus, theme: &Theme) -> Option<Rgb> {
+    match status {
+        ProgramStatus::Blocked { .. } => Some(theme.needs_you),
+        ProgramStatus::Error => Some(theme.failed),
+        ProgramStatus::Done => Some(theme.done),
+        ProgramStatus::Working | ProgramStatus::Idle => None,
+    }
 }

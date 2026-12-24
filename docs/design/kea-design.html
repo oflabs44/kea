@@ -69,13 +69,11 @@ input:focus-visible{outline:none}
 /* a program and its state */
 .cell{width:20px;height:20px;flex:none;display:grid;place-items:center;position:relative;color:var(--mut)}.on>.head .cell,.cur .cell{color:var(--ink)}
 .cell.working{color:var(--ink)}
-/* while it works: dimmed, and a soft band of light crosses it in 1.8 s, then rests for 1.4 s. All signs in step. With less motion: only dimmed */
-.cell.working .gl{mask:linear-gradient(90deg,#0000,#000,#0000) -14px 0/14px 100% no-repeat,linear-gradient(rgb(0 0 0/.55) 0 0);animation:shimmer 3.2s linear infinite}@keyframes shimmer{56.25%,100%{mask-position:16px 0,0 0}}
-/* the chip on top is always a dot: orange = needs you, green = done, red = failed */
-.cell::after{position:absolute;top:-1px;right:-2px;width:8px;height:8px;box-shadow:0 0 0 2px var(--under,var(--chrome))}.cur{--under:var(--sel)}
-.cell.blocked{color:var(--ink)}.cell.blocked::after{content:"";background:var(--wing)}
-.cell.done::after{content:"";background:var(--ok);clip-path:polygon(0 0,100% 0,100% 100%);box-shadow:none}
-.cell.error{color:var(--ink)}.cell.error::after{content:"";background:var(--under,var(--chrome));border:2px solid var(--bad)}
+.cell.blocked,.cell.error{color:var(--ink)}
+/* while an agent works, its name is dimmed, and a soft band of light crosses it in 1.8 s, then rests for 1.4 s. All names in step. With less motion: only dimmed */
+.works{color:var(--ink);mask:linear-gradient(90deg,#0000,#000,#0000) -40px 0/40px 100% no-repeat,linear-gradient(rgb(0 0 0/.6) 0 0);animation:shimmer 3.2s linear infinite}@keyframes shimmer{56.25%,100%{mask-position:calc(100% + 40px) 0,0 0}}
+/* else a dot at the right end of its row: orange = needs you, green = done, red = failed */
+.dot{width:8px;height:8px;border-radius:50%;flex:none;margin-left:auto}.dot.blocked{background:var(--wing)}.dot.done{background:var(--ok)}.dot.error{background:var(--bad)}
 .tab .cell+.cell{margin-left:0}
 /* the sidebar: a machine, its projects as labels, their tabs under them */
 .fi{width:16px;height:16px;flex:none;display:block}
@@ -84,7 +82,8 @@ input:focus-visible{outline:none}
 .proj{position:relative;margin-top:6px}.lab{display:flex;align-items:center;gap:5px;width:100%;height:28px;padding:0 34px 0 14px;color:var(--mut)}.lab:hover,.mach:hover .chev{color:var(--ink)}.lab.cur{color:var(--ink);background:var(--sel)}
 .chev{width:16px;height:16px;color:var(--mut)}.chev path{transform-origin:8px 8px}.chev.open path{transform:rotate(90deg)}.mach .chev{opacity:0}.mach:hover .chev,.mach:focus-visible .chev,.mach[aria-expanded=false] .chev{opacity:1}
 .add{position:absolute;right:8px;top:2px;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);opacity:0}.proj:hover .add,.add:focus-visible{opacity:1}.add:hover{background:var(--sel);color:var(--ink)}
-.row{gap:8px;height:30px;padding:0 12px 0 33px;color:var(--ink)}.row.cur{font-weight:500}
+.lab:has(.dot){padding-right:14px}.proj:hover .dot{visibility:hidden}
+.row{gap:8px;height:30px;padding:0 14px 0 33px;color:var(--ink)}.row.cur{font-weight:500}
 /* lines: under the window buttons, level with the line of the pane titles, then between machines and, quieter, between projects */
 .side .top{border-bottom:1px solid var(--edge)}.side section+section{margin-top:0}.side section{border-bottom:1px solid var(--edge);padding:6px 0 8px}
 .proj{margin-top:0}.side section .row+.proj,.side section .proj+.proj{border-top:1px solid color-mix(in oklch,var(--edge) 55%,transparent);margin-top:7px;padding-top:6px}.side section .proj+.proj{margin-top:5px;padding-top:5px}.add{top:auto;bottom:2px}
@@ -104,7 +103,7 @@ input:focus-visible{outline:none}
 .hints{left:8px;bottom:40px;border-radius:10px;padding:10px}.themes{left:8px;bottom:40px;border-radius:10px;padding:5px;overflow:hidden}.panel{border-radius:12px}.float{border-radius:10px}
 .hints button,.themes button,.panel button{border-radius:6px}.themes button{padding:0 10px}.themes .tip{margin:5px -5px -5px;padding:9px 15px 10px}
 .sw{border-radius:4px;overflow:hidden}.tool{width:28px;height:28px;margin:0;border-radius:6px}
-.cell::after{border-radius:50%!important;clip-path:none!important;border:0!important;width:8px!important;height:8px!important;top:-1px!important;right:-2px!important;box-shadow:0 0 0 2px var(--under,var(--chrome))!important}.cell.error::after{background:var(--bad)!important}:focus-visible{border-radius:4px}
+:focus-visible{border-radius:4px}
 .term .you{border-radius:5px}
 .pop{animation:pop .16s cubic-bezier(.32,.72,0,1)}@keyframes pop{from{opacity:0;transform:scale(.98)}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
@@ -176,7 +175,7 @@ const J=[
 // a theme gives a colour to each role. Order: surface, selected, line, text, quiet text, active, needs you, done, failed, three accents
 const TH=[['Kea dark','kea'],['One Dark Pro','282c34 3a404c 434956 d7dae0 9da5b4 61afef d19a66 98c379 e6757e 56b6c2 e5c07b c678dd'],['Tokyo Night','1a1b26 292e42 363b54 c0caf5 858eb8 7aa2f7 ff9e64 9ece6a f7768e 7dcfff e0af68 bb9af7'],['Catppuccin Mocha','1e1e2e 313244 45475a cdd6f4 9ca2bb b4befe fab387 a6e3a1 f38ba8 89dceb f9e2af cba6f7'],['Kanagawa','1f1f28 2f2f40 41415a dcd7ba 98968a 7e9cd8 ffa066 98bb6c e46876 7fb4ca e6c384 a292c4'],['Gruvbox','282828 3c3836 504945 ebdbb2 a89984 83a598 fe8019 b8bb26 fb5a47 8ec07c fabd2f d3869b'],['Rosé Pine','191724 2a273f 403d52 e0def4 938fad c4a7e7 f6c177 9ccfd8 eb6f92 9ccfd8 ebbcba c4a7e7'],['Nord','2e3440 3b4252 4c566a eceff4 a9b3c5 88c0d0 e0977f a3be8c e0848c 88c0d0 ebcb8b c49fbe'],['Monokai','272822 3e3d32 505147 f8f8f2 a5a493 66d9ef fd971f a6e22e fb5089 66d9ef e6db74 ae81ff'],['Dracula','282a36 3a3d50 4b4f66 f8f8f2 a0a9cc bd93f9 ffb86c 50fa7b ff6e6e 8be9fd f1fa8c ff79c6'],['Kea light','kea lt'],['One Light','fafafa e8e8ea d3d3d6 383a42 696c77 4078f2 b85000 37803a ca1243 0075a8 8a5e00 a626a4'],['Catppuccin Latte','eff1f5 dce0e8 bcc0cc 4c4f69 636679 1e66f5 b84300 2e7520 d20f39 066f94 8a550c 8839ef'],['Rosé Pine Dawn','faf4ed f0e6de d8cdc9 4f4a70 6e6a86 7d669a a8500f 286983 a84a64 34707b 8f5a14 7d669a']];
 const R='chrome sel edge ink mut focus wing ok bad c1 c2 c3'.split(' ');
-function paint(i){const c=TH[i][1],b=document.body;b.className='v1'+(c=='kea lt'?' lt':'');b.style.cssText=c.startsWith('kea')?'':c.split(' ').map((x,k)=>`--${R[k]}:#${x}`).join(';')+`;--light:#${c.split(' ')[2]}`}
+function paint(i){const c=TH[i][1],b=document.body;b.className='v1'+(c=='kea lt'?' lt':'');b.style.cssText=c.startsWith('kea')?'':c.split(' ').map((x,k)=>`--${R[k]}:#${x}`).join(';')+`;--light:#${c.split(' ')[2]}`;b.style.setProperty('--pi',c=='kea lt'||parseInt(c.slice(0,2),16)>127?'#111111':'#f6f6f6')}
 let S={shut:new Set,th:+(new URLSearchParams(location.search).get('t')||localStorage.getItem('kea-theme')||0)%TH.length,v:0,p:0,t:0,zoom:false,side:true,lead:false,panel:null,flo:null,typing:false,n:1};
 const tab=()=>J[S.p].tabs[S.t],leaves=t=>typeof t=='string'?[t]:[...leaves(t.a),...leaves(t.b)];
 const foc=()=>S.flo&&S.flo.on?S.flo.id:tab().f;
@@ -187,8 +186,8 @@ const word=p=>({blocked:p.q?'Has a question':'Asks permission',working:'Working'
 const age=p=>p.since?`${p.since} min`:'now';
 const G={
  terminal:'<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/>',
- claude:'<path fill="currentColor" stroke="none" transform="translate(1 1) scale(.5833)" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/>',
- pi:'<path fill="currentColor" stroke="none" transform="translate(2 2) scale(.021429)" d="M420 280H280V140H0V0H420V280ZM560 560H420V280H560V560ZM140 560H0V140H140V280H280V420H140V560Z"/>',
+ // the file of Pi's press kit, for a layout where all signs have one colour: #f6f6f6 on dark, #111111 on light
+ pi:'<path fill="var(--pi)" stroke="none" transform="translate(2 2) scale(.021429)" d="M420 280H280V140H140V280H280V420H140V560H0V0H420V280ZM560 560H420V280H560V560Z"/>',
  agent:'<path d="m8 2 6 6-6 6-6-6zM6 8h4"/>',
  file:'<path d="M3.25 1.75h6l3.5 3.5v9h-9.5zM9.25 1.75v3.5h3.5"/>',
  pulls:'<path d="M2.25 1.75h3.5v3.5h-3.5zM2.25 10.75h3.5v3.5h-3.5zM10.25 10.75h3.5v3.5h-3.5zM4 5.25v5.5M12 10.75V6L9.5 3.5H8"/>',
@@ -207,9 +206,12 @@ const EXT={md:'markdown',ts:'typescript',tsx:'typescript-react',js:'javascript',
 const file=n=>F[NAME[n]||EXT[n.split('.').pop()]||'_file'];
 const FILES={'layout.rs':['crates/kea-app/src'],'README.md':['.','# Kea','','A home for your agents and your terminals.','','## Start','','    kea .'],'view.tsx':['plugins/pulls','export function render({ pulls }: State) {','  return (','    <list>','      {pulls.map((p) => <row title={p.title} />)}','    </list>','  );','}'],'host.ts':['plugins/pulls','export async function refresh(kea: Kea) {','  const pulls = await kea.run("gh", ["pr", "list"]);','  kea.state.set({ pulls });','}'],'Cargo.toml':['.','[workspace]','members = ["crates/*"]','resolver = "3"'],'justfile':['.','check:','    cargo fmt --check','    cargo clippy -- -D warnings','    cargo test'],'package.json':['plugins/pulls','{','  "name": "pulls",','  "type": "module"','}'],'theme.css':['docs/site',':root {','  color-scheme: light dark;','}'],'.gitignore':['.','target/','node_modules/']};
 const gl=n=>`<svg class="gl" viewBox="0 0 16 16" aria-hidden="true">${G[n]}</svg>`;
-const kind=p=>({shell:'terminal',nvim:'file',plugin:'pulls',claude:'claude',pi:'pi'})[p.kind]||'agent';
-// one square for each program. Its state is a shape as well as a colour
+const kind=p=>({shell:'terminal',nvim:'file',plugin:'pulls',pi:'pi'})[p.kind]||'agent';
+// one square for each program
 const cell=i=>{const p=P[i];return `<span class="cell ${p.st||''}" ${p.st?`role="img" aria-label="${p.title}: ${word(p)}" title="${p.title}: ${word(p)}"`:''}>${p.kind=='nvim'?file(p.title):p.title.startsWith('bun ')?F.bun:gl(kind(p))}</span>`};
+// the state of an agent: a dot at the end of its row, or a light over its name
+const dot=i=>['blocked','done','error'].includes(P[i]?.st)?`<span class="dot ${P[i].st}"></span>`:'';
+const named=(i,n)=>`<span class="trunc ${P[i]?.st=='working'?'works':''}">${n}</span>`;
 const lights='<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>';
 const opts=(id,p)=>p.q?`Which bar should show the battery?
 <button class="opt" data-a="yes:${id}"><span class="k1">› 1. The laptop's own screen</span></button><button class="opt" data-a="no:${id}">  2. Both screens</button>`:`Run this command?  <b>${p.ask}</b>
@@ -221,7 +223,7 @@ function body(id){const p=P[id];
  if(p.kind=='nvim')return p.title=='layout.rs'?editor():`<div class="ed">${FILES[p.title].slice(1).map((l,i)=>`<div class="${i?'':'cur'}"><i>${i+1}</i>${/^#/.test(l)?`<b class="k1">${esc(l)}</b>`:esc(l).replace(/&quot;|"[^"]*"/g,'<span class="k3">$&</span>').replace(/\b(export|async|function|return|const|await)\b/g,'<span class="k2">$1</span>')}</div>`).join('')}</div>`;if(p.kind=='plugin')return prs();
  return `<div class="term ${p.kind=='shell'?'sh':''}"><div>${p.log}</div>${p.st=='blocked'?`<div class="ask">${opts(id,p)}</div>`:`<label class="pr"><span class="ok">›</span><input data-in="${id}" aria-label="Type into ${p.title}" spellcheck="false" autocomplete="off" value="${esc(p.draft||'').replace(/"/g,'&quot;')}"></label>`}</div>`}
 function pane(id,head){const p=P[id],on=foc()==id,n=leaves(tab().t).length;
- return `<section class="pane ${on?'on':''} ${p.st=='blocked'?'asking':''}" data-a="focus:${id}" aria-label="${p.title}"><div class="head">${head?`<span class="ttl">${cell(id)}<span class="trunc">${p.title}</span>${S.zoom&&n>1&&id==tab().f?`<span class="mut zoomed">zoomed, ${n-1} more</span>`:''}</span>`:''}<span class="grow"></span><button class="x" data-a="close:${id}" aria-label="Close ${p.title}" title="Close">${gl('x')}</button></div>${body(id)}<div class="frame"></div></section>`}
+ return `<section class="pane ${on?'on':''} ${p.st=='blocked'?'asking':''}" data-a="focus:${id}" aria-label="${p.title}"><div class="head">${head?`<span class="ttl">${cell(id)}${named(id,p.title)}${S.zoom&&n>1&&id==tab().f?`<span class="mut zoomed">zoomed, ${n-1} more</span>`:''}</span>`:''}<span class="grow"></span><button class="x" data-a="close:${id}" aria-label="Close ${p.title}" title="Close">${gl('x')}</button></div>${body(id)}<div class="frame"></div></section>`}
 function tree(t,head){if(typeof t=='string')return pane(t,head);
  return `<div class="split ${t.dir=='col'?'col':''}"><div style="flex:${t.r} 1 0;display:flex;min-width:0;min-height:0">${tree(t.a,head)}</div><div style="flex:${1-t.r} 1 0;display:flex;min-width:0;min-height:0">${tree(t.b,head)}</div></div>`}
 const work=h=>`<div class="body">${tree(S.zoom?tab().f:tab().t,true)}${S.flo?`<div class="float ${S.fresh?'pop':''}">${pane(S.flo.id,true)}</div>`:''}</div>`;
@@ -235,7 +237,7 @@ const most=ids=>[...agents(ids)].sort((x,y)=>order.indexOf(P[x].st)-order.indexO
 const fold=(k,l)=>`<svg class="gl chev ${S.shut.has(k)?'':'open'}" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>`;
 const V=[()=>{const ms=[...new Set(J.map(p=>p.m))];
  return `<div class="win"><div class="mid">${S.side?`<nav class="side" aria-label="Projects"><div class="top">${lights}</div>${ms.map(m=>`<section><button class="mach" data-a="fold:${m}" aria-expanded="${!S.shut.has(m)}">${gl(m=='PC'?'pc':'mac')}<span class="grow">${m}</span>${fold(m)}</button>${S.shut.has(m)?'':J.map((p,i)=>{if(p.m!=m)return'';const k='p'+i,shut=S.shut.has(k),top=most(p.tabs.flatMap(t=>leaves(t.t)));
- return `<div class="proj"><button class="lab ${shut&&i==S.p?'cur':''}" data-a="fold:${k}" aria-expanded="${!shut}">${fold(k)}<span class="trunc grow">${p.name}</span>${shut&&top?cell(top):''}</button><button class="add" data-a="add:${i}" aria-label="New tab in ${p.name}" title="New tab">${gl('plus')}</button></div>${shut?'':p.tabs.map((t,n)=>`<button class="row ${i==S.p&&n==S.t?'cur':''}" data-a="go:${i}.${n}" ${i==S.p&&n==S.t?'aria-current="true"':''}>${cell(most(leaves(t.t))||t.f)}<span class="trunc grow">${t.name}</span></button>`).join('')}`}).join('')}</section>`).join('')}</nav>`:''}<div class="main ${S.side?'':'wide'}">${S.side?'':lights}${work(true)}</div></div>${foot()}${over()}</div>`}];
+ return `<div class="proj"><button class="lab ${shut&&i==S.p?'cur':''}" data-a="fold:${k}" aria-expanded="${!shut}">${fold(k)}${named(shut&&top,p.name)}${shut&&top?dot(top):''}</button><button class="add" data-a="add:${i}" aria-label="New tab in ${p.name}" title="New tab">${gl('plus')}</button></div>${shut?'':p.tabs.map((t,n)=>`<button class="row ${i==S.p&&n==S.t?'cur':''}" data-a="go:${i}.${n}" ${i==S.p&&n==S.t?'aria-current="true"':''}>${cell(most(leaves(t.t))||t.f)}${named(most(leaves(t.t)),t.name)}${dot(most(leaves(t.t)))}</button>`).join('')}`}).join('')}</section>`).join('')}</nav>`:''}<div class="main ${S.side?'':'wide'}">${S.side?'':lights}${work(true)}</div></div>${foot()}${over()}</div>`}];
 
 const K=[['h j k l','Move between panes'],['a','Next waiting agent'],['v','Split to the right'],['s','Split down'],['z','Zoom this pane'],['x','Close this pane'],['t','Floating terminal'],['c','New tab'],['n','Next tab'],['p','Previous tab'],['f','Find anything'],['e','Open a file'],['b',''],['o','Fold this project'],['d','Colour theme']];
 const hintsFor=()=>K.map(k=>k[0]=='b'?['b','Sidebar on or off']:k);
