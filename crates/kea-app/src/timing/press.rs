@@ -105,6 +105,9 @@ pub fn start(app: AppHandle<Window>) {
                 let got = ask(&app, |_| super::GOT.get()) - before;
                 println!("{key:?}: the system says {chars:?}, key events in the window: {got}");
             }
+            println!(
+                "Not a failure: Option+N then Space, and the dead accent then e, give no composed text here. macOS composes it only for a person's keys, and there it works."
+            );
         }
         app.quit();
     });

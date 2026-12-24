@@ -84,7 +84,10 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
     });
     let handle = app.handle();
     let pane = Pane::open(profile, pane, theme.terminal(), move || {
+        #[cfg(not(feature = "timing"))]
         handle.update_urgent(|_, _| {});
+        #[cfg(feature = "timing")]
+        crate::timing::wake(&handle);
     })?;
     let window = Window {
         pane,
@@ -365,7 +368,10 @@ impl Window {
         shown.is_new |= shown.screen.scroll_to_end().is_ok();
         shown.input_dropped = false;
         drop(shown);
+        #[cfg(not(feature = "timing"))]
         tx.hold_frame(ANSWER);
+        #[cfg(feature = "timing")]
+        tx.hold_frame(crate::timing::hold().unwrap_or(ANSWER));
         self.typed_at = tx.clock();
         // Another client can have given the pane its size. Who types gets it back.
         let pane = self.terminal.get_mut().size;
