@@ -200,6 +200,12 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
         .with_state(window)
         .on_key_capture(on_key)
         .on_ime(on_ime)
+        // Else a key after the way back to the window would still be Kea's.
+        .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
+            if !has {
+                s.leader = Leader::Off;
+            }
+        })
         .run();
     Ok(())
 }
