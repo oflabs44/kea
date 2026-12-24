@@ -214,7 +214,6 @@ impl Panel {
                     Lists::Everything => {
                         "Nothing has this name. Try a project, a tab, or a word such as split."
                     }
-                    Lists::Hidden(_) if self.lines.is_empty() => "No pane is hidden any more.",
                     Lists::Hidden(_) => "Nothing has this name.",
                 };
                 let says = text(says).font(theme.font).color(rgb(theme.quiet));
