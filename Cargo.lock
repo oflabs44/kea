@@ -320,6 +320,7 @@ dependencies = [
  "kea-term",
  "rune",
  "rune-objc",
+ "serde_json",
  "tokio",
 ]
 

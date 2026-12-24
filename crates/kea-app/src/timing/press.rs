@@ -77,10 +77,10 @@ pub fn start(app: AppHandle<Window>) {
         // The pane and the focus come some time after the window.
         let is_ready = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(100));
-            ask(&app, |s| match &s.contact {
-                Contact::Over(why) => fail(why),
-                Contact::Connecting => false,
-                Contact::Showing => focused().is_some(),
+            ask(&app, |s| match s.contact() {
+                Some(Contact::Over(why)) => fail(&why),
+                Some(Contact::Connecting) | None => false,
+                Some(Contact::Showing) => focused().is_some(),
             })
         });
         if !is_ready {

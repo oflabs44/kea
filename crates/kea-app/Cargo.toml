@@ -17,6 +17,7 @@ workspace = true
 kea-client.workspace = true
 kea-term.workspace = true
 rune.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 # The key presses of the timing build.

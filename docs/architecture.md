@@ -27,7 +27,7 @@ Pull requests, diffs, task lists, inboxes, and orchestration are plugins, or the
 | --- | --- |
 | **Machine** | A computer that runs a Kea server. |
 | **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. |
-| **Tab** | One layout of panes in a project. |
+| **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
 | **Pane** | A space on the screen that runs one app. It can be hidden and still exist. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
 | **Command** | A named action with typed arguments. Every action is one. |
@@ -205,6 +205,7 @@ profile = "dev"
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
+| `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |

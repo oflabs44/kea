@@ -84,6 +84,11 @@ pub fn all() -> Registry {
         pane_end,
     );
     all.add(
+        "pane.focus",
+        "Give a pane the keys that a person types into its tab, in every window that shows it",
+        pane_focus,
+    );
+    all.add(
         "pane.resize",
         "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
         pane_resize,
@@ -309,6 +314,11 @@ fields! {
     }
 
     struct PaneHide {
+        /// The pane
+        pane: PaneRef,
+    }
+
+    struct PaneFocus {
         /// The pane
         pane: PaneRef,
     }
@@ -627,11 +637,25 @@ pub fn is_possible(size: Size) -> bool {
     size.cols.get() <= MOST_COLS && size.rows.get() <= MOST_ROWS
 }
 
+fn is_starting(content: &Content) -> bool {
+    matches!(content, Content::Terminal(terminal) if terminal.state == Life::Starting)
+}
+
 /// Waits until the server knows what is in a pane that a client wants to show.
 pub async fn until_known(core: &Core, pane: &PaneName) -> Result<(), Refusal> {
     let pane = named(pane)?;
-    match timeout(PATIENCE, until_connected(core, &pane)).await {
-        Ok(known) => known.map(drop),
+    let known = async {
+        until_connected(core, &pane).await?;
+        // Every client hears of a new pane before its program has a screen.
+        core.until(|model| {
+            let pane = model.resolve(&pane).and_then(|pane| model.look(pane));
+            !pane.is_ok_and(|(pane, _)| is_starting(&pane.content))
+        })
+        .await;
+        Ok(())
+    };
+    match timeout(PATIENCE, known).await {
+        Ok(known) => known,
         Err(_) => refuse(
             Reason::NoAnswer,
             "the worker of this pane does not answer yet",
@@ -1175,7 +1199,6 @@ const SAVE: Duration = Duration::from_secs(5);
 
 async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
-    let is_starting = |found: &Content| matches!(found, Content::Terminal(terminal) if terminal.state == Life::Starting);
     // Nobody can end what is not there yet.
     let started = core.until(|model| !model.look(pane).is_ok_and(|(p, _)| is_starting(&p.content)));
     if timeout(START, started).await.is_err() {
@@ -1385,6 +1408,12 @@ async fn server_stop(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Ref
 fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
     let pane = draft.model.resolve(&args.pane)?;
     draft.model.hide(pane)?;
+    Ok(Nothing {})
+}
+
+fn pane_focus(draft: &mut Draft, args: PaneFocus) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.focus(pane)?;
     Ok(Nothing {})
 }
 

@@ -1,8 +1,11 @@
-//! The window of Kea. For now it shows one pane that exists, and one can type in it.
+//! The window of Kea. For now it shows one tab with all its panes.
 
 mod draw;
 mod keys;
+mod layout;
+mod link;
 mod pane;
+mod terminal;
 mod theme;
 #[cfg(feature = "timing")]
 mod timing;
@@ -12,14 +15,14 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
-use kea_client::{PaneId, PaneName, Profile};
+use kea_client::{PaneId, Profile};
 
 const HELP: &str = "\
-Shows a terminal of Kea in a window. The server must run, and the pane must exist.
+Shows a tab of Kea in a window, with all its panes. The server must run.
 
 Usage: kea-app [--profile <name>] <pane>
 
-  <pane>            The number of the pane, as 'kea pane list' says it
+  <pane>            The number of a pane in the tab, as 'kea project show' says it
 
 Options:
   --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
@@ -51,7 +54,7 @@ fn main() -> ExitCode {
 }
 
 /// `None`: show the help.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<(Profile, PaneName)>, String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<(Profile, PaneId)>, String> {
     let (mut profile, mut pane) = (None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -60,7 +63,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<(Profile, Pa
                 profile = Some(args.next().ok_or("'--profile' needs a name")?);
             }
             Some(number) if pane.is_none() && number.parse::<u64>().is_ok() => {
-                pane = number.parse().ok().map(|id| PaneName::Id(PaneId(id)));
+                pane = number.parse().ok().map(PaneId);
             }
             _ => return Err(format!("'{}' is not the number of a pane", arg.display())),
         }

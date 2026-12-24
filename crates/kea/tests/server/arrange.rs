@@ -148,7 +148,46 @@ fn a_hidden_pane_goes_back_to_where_it_was() {
     assert_eq!(first(&mut client).replace("hidden ", "hidden 8"), edge);
 }
 
-/// A pane that hides must not come back somewhere else without a word.
+#[test]
+fn the_focus_goes_to_the_pane_that_was_beside() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    two_panes(&mut client);
+    run(
+        &mut client,
+        "pane.split",
+        json!({"pane": 4, "direction": "down"}),
+    );
+    run(
+        &mut client,
+        "pane.split",
+        json!({"pane": 5, "direction": "down"}),
+    );
+    assert_eq!(
+        first(&mut client),
+        "2=Row(5000:3 5000:Column(5000:4 2500:5 2500:6)), hidden "
+    );
+    let focus = |client: &mut Client| client.state().projects[0].tabs[0].focus.map(|pane| pane.0);
+    // New panes do not take it.
+    assert_eq!(focus(&mut client), Some(3));
+
+    // Up in a column, down when nothing is above, and into the nearest end of a split.
+    for (leaves, nearest) in [(5, 4), (4, 5), (3, 4), (6, 5)] {
+        run(&mut client, "pane.focus", json!({ "pane": leaves }));
+        assert_eq!(focus(&mut client), Some(leaves));
+        run(&mut client, "pane.hide", json!({ "pane": leaves }));
+        assert_eq!(focus(&mut client), Some(nearest), "after {leaves}");
+        run(&mut client, "pane.show", json!({ "pane": leaves }));
+        assert_eq!(focus(&mut client), Some(nearest), "{leaves} is back");
+    }
+    // Another pane that goes does not move it, and the same focus again is no change.
+    run(&mut client, "pane.end", json!({"pane": 3}));
+    let before = client.state();
+    run(&mut client, "pane.focus", json!({"pane": 5}));
+    assert_eq!(client.state(), before);
+}
+
 #[test]
 fn a_hidden_pane_whose_tab_is_full_stays_hidden() {
     let home = Home::new();
@@ -442,6 +481,13 @@ fn check(state: &State, known: &Known, step: usize) {
         // A new tab goes to the end, and an ID is higher than all before it.
         let tabs = project.tabs.iter().map(|tab| tab.id);
         assert!(tabs.is_sorted(), "step {step}: a tab moved");
+        for tab in &project.tabs {
+            let mut panes = panes(&tab.layout, None).into_iter();
+            assert!(
+                panes.any(|pane| Some(pane.id) == tab.focus),
+                "step {step}: {tab:?}"
+            );
+        }
         let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout, None));
         let shown = shown.map(|pane| (pane, false));
         for (pane, hidden) in shown.chain(project.hidden.iter().map(|hidden| (&hidden.pane, true)))
@@ -505,7 +551,7 @@ impl Reached {
 struct Mix {
     /// Works on the largest tab, and often on its newest pane. Only so do tabs get full and deep.
     on_largest: bool,
-    commands: [(&'static str, usize); 14],
+    commands: [(&'static str, usize); 15],
 }
 
 /// A bit of everything.
@@ -526,6 +572,7 @@ const ANY: Mix = Mix {
         ("pane.show", 12),
         ("pane.end", 4),
         ("pane.resize", 14),
+        ("pane.focus", 6),
     ],
 };
 
@@ -547,6 +594,7 @@ const GROW: Mix = Mix {
         ("pane.show", 4),
         ("pane.end", 1),
         ("pane.resize", 7),
+        ("pane.focus", 2),
     ],
 };
 
@@ -568,6 +616,7 @@ const SHRINK: Mix = Mix {
         ("pane.show", 10),
         ("pane.end", 14),
         ("pane.resize", 22),
+        ("pane.focus", 6),
     ],
 };
 
@@ -655,6 +704,7 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
                 let by = next(4000) as f64 / 100.0;
                 json!({"pane": pane, "direction": direction, "by": by})
             }
+            "pane.focus" => json!({ "pane": pane }),
             other => unreachable!("{other}"),
         };
         let before = state;

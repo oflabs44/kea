@@ -1,27 +1,28 @@
-//! The window: it draws the pane, and gives it the keys.
+//! The window: it draws the panes of a tab, and gives the keys to the one that has the focus.
 
-use std::cell::RefCell;
-use std::num::NonZeroU16;
-use std::rc::Rc;
+use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Duration;
 
-use kea_client::{PaneName, Profile, Size};
-use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
+use kea_client::{Content, Direction, Layout, Life, PaneId, Profile, Terminal as Program};
 use rune::text::{advance, measure};
 use rune::{
-    App, AppSpec, Chrome, Cx, El, GridRow, Ime, KeyEvent, KeyboardDispatch, Tx, WheelEvent, el,
-    grid, text,
+    App, AppSpec, Chrome, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase, Tx,
+    WheelEvent, col, el, icon, row, spacer, text,
 };
+use serde_json::json;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
-use crate::draw::{self, Cursor, Look, rgb};
+use crate::draw::rgb;
 use crate::keys::{Typed, typed};
-use crate::pane::{Contact, Pane, Tell};
-use crate::theme::Theme;
+use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
+use crate::link::{Link, Tab, Wake, Want, about};
+use crate::pane::Pane;
+use crate::terminal::{Shows, Terminal};
+use crate::theme::{FONTS, Theme};
 
 /// The rows for one notch of a wheel.
 const NOTCH: f32 = 3.0;
-/// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
-const MOST_ARROWS: usize = 10;
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
 const BLINK: f64 = 0.53;
@@ -31,22 +32,30 @@ const BLINK: f64 = 0.53;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
-/// Until somebody types again.
-const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
+
+/// The signs of the design (`docs/design/app.js`).
+static TERMINAL: Icon = Icon::svg(
+    "terminal",
+    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
+);
+static CROSS: Icon = Icon::svg(
+    "cross",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
+);
 
 pub struct Window {
-    pane: Pane,
+    link: Link,
     theme: Theme,
-    /// That fits in the window. `None` until the first layout.
-    size: Option<Size>,
-    pub contact: Contact,
-    /// Some of the last input did not reach the program.
-    input_dropped: bool,
-    terminal: RefCell<Terminal>,
+    /// As the server last said.
+    tab: Tab,
+    clicked: Clicked,
+    moving: Moving,
+    /// The panes of the tab that have a terminal.
+    terminals: Vec<Terminal>,
+    /// The window, and the pixels of a point. `None` until the first layout.
+    area: Option<(Rect, f32)>,
     /// Text that an input method has not finished. Empty: none.
     composed: String,
-    /// The part of a row that the wheel moved and that did not scroll yet.
-    wheel: f32,
     /// The last key, on the clock of the window. The cursor blinks from here.
     typed_at: f64,
     is_lit: bool,
@@ -54,27 +63,37 @@ pub struct Window {
     is_slow: bool,
 }
 
-/// The terminal as it was last drawn.
-#[derive(Default)]
-struct Terminal {
-    /// Columns and rows.
-    size: (u16, u16),
-    background: Rgb,
-    cursor: Option<kea_term::Cursor>,
-    rows: Vec<Row>,
+/// The border that a person moves. The window draws it where it will be, and the server hears of it
+/// once, at the end. `No` becomes `Held`, that becomes `Sent` or `No`, and `Sent` becomes `No`.
+enum Moving {
+    No,
+    /// Somebody drags it. The border is as it was at the start.
+    Held(Border, Move),
+    /// Until the tab has it, or the server refused.
+    Sent(Move, Answer),
 }
 
-struct Row {
-    cells: Vec<Cell>,
-    /// Rune does not shape a row again while it is the same one.
-    drawn: Option<(Option<Cursor>, Rc<GridRow>)>,
+/// The pane that a person clicked. The window gives it the focus at once, and does not listen to what
+/// the server says of the focus until it has the answer. Else keys could go to the pane before.
+enum Clicked {
+    No,
+    Sent(PaneId, Answer),
 }
 
-/// Until the window closes.
-pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
-    let theme = Theme::default();
+/// Of a command that changes the tab: whether the tab that the window has is from after it.
+struct Answer(oneshot::Receiver<()>);
+
+impl Answer {
+    fn is_in(&mut self) -> bool {
+        self.0.try_recv() != Err(TryRecvError::Empty)
+    }
+}
+
+/// Until the window closes. It shows the tab that has this pane.
+pub fn run(profile: Profile, pane: PaneId) -> Result<(), String> {
     let mut spec = AppSpec::without_init("Kea", (1000.0, 660.0), view);
     spec.poll = Some(poll);
+    spec.fonts = FONTS;
     // A key goes to the program when it comes, and not with the next frame.
     let app = App::new(spec).keyboard_dispatch(KeyboardDispatch::Immediate);
     // On a Mac, the title bar of the system. Without this, its buttons are on top of the first row.
@@ -83,22 +102,10 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
         ..Chrome::DEFAULT
     });
     let handle = app.handle();
-    let pane = Pane::open(profile, pane, theme.terminal(), move || {
+    let wake: Wake = Arc::new(move || {
         handle.update_urgent(|_, _| {});
-    })?;
-    let window = Window {
-        pane,
-        theme,
-        size: None,
-        contact: Contact::Connecting,
-        input_dropped: false,
-        terminal: RefCell::default(),
-        composed: String::new(),
-        wheel: 0.0,
-        typed_at: 0.0,
-        is_lit: true,
-        is_slow: false,
-    };
+    });
+    let window = Window::new(Link::open(profile, pane, wake)?);
     #[cfg(feature = "timing")]
     let app = crate::timing::watch(app);
     // Rune reads arguments of its own if it gets none here.
@@ -113,48 +120,39 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
-    let terminal = s.terminal.get_mut();
-    let mut shown = s.pane.shown();
-    let is_new = std::mem::take(&mut shown.is_new);
-    if is_new {
-        s.contact = shown.contact.clone();
-        s.input_dropped = shown.input_dropped;
-        let copied = shown.picture().and_then(|view| copy(view, terminal));
-        drop(shown);
-        if let Err(e) = copied {
-            s.pane.tell(Tell::Failed(e.to_string()));
-        }
-    } else {
-        drop(shown);
+    // Before the tab: the link gives the tab first and the answer after it. An answer that is taken
+    // with the tab of before would give the keys to the old pane for a frame.
+    let mut is_new = s.settle();
+    let tab = {
+        // `Receiver::has_changed` would miss the last words of a connection that ended.
+        let tab = s.link.tab.borrow_and_update();
+        tab.has_changed().then(|| tab.clone())
+    };
+    is_new |= tab.is_some();
+    if let Some(tab) = tab {
+        s.follow(tab, now);
     }
-    let blinks = terminal.cursor.is_some_and(|c| c.blinks);
+    let ending = s.ending();
+    for terminal in &mut s.terminals {
+        is_new |= terminal.take();
+        let (changed, next) = terminal.wait(ending.contains(&terminal.id), now);
+        is_new |= changed;
+        if let Some(next) = next {
+            tx.wake_at(next);
+        }
+    }
+    let blinks = s.focused().is_some_and(Terminal::blinks);
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
     }
     let was_lit = std::mem::replace(&mut s.is_lit, is_lit || !blinks);
-    let connects = s.contact == Contact::Connecting;
+    let connects = s.tab == Tab::Connecting;
     if connects && now < SLOW {
         tx.wake_at(SLOW);
     }
     let was_slow = std::mem::replace(&mut s.is_slow, connects && now >= SLOW);
     is_new || was_lit != s.is_lit || was_slow != s.is_slow
-}
-
-fn copy(view: &mut View, to: &mut Terminal) -> Result<(), kea_term::Error> {
-    (to.size, to.background, to.cursor) = (view.size()?, view.background(), view.cursor()?);
-    let rows = &mut to.rows;
-    rows.resize_with(usize::from(to.size.1), || Row {
-        cells: Vec::new(),
-        drawn: None,
-    });
-    view.changed(|y, cells| {
-        if let Some(row) = rows.get_mut(usize::from(y)) {
-            row.cells.clear();
-            row.cells.extend_from_slice(cells);
-            row.drawn = None;
-        }
-    })
 }
 
 /// Whether a cursor that blinks is lit, and when that changes.
@@ -169,107 +167,93 @@ fn blink(typed_at: f64, now: f64) -> (bool, f64) {
 
 /// The width of a character and the height of a row.
 fn cell(theme: &Theme) -> (f32, f32) {
-    let (_, height) = measure("M", &[], theme.font, None);
-    (advance("M", theme.font), height)
+    let (_, height) = measure("M", &[], theme.mono, None);
+    (advance("M", theme.mono), height)
+}
+
+fn at(place: Rect) -> El {
+    el().absolute(place.x, place.y).size(place.w, place.h)
 }
 
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
-    let mut terminal = s.terminal.borrow_mut();
-    let look = Look {
-        font: theme.font,
-        cell: cell(theme),
-        behind: terminal.background,
+    let (w, h) = cx.window_size();
+    let area = Rect {
+        w,
+        h,
+        ..Rect::default()
     };
-    let (w, h) = look.cell;
-    let cursor = terminal.cursor;
-    let (cols, _) = terminal.size;
-    let drawn = (terminal.rows.iter_mut().zip(0..)).map(|(row, y)| {
-        let cursor = cursor.filter(|c| c.row == y && s.is_lit).map(|c| Cursor {
-            col: c.col,
-            shape: match cx.window_focused() && s.contact == Contact::Showing {
-                true => c.shape,
-                false => CursorShape::Hollow,
-            },
-            color: c.color.unwrap_or(theme.cursor),
-        });
-        match &row.drawn {
-            Some((before, drawn)) if *before == cursor => drawn.clone(),
-            _ => {
-                let drawn = Rc::new(draw::row(&row.cells, cursor, &look));
-                row.drawn = Some((cursor, drawn.clone()));
-                drawn
-            }
-        }
-    });
-    let mut cells = grid(cols, w, h, drawn.collect()).color(rgb(theme.text));
-    let mut composed = None;
-    if let Some(c) = cursor {
-        // The window of the input method goes there.
-        cells = cells.grid_caret(c.col, c.row).ime_cursor();
-        if !s.composed.is_empty() {
-            let at = (f32::from(c.col) * w, f32::from(c.row) * h);
-            let unfinished = text(s.composed.clone())
-                .font(theme.font)
-                .color(rgb(look.behind))
-                .fill(rgb(theme.cursor));
-            composed = Some(unfinished.absolute(theme.margin + at.0, theme.margin + at.1));
-        }
-    }
-    let notice = match &s.contact {
-        Contact::Connecting if s.is_slow => Some("Connecting…"),
-        Contact::Showing if s.input_dropped => Some(INPUT_DROPPED),
-        Contact::Connecting | Contact::Showing => None,
-        Contact::Over(why) => Some(why.as_str()),
-    };
-    el().w_full()
+    let window = el()
+        .w_full()
         .h_full()
         .clip_x()
         .clip_y()
-        // A terminal does not fade between two screens.
+        // A terminal does not fade between two screens, and a pane is there at once.
         .instant_changes()
-        .fill(rgb(look.behind))
-        .on_layout_tx(fit)
-        .on_wheel(on_wheel)
-        .child(cells.absolute(theme.margin, theme.margin))
-        .children(composed)
-        .children(notice.map(|notice| {
-            let line = el()
-                .w_full()
-                .padding(theme.margin)
-                .fill(rgb(theme.notice_background))
-                .child(
-                    text(notice.to_owned())
-                        .font(theme.font)
-                        .color(rgb(theme.notice_text)),
-                );
-            rune::col()
-                .w_full()
-                .h_full()
-                .child(rune::spacer())
-                .child(line)
-        }))
+        .fill(rgb(theme.surface))
+        .on_layout_tx(fit);
+    let Some(layout) = s.layout() else {
+        let says = match &s.tab {
+            Tab::Nothing(why) => Some(why.as_str()),
+            Tab::Connecting if s.is_slow => Some("Connecting…"),
+            Tab::Connecting | Tab::Showing { .. } => None,
+        };
+        let says = says.map(|says| {
+            text(says.to_owned())
+                .font(theme.font)
+                .color(rgb(theme.quiet))
+        });
+        return window.center().children(says);
+    };
+    let places = place(&layout, area);
+    let shows = Shows {
+        theme,
+        cell: cell(theme),
+        has_keys: cx.window_focused(),
+        is_lit: s.is_lit,
+        composed: &s.composed,
+    };
+    let panes = places.panes.iter();
+    let panes = panes.map(|(pane, place)| {
+        at(*place)
+            .child(s.pane(pane, &shows))
+            .key(format!("pane-{}", pane.id.0))
+    });
+    let borders = places.borders.iter();
+    let lines = borders.map(|border| at(border.line).fill(rgb(theme.line)));
+    // An only pane is the active one without a sign.
+    let active = (places.panes.iter())
+        .find(|(pane, _)| Some(pane.id) == s.focus() && !places.borders.is_empty());
+    let active = active
+        .map(|(_, place)| at(layout::frame(*place, area)).border(layout::LINE, rgb(theme.active)));
+    let grabs = places.borders.iter().map(|border| {
+        let grabbed = border.clone();
+        at(border.grab)
+            .key(format!("border-{}", border.between.after.0))
+            .cursor(match border.between.axis {
+                kea_client::Axis::Row => Cursor::ResizeColumn,
+                kea_client::Axis::Column => Cursor::ResizeRow,
+            })
+            .on_drag(move |s: &mut Window, drag, _| s.drag(&grabbed, drag))
+    });
+    window
+        .children(panes)
+        .children(lines)
+        .children(active)
+        .children(grabs)
 }
 
-/// The pane takes the size of the window.
-fn fit(s: &mut Window, [_, _, width, height]: [f32; 4], tx: &mut Tx) {
-    // The next output draws it.
+/// The panes take the size of the window.
+fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
+    // This frame has the new places. The next output draws the rows for them.
     tx.live_only();
-    let (w, h) = cell(&s.theme);
-    let count = |room: f32, one: f32| {
-        // As a cast stops at the limits of the type, only 0 is left to avoid.
-        NonZeroU16::new(((room - 2.0 * s.theme.margin) / one) as u16).unwrap_or(NonZeroU16::MIN)
+    let area = Rect {
+        w,
+        h,
+        ..Rect::default()
     };
-    let size = Size {
-        cols: count(width, w),
-        rows: count(height, h),
-        cell_width: (w * tx.scale()).round() as u16,
-        cell_height: (h * tx.scale()).round() as u16,
-    };
-    if s.size != Some(size) {
-        s.size = Some(size);
-        s.pane.tell(Tell::Resize(size));
-    }
+    s.area = Some((area, tx.scale()));
+    s.resize();
 }
 
 fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -303,51 +287,143 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
     true
 }
 
-fn on_wheel(s: &mut Window, event: WheelEvent, tx: &mut Tx) -> bool {
-    s.wheel += match event.ticks {
-        Some(notches) if !event.precise => notches * NOTCH,
-        _ => event.dy / cell(&s.theme).1,
-    };
-    let rows = s.wheel.trunc();
-    s.wheel -= rows;
-    if rows == 0.0 {
-        tx.live_only();
-        return true;
-    }
-    let mut shown = s.pane.shown();
-    match shown.screen.wheel_to() {
-        // Down moves the rows down, so older ones come.
-        Ok(WheelTo::Rows) => {
-            shown.is_new |= shown.screen.scroll(-rows as isize).is_ok();
+impl Window {
+    fn new(link: Link) -> Window {
+        Window {
+            link,
+            theme: Theme::default(),
+            tab: Tab::Connecting,
+            moving: Moving::No,
+            terminals: Vec::new(),
+            clicked: Clicked::No,
+            area: None,
+            composed: String::new(),
+            typed_at: 0.0,
+            is_lit: true,
+            is_slow: false,
         }
-        Ok(WheelTo::Arrows) => {
-            drop(shown);
-            let name = if rows > 0.0 { "up" } else { "down" };
-            let count = (rows.abs() as usize).min(MOST_ARROWS);
-            if let Ok(key) = name.parse::<kea_term::Key>() {
-                s.send(|screen| screen.press(&vec![key; count]), tx);
+    }
+
+    /// As it is drawn: with the border where a person moved it. `None`: there is no tab.
+    fn layout(&self) -> Option<Cow<'_, Layout>> {
+        let Tab::Showing { layout, .. } = &self.tab else {
+            return None;
+        };
+        match &self.moving {
+            Moving::No => Some(Cow::Borrowed(layout)),
+            Moving::Held(_, moved) | Moving::Sent(moved, _) => {
+                let mut layout = layout.clone();
+                moved.apply(&mut layout);
+                Some(Cow::Owned(layout))
             }
         }
-        // Programs do not get the mouse yet.
-        Ok(WheelTo::Mouse) | Err(_) => {}
     }
-    true
-}
 
-impl Window {
-    /// What the first cell shows.
-    #[cfg(feature = "timing")]
-    pub fn first(&self) -> Option<String> {
-        Some(
-            self.terminal
-                .borrow()
-                .rows
-                .first()?
-                .cells
-                .first()?
-                .text
-                .clone(),
-        )
+    /// Takes what the server says about the tab.
+    fn follow(&mut self, tab: Tab, now: f64) {
+        let before = self.focus();
+        self.tab = tab;
+        // Unfinished text of an input method does not move to another pane.
+        if self.focus() != before {
+            self.composed.clear();
+        }
+        let Tab::Showing { layout, .. } = &self.tab else {
+            self.terminals.clear();
+            return;
+        };
+        let places = place(layout, Rect::default());
+        self.terminals.retain(|terminal| has(layout, terminal.id));
+        for (pane, _) in &places.panes {
+            if !matches!(pane.content, Content::Terminal(_))
+                || self.terminals.iter().any(|terminal| terminal.id == pane.id)
+            {
+                continue;
+            }
+            // Without memory for it, the pane stays empty.
+            if let Ok((half, reader)) = Pane::new(self.theme.terminal()) {
+                self.terminals.push(Terminal::new(pane.id, half, now));
+                self.link.want(Want::Show(pane.id, Box::new(reader)));
+            }
+        }
+        self.resize();
+    }
+
+    /// Goes back to what the server says, where its answer is there.
+    fn settle(&mut self) -> bool {
+        let mut is_new = false;
+        if let Clicked::Sent(_, answer) = &mut self.clicked
+            && answer.is_in()
+        {
+            self.clicked = Clicked::No;
+            is_new = true;
+        }
+        if let Moving::Sent(_, answer) = &mut self.moving
+            && answer.is_in()
+        {
+            self.moving = Moving::No;
+            self.resize();
+            is_new = true;
+        }
+        is_new
+    }
+
+    /// The pane that gets the keys.
+    fn focus(&self) -> Option<PaneId> {
+        let Tab::Showing { layout, focus } = &self.tab else {
+            return None;
+        };
+        let clicked = match self.clicked {
+            Clicked::Sent(pane, _) => Some(pane),
+            Clicked::No => None,
+        };
+        let focus = clicked.filter(|pane| has(layout, *pane)).or(*focus);
+        Some(focus.unwrap_or_else(|| layout::first(layout)))
+    }
+
+    fn click(&mut self, pane: PaneId) {
+        if self.focus() == Some(pane) {
+            return;
+        }
+        // It belongs to the pane before.
+        self.composed.clear();
+        if let Some(answer) = self.call("pane.focus", pane, about(pane)) {
+            self.clicked = Clicked::Sent(pane, answer);
+        }
+    }
+
+    /// Each terminal gets the size of its place.
+    fn resize(&mut self) {
+        let Some((area, scale)) = self.area else {
+            return;
+        };
+        let cell = cell(&self.theme);
+        let sizes = self.layout().map_or(Vec::new(), |layout| {
+            let panes = place(&layout, area).panes.into_iter();
+            let sizes = panes.map(|(pane, at)| (pane.id, layout::size(at, cell, scale)));
+            sizes.collect()
+        });
+        for (pane, size) in sizes {
+            if let Some(terminal) = self.terminals.iter_mut().find(|t| t.id == pane) {
+                terminal.fit(size);
+            }
+        }
+    }
+
+    /// The panes that somebody ended, and that are not gone yet.
+    fn ending(&self) -> Vec<PaneId> {
+        let Tab::Showing { layout, .. } = &self.tab else {
+            return Vec::new();
+        };
+        let panes = place(layout, Rect::default()).panes.into_iter();
+        let ending = panes.filter(|(pane, _)| {
+            matches!(&pane.content, Content::Terminal(program) if program.state == Life::Ending)
+        });
+        ending.map(|(pane, _)| pane.id).collect()
+    }
+
+    fn focused(&mut self) -> Option<&mut Terminal> {
+        let focus = self.focus()?;
+        self.terminals.iter_mut().find(|t| t.id == focus)
     }
 
     /// Sends what somebody typed.
@@ -356,53 +432,419 @@ impl Window {
         input: impl FnOnce(&kea_term::Screen) -> Result<Vec<u8>, kea_term::Error>,
         tx: &mut Tx,
     ) {
-        let mut shown = self.pane.shown();
-        let Ok(input) = input(&shown.screen) else {
-            // There was no memory for it.
-            return;
-        };
-        // One types at the end, so it has to show.
-        shown.is_new |= shown.screen.scroll_to_end().is_ok();
-        shown.input_dropped = false;
-        drop(shown);
-        tx.hold_frame(ANSWER);
-        self.typed_at = tx.clock();
-        // Another client can have given the pane its size. Who types gets it back.
-        let pane = self.terminal.get_mut().size;
-        if let Some(size) = self.size
-            && self.contact == Contact::Showing
-            && pane != (size.cols.get(), size.rows.get())
-        {
-            self.pane.tell(Tell::Resize(size));
+        if self.focused().is_some_and(|terminal| terminal.send(input)) {
+            tx.hold_frame(ANSWER);
+            self.typed_at = tx.clock();
         }
-        self.pane.tell(Tell::Input(input));
+    }
+
+    fn drag(&mut self, border: &Border, drag: &mut Drag) {
+        let along = match border.between.axis {
+            kea_client::Axis::Row => drag.dx,
+            kea_client::Axis::Column => drag.dy,
+        };
+        self.moving = match (&self.moving, drag.phase) {
+            (Moving::No, Phase::Down) => Moving::Held(border.clone(), border.moved(0.0)),
+            (Moving::Held(start, _), Phase::Move) => {
+                Moving::Held(start.clone(), start.moved(along))
+            }
+            (Moving::Held(start, _), Phase::Up) if !drag.cancelled => {
+                let moved = start.moved(along);
+                let grows = moved.grows();
+                let sent = grows.and_then(|(pane, direction, by)| self.grow(pane, direction, by));
+                sent.map_or(Moving::No, |answer| Moving::Sent(moved, answer))
+            }
+            (Moving::Held(..), _) => Moving::No,
+            (Moving::No | Moving::Sent(..), _) => return,
+        };
+        self.resize();
+    }
+
+    fn grow(&self, pane: PaneId, direction: Direction, by: f64) -> Option<Answer> {
+        let mut args = about(pane);
+        args.insert("direction".to_owned(), json!(direction));
+        args.insert("by".to_owned(), json!(by));
+        self.call("pane.resize", pane, args)
+    }
+
+    /// `None`: there is no connection any more.
+    fn call(
+        &self,
+        command: &'static str,
+        pane: PaneId,
+        args: serde_json::Map<String, serde_json::Value>,
+    ) -> Option<Answer> {
+        let terminal = self.terminals.iter().find(|t| t.id == pane);
+        let failed: Box<dyn FnOnce(String) + Send> = match terminal {
+            Some(terminal) => Box::new(terminal.trouble()),
+            None => Box::new(|_| {}),
+        };
+        let (done, answer) = oneshot::channel();
+        let sent = self.link.want(Want::Call {
+            command,
+            args,
+            failed,
+            done,
+        });
+        sent.then_some(Answer(answer))
+    }
+
+    /// The title bar, and the terminal under it.
+    fn pane(&self, pane: &kea_client::Pane, shows: &Shows) -> El {
+        let (theme, id) = (&self.theme, pane.id);
+        let is_active = Some(id) == self.focus();
+        let ink = rgb(if is_active { theme.ink } else { theme.quiet });
+        let title = title(&pane.content);
+        let close = el()
+            .key("close")
+            .label(format!("Close {title}"))
+            .size(24.0, 24.0)
+            .center()
+            .radius(6.0)
+            .hover_group()
+            .hover_fill(rgb(theme.selected))
+            // Under the mouse, or when it is the active one.
+            .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
+            .child(
+                icon(&CROSS, 14.0)
+                    .color(rgb(theme.quiet))
+                    .group_color(rgb(theme.ink)),
+            )
+            .on_press(move |s: &mut Window| {
+                s.call("pane.close", id, about(id));
+            });
+        let sign = el()
+            .size(20.0, 20.0)
+            .center()
+            .child(icon(&TERMINAL, 16.0).color(ink));
+        let bar = row()
+            .w_full()
+            .h(TITLE)
+            .pl(12.0)
+            .pr(8.0)
+            // The line is not a part of the room.
+            .pb(layout::LINE)
+            .items_center()
+            .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
+            .child(sign)
+            .child(
+                text(title)
+                    .font(if is_active { theme.strong } else { theme.font })
+                    .color(ink)
+                    .ml(8.0)
+                    .truncate(),
+            )
+            .child(spacer())
+            .child(close);
+        let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
+        let body = terminal.map(|terminal| {
+            let shows = Shows {
+                has_keys: is_active && shows.has_keys,
+                composed: if is_active { shows.composed } else { "" },
+                ..*shows
+            };
+            let row = shows.cell.1;
+            el().w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .clip_x()
+                .clip_y()
+                .fill(rgb(terminal.background()))
+                .on_wheel(move |s: &mut Window, event: WheelEvent, tx| s.wheel(id, row, event, tx))
+                .child(
+                    terminal
+                        .view(&shows)
+                        .opacity(if is_active { 1.0 } else { 0.8 }),
+                )
+        });
+        let notice = terminal.and_then(Terminal::notice).map(|notice| {
+            row()
+                .w_full()
+                .px(14.0)
+                .py(9.0)
+                .fill(rgb(theme.surface))
+                .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
+                .child(
+                    text(notice.to_owned())
+                        .font(theme.font)
+                        .color(rgb(theme.ink))
+                        .truncate(),
+                )
+        });
+        col()
+            .w_full()
+            .h_full()
+            .clip_x()
+            .clip_y()
+            .hover_group()
+            .press_on_down()
+            .on_press(move |s: &mut Window| s.click(id))
+            .child(bar)
+            .children(body)
+            .children(notice)
+    }
+
+    fn wheel(&mut self, pane: PaneId, row: f32, event: WheelEvent, tx: &mut Tx) -> bool {
+        let rows = match event.ticks {
+            Some(notches) if !event.precise => notches * NOTCH,
+            _ => event.dy / row,
+        };
+        let terminal = self.terminals.iter_mut().find(|t| t.id == pane);
+        if !terminal.is_some_and(|terminal| terminal.scroll(rows)) {
+            tx.live_only();
+        }
+        true
+    }
+
+    /// How the active pane is connected. `None`: the window has no pane yet.
+    #[cfg(all(feature = "timing", target_os = "macos"))]
+    pub fn contact(&self) -> Option<crate::pane::Contact> {
+        let focus = self.focus()?;
+        let terminal = self.terminals.iter().find(|t| t.id == focus)?;
+        Some(terminal.contact().clone())
+    }
+
+    /// What the first cell of the active pane shows.
+    #[cfg(feature = "timing")]
+    pub fn first(&self) -> Option<String> {
+        let focus = self.focus()?;
+        self.terminals.iter().find(|t| t.id == focus)?.first()
+    }
+}
+
+/// The name of what is in a pane.
+fn title(content: &Content) -> String {
+    match content {
+        Content::Terminal(Program { command, .. }) => {
+            let path = std::ffi::OsString::from(command.clone());
+            let name = std::path::Path::new(&path).file_name().unwrap_or(&path);
+            name.to_string_lossy().into_owned()
+        }
+        Content::Empty => "Empty".to_owned(),
+        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::tests::{nested, pane, split};
+    use crate::pane::Reader;
+    use kea_client::Axis;
+    use tokio::sync::{mpsc, watch};
+
+    /// A window of 1000 by 660 points without a screen and without a server.
+    struct Fake {
+        window: rune::Runtime<Window>,
+        server: watch::Sender<Tab>,
+        wants: mpsc::UnboundedReceiver<Want>,
+        readers: Vec<(u64, Reader)>,
+        /// Of the commands that the server did not answer.
+        waits: Vec<oneshot::Sender<()>>,
+        now: f64,
+    }
+
+    /// Each pane gets a terminal.
+    fn with_programs(mut layout: Layout) -> Layout {
+        fn fill(layout: &mut Layout) {
+            match layout {
+                Layout::Pane(pane) => {
+                    let program = json!({ "terminal": {
+                        "program": 100 + pane.id.0, "command": "/bin/sh", "state": { "running": { "pid": 1 } },
+                    }});
+                    pane.content = serde_json::from_value(program).unwrap();
+                }
+                Layout::Split { parts, .. } => parts.iter_mut().for_each(|p| fill(&mut p.layout)),
+            }
+        }
+        fill(&mut layout);
+        layout
+    }
+
+    impl Fake {
+        fn new(focus: u64, layout: Layout) -> Fake {
+            let (link, server, wants) = Link::fake();
+            let window = Window::new(link);
+            let env = rune::Env::new(true, 1.0);
+            let mut fake = Fake {
+                window: rune::Runtime::new(window, view, (1000.0, 660.0), env),
+                server,
+                wants,
+                readers: Vec::new(),
+                waits: Vec::new(),
+                now: 0.0,
+            };
+            fake.shows(focus, layout);
+            // The first layout is told with the next frame.
+            fake.frame();
+            fake
+        }
+
+        fn shows(&mut self, focus: u64, layout: Layout) {
+            let (layout, focus) = (with_programs(layout), Some(PaneId(focus)));
+            self.server.send_replace(Tab::Showing { layout, focus });
+            self.frame();
+        }
+
+        /// The window hears that all commands are done, or that they failed.
+        fn answers(&mut self) {
+            self.called();
+            self.waits.clear();
+            self.frame();
+        }
+
+        fn frame(&mut self) {
+            let now = self.now;
+            self.window.update(|s, tx| {
+                poll(s, now, tx);
+            });
+            self.window.frame(1.0 / 60.0);
+            self.now += 1.0 / 60.0;
+        }
+
+        fn mouse(&mut self, from: (f32, f32), to: (f32, f32)) {
+            self.window.pointer_move(from.0, from.1);
+            self.frame();
+            self.window.pointer_down(from.0, from.1);
+            self.frame();
+            if from != to {
+                self.window.pointer_move(to.0, to.1);
+                self.frame();
+            }
+            self.window.pointer_up(to.0, to.1);
+            self.frame();
+        }
+
+        fn types(&mut self, text: &str) {
+            self.window.update(|s, tx| s.send(|_| Ok(text.into()), tx));
+        }
+
+        /// The commands that the window called.
+        fn called(&mut self) -> Vec<(&'static str, serde_json::Value)> {
+            let mut called = Vec::new();
+            while let Ok(want) = self.wants.try_recv() {
+                match want {
+                    Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
+                    Want::Call {
+                        command,
+                        args,
+                        done,
+                        ..
+                    } => {
+                        self.waits.push(done);
+                        called.push((command, args.into()));
+                    }
+                }
+            }
+            called
+        }
+
+        /// What each pane heard: its size, and what somebody typed.
+        fn heard(&mut self) -> Vec<(u64, (u16, u16), String)> {
+            self.called();
+            let heard = self.readers.iter_mut().map(|(pane, reader)| {
+                let (size, typed) = reader.heard();
+                (*pane, size.unwrap(), typed)
+            });
+            heard.collect()
+        }
+
+        fn typed_into(&mut self) -> Vec<u64> {
+            let heard = self.heard().into_iter();
+            let typed = heard.filter(|(_, _, typed)| !typed.is_empty());
+            typed.map(|(pane, ..)| pane).collect()
+        }
+    }
 
     #[test]
-    fn a_row_that_changed_is_drawn_again() {
-        let mut screen = kea_term::Screen::new(2, 2).unwrap();
-        let (mut view, mut terminal) = (View::new().unwrap(), Terminal::default());
-        let mut show = |output: &str, terminal: &mut Terminal| {
-            screen.write(output.as_bytes());
-            view.update(&mut screen).unwrap();
-            copy(&mut view, terminal).unwrap();
-        };
-        // The cursor stays on the second row, so only the text can change the first.
-        show("a\r\n", &mut terminal);
-        for row in &mut terminal.rows {
-            let drawn = GridRow::new(String::new(), Vec::new(), Theme::default().font);
-            row.drawn = Some((None, Rc::new(drawn)));
+    fn a_click_gives_the_keys_to_its_pane_at_once() {
+        let mut fake = Fake::new(1, nested());
+        fake.types("a");
+        assert_eq!(fake.typed_into(), [1]);
+        // In the terminal of 4, and on the title of 2.
+        for (at, pane) in [((900.0, 400.0), 4), ((700.0, 18.0), 2)] {
+            fake.called();
+            fake.mouse(at, at);
+            assert_eq!(fake.called(), [("pane.focus", json!({ "pane": pane }))]);
+            fake.types("b");
+            assert_eq!(fake.typed_into(), [pane]);
+            // The server sent this before it heard of the click.
+            fake.shows(1, nested());
+            fake.types("c");
+            assert_eq!(fake.typed_into(), [pane]);
+            fake.server.send_modify(|tab| {
+                if let Tab::Showing { focus, .. } = tab {
+                    *focus = Some(PaneId(pane));
+                }
+            });
+            fake.answers();
+            fake.types("d");
+            assert_eq!(fake.typed_into(), [pane]);
         }
-        show("", &mut terminal);
-        assert!(terminal.rows.iter().all(|row| row.drawn.is_some()));
-        show("\x1b7\x1b[Hb\x1b8", &mut terminal);
-        assert_eq!(terminal.rows[0].cells[0].text, "b");
-        assert!(terminal.rows[0].drawn.is_none());
+        // Again on the same one: there is nothing to say.
+        fake.mouse((700.0, 100.0), (700.0, 100.0));
+        assert_eq!(fake.called(), []);
+        // Somebody else moves it, such as `kea pane focus`.
+        fake.shows(3, nested());
+        fake.types("e");
+        assert_eq!(fake.typed_into(), [3]);
+        // The server refuses: the keys go where it says.
+        fake.mouse((100.0, 100.0), (100.0, 100.0));
+        fake.answers();
+        fake.types("f");
+        assert_eq!(fake.typed_into(), [3]);
+    }
+
+    #[test]
+    fn each_pane_gets_the_size_of_its_place() {
+        let mut fake = Fake::new(1, nested());
+        let (w, h) = cell(&fake.window.state.theme);
+        let fits = |width: f32, height: f32| {
+            let (cols, rows) = ((width - 28.0) / w, (height - 60.0) / h);
+            (cols as u16, rows as u16)
+        };
+        let sizes = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+        };
+        let below = fits(200.0, 495.0);
+        let all = [fits(600.0, 660.0), fits(400.0, 165.0), below, below];
+        assert_eq!(sizes(&mut fake), all);
+        // A pane that goes gives its space away, and the others hear of it.
+        fake.shows(1, split(Axis::Row, [(6000, pane(1)), (4000, pane(2))]));
+        assert_eq!(sizes(&mut fake)[1], fits(400.0, 660.0));
+    }
+
+    #[test]
+    fn the_cross_closes_its_own_pane() {
+        let mut fake = Fake::new(1, nested());
+        fake.called();
+        // Of 2, which is not the active one.
+        fake.mouse((980.0, 18.0), (980.0, 18.0));
+        assert_eq!(fake.called(), [("pane.close", json!({ "pane": 2 }))]);
+    }
+
+    #[test]
+    fn a_dragged_border_is_one_command_and_stays_until_the_server_has_it() {
+        let mut fake = Fake::new(1, nested());
+        fake.called();
+        let first = |fake: &Fake| {
+            let layout = fake.window.state.layout().unwrap().into_owned();
+            let area = fake.window.state.area.unwrap().0;
+            place(&layout, area).panes[0].1.w
+        };
+        fake.mouse((600.0, 300.0), (500.0, 300.0));
+        let resize = json!({ "pane": 2, "direction": "left", "by": 10.0 });
+        assert_eq!(fake.called(), [("pane.resize", resize)]);
+        assert_eq!(first(&fake), 500.0);
+        // Another change of the tab does not move it back, and a refusal does.
+        fake.shows(3, nested());
+        assert_eq!(first(&fake), 500.0);
+        fake.answers();
+        assert_eq!(first(&fake), 600.0);
+        // A click on it is no move.
+        fake.mouse((600.0, 300.0), (600.0, 300.0));
+        assert_eq!(fake.called(), []);
     }
 
     #[test]

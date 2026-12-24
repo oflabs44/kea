@@ -54,6 +54,8 @@ SOFTWARE.
 | [Wuffs](https://github.com/google/wuffs), in libghostty-vt | MIT or Apache 2.0, Copyright 2023 The Wuffs Authors |
 | [Highway](https://github.com/google/highway), in libghostty-vt | BSD 3-Clause (below) or Apache 2.0, Copyright (c) The Highway Project Authors |
 | [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
+| [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
 
 The MIT licence of all that have it:
 

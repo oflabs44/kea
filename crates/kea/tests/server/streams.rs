@@ -5,7 +5,8 @@ use std::fs;
 use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, Stream,
+    Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, StateCopy,
+    Stream,
 };
 use kea_protocol::client::{Ask, Event, FromServer, RequestId, StreamId, Tell, WINDOW};
 use kea_protocol::client::{encode_input, encode_output};
@@ -149,6 +150,39 @@ fn a_picture_goes_on_without_a_gap() {
             assert_eq!(gap, None);
         }
         assert_eq!(views[0].rows(), captured(&connection, pane).await);
+    });
+}
+
+/// The state says that a pane is there before its program has started.
+#[test]
+fn a_client_can_attach_as_soon_as_it_hears_of_a_pane() {
+    let (home, _server) = home();
+    let pane = tab(&home, "exec cat");
+    block_on(async {
+        let connection = open(&home).await;
+        let mut changes = connection.subscribe(None).await.unwrap();
+        let mut copy = StateCopy::default();
+        let mut known = vec![PaneId(pane)];
+        for _ in 0..5 {
+            let args = json!({ "pane": pane, "program": ["sh", "-c", "echo here; exec cat"] });
+            let args = args.as_object().unwrap().clone();
+            let (other, split) = (connection.clone(), "pane.split".to_owned());
+            let split = tokio::spawn(async move { other.call(split, args).await });
+            let new = loop {
+                copy.apply(changes.next().await.unwrap()).unwrap();
+                let tabs = copy.projects().iter().flat_map(|project| &project.tabs);
+                let mut panes = tabs.flat_map(|tab| crate::panes(&tab.layout, None));
+                if let Some(new) = panes.find(|pane| !known.contains(&pane.id)) {
+                    break new.id;
+                }
+            };
+            known.push(new);
+            View::attach(&connection, new.0, None)
+                .await
+                .shows("here")
+                .await;
+            split.await.unwrap().unwrap();
+        }
     });
 }
 

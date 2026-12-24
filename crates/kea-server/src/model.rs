@@ -196,10 +196,13 @@ impl Model {
         let id = TabId(self.id());
         let pane = self.new_pane(folder, runs);
         let pane_id = pane.id;
-        let layout = Layout::Pane(pane);
-        Arc::make_mut(&mut self.projects[at])
-            .tabs
-            .push(Tab { id, name, layout });
+        let tab = Tab {
+            id,
+            name,
+            layout: Layout::Pane(pane),
+            focus: Some(pane_id),
+        };
+        Arc::make_mut(&mut self.projects[at]).tabs.push(tab);
         Ok((id, pane_id))
     }
 
@@ -771,7 +774,16 @@ impl Model {
             let tab = project.tabs.remove(tab_at);
             let was = place(&tab, *id);
             if let Some(layout) = without(tab.layout, *id) {
-                project.tabs.insert(tab_at, Tab { layout, ..tab });
+                let focus = match tab.focus == Some(*id) {
+                    true => was.as_ref().map(nearest),
+                    false => tab.focus,
+                };
+                let tab = Tab {
+                    layout,
+                    focus,
+                    ..tab
+                };
+                project.tabs.insert(tab_at, tab);
             }
             match closed {
                 Closed::Ended => {}
@@ -804,9 +816,12 @@ impl Model {
             }
             let id = TabId(self.id());
             let project = Arc::make_mut(&mut self.projects[at]);
-            let layout = Layout::Pane(pane);
-            let name = None;
-            project.tabs.push(Tab { id, name, layout });
+            project.tabs.push(Tab {
+                id,
+                name: None,
+                focus: Some(pane.id),
+                layout: Layout::Pane(pane),
+            });
             return Ok(id);
         };
         let (beside_at, tab_at, _) = self.find_shown(beside)?;
@@ -848,6 +863,13 @@ impl Model {
         }
     }
 
+    /// Gives the keys of its tab to a pane.
+    pub fn focus(&mut self, pane: PaneId) -> Result<(), Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        Arc::make_mut(&mut self.projects[at]).tabs[tab_at].focus = Some(pane);
+        Ok(())
+    }
+
     /// All rules for the state.
     pub fn check(&self) -> Result<(), Refusal> {
         if self.next_id > HIGHEST {
@@ -885,6 +907,12 @@ impl Model {
                     return refuse(Reason::NoRoom, "a tab has at most 256 panes");
                 }
                 fine &= is_new(tab.id.0);
+                if tab.focus.is_some_and(|focus| !has(&tab.layout, focus)) {
+                    return refuse(
+                        Reason::System,
+                        "a tab gives its keys to a pane that it does not have",
+                    );
+                }
             }
             let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
             for pane in shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)) {
@@ -1137,6 +1165,15 @@ fn flat(axis: Axis, parts: Vec<Part>) -> Layout {
     Layout::Split { axis, parts }
 }
 
+/// The pane that gets the focus of one that left: the one next to it, in the part that got its space.
+fn nearest(was: &Was) -> PaneId {
+    let [first, last] = was.beside;
+    match was.direction {
+        Direction::Right | Direction::Down => last,
+        Direction::Left | Direction::Up => first,
+    }
+}
+
 /// Where a pane is in its tab. `None`: it is alone, and the tab goes with it.
 fn place(tab: &Tab, pane: PaneId) -> Option<Was> {
     let mut layout = &tab.layout;
@@ -1265,6 +1302,7 @@ mod tests {
             id: TabId(id),
             name: None,
             layout,
+            focus: None,
         };
         let mut model = Model {
             next_id: 8,
