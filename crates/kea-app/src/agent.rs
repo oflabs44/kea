@@ -3,20 +3,10 @@
 
 use kea_client::{Need, ProgramStatus};
 use kea_term::Rgb;
-use rune::{Cycle, El, Icon, el, icon};
+use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
 use crate::theme::Theme;
-
-/// The sign of an agent that works is bright for half of this time, and then dim. It looks twice in
-/// each round, in the middle of both, so it costs two small frames.
-const BEAT: Cycle = Cycle {
-    period: 1.2,
-    phase: 0.25,
-    stops: &[(0.0, 1.0), (0.5, 1.0), (0.5, 0.45), (1.0, 0.45)],
-    still: 1.0,
-    fps: 1.0 / 0.6,
-};
 
 /// The signs of the design (`docs/design/app.js`). Every agent has the same one: the terms of the Claude
 /// and Pi logos do not allow what the design does with them (see `NOTICE.md`).
@@ -54,8 +44,9 @@ pub fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
-/// An agent and what it does: a dot, or it blinks. Without a status, it is a terminal. `behind`: the
-/// colour under the sign.
+/// An agent and what it does: a dot, or bright while it works. It does not move: Oladayo found a sign that
+/// blinks too much with many agents. Without a status, it is a terminal. `behind`: the colour under the
+/// sign.
 pub fn sign(status: Option<ProgramStatus>, is_active: bool, behind: Rgb, theme: &Theme) -> El {
     let (dot, is_bright) = match status {
         Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), true),
@@ -70,10 +61,6 @@ pub fn sign(status: Option<ProgramStatus>, is_active: bool, behind: Rgb, theme: 
     };
     let shape = if status.is_some() { &AGENT } else { &TERMINAL };
     let sign = icon(shape, 16.0).color(rgb(color));
-    let sign = match status {
-        Some(ProgramStatus::Working) => sign.cycle(BEAT),
-        _ => sign,
-    };
     let round = |x, y, size: f32, color| {
         let round = el().absolute(x, y).size(size, size).radius(size / 2.0);
         round.fill(rgb(color))
