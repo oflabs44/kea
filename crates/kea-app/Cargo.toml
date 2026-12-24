@@ -1,0 +1,24 @@
+[package]
+name = "kea-app"
+description = "The window of Kea."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Prints how long each key takes to be drawn. See `src/timing.rs`.
+timing = ["dep:rune-objc"]
+
+[lints]
+workspace = true
+
+[dependencies]
+kea-client.workspace = true
+kea-term.workspace = true
+rune.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+# The key presses of the timing build.
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-objc = { workspace = true, features = ["app-kit", "foundation"], optional = true }

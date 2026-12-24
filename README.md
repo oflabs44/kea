@@ -30,6 +30,12 @@ mise exec -- cargo run -p kea -- project show shop
 mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 ```
 
+To see a pane in a window, give its number to the app. The server must run.
+
+```sh
+mise exec -- cargo run --release -p kea-app -- 3
+```
+
 To try a worker, the process that keeps programs running, start one and connect to it from a second terminal. It shows a shell, and you type whole lines. End the second command with `Ctrl+C` and run it again: the shell goes on.
 
 ```sh

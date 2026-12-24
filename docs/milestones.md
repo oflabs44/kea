@@ -62,6 +62,10 @@ The look follows [the design](design/README.md) that Oladayo accepted as the sta
 
 From the trials: the typing limit is measured at the same moment as plain SSH on the same network.
 
+From Oladayo on 24 December 2026, keyboards: Kea uses the layout that the system has set, and has no layout setting of its own. German and US layouts must work. On a Mac, Option makes the layout's character. A default shortcut uses keys that are easy on both.
+
+Tests do not wait for a person: the app's test build presses keys itself.
+
 **You can try:** a day of terminal and agent work in Kea in place of Rex, on the Mac, with projects on the PC.
 
 **Done when:**
