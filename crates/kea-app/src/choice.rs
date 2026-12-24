@@ -148,10 +148,7 @@ impl Ask {
     fn says(&self) -> impl Iterator<Item = Says> {
         let typed = (!self.typed.is_empty()).then(|| {
             let typed: String = self.typed.chars().take(40).collect();
-            let typed = typed.replace(char::is_control, " ");
-            Says::Note(format!(
-                "Nothing opens with “{typed}”. Backspace takes it back."
-            ))
+            Says::Typed(typed.replace(char::is_control, " "))
         });
         let refused = self.refused.iter().map(|(why, _)| Says::Wrong(why.clone()));
         refused.chain(typed)
@@ -170,10 +167,28 @@ pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String 
 }
 
 /// What stands under the list.
-enum Says {
-    /// With the red dot of the footer.
+pub enum Says {
+    /// What went wrong, with the red dot of the footer.
     Wrong(String),
+    /// This was typed, and nothing opens with it.
+    Typed(String),
     Note(String),
+}
+
+/// All that the picture of the choice needs. It knows nothing of where the new pane will be, or if there is
+/// one already.
+pub struct Shown<'a> {
+    pub title: &'static str,
+    /// The button at the right end of the title.
+    pub close: El,
+    pub opens: &'a [Opens],
+    /// The letter of the entry that starts now.
+    pub chosen: Option<char>,
+    pub says: Vec<Says>,
+    /// Of all, with the title.
+    pub size: (f32, f32),
+    /// As for the title of a pane.
+    pub buttons: (f32, f32),
 }
 
 /// Of the design (`docs/design/app.js`).
@@ -197,12 +212,12 @@ const ABOVE: f32 = 14.0;
 /// From the dot to its text, as in the footer.
 const BESIDE: f32 = 8.0;
 
-/// `waits`: what the window says while the program starts slowly. `buttons`: as for the title of a pane.
+/// The place of the new pane in this window. `waits`: what the window says while the program starts slowly.
 pub fn view(
     new: &New,
     opens: &[Opens],
     waits: Option<&'static str>,
-    (w, h): (f32, f32),
+    size: (f32, f32),
     buttons: (f32, f32),
     theme: &Theme,
 ) -> Option<El> {
@@ -210,27 +225,51 @@ pub fn view(
         Place::Beside(..) => "New pane",
         Place::Tab(_) => "New tab",
     };
-    let (says, chosen): (Vec<Says>, _) = match new {
+    let (says, chosen) = match new {
         New::No => return None,
-        // Nothing can be chosen, so nothing is asked.
-        New::Asks(_) if opens.is_empty() => {
-            let says = "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].";
-            (vec![Says::Note(says.to_owned())], None)
-        }
         New::Asks(ask) => (ask.says().collect(), None),
         New::Starts { key, .. } => {
             let waits = waits.map(|waits| Says::Note(waits.to_owned()));
             (waits.into_iter().collect(), Some(*key))
         }
     };
+    let close = cross("Close this place".to_owned(), true, theme).on_press(Window::leave);
+    let shown = Shown {
+        title,
+        close,
+        opens,
+        chosen,
+        says,
+        size,
+        buttons,
+    };
+    // A click here is not for the pane that was there.
+    Some(show(shown, theme).key("new-pane").on_press(Window::stay))
+}
+
+/// The title with its plus, and in the middle under it the question, the rows, and what is to say.
+pub fn show(shown: Shown, theme: &Theme) -> El {
+    let Shown {
+        title,
+        close,
+        opens,
+        chosen,
+        mut says,
+        size: (w, h),
+        buttons,
+    } = shown;
+    // Nothing can be chosen, so nothing is asked.
+    if opens.is_empty() && chosen.is_none() {
+        let how = "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].";
+        says = vec![Says::Note(how.to_owned())];
+    }
     let sign = icon(&PLUS, 16.0).color(rgb(theme.ink));
     let name = text(title).font(theme.strong).color(rgb(theme.ink));
-    let close = cross("Close this place".to_owned(), true, theme);
     let bar = bar(buttons, theme)
         .child(el().size(20.0, 20.0).center().child(sign))
         .child(name.truncate().ml(8.0))
         .child(rune::spacer())
-        .child(close.on_press(Window::leave));
+        .child(close);
 
     let width = (w - 2.0 * MARGIN).clamp(0.0, WIDTH);
     let mut parts = Vec::new();
@@ -272,12 +311,9 @@ pub fn view(
             .children(parts)
             .child(el().h(MARGIN)),
     };
-    let place = col().key("new-pane").w_full().h_full().clip_x().clip_y();
+    let place = col().w_full().h_full().clip_x().clip_y();
     // Over the pane that starts.
-    let place = place.fill(rgb(theme.surface));
-    // A click here is not for the pane that was there.
-    let place = place.on_press(Window::stay);
-    Some(place.child(bar).child(list))
+    place.fill(rgb(theme.surface)).child(bar).child(list)
 }
 
 /// Text in as many lines as it needs, and how high that is.
@@ -291,6 +327,10 @@ fn words(says: String, font: TextStyle, color: Rgb, width: f32) -> (El, f32) {
 fn under(says: Says, width: f32, theme: &Theme) -> (El, f32) {
     match says {
         Says::Note(says) => words(says, theme.font, theme.quiet, width),
+        Says::Typed(typed) => {
+            let says = format!("Nothing opens with “{typed}”. Backspace takes it back.");
+            words(says, theme.font, theme.quiet, width)
+        }
         Says::Wrong(says) => {
             let (says, height) = words(says, theme.font, theme.quiet, width - DOT - BESIDE);
             let dot = el()
