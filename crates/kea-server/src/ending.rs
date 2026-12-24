@@ -73,6 +73,7 @@ pub async fn end(
         let _ = tell.send(Ok(Outcome::Kept));
         return;
     }
+    link.leave_screen(program);
     let left = match hang_up_and_kill(&link, program).await {
         Ok(left) => left,
         Err(trouble) => return drop(tell.send(Err(trouble))),

@@ -11,11 +11,12 @@ mod room;
 mod update;
 
 use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use client::{Got, MACHINE, Output, Server, Worker, eventually, hello, kill, size, start};
+use client::{Got, MACHINE, Output, Server, WINDOW, Worker, eventually, hello, kill, size, start};
 use kea_protocol::hello::{Role, Versions};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::{Environment, Text};
@@ -503,7 +504,11 @@ fn a_second_watch_replaces_the_first_at_once() {
     }
     let program = ProgramId(1);
     let from = Place(5);
-    let again = server.request(Ask::Watch { program, from });
+    let again = server.request(Ask::Watch {
+        program,
+        from,
+        window: None,
+    });
     // Up to the answer, the first one goes on.
     loop {
         match server.next() {
@@ -592,7 +597,11 @@ fn a_program_that_ends_while_it_is_held_loses_nothing() {
         };
         // This server takes nothing.
         let (program, from) = (ProgramId(1), Place(0));
-        server.request(Ask::Watch { program, from });
+        server.request(Ask::Watch {
+            program,
+            from,
+            window: None,
+        });
         eventually("it wrote all", || done.exists());
         // Not to wait for something: this is how long nobody reads.
         std::thread::sleep(Duration::from_secs(2));
@@ -665,6 +674,140 @@ fn a_server_that_takes_nothing_is_closed_and_the_program_goes_on() {
     assert_eq!(server.output().at, 0);
 }
 
+/// The output of a program that has the only flood, until its window is closed.
+fn fill_window(server: &mut Server, program: u64, from: u64) -> u64 {
+    let mut end = from;
+    while end < from + WINDOW {
+        let output = server.output_at(end, from);
+        assert_eq!(output.program.0, program);
+        end = output.end();
+    }
+    end
+}
+
+#[test]
+fn a_closed_window_holds_only_its_own_program() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    server.sh(2, "stty -echo; echo ready; exec cat");
+    server.watch(2, 0).unwrap();
+    server.read_until(2, "ready\r\n");
+    server.sh(1, "exec yes");
+    server.watch_with_window(1, 0);
+    let end = fill_window(&mut server, 1, 0);
+
+    // Nothing more of it comes, also when the server says that it took what it never got. And
+    // everything else goes on.
+    server.taken(1, end + 100);
+    server.type_in(2, "quiet\n");
+    let echo = server.output();
+    assert_eq!((echo.program.0, &echo.bytes[..]), (2, &b"quiet\r\n"[..]));
+    server.resize(1, size(100, 30)).unwrap();
+    assert!(server.inspect(1).0.is_some());
+    server.sh(3, "exit 3");
+    assert_eq!(server.ended(3).0, Exit::Code(3));
+
+    // It goes on where it was, as far as the server says that it is.
+    let mut at = end;
+    for taken in [100, end / 2, end] {
+        server.taken(1, taken);
+        while at < taken + WINDOW {
+            at = server.output_at(at, taken).end();
+        }
+    }
+    // Its end comes when the server has all its output.
+    server.signal(1, Target::Session, Signal::Kill).unwrap();
+    let (exit, end) = loop {
+        server.taken(1, at);
+        match server.next() {
+            Got::Output(output) => {
+                assert_eq!(output.at, at);
+                at = output.end();
+            }
+            Got::Tell(Tell::Ended { exit, end, .. }) => break (exit, end.0),
+            _ => {}
+        }
+    };
+    assert_eq!((exit, end), (Exit::Signal(9), at));
+}
+
+/// 5 seconds. A server that has a bug must not stop a program for ever.
+#[test]
+fn a_window_that_nobody_opens_ends_in_a_cut() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    let done = worker.folder.join("done");
+    let script = format!("{}; : > {}; cat", letters(12 << 20, 'x'), done.display());
+    server.sh(1, &script);
+    server.watch_with_window(1, 0);
+    let began = Instant::now();
+    let end = fill_window(&mut server, 1, 0);
+    eventually("the program goes on", || done.exists());
+    let took = began.elapsed();
+    assert!(took > Duration::from_secs(4), "it waited only {took:?}");
+
+    // It is the same connection, and it hears what is missing.
+    server.taken(1, end);
+    let to = server.until(|got| match got {
+        Got::Tell(Tell::Cut { from, to, .. }) => {
+            assert_eq!(from.0, end);
+            Some(to.0)
+        }
+        Got::Output(_) => panic!("output after a gap"),
+        _ => None,
+    });
+    assert!(to > 3 << 20, "{to}");
+    server.taken(1, to);
+    server.output_at(to, to);
+}
+
+/// Each second it says for one program that it took one byte more, and asks for the other one again,
+/// with a window of one byte. Neither starts the 5 seconds again.
+#[test]
+fn a_server_that_takes_nearly_nothing_stops_no_program() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    let done = [1, 2].map(|id| worker.folder.join(format!("done{id}")));
+    let [_, end] = [1, 2].map(|id| {
+        let done = done[id as usize - 1].display();
+        server.sh(id, &format!("{}; : > {done}; cat", letters(12 << 20, 'x')));
+        server.watch_with_window(id, 0);
+        fill_window(&mut server, id, 0)
+    });
+    let began = Instant::now();
+    for taken in 1.. {
+        let waits: Vec<_> = done.iter().filter(|done| !done.exists()).collect();
+        if waits.is_empty() {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(15), "{waits:?}");
+        server.taken(1, taken);
+        let ask = Ask::Watch {
+            program: ProgramId(2),
+            from: Place(end),
+            window: NonZeroU64::new(1),
+        };
+        server.ask(ask).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The worker remembers an answer also while the window of the program is closed, or the next
+/// server would answer the same question again.
+#[test]
+fn an_answer_counts_beside_a_closed_window() {
+    let worker = Worker::alone();
+    let (mut server, _) = worker.serve();
+    server.sh(1, "stty -echo; exec yes");
+    server.watch_with_window(1, 0);
+    let end = fill_window(&mut server, 1, 0);
+    server.answer(1, end, "\x1b[1;1R");
+    // The answer to a question behind it: the worker has handled it, with the window closed.
+    server.inspect(1);
+    let (_, programs) = worker.serve();
+    assert_eq!(answered(&programs[0]), end);
+}
+
 #[test]
 fn programs_take_turns() {
     const LONG: u64 = 4 << 20;
@@ -679,7 +822,11 @@ fn programs_take_turns() {
     // All at once. One that is watched before the others can still get ahead of them.
     let watch = |id| {
         let (program, from) = (ProgramId(id), Place(0));
-        let ask = Ask::Watch { program, from };
+        let ask = Ask::Watch {
+            program,
+            from,
+            window: None,
+        };
         Request { id: 1000 + id, ask }.encode().unwrap()
     };
     server.send((0..3).flat_map(watch).collect());
@@ -748,7 +895,11 @@ time.sleep(1000)
     });
     // More than a connection holds, so the worker is behind when the turn is over.
     let (program, from) = (ProgramId(1), Place(0));
-    server.request(Ask::Watch { program, from });
+    server.request(Ask::Watch {
+        program,
+        from,
+        window: None,
+    });
     worker.takes_a_turn();
     while server.output().end() < MUCH as u64 {}
     // Not to wait for something: the program is quiet.

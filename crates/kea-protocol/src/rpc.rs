@@ -87,6 +87,10 @@ pub enum Reason {
     Stopped = 114,
     /// The server switched the screen of the terminal off.
     NoScreen = 115,
+    /// The pane would show itself.
+    OwnPane = 116,
+    /// What somebody waited for did not come in the time that they gave.
+    TimeLimit = 117,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -95,7 +99,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 34] = [
+    const ALL: [Reason; 36] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -130,6 +134,8 @@ impl Reason {
         Reason::NoSuchWorker,
         Reason::Stopped,
         Reason::NoScreen,
+        Reason::OwnPane,
+        Reason::TimeLimit,
     ];
 
     fn from_code(code: i64) -> Reason {

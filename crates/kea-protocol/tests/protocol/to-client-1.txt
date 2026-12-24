@@ -23,3 +23,9 @@
 2 {"jsonrpc":"2.0","id":17,"error":{"code":114,"message":"stopped","data":{"reason":"stopped"}}}
 2 {"jsonrpc":"2.0","id":18,"result":{"name":"pane.capture","short":"capture","about":"Print the screen","args":[{"name":"lines","about":"How many","type":"number","optional":true},{"name":"unwrap","about":"Join them","type":"flag","optional":true}],"result":[{"name":"screen","about":"The screen","type":"rows","optional":false}]}}
 2 {"jsonrpc":"2.0","id":19,"error":{"code":115,"message":"the screen of this pane is off","data":{"reason":"no_screen"}}}
+2 {"jsonrpc":"2.0","method":"stream.screen","params":{"stream":1,"size":{"cols":80,"rows":24,"cell_width":0,"cell_height":0},"bytes":812,"lost":false}}
+2 {"jsonrpc":"2.0","method":"stream.size","params":{"stream":1,"size":{"cols":100,"rows":30,"cell_width":8,"cell_height":16}}}
+2 {"jsonrpc":"2.0","method":"stream.ended","params":{"stream":1,"exit":{"code":3}}}
+2 {"jsonrpc":"2.0","method":"stream.taken","params":{"stream":1,"bytes":16384}}
+2 {"jsonrpc":"2.0","method":"stream.input_dropped","params":{"stream":1,"bytes":5,"reason":"input_full"}}
+2 {"jsonrpc":"2.0","method":"stream.over","params":{"stream":1,"reason":"no_such_pane","why":"the pane is gone"}}

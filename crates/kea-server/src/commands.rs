@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use kea_protocol::client::PaneName;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
@@ -14,7 +15,7 @@ use kea_protocol::state::{
     WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
-use kea_protocol::worker::{Process, ProgramId, Size, Start};
+use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -27,7 +28,7 @@ use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
-use crate::registry::{Answer, Registry, Rows, choices, fields};
+use crate::registry::{Answer, Argument, Registry, Rows, choices, fields};
 use crate::{ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
@@ -460,8 +461,67 @@ async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Noth
         ..first_size()
     };
     let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    core.streams.asked(&(worker, program), size);
     link.resize(program, size).await?;
     Ok(Nothing {}.into())
+}
+
+/// Whether a client can have this size.
+pub fn is_possible(size: Size) -> bool {
+    size.cols.get() <= MOST_COLS && size.rows.get() <= MOST_ROWS
+}
+
+/// Waits until the server knows what is in a pane that a client wants to show.
+pub async fn until_known(core: &Core, pane: &PaneName) -> Result<(), Refusal> {
+    let pane = named(pane)?;
+    match timeout(PATIENCE, until_connected(core, &pane)).await {
+        Ok(known) => known.map(drop),
+        Err(_) => refuse(
+            Reason::NoAnswer,
+            "the worker of this pane does not answer yet",
+        ),
+    }
+}
+
+/// The terminal of a pane, for a client that wants to show it, and how its program ended. `from`:
+/// the pane that the client runs in.
+pub fn to_show(
+    core: &Core,
+    pane: &PaneName,
+    from: Option<&str>,
+) -> Result<(engine::Terminal, Option<Exit>), Refusal> {
+    let pane = named(pane)?;
+    core.look(|model| {
+        let id = model.resolve(&pane)?;
+        // One of another Kea is not this pane.
+        let from = from.and_then(|from| named(&PaneName::Own(from.to_owned())).ok());
+        if from.is_some_and(|from| model.resolve(&from).is_ok_and(|from| from == id)) {
+            let why = "a pane cannot show itself: its output would come again and again, for ever";
+            return refuse(Reason::OwnPane, why);
+        }
+        let ended = match &model.look(id)?.0.content {
+            Content::Terminal(terminal) => match terminal.state {
+                Life::Ended(exit) => Some(exit),
+                Life::Starting | Life::Running { .. } | Life::Ending | Life::Lost => None,
+            },
+            Content::Empty | Content::Unknown(_) => None,
+        };
+        Ok((terminal(model, &pane)?, ended))
+    })
+}
+
+fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
+    let read = match pane {
+        PaneName::Id(id) => Some(PaneRef::Id(*id)),
+        PaneName::Own(own) => PaneRef::read(own.clone().into()),
+    };
+    match read {
+        Some(pane) => Ok(pane),
+        None => refuse(
+            Reason::InvalidParams,
+            format!("the pane {}", PaneRef::WRONG),
+        ),
+    }
 }
 
 /// The most text in one answer, as JSON. Below the limit of a message.
@@ -521,7 +581,14 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
 
 /// Waits for the worker, and until the screen has caught up.
 async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::Capture, Refusal> {
-    let (worker, program) = core.look(|model| terminal(model, pane))?;
+    let terminal = until_connected(core, pane).await?;
+    let read = core.engine.read(terminal, how).await;
+    read.or_else(|why| refuse(Reason::System, why))
+}
+
+/// Waits until the worker of a pane told what it has, and gives the terminal of the pane.
+async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+    let (worker, _) = core.look(|model| terminal(model, pane))?;
     let connects = |worker: &Worker| worker.state == WorkerState::Connecting;
     let found = |model: &Model| {
         let mut workers = model.workers.iter();
@@ -529,9 +596,7 @@ async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::C
     };
     core.until(found).await;
     // The worker can have news.
-    core.look(|model| terminal(model, pane))?;
-    let read = core.engine.read((worker, program), how).await;
-    read.or_else(|why| refuse(Reason::System, why))
+    core.look(|model| terminal(model, pane))
 }
 
 /// The program of a pane, when its screen can be there.

@@ -429,8 +429,8 @@ fn a_late_question_gets_no_answer() {
     assert_eq!(fs::read_to_string(path("heard")).unwrap(), "\x1b[1;9R");
 }
 
-/// A server that stands still in a flood for more than 5 seconds loses the connection to the worker.
-/// It makes a new one, and goes on with the screens that it has.
+/// A server that stands still for more than 5 seconds, while programs write, loses the connection to
+/// the worker. It makes a new one, and goes on with the screens that it has.
 #[test]
 fn a_new_connection_of_the_same_server_goes_on() {
     let (home, server) = home();
@@ -441,8 +441,11 @@ fn a_new_connection_of_the_same_server_goes_on() {
         &home,
         r#"n=0; while :; do n=$((n+1)); echo $n; sleep 0.02; done"#,
     );
-    let flood = tab(&home, "exec yes flood");
-    shows(&home, flood, "flood");
+    // A flood does not fill the connection, because its window closes. But each small piece takes far
+    // more of the system's room than its bytes.
+    let pieces = r#"exec perl -e '$| = 1; while (1) { print "piece\n"; select(undef, undef, undef, 0.001) }'"#;
+    let pieces = tab(&home, pieces);
+    shows(&home, pieces, "piece");
     eventually("it runs", || path("ready").exists());
     // So that the connection that ends below did not begin with the program.
     server.kill();
@@ -450,7 +453,7 @@ fn a_new_connection_of_the_same_server_goes_on() {
     shows(&home, asks, "first");
     let server = server.process.id().to_string();
     signal(&server, "-STOP");
-    sleep(Duration::from_secs(6));
+    sleep(Duration::from_secs(7));
     // Young enough, but nobody was connected.
     fs::write(path("away"), "").unwrap();
     eventually("it asks", || path("asked").exists());

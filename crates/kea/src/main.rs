@@ -1,5 +1,6 @@
 //! The `kea` binary.
 
+mod attach;
 mod cli;
 mod events;
 
@@ -16,6 +17,7 @@ const HELP: &str = "\
 Kea, an agentic developer environment.
 
 Usage: kea <command> [arguments]
+       kea attach <pane>
        kea events
        kea serve
        kea server start
@@ -28,6 +30,7 @@ The server starts by itself when a command needs it. Not for 'kea events', and
 not for 'kea server show' and 'kea server stop'.
 
 Built in:
+  attach         Shows the terminal of a pane here: see 'kea attach --help'
   events         Prints each change of the server as it comes: see
                  'kea events --help'
   serve          Runs the server of a profile, in the foreground
@@ -44,7 +47,7 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
-start.
+start. 'kea attach' ends as the program of the pane does.
 ";
 
 const EVENTS_HELP: &str = "\
@@ -157,6 +160,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     match first.to_str() {
         Some("serve") if wants_help => Ok(Invocation::Say(HELP.to_owned())),
         Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
+        Some("attach") if words[1..].iter().any(cli::is_help) => {
+            Ok(Invocation::Say(attach::HELP.to_owned()))
+        }
+        Some("attach") => {
+            let words = words[1..].to_vec();
+            Ok(Invocation::Command(cli::Invocation::attach(
+                options, words,
+            )?))
+        }
         Some("events") => {
             alone?;
             Ok(Invocation::Command(cli::Invocation::events(options)?))

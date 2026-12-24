@@ -2,6 +2,8 @@
 2 {"jsonrpc":"2.0","id":1,"method":"start","params":{"program":7,"command":"claude","args":["--continue","café"],"folder":"/home/a/shop","env":[["PATH","/usr/bin:/bin"],["TOKEN","x"],["BYTES",[255,97]]],"size":{"cols":80,"rows":24,"cell_width":8,"cell_height":16}}}
 2 {"jsonrpc":"2.0","id":2,"method":"start_plain","params":{"program":8,"command":"/usr/bin/nvim","args":["--headless","--listen","/run/s"],"folder":[47,255],"env":[]}}
 2 {"jsonrpc":"2.0","id":3,"method":"watch","params":{"program":7,"from":4096}}
+2 {"jsonrpc":"2.0","id":14,"method":"watch","params":{"program":7,"from":4096,"window":65536}}
+2 {"jsonrpc":"2.0","method":"taken","params":{"program":7,"at":20480}}
 2 {"jsonrpc":"2.0","id":4,"method":"resize","params":{"program":7,"size":{"cols":100,"rows":24,"cell_width":0,"cell_height":0}}}
 2 {"jsonrpc":"2.0","id":5,"method":"signal","params":{"program":7,"to":"foreground","signal":"int"}}
 2 {"jsonrpc":"2.0","id":6,"method":"signal","params":{"program":7,"to":"foreground","signal":"quit"}}

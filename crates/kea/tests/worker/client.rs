@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU64;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,12 +18,15 @@ use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{
     Answer, Ask, Done, Exit, FromWorker, Input, Listed, Place, Processes, Program, ProgramId,
-    ProgramState, Request, Signal, Size, Start, Started, State, Target, Tell, Time, Unread,
+    ProgramState, Request, Signal, Size, Start, Started, State, Target, Tell, Time, Told, Unread,
     VERSIONS,
 };
 
 use crate::guard::{self, Guard};
 use crate::room::Room;
+
+/// The most of a program that is on its way, when [`Server::watch_with_window`] watches it.
+pub const WINDOW: u64 = 64 << 10;
 
 /// Far more than anything here takes. A test that needs it has failed.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -466,7 +470,37 @@ impl Server {
 
     pub fn watch(&mut self, program: u64, from: u64) -> Result<(), Reason> {
         let (program, from) = (ProgramId(program), Place(from));
-        self.done(Ask::Watch { program, from })
+        self.done(Ask::Watch {
+            program,
+            from,
+            window: None,
+        })
+    }
+
+    /// With a window of 64 KiB.
+    pub fn watch_with_window(&mut self, program: u64, from: u64) {
+        let (program, from) = (ProgramId(program), Place(from));
+        let window = NonZeroU64::new(WINDOW);
+        self.done(Ask::Watch {
+            program,
+            from,
+            window,
+        })
+        .unwrap();
+    }
+
+    /// Everything of a program before this place is done.
+    pub fn taken(&mut self, program: u64, at: u64) {
+        let (program, at) = (ProgramId(program), Place(at));
+        self.send(Told::Taken { program, at }.encode().unwrap());
+    }
+
+    /// The next output, which must begin at `at`, and must not come before the window allows it.
+    pub fn output_at(&mut self, at: u64, taken: u64) -> Output {
+        let output = self.output();
+        assert_eq!(output.at, at);
+        assert!(output.end() - taken <= WINDOW, "more than the window");
+        output
     }
 
     pub fn resize(&mut self, program: u64, size: Size) -> Result<(), Reason> {

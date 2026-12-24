@@ -19,7 +19,7 @@ use kea_protocol::hello::{Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::worker::{
     Answer, Ask, Done, FromServer, Input, Listed, Output, Place, ProgramId, Size, Start, Started,
-    State, Tell, VERSIONS,
+    State, Tell, Told, VERSIONS,
 };
 
 use crate::Config;
@@ -218,9 +218,12 @@ impl Worker {
     }
 
     /// Whether the server that watches this program is so far behind that the program must wait.
+    /// Not for ever: a server that takes nothing gets a cut.
     fn is_held(server: Option<&Server>, id: ProgramId, program: &Program) -> bool {
-        (server.and_then(|server| server.watches.get(&id)))
-            .is_some_and(|watch| program.log().end().0 - watch.at.0 >= BEHIND)
+        (server.and_then(|server| server.watches.get(&id))).is_some_and(|watch| {
+            let gave_up = watch.gives_up().is_some_and(|when| when <= Instant::now());
+            program.log().end().0 - watch.at.0 >= BEHIND && !gave_up
+        })
     }
 
     /// Whether the worker does what the server says now. It waits when too much waits for the
@@ -258,6 +261,8 @@ impl Worker {
             }
             if Worker::is_held(self.server.as_ref(), *id, program) {
                 program.hold();
+                let watch = (self.server.as_ref()).and_then(|server| server.watches.get(id));
+                until.extend(watch.and_then(Watch::gives_up));
             } else if program.drains() {
                 until.push(Instant::now());
             } else {
@@ -393,7 +398,14 @@ impl Worker {
         let unfit = server.link == Link::Unfit;
         let (id, refused) = match FromServer::decode(frame) {
             Ok(FromServer::Hello(_)) => return Then::Close,
-            Ok(FromServer::Notification) => return Then::GoOn,
+            Ok(FromServer::Told(told)) => {
+                if let Told::Taken { program, at } = told
+                    && let Some(watch) = server.watches.get_mut(&program)
+                {
+                    watch.taken(at);
+                }
+                return Then::GoOn;
+            }
             Ok(FromServer::Request(request)) => match request.ask {
                 ask @ Ask::Become { .. } => (Some(request.id), self.ask(server, request.id, ask)),
                 _ if unfit => (Some(request.id), Err(version())),
@@ -440,12 +452,17 @@ impl Worker {
         match ask {
             Ask::Start { start, size } => return self.start(server, id, start, Some(size)),
             Ask::StartPlain { start } => return self.start(server, id, start, None),
-            Ask::Watch { program, from } => {
+            Ask::Watch {
+                program,
+                from,
+                window,
+            } => {
                 if from > self.program(program)?.log().end() {
                     let why = "the output does not go that far";
                     return Err(no(Reason::NoSuchPlace, why));
                 }
-                server.watches.insert(program, Watch::new(from));
+                let watch = Watch::new(from, window, server.watches.get(&program));
+                server.watches.insert(program, watch);
             }
             Ask::Resize { program: id, size } => {
                 let held = Worker::is_held(Some(server), id, self.program(id)?);
@@ -612,6 +629,7 @@ impl Worker {
         let Some(next) = program.log().next(watch) else {
             return false;
         };
+        watch.moved();
         let program = id;
         server.say(match next {
             Next::State(Saved { at, size, bytes }) => State {

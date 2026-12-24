@@ -599,7 +599,7 @@ impl Program {
             }
             .encode())?;
         }
-        let mut all = Watch::new(self.log.start());
+        let mut all = Watch::new(self.log.start(), None, None);
         while let Some(next) = self.log.next(&mut all) {
             say(match next {
                 Next::Size { at, size } => handover::Tell::Size { program, at, size }.encode(),

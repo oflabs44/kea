@@ -20,7 +20,9 @@ use kea_protocol::worker::{
     self as wire, Ask, Exit, Place, ProgramId, ProgramState, Signal, Target, Time, VERSIONS,
 };
 
-use crate::client::{Got, MACHINE, Server, Worker, children, eventually, hello, kill, size};
+use crate::client::{
+    Got, MACHINE, Server, WINDOW, Worker, children, eventually, hello, kill, size,
+};
 use crate::guard;
 use crate::room::Room;
 use crate::{FILL, SHELL, answered, new_programs_get_no_file};
@@ -213,6 +215,50 @@ fn no_byte_is_lost_or_doubled_by_an_update_in_a_flood() {
     }
     assert!(all == wanted.as_bytes(), "other bytes");
     assert_eq!(server.ended(1), (Exit::Code(0), wanted.len() as u64));
+}
+
+/// The windows belong to a connection, so the next server opens its own.
+#[test]
+fn an_update_with_closed_windows_loses_and_doubles_nothing() {
+    let worker = old();
+    let (mut server, _) = worker.serve();
+    let mut ends = [0; 3];
+    for id in 0..3 {
+        server.sh(id, "stty -opost; seq 1 200000");
+        server.watch_with_window(id, 0);
+    }
+    let mut all = [const { Vec::new() }; 3];
+    for _ in 0..3 {
+        let begin = ends;
+        while (0..3).any(|id| ends[id] < begin[id] + WINDOW) {
+            let output = server.output();
+            let id = output.program.0 as usize;
+            assert_eq!(output.at, ends[id]);
+            ends[id] = output.end();
+            assert!(ends[id] <= begin[id] + WINDOW, "more than the window");
+            all[id].extend(output.bytes);
+        }
+        // Now each window is closed, and each program waits.
+        good(server);
+        server = worker.serve().0;
+        for id in 0..3 {
+            server.watch_with_window(id, ends[id as usize]);
+        }
+    }
+    let wanted: String = (1..=200_000).map(|n| format!("{n}\n")).collect();
+    while all.iter().any(|all| all.len() < wanted.len()) {
+        let output = server.output();
+        let id = output.program.0 as usize;
+        assert_eq!(output.at, ends[id]);
+        ends[id] = output.end();
+        server.taken(output.program.0, ends[id]);
+        all[id].extend(output.bytes);
+    }
+    for (id, all) in all.iter().enumerate() {
+        assert!(all == wanted.as_bytes(), "other bytes");
+        let end = wanted.len() as u64;
+        assert_eq!(server.ended(id as u64), (Exit::Code(0), end));
+    }
 }
 
 #[test]
@@ -451,7 +497,11 @@ os.execv(sys.argv[1], sys.argv[1:])
     if when == "before" {
         // This server takes nothing, so the program is held.
         let (program, from) = (ProgramId(1), Place(0));
-        server.request(Ask::Watch { program, from });
+        server.request(Ask::Watch {
+            program,
+            from,
+            window: None,
+        });
         wrote();
     }
     server.request(become_(&slow));

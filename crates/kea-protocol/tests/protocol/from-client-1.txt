@@ -7,3 +7,9 @@
 2 {"jsonrpc":"2.0","id":4,"method":"state.get","params":{}}
 2 {"jsonrpc":"2.0","id":5,"method":"events.subscribe","params":{}}
 2 {"jsonrpc":"2.0","id":6,"method":"events.subscribe","params":{"after":{"run":"5f0c","revision":12}}}
+2 {"jsonrpc":"2.0","id":7,"method":"stream.attach","params":{"stream":1,"pane":3,"size":{"cols":80,"rows":24,"cell_width":0,"cell_height":0},"from":"5@3fa9c1d2"}}
+2 {"jsonrpc":"2.0","id":8,"method":"stream.attach","params":{"stream":2,"pane":"5@3fa9c1d2"}}
+2 {"jsonrpc":"2.0","method":"stream.resize","params":{"stream":1,"size":{"cols":100,"rows":30,"cell_width":8,"cell_height":16}}}
+2 {"jsonrpc":"2.0","method":"stream.show","params":{"stream":1}}
+2 {"jsonrpc":"2.0","method":"stream.taken","params":{"stream":1,"bytes":16384}}
+2 {"jsonrpc":"2.0","method":"stream.detach","params":{"stream":1}}

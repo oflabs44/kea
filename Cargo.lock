@@ -236,6 +236,7 @@ dependencies = [
  "kea-client",
  "kea-protocol",
  "kea-server",
+ "kea-term",
  "kea-worker",
  "libc",
  "serde_json",

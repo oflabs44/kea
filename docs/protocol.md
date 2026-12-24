@@ -112,7 +112,7 @@ When the connection ends before the answer, the next list of programs says if a 
 | --- | --- | --- | --- |
 | `start` | `program`, `command`, `args`, `folder`, `env`, `size` | `pid` | Starts a program in a new terminal |
 | `start_plain` | the same without `size` | `pid` | Starts one without a terminal, such as Neovim. Its stdin is empty. |
-| `watch` | `program`, `from`: a place | `{}` | Sends the output from there, and then all that comes, on this connection |
+| `watch` | `program`, `from`: a place, `window`: a number above 0, optional | `{}` | Sends the output from there, and then all that comes, on this connection. See [The window](#the-window) |
 | `resize` | `program`, `size` | `{}` | Gives the terminal a new size |
 | `signal` | `program`, `to`, `signal` | `{}` | See [Ending a program](#ending-a-program) |
 | `inspect` | `program` | `foreground` (a process group, or null when there is none), `line_mode` (true or false, left out when there is none), `processes` (each with `pid`, `group`, `name`) | What the program has running, see [Is the shell idle?](#is-the-shell-idle) |
@@ -127,7 +127,7 @@ When the connection ends before the answer, the next list of programs says if a 
 - `resize` after the program ended is refused with `ended`.
 - `size`: `cols` and `rows`, at least 1, and `cell_width` and `cell_height` in pixels, 0 when not known.
 
-The worker knows no notifications from the server, and skips each one.
+**One notification: `taken`**, with `program` and `at`: the server is done with everything of the program before this place. It opens [the window](#the-window) again. The worker skips every other notification.
 
 **Input (kind 4)** is bytes for the program to read. `answers` is a place: these bytes answer the questions that the program asked before it. 0 means that they answer nothing, because a person typed them. The worker writes the bytes and remembers `answers` in one step, so that a later server never answers twice. It takes a frame whole, or drops it whole and says `input_dropped`, also when `answers` is after the end of the output (`no_such_place`): one such place would silence every later answer. When the program ends while input still waits for it, one `input_dropped` has the bytes of all that waited. Input for a program that closed its terminal waits there, until a process opens it again. Input has no number and no other answer, because each key is one.
 
@@ -179,6 +179,19 @@ A second `watch` for a program replaces the first. The worker does this, in this
 **A program waits while its watcher is slow.** The worker then stops reading, and the terminal fills. A full log drops its oldest output, but never what a connected watcher did not get yet. So output is lost only when nobody watches the program, also after the worker closed a connection that took nothing for 5 seconds.
 
 **What a program wrote last is not lost when it ends while it waits.** Linux keeps it. macOS drops it 0.6 seconds after the last process closed the terminal, so the worker keeps the program's side open too, on both systems. On macOS, such a program then ends only when the worker has read everything. If `Ctrl+S` holds its output, `kill` lets the output go on, so that it can end.
+
+#### The window
+
+**With `window`, at most so many bytes of the program are on their way.** They count from the last `taken`, or from `from` before the first one. So a program whose output costs the server a lot does not fill the connection, and the others go past it. Without this, a key next to three such programs in the same project took 0.7 seconds.
+
+- Counted are places. A state and a `cut` move the place too, so the server says `taken` for them as for output. A place that the worker did not send yet, or that is before the last one, is ignored.
+- **While the window is closed, nothing of this program goes out:** no output, state, `size`, `cut`, or `ended`, because their order counts. Everything else goes on: other programs, input, and the answers to all requests, also those about this program.
+- **The program waits then**, as with any slow server. Nothing is cut, and the worker keeps at most 256 KiB that the server did not get.
+- **But not for ever.** When the window is closed for 5 seconds and the server does not get on, the program goes on. It gets on when it takes 16 KiB more, or all that it got. One byte now and then does not count, and neither does a new `watch`. The log then drops its oldest output above 8 MiB, and the server gets a `cut` when it says `taken` again. It is the same limit as for a connection that takes nothing. So a server with a bug, or one that is far too busy, stops no program.
+- **A window belongs to its `watch`.** It ends with the connection, and it is not in [the hand-over](#the-hand-over). After an update, the server asks for a new one, from the last place that it has. So no byte is lost or doubled.
+- **Without `window`, all goes out that the connection takes**, as it was before. An older worker skips the field and `taken`, and does the same. The server then stops reading the connection while it has 64 KiB of one program to do, and all programs of that worker wait.
+
+Kea's server asks for 64 KiB, and says `taken` after each 16 KiB that its screen has. When somebody ends a program, it says so at once, and that screen gets nothing more: `ended` comes after the output, and among costly floods it would come seconds later.
 
 ### The time of output
 
@@ -359,7 +372,7 @@ One `kill` to the `session` can miss a process. So the server repeats two reques
 ### Smaller ones
 
 - **The server chooses the ID of a program**, so it can save which pane it is for before the program starts. After a crash at any moment, the list of programs says if the start happened. It takes an ID above all that the worker has and all that it saved, and never one again. An ID above 2^52 in the list of a worker is none that a server gave: the server does not follow it, and shows the entry as unreadable, or one broken worker could use up all numbers.
-- **No limit for output that is on its way, for now.** On this link the worker's log is the buffer: it reads the log only as fast as the server takes it, and the server always takes it, because its own terminal state needs every byte. The 64 KB for each stream are for the link to a client. A limit can come here without a break, because each byte has a place: a new notification "I have everything before place N", and a new field in `watch` that turns it on. An old worker skips the field, and works as today.
+- **The limit for output that is on its way** came later, as a field that is safe to skip and a notification: [the window](#the-window).
 - **A server that hangs must not stop a program.** A worker closes a connection that takes nothing for 5 seconds while output waits for it. The program then goes on, as when nobody watches.
 - **A server that asks and does not read** cannot fill the worker's memory: while more than 32 MiB wait for it, the worker does not read what it says.
 - **Many requests at once** do not stop the programs: after about 10 ms of requests, or 64 KiB of answers, the programs get their turn. Then one frame of output goes behind the answers, also when a lot waits for the server already. In the same way, the worker listens again after it sent for 10 ms. Only what an old connection still holds when it closes is done in one go.
@@ -449,7 +462,7 @@ A client is the app, the command line, or another server. It connects to the Uni
 
 The [frames](#frames) and [messages](#messages) are the same, with these differences:
 
-- Only the kinds 1 (hello) and 2 (message) exist so far. The server refuses another kind with `unknown_message`.
+- The kinds are 1 (hello), 2 (message), 6 (output), and 7 (input), the last two for [streams](#streams). The server refuses another kind with `unknown_message`.
 - **An `id` is a whole number from 0 on, or a string** of at most 128 bytes. The answer has the same one.
 - `params` can be left out when a method needs none.
 - **Answers can come in any order**, and events can come between a request and its answer. A client finds the request of an answer by its `id`. One that needs an order waits for the answer before it asks again.
@@ -481,6 +494,7 @@ The server closes the connection when the first frame is no good hello, when non
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
+| `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 
 **A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
@@ -536,7 +550,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **The text has no characters that do something to a terminal:** no control characters (U+0000 to U+001F, U+007F to U+009F), also in the title, and none that turn the direction of text or end a line (U+061C, U+200E, U+200F, U+2028 to U+202E, U+2066 to U+206F). A screen shows all text from left to right, so with them a reader would see something else than the screen. Those that join emoji and letters stay.
 - **An answer has a limit.** When the rows do not fit, the oldest are left out, and `left_out` says how many.
 - **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about colours, or about the size in pixels, gets no answer yet. A program that asks if the terminal can draw images hears nothing, which means no.
-- **Any program of the same user can read any pane**, until access levels come.
+- **Any program of the same user can read any pane, type into it, and give it another size**, until access levels (See, Read, Control) come. The only limit now is the folder of the profile, which only the user can open.
 - **`pane.reset`** starts an empty screen. Nothing that was written before comes back, also not after a restart or a crash, and `lost` is true. After a restart or a crash of the server it can be false again, although the old text is still missing. The program is not told. The new screen keeps what the program set: its modes, and how keys are encoded. So a full-screen program draws again when its size changes. When the screen was `off`, or the server ended before the worker had a picture of the new screen, nobody knows these. A program that hears its size by a mode (2048), such as Neovim, may then have to be started again. For a screen that was `off`, a notice says so. The worker times output in pieces of up to 250 ms, so some that comes right after the reset can be left out too.
 
 #### Pictures for the next server
@@ -617,6 +631,99 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
 
+### Streams
+
+A stream shows one terminal to one client: a picture of its screen, and then its output as the program writes it. It also takes input for the program. One connection carries commands, events, and up to 256 streams at the same time.
+
+| Kind | Content | From |
+| --- | --- | --- |
+| 6 | Output: stream (8), bytes | server |
+| 7 | Input: stream (8), bytes | client |
+
+**`stream.attach` begins one.** `stream` is a number that the client chooses, higher than each one before on this connection. `pane` is an ID, or what the program has in `KEA_PANE`. `size` is the client's [size](#from-the-server-to-the-worker); without it, the client only looks. `from` is the `KEA_PANE` of the client itself: when it names the same pane, the answer is `own_pane`, because a terminal that shows itself never stops writing. The other messages have no answer. One for a stream that is over is skipped, because the two can meet on the way.
+
+| From the client | `params` | What |
+| --- | --- | --- |
+| `stream.resize` | `stream`, `size` | The client has a new size |
+| `stream.show` | `stream` | It wants the whole screen again |
+| `stream.taken` | `stream`, `bytes` | All output that it took, from the start of the stream |
+| `stream.detach` | `stream` | It wants no more. The program goes on. |
+
+| From the server | `params` | What |
+| --- | --- | --- |
+| `stream.screen` | `stream`, `size`, `bytes`, `lost` | **An empty terminal of this size begins here**, in the place of all before. The next `bytes` bytes of output are the picture. `lost`: some output is [missing](#screens-of-terminals) in it. |
+| `stream.size` | `stream`, `size` | The output from now on is for this size |
+| `stream.ended` | `stream`, `exit` | The program ended, and this was all its output. The stream goes on: a process that is left can still write. |
+| `stream.taken` | `stream`, `bytes` | All input that the worker has, from the start of the stream |
+| `stream.input_dropped` | `stream`, `bytes`, `reason` | So many bytes did not reach the program |
+| `stream.over` | `stream`, `reason`, `why` | Nothing more comes: `no_such_pane`, `no_worker` when the worker is gone, `no_screen`, `stopped`, or `invalid_request` when the client broke a limit |
+
+**The first `stream.screen` can take a moment**, when the server still reads what the worker kept.
+
+#### Flow control
+
+- **Each direction of each stream has a window of 64 KiB** (65,536): so many bytes may be on their way that the other side did not take. The sender then waits. `stream.taken` opens the window again. Say it at least after each 16 KiB, and say the sum and not the difference. The picture counts too.
+- **Take bytes when you are done with them,** not when they arrive. That is what tells the server that a client is slow.
+- **A client that sends more input than its window** loses that stream (`invalid_request`), and nothing else.
+- Commands, events, and input never wait for the output of a stream. An output frame of the server has at most 16 KiB, so that nothing waits long behind it. The stream that the client typed into last gets every second turn, and the others share the rest.
+
+#### A client that is too slow
+
+**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. It sees a hole in what scrolled by, and the rows before the screen are in the new picture. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
+
+It stops neither the program, nor another client, nor its own commands. The most memory for one stream is 256 KiB and one picture.
+
+A client that takes nothing at all from its connection gets no answers either: the server then stops [reading its requests](#the-link-to-a-client).
+
+#### Who gives the size
+
+**The client that used the pane last**, among those that gave a size. To use it is to attach, to type, or to change the size. A client that only looks never gives it. When the one that gave it goes, the one before it does. When the last one goes, the pane keeps its size. `pane.set-size` holds until a client uses the pane. All others get `stream.size`, and must draw a terminal that is not as large as theirs.
+
+#### Questions
+
+The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. [`kea attach`](#what-passes-in-kea-attach) does so.
+
+#### Input
+
+- Input is bytes, as a terminal sends them. They go to the program in their order, with no change. Which bytes a key has depends on the modes that the program set. They are in the picture and the output.
+- When the program does not read, the worker drops what does not fit, and `input_dropped` says so, with the [reason](#reasons) of the worker. When several clients type into one pane, it goes to the one that used it last, because the worker does not know whose it was.
+- **When the connection ends, nobody knows if the last input arrived.** Do not send it again.
+
+#### `kea attach`
+
+Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`) and small enough to read as an example.
+
+- `Ctrl+Q` twice within half a second detaches, and does not reach the program. A single one reaches it after that time.
+- While another client has another size, it shows a line that says so. A key takes the pane back, and only does that. A single `Ctrl+Q` does nothing there, because it can be the first of two.
+- At every end that it can see (detach, end of the program, a signal, a lost server) it puts the terminal back. Its exit code is 0 after a detach, that of the program (or 128 and the number of the signal), or 125 when Kea could not go on. `kill -9` ends it without that: `reset` helps then.
+- Then it drops input until none came for 50 ms, for 200 ms at most. An answer of the terminal that was still on its way would look typed to the shell. The slowest that we measured in foot, Alacritty, and Ghostty took 23 ms. Over a slow network it can take longer, so the list below is what counts.
+- `SIGTSTP` does nothing, because the shell would get a terminal in raw mode. `Ctrl+Z` is a key for the program.
+
+##### What passes in `kea attach`
+
+**Only what is known to draw passes, and all else is dropped.** Terminals keep getting new questions, so a list of what is bad is never complete. A program can put anything into its output, and an answer of the terminal would be typed into the program, or into the shell after a detach. The lists are in `crates/kea/src/attach/filter.rs`, and the modes in `tty.rs`.
+
+| | Passes |
+| --- | --- |
+| Text | Valid UTF-8. A byte that is none becomes `U+FFFD`. Of the control characters, only the bell, those that move, and those that choose a character set. |
+| OSC | 0, 1, 2 (title), 8 (links), 4, 10 to 19, 104, 110 to 119 (colours, without a `?`), 133 (prompts, without options, because one makes a click type), and 52 when it only sets the clipboard |
+| CSI | What moves, erases, inserts, scrolls, or colours, tab stops, margins, the form of the cursor, and how keys are sent |
+| Modes | Those that leaving can put back: it is one list for both |
+| ESC | What moves or saves the cursor, tab stops, the number pad, and the character sets `B` and `0`. A full reset (`ESC c`) becomes an empty screen, so that the shell keeps its settings, and the person the rows from before. |
+
+**A program in the pane can set the clipboard of the person (OSC 52).** So a copy in Neovim or tmux arrives. But any text that a program prints can do it too, also a file that `cat` shows, so look before you paste into a shell. What the person's own terminal allows still counts: it can refuse or ask.
+
+- It passes only with known clipboards (`c`, `p`, `q`, `s`, `0` to `7`, or none) and whole base64 with its `=`. Empty base64 clears the clipboard. All else is dropped whole.
+- The whole sequence can have 1 MiB, which is about 780 KB of text. That is what tmux takes by default. A longer one is dropped, and the clipboard stays as it was.
+- A copy is output, not a part of the screen. A client that is too slow gets a new picture in the place of the output that it missed, and a copy in there is lost. The same is true for one from before the attach.
+
+**What a person loses in `kea attach`:**
+
+- **Reading the clipboard.** A program in the pane never gets what is in it, in no spelling of the question.
+- Images (Sixel, Kitty, and iTerm2). The server has none on its screen either.
+- Notifications, the progress bar, and the folder of the program, which a terminal uses for a new tab.
+- A program cannot change the size of the window, the blinking of the cursor by its mode 12, or how emoji are joined (mode 2027). The terminal does what it does by itself.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -660,6 +767,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 113 | `no_such_worker` | About the ID |
 | 114 | `stopped` | The server was stopped before the command was done |
 | 115 | `no_screen` | The server switched the screen of the terminal off |
+| 116 | `own_pane` | A pane cannot be shown inside itself |
 
 ### Choices that can grow
 

@@ -23,6 +23,7 @@ use crate::mark;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
+use crate::streams::Streams;
 
 /// What a command works on: a copy of the state, which becomes the state when it is done.
 pub struct Draft {
@@ -48,6 +49,8 @@ pub struct Core {
     pub login: Arc<Login>,
     /// The screens of all terminals.
     pub engine: Engine,
+    /// What the clients get of them.
+    pub streams: Streams,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
     phase: watch::Sender<Phase>,
@@ -105,6 +108,7 @@ impl Core {
             begun,
             login: Arc::new(Login::new(home.clone(), begun)),
             engine: Engine::start(mark::open(&starter.folder)?)?,
+            streams: Streams::default(),
             starter,
             told_lingering: AtomicBool::new(false),
             phase: watch::Sender::new(Phase::Serving),

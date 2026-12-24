@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io;
 use std::process;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ use crate::commands::first_size;
 use crate::deaths::Takes;
 use crate::link::{Kept, Link, Said};
 use crate::mark::Guard;
+use crate::streams::Stream;
 use crate::sys;
 
 /// The library reads so many bytes at once, and nothing can stop it in between. The slowest that are
@@ -67,8 +69,20 @@ const UNUSED: Duration = Duration::from_secs(30);
 const PIECE: usize = 64 << 10;
 
 pub type Terminal = (WorkerId, ProgramId);
-/// Held while output waits here.
-pub type Room = OwnedSemaphorePermit;
+/// Held while news waits here. The end of it tells the worker that there is room again.
+pub struct Room {
+    pub _permit: OwnedSemaphorePermit,
+    pub link: Link,
+    pub program: ProgramId,
+    /// The place after the news.
+    pub at: Place,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.link.took(self.program, self.at);
+    }
+}
 
 /// What happened to a terminal.
 pub enum News {
@@ -139,6 +153,8 @@ enum Job {
     /// The room is free again when this is done.
     Tell(News, Option<Room>),
     Read(Reader),
+    /// A client needs a picture that has all output until this place.
+    Show(Place, Arc<Stream>),
     Close,
 }
 
@@ -192,6 +208,11 @@ impl Engine {
 
     pub fn tell(&self, terminal: Terminal, news: News, room: Option<Room>) {
         self.give(terminal, Job::Tell(news, room));
+    }
+
+    /// Gives the stream a picture of the screen, when it has all output until this place.
+    pub fn show(&self, from: Place, stream: Arc<Stream>) {
+        self.give(stream.terminal.clone(), Job::Show(from, stream));
     }
 
     pub fn close(&self, terminal: Terminal) {
@@ -301,6 +322,8 @@ struct State {
     begin: Place,
     lost: bool,
     phase: Phase,
+    /// The clients that wait for a picture.
+    viewers: Vec<(Place, Arc<Stream>)>,
     link: Link,
 }
 
@@ -457,6 +480,13 @@ impl Screens {
                 }
                 Job::Tell(news, _) => self.hear(&terminal, news),
                 Job::Read(reader) => self.read(&terminal, reader),
+                Job::Show(from, stream) => match self.states.get_mut(&terminal) {
+                    Some(state) => {
+                        state.viewers.push((from, stream));
+                        state.go_on(&self.guard, &terminal, &mut self.buffer);
+                    }
+                    None => stream.has_no_screen(),
+                },
                 Job::Close => {
                     let state = self.states.remove(&terminal);
                     self.pictures.remove(&terminal);
@@ -513,6 +543,7 @@ impl Screens {
             begin: Place(0),
             lost: takes == Takes::Nothing,
             phase: Phase::Live,
+            viewers: Vec::new(),
             link,
         };
         self.states.insert(terminal.clone(), state);
@@ -520,8 +551,9 @@ impl Screens {
 
     /// The rows that wait can have output from before. It is left out by its time.
     fn reset(&mut self, terminal: &Terminal, link: Link) {
-        let old = self.states.remove(terminal);
+        let mut old = self.states.remove(terminal);
         self.pictures.remove(terminal);
+        let viewers = (old.as_mut()).map(|old| std::mem::take(&mut old.viewers));
         let known = (old.as_ref()).map(|old| (old.size, old.at, old.begin));
         // The program goes on and is told nothing, so what it set must stay. One that hears new
         // sizes by a mode would never draw again without it.
@@ -536,6 +568,7 @@ impl Screens {
         self.make(terminal, size, Takes::Nothing, link);
         if let Some(state) = self.states.get_mut(terminal) {
             (state.at, state.kept, state.begin) = (at, at, begin);
+            state.viewers = viewers.unwrap_or_default();
             if let Some(Ok(modes)) = modes {
                 // The answer is the size, which the program knows.
                 self.guard.with(terminal, |_| state.screen.write(&modes));
@@ -732,7 +765,7 @@ impl State {
         });
     }
 
-    /// Lets the readers read when it has caught up.
+    /// Lets the readers read when it has caught up, and gives the clients their pictures.
     fn go_on(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) {
         if let Phase::CatchesUp(until, _) = self.phase
             && self.at >= until
@@ -742,6 +775,21 @@ impl State {
             for reader in readers {
                 self.show(guard, terminal, reader);
             }
+        }
+        if let Phase::Live = self.phase
+            && self.viewers.iter().any(|(from, _)| self.at >= *from)
+        {
+            let mut bytes = buffer.take();
+            let picture = |_: &_| (self.screen).picture(Has::ScreenOnly, usize::MAX, &mut bytes);
+            let made = guard.with(terminal, picture);
+            for (_, stream) in self.viewers.extract_if(.., |(from, _)| self.at >= *from) {
+                match made {
+                    Ok(true) => stream.pictured(self.at, self.size, self.lost, &bytes),
+                    Ok(false) => stream.not_pictured(self.at),
+                    Err(_) => stream.has_no_screen(),
+                }
+            }
+            buffer.put(bytes);
         }
     }
 

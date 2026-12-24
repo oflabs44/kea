@@ -54,6 +54,8 @@ enum Wanted {
     Help(&'static str),
     Call(Vec<OsString>),
     Events,
+    /// With the words after it.
+    Attach(Vec<OsString>),
 }
 
 pub struct Invocation {
@@ -75,12 +77,44 @@ impl Invocation {
         Invocation::new(options, Wanted::Events)
     }
 
+    pub fn attach(options: Options, words: Vec<OsString>) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Attach(words))
+    }
+
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
         Ok(Invocation {
             profile: Profile::choose(options.profile)?,
             json: options.json,
             wanted,
         })
+    }
+}
+
+/// What a command says when it is done.
+pub struct Done {
+    pub text: String,
+    /// The exit code. Only a command that shows a program ends with that of the program.
+    pub code: u8,
+}
+
+impl Done {
+    pub fn said(text: impl Into<String>) -> Done {
+        let text = text.into();
+        Done { text, code: 0 }
+    }
+}
+
+/// The exit code of a command that ends as a program did, when it could not do that. `env`, `nohup`,
+/// and `timeout` have the same.
+const COULD_NOT: u8 = 125;
+
+/// The exit code for the end of a program, as a shell has it.
+pub fn exit_code(exit: Exit) -> u8 {
+    match exit {
+        // A system gives only these 8 bits.
+        Exit::Code(code) => code as u8,
+        Exit::Signal(signal) => 128_u8.saturating_add(signal as u8),
+        Exit::Unknown => COULD_NOT,
     }
 }
 
@@ -104,6 +138,7 @@ impl From<Error> for Failure {
 
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
+    let ends_as_program = matches!(invocation.wanted, Wanted::Attach(_));
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -111,8 +146,8 @@ pub fn run(invocation: Invocation) -> ExitCode {
         .and_then(|runtime| runtime.block_on(go(invocation)));
     let failure = match done {
         // Not `print!`: it panics when the reader is gone.
-        Ok(text) => match io::stdout().write_all(text.as_bytes()) {
-            Ok(()) => return ExitCode::SUCCESS,
+        Ok(Done { text, code }) => match io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => return ExitCode::from(code),
             Err(_) => return ExitCode::FAILURE,
         },
         Err(failure) => failure,
@@ -128,18 +163,20 @@ pub fn run(invocation: Invocation) -> ExitCode {
         false => format!("kea: {why}"),
     };
     let _ = writeln!(io::stderr(), "{text}");
-    ExitCode::from(code)
+    ExitCode::from(if ends_as_program { COULD_NOT } else { code })
 }
 
 /// What to print.
-async fn go(invocation: Invocation) -> Result<String, Failure> {
+async fn go(invocation: Invocation) -> Result<Done, Failure> {
     let Invocation {
         profile,
         json,
         wanted,
     } = invocation;
-    if let Wanted::Call(words) = &wanted {
-        check_server(words)?;
+    match &wanted {
+        Wanted::Call(words) => check_server(words)?,
+        Wanted::Attach(words) => crate::attach::check(words)?,
+        Wanted::Help(_) | Wanted::Events => {}
     }
     let socket = profile.socket().map_err(Failure::Other)?;
     let mut started = false;
@@ -147,7 +184,7 @@ async fn go(invocation: Invocation) -> Result<String, Failure> {
     for _ in 0..STARTS {
         match once(&profile, &socket, json, &wanted, started).await {
             Err(Failure::NoServer(why)) => match without_server(&wanted, json, why)? {
-                Alone::Says(text) => return Ok(text),
+                Alone::Says(text) => return Ok(Done::said(text)),
                 Alone::NeedsServer => {}
             },
             done => return done,
@@ -177,6 +214,8 @@ fn without_server(wanted: &Wanted, json: bool, why: String) -> Result<Alone, Fai
     let words = match wanted {
         Wanted::Help(text) => return Ok(Alone::Says(help(text, json, &kea_server::commands()))),
         Wanted::Events => return Err(Failure::NoServer(why)),
+        // Its program can go on without a server, and the next server finds it.
+        Wanted::Attach(_) => return Ok(Alone::NeedsServer),
         Wanted::Call(words) => words,
     };
     if is_server(words, "start") {
@@ -199,7 +238,7 @@ async fn once(
     json: bool,
     wanted: &Wanted,
     started: bool,
-) -> Result<String, Failure> {
+) -> Result<Done, Failure> {
     let failure = |error| match error {
         Error::NoServer => Failure::NoServer(format!(
             "no server runs for the profile '{0}'. Start one with: kea server start --profile {0}",
@@ -212,29 +251,37 @@ async fn once(
         Wanted::Call(words) => words,
         Wanted::Help(text) => {
             return match met {
-                Ok((_, commands)) => Ok(help(text, json, &commands)),
-                Err(Failure::Other(why)) if !json => Ok(format!(
+                Ok((_, commands)) => Ok(Done::said(help(text, json, &commands))),
+                Err(Failure::Other(why)) if !json => Ok(Done::said(format!(
                     "{text}\nThe commands come from the server: {why}\n"
-                )),
+                ))),
                 Err(failure) => Err(failure),
             };
         }
         Wanted::Events => {
             crate::events::follow(met?.0, json).await?;
-            return Ok(String::new());
+            return Ok(Done::said(""));
+        }
+        Wanted::Attach(words) => {
+            let pane = crate::attach::read(words).map_err(Failure::Usage)?;
+            let attached = crate::attach::run(&met?.0, pane).await;
+            return attached.map_err(|error| match error {
+                Error::NoServer => failure(error),
+                error => crate::attach::failed(error),
+            });
         }
     };
-    let (mut connection, commands) = met?;
+    let (connection, commands) = met?;
     if is_server(words, "start") {
-        return Ok(match (json, started) {
+        return Ok(Done::said(match (json, started) {
             (true, _) => format!("{}\n", json!({ "started": started })),
             (false, true) => "The server runs now.\n".to_owned(),
             (false, false) => "The server runs already.\n".to_owned(),
-        });
+        }));
     }
     let (command, args) = match read(&commands, words, json)? {
         Asked::Call(command, args) => (command, args),
-        Asked::Help(text) => return Ok(text),
+        Asked::Help(text) => return Ok(Done::said(text)),
     };
     let called = connection.call(command.name.clone(), args).await;
     let called = called.map_err(failure)?;
@@ -250,7 +297,7 @@ async fn once(
         true => text = format!("{}\n", Value::Object(called.result)),
         false => show_result(&mut text, command, called.result),
     }
-    Ok(text)
+    Ok(Done::said(text))
 }
 
 /// How often a command starts a server, when others stop it again.
@@ -259,9 +306,9 @@ const STARTS: usize = 5;
 /// A connection, and the commands of the server when somebody needs them. Until here nothing is
 /// asked for, so a server that ends in the meantime is as good as none.
 async fn meet(socket: &Path, wanted: &Wanted) -> Result<(Connection, Vec<Command>), Error> {
-    let mut connection = Connection::open(socket, Role::CommandLine).await?;
+    let connection = Connection::open(socket, Role::CommandLine).await?;
     let commands = match wanted {
-        Wanted::Events => Vec::new(),
+        Wanted::Events | Wanted::Attach(_) => Vec::new(),
         Wanted::Help(_) | Wanted::Call(_) => match connection.commands().await {
             Err(Error::Ended(_)) => return Err(Error::NoServer),
             commands => commands?,
@@ -616,6 +663,8 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
+        Kind::Keys => "keys".to_owned(),
+        Kind::Exit => "exit".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
     }
@@ -804,14 +853,20 @@ fn tree(project: Project) -> String {
     text
 }
 
+pub fn how_it_ended(exit: Exit) -> String {
+    match exit {
+        Exit::Code(code) => format!("ended with code {code}"),
+        Exit::Signal(signal) => format!("ended by signal {signal}"),
+        Exit::Unknown => "ended, and nobody saw how".to_owned(),
+    }
+}
+
 /// A program and what became of it, such as `claude, running`.
 pub fn program(terminal: &Terminal) -> String {
     let state = match terminal.state {
         Life::Starting => "starting".to_owned(),
         Life::Running { .. } => "running".to_owned(),
-        Life::Ended(Exit::Code(code)) => format!("ended with code {code}"),
-        Life::Ended(Exit::Signal(signal)) => format!("ended by signal {signal}"),
-        Life::Ended(Exit::Unknown) => "ended, and nobody saw how".to_owned(),
+        Life::Ended(exit) => how_it_ended(exit),
         Life::Ending => "ending".to_owned(),
         Life::Lost => "lost".to_owned(),
     };

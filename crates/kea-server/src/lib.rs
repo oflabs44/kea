@@ -5,6 +5,7 @@
 //! - Each worker has a task of its own too, which is the only one that waits for it.
 //! - One thread writes the state to disk.
 //! - One thread has the screens of all terminals ([`engine`]).
+//! - The clients get the output of terminals by [`streams`], where nothing waits.
 
 mod background;
 mod commands;
@@ -24,6 +25,7 @@ mod model;
 mod registry;
 mod shell;
 mod start;
+mod streams;
 #[expect(
     unsafe_code,
     reason = "the system's calls: all of them are in this file"

@@ -3,14 +3,17 @@
 //! [`FromClient`] and [`FromServer`] are all frames of each direction. `docs/protocol.md` says what
 //! each one means and why it is so.
 
+use std::fmt;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
-use crate::rpc::{self, Message, Refused};
-use crate::state::{Position, Project, ProjectId, Worker};
+use crate::rpc::{self, Message, Reason, Refused};
+use crate::state::{PaneId, Position, Project, ProjectId, Worker};
+use crate::worker::{Exit, Size};
 
 /// The versions of this build, for the link between a client and a server. Other links count
 /// their own.
@@ -18,6 +21,30 @@ pub const VERSIONS: Versions = Versions::new(1, 1);
 
 /// The longest text that can be the ID of a request, in bytes.
 const MAX_ID: usize = 128;
+
+/// The kinds of the frames with the bytes of a stream. They are not those of the other link, so that
+/// a kind has one meaning.
+const OUTPUT: u8 = 6;
+const INPUT: u8 = 7;
+
+/// The most bytes of one stream that may be on their way in one direction: sent, and not taken yet.
+pub const WINDOW: u64 = 64 << 10;
+/// Whoever takes bytes says so at the latest after so many.
+pub const TELL_AFTER: u64 = 16 << 10;
+
+/// The number of a stream, chosen by the client. It counts for one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StreamId(pub u64);
+
+/// How a client names a pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PaneName {
+    Id(PaneId),
+    /// What a program has in `KEA_PANE`.
+    Own(String),
+}
 
 /// The ID of a request, chosen by the client. The answer repeats it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,8 +75,10 @@ pub enum FromClient {
         id: RequestId,
         ask: Ask,
     },
-    /// A message without an ID. This version knows none: skip it, and never answer.
-    Notification,
+    /// A message without an ID. It never gets an answer.
+    Tell(Tell),
+    /// For the program in the pane.
+    Input(Piece),
     /// A kind that this version does not know.
     Unknown {
         kind: u8,
@@ -108,7 +137,44 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Position>,
     },
+    /// Shows a terminal: a picture of its screen, and then its output. Answer:
+    /// [`crate::worker::Done`].
+    #[serde(rename = "stream.attach")]
+    Attach {
+        stream: StreamId,
+        pane: PaneName,
+        /// The size of the client. Without it, the client only looks, and never gives the size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<Size>,
+        /// The pane that the client runs in, which must not show itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     /// A method from a newer client.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a client says without an answer. One for a stream that is over means nothing: the two can
+/// meet on the way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum Tell {
+    /// The client has a new size.
+    #[serde(rename = "stream.resize")]
+    Resize { stream: StreamId, size: Size },
+    /// The client wants the whole screen again.
+    #[serde(rename = "stream.show")]
+    Show { stream: StreamId },
+    #[serde(rename = "stream.taken")]
+    Taken {
+        stream: StreamId,
+        /// All output of the stream until now.
+        bytes: u64,
+    },
+    #[serde(rename = "stream.detach")]
+    Detach { stream: StreamId },
+    /// From a newer client, or it makes no sense. Skip it.
     #[serde(other)]
     Unknown,
 }
@@ -126,18 +192,71 @@ pub enum FromServer {
     },
     Refused(Refused<RequestId>),
     Event(Event),
+    /// From the terminal of a pane.
+    Output(Piece),
     /// A kind that this version does not know. Skip it.
     Unknown {
         kind: u8,
     },
 }
 
-/// What the server says by itself, to a client that subscribed.
+/// Bytes of a stream.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub stream: StreamId,
+    pub bytes: Vec<u8>,
+}
+
+/// It can be a password, so it is never printed.
+impl fmt::Debug for Piece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes of {:?}", self.bytes.len(), self.stream)
+    }
+}
+
+/// What the server says by itself, to a client that subscribed or attached.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Event {
     #[serde(rename = "events.changed")]
     Changed(Changed),
+    /// An empty terminal of this size begins here, in the place of all before.
+    #[serde(rename = "stream.screen")]
+    Screen {
+        stream: StreamId,
+        size: Size,
+        /// So much of the output that comes next is the picture of the screen.
+        bytes: u64,
+        /// Some output is missing in it.
+        lost: bool,
+    },
+    /// The output that comes now is for this size.
+    #[serde(rename = "stream.size")]
+    Size { stream: StreamId, size: Size },
+    /// The program ended. What still has its terminal open can go on writing.
+    #[serde(rename = "stream.ended")]
+    Ended { stream: StreamId, exit: Exit },
+    #[serde(rename = "stream.taken")]
+    Taken {
+        stream: StreamId,
+        /// All input of the stream until now.
+        bytes: u64,
+    },
+    /// Input that did not reach the program.
+    #[serde(rename = "stream.input_dropped")]
+    InputDropped {
+        stream: StreamId,
+        bytes: u64,
+        reason: Reason,
+    },
+    /// Nothing comes on this stream any more.
+    #[serde(rename = "stream.over")]
+    Over {
+        stream: StreamId,
+        reason: Reason,
+        /// For a person.
+        why: String,
+    },
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
@@ -233,6 +352,10 @@ pub enum Kind {
     Process,
     /// Rows of a terminal: a list of texts. For a person, they are the whole result.
     Rows,
+    /// Keys to press, one word for each: `enter`, `ctrl+c`, `a`.
+    Keys,
+    /// How a program ended, as in the state. A command line ends in the same way.
+    Exit,
     List(Box<Kind>),
     /// A type from a newer server, as it came. Only what has this type cannot be used.
     #[serde(untagged)]
@@ -251,6 +374,30 @@ impl Ask {
     pub fn encode(&self, id: &RequestId) -> Result<Vec<u8>, TooLong> {
         rpc::encode_call(Some(id.clone()), self)
     }
+}
+
+impl Tell {
+    pub fn encode(&self) -> Result<Vec<u8>, TooLong> {
+        rpc::encode_call(None::<RequestId>, self)
+    }
+}
+
+pub fn encode_input(stream: StreamId, bytes: &[u8]) -> Result<Vec<u8>, TooLong> {
+    frame::encode(INPUT, &[&stream.0.to_be_bytes(), bytes])
+}
+
+pub fn encode_output(stream: StreamId, bytes: &[u8]) -> Result<Vec<u8>, TooLong> {
+    frame::encode(OUTPUT, &[&stream.0.to_be_bytes(), bytes])
+}
+
+fn read_piece(content: &[u8]) -> Result<Piece, Malformed<RequestId>> {
+    let Some((stream, bytes)) = content.split_first_chunk() else {
+        return Err(Malformed::new("a frame of a stream without its number").with_id(None));
+    };
+    Ok(Piece {
+        stream: StreamId(u64::from_be_bytes(*stream)),
+        bytes: bytes.to_vec(),
+    })
 }
 
 impl Event {
@@ -283,13 +430,16 @@ impl FromClient {
                     ask: call.read(Some(id.clone()))?,
                     id,
                 },
-                Message::Notification(_) => FromClient::Notification,
+                Message::Notification(call) => {
+                    FromClient::Tell(call.read(None::<RequestId>).unwrap_or(Tell::Unknown))
+                }
                 // Without its ID, which is not one of a request of the client.
                 Message::Result { .. } | Message::Refused(_) => {
                     let malformed = Malformed::new("a server asks nothing, so it gets no answer");
                     return Err(malformed.with_id(None));
                 }
             },
+            INPUT => FromClient::Input(read_piece(content)?),
             kind => FromClient::Unknown { kind },
         })
     }
@@ -310,6 +460,7 @@ impl FromServer {
                     return Err(malformed.with_id(None));
                 }
             },
+            OUTPUT => FromServer::Output(read_piece(content)?),
             kind => FromServer::Unknown { kind },
         })
     }
