@@ -253,7 +253,11 @@ impl Sidebar<'_> {
             .child(named(self.machine, theme.strong, theme.ink))
             .child(spacer())
             // Under the mouse, or when there is more to see.
-            .child(chevron(is_open, theme).group_opacity(if is_open { 0.0 } else { 1.0 }, 1.0))
+            .child(
+                chevron(is_open, theme)
+                    .group_color(rgb(theme.ink))
+                    .group_opacity(if is_open { 0.0 } else { 1.0 }, 1.0),
+            )
     }
 
     /// Whether all rows have a place in the window.
