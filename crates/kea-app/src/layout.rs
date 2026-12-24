@@ -217,6 +217,30 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
     }
 }
 
+/// The pane on this side of another one: of those that touch it there, the one beside most of it, and
+/// then the first. `None`: it is at that edge.
+pub fn neighbour(panes: &[(&Pane, Rect)], from: PaneId, side: Direction) -> Option<PaneId> {
+    let (_, here) = panes.iter().find(|(pane, _)| pane.id == from)?;
+    let beside = panes.iter().filter_map(|(pane, there)| {
+        // The first one is left of the second, or above it.
+        let (a, b) = match side {
+            Direction::Right | Direction::Down => (here, there),
+            Direction::Left | Direction::Up => (there, here),
+        };
+        let (gap, start, end) = match side {
+            Direction::Left | Direction::Right => {
+                (b.x - (a.x + a.w), a.y.max(b.y), (a.y + a.h).min(b.y + b.h))
+            }
+            Direction::Up | Direction::Down => {
+                (b.y - (a.y + a.h), a.x.max(b.x), (a.x + a.w).min(b.x + b.w))
+            }
+        };
+        (gap.abs() < LINE && end > start).then_some((pane.id, end - start))
+    });
+    let most = beside.reduce(|most, next| if next.1 > most.1 { next } else { most });
+    most.map(|(pane, _)| pane)
+}
+
 pub fn has(layout: &Layout, pane: PaneId) -> bool {
     match layout {
         Layout::Pane(one) => one.id == pane,
@@ -327,6 +351,32 @@ pub mod tests {
         let before = gone.clone();
         borders[1].moved(50.0).apply(&mut gone);
         assert_eq!(gone, before);
+    }
+
+    #[test]
+    fn a_side_has_the_pane_that_touches_most_of_it() {
+        use Direction::*;
+        let next = |layout: &Layout, from, side| {
+            let panes = place(layout, AREA).panes;
+            neighbour(&panes, PaneId(from), side).map(|pane| pane.0)
+        };
+        for (from, side, to) in [
+            // 3 is beside more of 1 than 2 is, and 4 does not touch it.
+            (1, Right, Some(3)),
+            (2, Left, Some(1)),
+            // 3 and 4 share the space below 2.
+            (2, Down, Some(3)),
+            (4, Up, Some(2)),
+            (4, Left, Some(3)),
+            (3, Left, Some(1)),
+            (3, Right, Some(4)),
+            (1, Left, None),
+            (1, Down, None),
+            (2, Up, None),
+            (4, Right, None),
+        ] {
+            assert_eq!(next(&nested(), from, side), to, "{from} {side:?}");
+        }
     }
 
     #[test]

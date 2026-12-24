@@ -10,10 +10,12 @@ pub struct Theme {
     pub selected: Rgb,
     /// The lines between the parts.
     pub line: Rgb,
+    /// Under what floats over the window.
+    pub shadow: Rgb,
     pub ink: Rgb,
     /// Text that is not important now.
     pub quiet: Rgb,
-    /// The line around the active pane.
+    /// The line around the active pane, and the keys in the hints.
     pub active: Rgb,
     /// What an agent does. Nothing else of Kea has the first of them.
     pub needs_you: Rgb,
@@ -61,6 +63,7 @@ impl Default for Theme {
             surface: hex(0x1b1f18),
             selected: hex(0x33392c),
             line: hex(0x393e33),
+            shadow: hex(0x000000),
             ink: hex(0xe8e9e0),
             quiet: hex(0x9ca193),
             active: hex(0xa1b473),

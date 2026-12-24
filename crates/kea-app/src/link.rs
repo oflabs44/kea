@@ -40,8 +40,8 @@ pub enum Want {
         command: &'static str,
         args: Map<String, Value>,
         failed: Box<dyn FnOnce(String) + Send>,
-        /// Goes when the command failed, or when the window has what it did.
-        done: oneshot::Sender<()>,
+        /// Gets the result when the window has what the command did. Goes when it failed.
+        done: oneshot::Sender<Map<String, Value>>,
     },
 }
 
@@ -138,10 +138,15 @@ async fn follow(
                     tokio::spawn(async move {
                         match connection.call(command.to_owned(), args).await {
                             // When the connection ends, nobody waits for more.
-                            Ok(called) => drop(has.wait_for(|has| *has >= called.revision).await),
-                            Err(why) => failed(why.to_string()),
+                            Ok(called) => {
+                                drop(has.wait_for(|has| *has >= called.revision).await);
+                                let _ = done.send(called.result);
+                            }
+                            Err(why) => {
+                                failed(why.to_string());
+                                drop(done);
+                            }
                         }
-                        drop(done);
                         wake();
                     });
                 }
