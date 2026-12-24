@@ -15,4 +15,4 @@ Tried and rejected: a second bar with the tabs, titles that sit on the lines, a 
 
 Open: the kea sign is hard to recognise when small, the default theme, and if the footer shows a slow or lost connection.
 
-The licences of the fonts and the icons are in `licences/` and in `NOTICE.md`. The terms of the Claude logo and the Pi logo are not checked yet.
+The licences of the fonts and the icons are in `licences/` and in `NOTICE.md`. The app does not have the logos of Claude and Pi, because their terms do not allow this use: `NOTICE.md` says why.

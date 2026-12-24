@@ -24,6 +24,8 @@ pub struct Terminal {
     size: Option<Size>,
     contact: Contact,
     trouble: Option<String>,
+    /// As its program reported it, or empty.
+    folder: String,
     waits: Waits,
     /// Since when, on the clock of the window.
     since: f64,
@@ -80,6 +82,7 @@ impl Terminal {
             size: None,
             contact: Contact::Connecting,
             trouble: None,
+            folder: String::new(),
             waits: Waits::Screen,
             since: now,
             is_slow: false,
@@ -96,6 +99,7 @@ impl Terminal {
         }
         self.contact = shown.contact.clone();
         self.trouble.clone_from(&shown.trouble);
+        self.folder = shown.screen.folder().unwrap_or_default();
         let copied = (shown.picture()).and_then(|view| copy(view, self.drawn.get_mut()));
         drop(shown);
         if let Err(e) = copied {
@@ -119,6 +123,17 @@ impl Terminal {
         let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
         let next = (waits != Waits::Nothing && !is_slow).then_some(due);
         (is_slow != was_slow, next)
+    }
+
+    /// What [`Screen::folder`] says.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The row and the column of the cursor, from 1. `None`: it does not show.
+    pub fn cursor(&self) -> Option<(u16, u16)> {
+        let cursor = self.drawn.borrow().cursor?;
+        Some((cursor.row + 1, cursor.col + 1))
     }
 
     pub fn blinks(&mut self) -> bool {

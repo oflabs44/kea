@@ -1,0 +1,150 @@
+//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
+//! long its agent works or waits. Sizes and spaces are those of `docs/design/app.css`.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kea_client::{ProgramStatus, Reported};
+use rune::{El, row, spacer, text};
+
+use crate::draw::rgb;
+use crate::layout::LINE;
+use crate::theme::Theme;
+
+/// With the line above it.
+pub const HEIGHT: f32 = 32.0 + LINE;
+
+/// Seconds since 1970, as the server counts them.
+pub fn time() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs())
+}
+
+/// Since when an agent works or waits, when somebody knows it.
+pub fn counts_from(agent: &Reported) -> Option<u64> {
+    match agent.status {
+        ProgramStatus::Working | ProgramStatus::Blocked { .. } => agent.since,
+        ProgramStatus::Idle | ProgramStatus::Done | ProgramStatus::Error => None,
+    }
+}
+
+/// The whole minutes that passed, and the seconds until there is one more.
+pub fn minutes(since: u64, time: u64) -> (u64, u64) {
+    let passed = time.saturating_sub(since);
+    (passed / 60, 60 - passed % 60)
+}
+
+/// The right end. `cursor`: its row and column, from 1.
+pub fn says(agent: Option<&Reported>, cursor: Option<(u16, u16)>, time: u64) -> Option<String> {
+    let Some(agent) = agent else {
+        return cursor.map(|(row, col)| format!("{row}:{col}"));
+    };
+    let does = match agent.status {
+        ProgramStatus::Working => "Working",
+        ProgramStatus::Blocked { .. } => "Waiting",
+        ProgramStatus::Idle | ProgramStatus::Done | ProgramStatus::Error => return None,
+    };
+    let Some(since) = counts_from(agent) else {
+        return Some(does.to_owned());
+    };
+    Some(match minutes(since, time).0 {
+        0 => format!("{does} for less than a minute"),
+        min @ 1..60 => format!("{does} for {min} min"),
+        min => format!("{does} for {} h {} min", min / 60, min % 60),
+    })
+}
+
+/// The folder that the program last reported (OSC 7), or else the one that the pane started in.
+/// `machine`: a shell on another one, over SSH, reports a folder that is not here.
+pub fn folder(reported: &str, started: &str, machine: &str, home: Option<&Path>) -> String {
+    let folder = here(reported, machine).unwrap_or_else(|| started.to_owned());
+    let inside = home.and_then(|home| Path::new(&folder).strip_prefix(home).ok());
+    match inside {
+        Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+        Some(inside) => format!("~/{}", inside.display()),
+        None => folder,
+    }
+}
+
+/// The path in `file://<host>/<path>`, where some bytes are written as `%20`.
+fn here(reported: &str, machine: &str) -> Option<String> {
+    let rest = reported.strip_prefix("file://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let name = host.split('.').next().unwrap_or_default();
+    if !(host.is_empty() || host == "localhost" || name.eq_ignore_ascii_case(machine)) {
+        return None;
+    }
+    let mut parts = path.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let code = part.get(..2)?;
+        bytes.push(u8::from_str_radix(code, 16).ok()?);
+        bytes.extend(&part.as_bytes()[2..]);
+    }
+    let path = String::from_utf8_lossy(&bytes);
+    // What a terminal would obey has no place in the line.
+    Some(path.replace(char::is_control, "\u{fffd}"))
+}
+
+pub fn view(folder: Option<String>, says: Option<String>, theme: &Theme) -> El {
+    // Each digit has the same width, so that nothing moves while they change.
+    let numbers = theme.font.features("'tnum' 1");
+    let ink = rgb(theme.ink);
+    let folder = folder.map(|folder| {
+        let folder = text(folder).font(theme.font).color(ink);
+        folder.min_w(0.0).truncate()
+    });
+    row()
+        .px(14.0)
+        .gap(18.0)
+        .items_center()
+        .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
+        .pt(LINE)
+        .children(folder)
+        .child(spacer())
+        .children(says.map(|says| text(says).font(numbers).color(ink)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn it_says_how_long_an_agent_works_or_waits_and_else_where_the_cursor_is() {
+        let says = |agent: Value, time| {
+            let agent: Reported = serde_json::from_value(agent).unwrap();
+            says(Some(&agent), Some((3, 7)), time).unwrap_or_default()
+        };
+        let works = |time| says(json!({ "state": "working", "since": 1000 }), time);
+        assert_eq!(works(1059), "Working for less than a minute");
+        assert_eq!(works(1060), "Working for 1 min");
+        assert_eq!(works(1000 + 65 * 60), "Working for 1 h 5 min");
+        // The clock of the other machine can be ahead.
+        assert_eq!(works(900), "Working for less than a minute");
+        let waits = json!({ "state": "blocked", "kind": "question", "since": 1000 });
+        assert_eq!(says(waits, 1130), "Waiting for 2 min");
+        // Since before the server started.
+        assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
+        for state in ["idle", "done", "error"] {
+            assert_eq!(says(json!({ "state": state, "since": 1000 }), 1130), "");
+        }
+        assert_eq!(super::says(None, Some((3, 7)), 0).unwrap(), "3:7");
+        assert_eq!(super::says(None, None, 0), None);
+    }
+
+    #[test]
+    fn the_folder_is_the_reported_one_when_it_is_on_this_machine() {
+        let home = Some(Path::new("/home/me"));
+        let folder = |reported| folder(reported, "/home/me/code", "pc", home);
+        assert_eq!(folder(""), "~/code");
+        assert_eq!(folder("file:///srv/a%20b/%C3%A9"), "/srv/a b/é");
+        assert_eq!(folder("file://pc.lan/home/me"), "~");
+        assert_eq!(folder("file://PC/home/mel"), "/home/mel");
+        assert_eq!(folder("file://nas/srv"), "~/code");
+        // Not whole, or not such an address.
+        for bad in ["file://pc", "file:///a%2", "file:///a%é", "nonsense"] {
+            assert_eq!(folder(bad), "~/code");
+        }
+    }
+}

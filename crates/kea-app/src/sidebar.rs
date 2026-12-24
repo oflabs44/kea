@@ -5,17 +5,16 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
-use kea_client::{Need, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
+use kea_client::{PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
-use rune::{
-    Current, Cycle, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text,
-};
+use rune::{Current, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text};
 
+use crate::agent::{self, word};
 use crate::draw::rgb;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::Work;
 use crate::theme::Theme;
-use crate::window::{TERMINAL, Window, title};
+use crate::window::{Window, title};
 
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
@@ -25,16 +24,6 @@ const ABOVE: f32 = 6.0;
 const BELOW: f32 = 8.0 + LINE;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
-
-/// The sign of an agent that works is bright for half of this time, and then dim. It looks twice in
-/// each round, in the middle of both, so it costs two small frames.
-const BEAT: Cycle = Cycle {
-    period: 1.2,
-    phase: 0.25,
-    stops: &[(0.0, 1.0), (0.5, 1.0), (0.5, 0.45), (1.0, 0.45)],
-    still: 1.0,
-    fps: 1.0 / 0.6,
-};
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -131,6 +120,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
 /// Its own name, or what runs in it.
 fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     let app = agent.and_then(|agent| agent.reported.app.as_deref());
+    let app = app.map(agent::name);
     if let Some(name) = tab.name.as_deref().or(app) {
         return name.into();
     }
@@ -153,22 +143,6 @@ fn most<'a>(work: &'a Work, tabs: &[Tab]) -> Option<&'a PaneStatus> {
     })
 }
 
-/// In the words of the design, for a screen reader.
-fn word(status: ProgramStatus) -> &'static str {
-    match status {
-        ProgramStatus::Blocked { kind } => match kind {
-            Some(Need::Permission) => "Asks permission",
-            Some(Need::Question) => "Has a question",
-            Some(Need::Auth) => "Needs a sign-in",
-            None => "Needs you",
-        },
-        ProgramStatus::Error => "Failed",
-        ProgramStatus::Working => "Working",
-        ProgramStatus::Done => "Done",
-        ProgramStatus::Idle => "Idle",
-    }
-}
-
 /// The name that the machine has in its network, without the network.
 pub fn machine() -> String {
     let name = Command::new("uname").arg("-n").output();
@@ -187,7 +161,7 @@ pub struct Sidebar<'a> {
     pub folded: &'a Folded,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
-    /// Of the window.
+    /// The room that it has.
     pub height: f32,
 }
 
@@ -367,42 +341,12 @@ impl Row<'_> {
         }
     }
 
-    /// A terminal, and what its agent does: a dot, or it blinks.
     fn sign(&self, theme: &Theme) -> El {
-        let (dot, is_bright) = match self.status {
-            Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), true),
-            Some(ProgramStatus::Error) => (Some(theme.failed), true),
-            Some(ProgramStatus::Working) => (None, true),
-            Some(ProgramStatus::Done) => (Some(theme.done), false),
-            Some(ProgramStatus::Idle) | None => (None, false),
-        };
-        let color = match is_bright || self.is_current {
-            true => theme.ink,
-            false => theme.quiet,
-        };
-        let sign = icon(&TERMINAL, 16.0).color(rgb(color));
-        let sign = match self.status {
-            Some(ProgramStatus::Working) => sign.cycle(BEAT),
-            _ => sign,
-        };
         let behind = match self.is_current {
             true => theme.selected,
             false => theme.surface,
         };
-        let round = |x, y, size: f32, color| {
-            let round = el().absolute(x, y).size(size, size).radius(size / 2.0);
-            round.fill(rgb(color))
-        };
-        el().size(20.0, 20.0)
-            .center()
-            .child(sign)
-            .children(dot.into_iter().flat_map(|color| {
-                // The outer one cuts the sign off around the dot.
-                [
-                    round(12.0, -3.0, 12.0, behind),
-                    round(14.0, -1.0, 8.0, color),
-                ]
-            }))
+        agent::sign(self.status, self.is_current, behind, theme)
     }
 }
 
@@ -474,7 +418,7 @@ mod tests {
         let open = [
             "v shop",
             "- Checkout Asks permission",
-            "- pi* Working",
+            "- Pi* Working",
             "- sh",
         ];
         let others = ["v bar", "- sh", "v new"];

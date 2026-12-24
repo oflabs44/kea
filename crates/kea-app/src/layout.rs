@@ -191,15 +191,14 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
 }
 
 /// The thin line around the active pane. It is on the lines that separate the panes from each other and
-/// from the sidebar, and inside the window where there is none.
-pub fn frame(pane: Rect, window: (f32, f32)) -> Rect {
+/// from the sidebar and the footer, and inside the window where there is no sidebar.
+pub fn frame(pane: Rect) -> Rect {
     let x = (pane.x - LINE).max(0.0);
-    let bottom = (pane.y + pane.h + LINE).min(window.1);
     Rect {
         x,
         y: pane.y,
         w: pane.x + pane.w - x,
-        h: bottom - pane.y,
+        h: pane.h + LINE,
     }
 }
 
