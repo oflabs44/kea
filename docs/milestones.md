@@ -38,6 +38,22 @@ From the command line (decided by Oladayo on 23 December 2026): a command that n
 - `kea agents --on pc` shows each agent and its status;
 - one very noisy terminal does not slow another down.
 
+**Done** on 24 December 2026.
+
+- **A program goes on:** a real Claude Code on the PC, started from the Mac, was detached and attached again with the same conversation. A real Claude on the Mac kept its status through a server stop. Not tried with a real Claude on the PC: the server restart. Not confirmed: a closed lid. A cut and a silent connection came back in 2 to 8 seconds.
+- **A client that was away** got the picture again, and no key from between.
+- **`kea agents --on pc`** showed each agent with its name and status, from the Mac.
+- **A noisy terminal:** a key beside a flood in the same project takes 0.06 to 1.4 ms on the PC, with server and worker as two processes.
+
+Left for later, not built:
+
+- The server cannot update a worker that runs. A new server works with an old worker.
+- Each command signs in again over SSH, and a dead first address costs 1 second each time.
+- At the first contact, a server can start on a wrong machine before Kea knows which one it is.
+- Access levels (See, Read, Control) are not there: whoever can sign in with SSH as the user can do everything.
+- Nobody starts a server again after it crashed, until the next command.
+- Seen once on the Mac and not again: a program's end that was not told, and a new size that was told twice.
+
 ## C. The app
 
 The Rune window: machines and projects in a sidebar, tabs, panes, native terminals, floating panes, hidden panes. The leader, the hints, the command panel. Settings and themes that apply when saved.
