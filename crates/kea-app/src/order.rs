@@ -68,7 +68,7 @@ pub enum Taken {
 #[derive(Debug, PartialEq)]
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
-    Goes(Option<On<TabId>>, Option<On<PaneId>>),
+    Goes(At, Option<On<TabId>>, Option<On<PaneId>>),
     /// The server did not do it, and the pane says why.
     Refused,
     /// No answer came.
@@ -113,12 +113,17 @@ impl Order {
     }
 
     /// Somebody clicked elsewhere. With no key before that, nothing has to wait.
-    pub fn click(&mut self) {
-        if let Order::Waits(wait) = self
-            && wait.kept.is_empty()
-        {
-            *self = Order::Direct;
+    /// Nor does one machine wait for another: then the keys before it are dropped. True: some were.
+    pub fn click(&mut self, machine: At) -> bool {
+        let Order::Waits(wait) = self else {
+            return false;
+        };
+        let drops = !wait.kept.is_empty();
+        if drops && wait.machine == machine {
+            return false;
         }
+        *self = Order::Direct;
+        drops
     }
 
     /// Ends the waiting when it is over. Gives what was kept, which the caller does now, in this order.
@@ -174,10 +179,14 @@ impl To {
         let id = |name| result.get(name).and_then(Value::as_u64);
         let tab = id("tab").map(|tab| machine.on(TabId(tab)));
         match self {
-            To::NewPane => End::Goes(None, id("pane").map(|pane| machine.on(PaneId(pane)))),
-            To::NewTab => End::Goes(tab, None),
-            To::Back(pane) => End::Goes(tab, Some(machine.on(pane))),
-            To::Next => End::Goes(None, None),
+            To::NewPane => End::Goes(
+                machine,
+                None,
+                id("pane").map(|pane| machine.on(PaneId(pane))),
+            ),
+            To::NewTab => End::Goes(machine, tab, None),
+            To::Back(pane) => End::Goes(machine, tab, Some(machine.on(pane))),
+            To::Next => End::Goes(machine, None, None),
         }
     }
 }
