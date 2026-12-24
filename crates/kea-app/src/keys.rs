@@ -38,8 +38,9 @@ pub fn typed(event: &KeyEvent) -> Option<Typed> {
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
                 (None, _) => return None,
-                // Ctrl and Alt together are AltGr, which was used to make this character.
-                (Some(c), None) if !(held.ctrl && held.alt) => {
+                // Ctrl and Alt together are AltGr, which was used to make this character. On a Mac,
+                // Option was: a German keyboard has `@`, `[`, and `|` there.
+                (Some(c), None) if !(held.alt && (held.ctrl || cfg!(target_os = "macos"))) => {
                     // With Shift, a space is still a space.
                     (c.to_string(), held.shift && c == ' ')
                 }
@@ -105,6 +106,11 @@ mod tests {
     fn a_program_gets_what_was_typed() {
         let text = |text: &str| Key::Text(text.to_owned());
         let ctrl_shift = CTRL | Mods::SHIFT;
+        let with_alt = match cfg!(target_os = "macos") {
+            true => Err(Some(Typed::Text("x".to_owned()))),
+            false => Ok("\x1bx".to_owned()),
+        };
+        assert_eq!(sent(text("x"), Mods::ALT), with_alt);
         for (key, mods, bytes) in [
             (text("a"), Mods::NONE, "a"),
             (text("A"), Mods::SHIFT, "A"),
@@ -112,7 +118,6 @@ mod tests {
             (text("+"), Mods::NONE, "+"),
             (text(" "), Mods::SHIFT, " "),
             (text("é"), Mods::NONE, "é"),
-            (text("x"), Mods::ALT, "\x1bx"),
             (Key::Command('c'), CTRL, "\x03"),
             // Rune gives it as text on a Mac.
             (text("c"), CTRL, "\x03"),

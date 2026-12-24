@@ -6,15 +6,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kea_client::{PaneName, Profile, Size};
-use kea_term::{Cell, CursorShape, View, WheelTo};
+use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
 use rune::text::{advance, measure};
 use rune::{
-    App, AppSpec, Cx, El, GridRow, Ime, KeyEvent, KeyboardDispatch, Tx, WheelEvent, el, grid, text,
+    App, AppSpec, Chrome, Cx, El, GridRow, Ime, KeyEvent, KeyboardDispatch, Tx, WheelEvent, el,
+    grid, text,
 };
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::keys::{Typed, typed};
-use crate::pane::{Contact, IsNew, Pane, Tell};
+use crate::pane::{Contact, Pane, Tell};
 use crate::theme::Theme;
 
 /// The rows for one notch of a wheel.
@@ -30,6 +31,8 @@ const BLINK: f64 = 0.53;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
+/// Until somebody types again.
+const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
 
 pub struct Window {
     pane: Pane,
@@ -37,6 +40,8 @@ pub struct Window {
     /// That fits in the window. `None` until the first layout.
     size: Option<Size>,
     contact: Contact,
+    /// Some of the last input did not reach the program.
+    input_dropped: bool,
     terminal: RefCell<Terminal>,
     /// Text that an input method has not finished. Empty: none.
     composed: String,
@@ -50,8 +55,12 @@ pub struct Window {
 }
 
 /// The terminal as it was last drawn.
+#[derive(Default)]
 struct Terminal {
-    view: View,
+    /// Columns and rows.
+    size: (u16, u16),
+    background: Rgb,
+    cursor: Option<kea_term::Cursor>,
     rows: Vec<Row>,
 }
 
@@ -68,6 +77,11 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
     spec.poll = Some(poll);
     // A key goes to the program when it comes, and not with the next frame.
     let app = App::new(spec).keyboard_dispatch(KeyboardDispatch::Immediate);
+    // On a Mac, the title bar of the system. Without this, its buttons are on top of the first row.
+    let app = app.chrome(Chrome {
+        full_size_content: false,
+        ..Chrome::DEFAULT
+    });
     let handle = app.handle();
     let pane = Pane::open(profile, pane, theme.terminal(), move || {
         handle.update_urgent(|_, _| {});
@@ -77,10 +91,8 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
         theme,
         size: None,
         contact: Contact::Connecting,
-        terminal: RefCell::new(Terminal {
-            view: View::new().map_err(|e| e.to_string())?,
-            rows: Vec::new(),
-        }),
+        input_dropped: false,
+        terminal: RefCell::default(),
         composed: String::new(),
         wheel: 0.0,
         typed_at: 0.0,
@@ -101,22 +113,21 @@ pub fn run(profile: Profile, pane: PaneName) -> Result<(), String> {
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
-    let Terminal { view, rows } = s.terminal.get_mut();
+    let terminal = s.terminal.get_mut();
     let mut shown = s.pane.shown();
-    let is_new = shown.news == IsNew::Yes;
+    let is_new = std::mem::take(&mut shown.is_new);
     if is_new {
-        shown.news = IsNew::No;
         s.contact = shown.contact.clone();
-        let updated = view.update(&mut shown.screen);
-        // The output goes on while the rows are copied.
+        s.input_dropped = shown.input_dropped;
+        let copied = shown.picture().and_then(|view| copy(view, terminal));
         drop(shown);
-        if let Err(e) = updated.and_then(|()| copy(view, rows)) {
-            s.contact = Contact::Over(e.to_string());
+        if let Err(e) = copied {
+            s.pane.tell(Tell::Failed(e.to_string()));
         }
     } else {
         drop(shown);
     }
-    let blinks = view.cursor().is_ok_and(|c| c.is_some_and(|c| c.blinks));
+    let blinks = terminal.cursor.is_some_and(|c| c.blinks);
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
@@ -130,9 +141,10 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new || was_lit != s.is_lit || was_slow != s.is_slow
 }
 
-fn copy(view: &mut View, rows: &mut Vec<Row>) -> Result<(), kea_term::Error> {
-    let (_, count) = view.size()?;
-    rows.resize_with(usize::from(count), || Row {
+fn copy(view: &mut View, to: &mut Terminal) -> Result<(), kea_term::Error> {
+    (to.size, to.background, to.cursor) = (view.size()?, view.background(), view.cursor()?);
+    let rows = &mut to.rows;
+    rows.resize_with(usize::from(to.size.1), || Row {
         cells: Vec::new(),
         drawn: None,
     });
@@ -164,16 +176,15 @@ fn cell(theme: &Theme) -> (f32, f32) {
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
     let mut terminal = s.terminal.borrow_mut();
-    let Terminal { view, rows } = &mut *terminal;
     let look = Look {
         font: theme.font,
         cell: cell(theme),
-        behind: view.background(),
+        behind: terminal.background,
     };
     let (w, h) = look.cell;
-    let cursor = view.cursor().ok().flatten();
-    let cols = rows.first().map_or(0, |row| row.cells.len()) as u16;
-    let drawn = (rows.iter_mut().zip(0..)).map(|(row, y)| {
+    let cursor = terminal.cursor;
+    let (cols, _) = terminal.size;
+    let drawn = (terminal.rows.iter_mut().zip(0..)).map(|(row, y)| {
         let cursor = cursor.filter(|c| c.row == y && s.is_lit).map(|c| Cursor {
             col: c.col,
             shape: match cx.window_focused() && s.contact == Contact::Showing {
@@ -194,8 +205,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let mut cells = grid(cols, w, h, drawn.collect()).color(rgb(theme.text));
     let mut composed = None;
     if let Some(c) = cursor {
-        // The window of the input method goes there. Option is Alt, as in other terminals.
-        cells = (cells.grid_caret(c.col, c.row).ime_cursor()).ime_option_as_alt(true);
+        // The window of the input method goes there.
+        cells = cells.grid_caret(c.col, c.row).ime_cursor();
         if !s.composed.is_empty() {
             let at = (f32::from(c.col) * w, f32::from(c.row) * h);
             let unfinished = text(s.composed.clone())
@@ -207,6 +218,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     }
     let notice = match &s.contact {
         Contact::Connecting if s.is_slow => Some("Connecting…"),
+        Contact::Showing if s.input_dropped => Some(INPUT_DROPPED),
         Contact::Connecting | Contact::Showing => None,
         Contact::Over(why) => Some(why.as_str()),
     };
@@ -306,9 +318,7 @@ fn on_wheel(s: &mut Window, event: WheelEvent, tx: &mut Tx) -> bool {
     match shown.screen.wheel_to() {
         // Down moves the rows down, so older ones come.
         Ok(WheelTo::Rows) => {
-            if shown.screen.scroll(-rows as isize).is_ok() {
-                shown.changed();
-            }
+            shown.is_new |= shown.screen.scroll(-rows as isize).is_ok();
         }
         Ok(WheelTo::Arrows) => {
             drop(shown);
@@ -352,17 +362,16 @@ impl Window {
             return;
         };
         // One types at the end, so it has to show.
-        if shown.screen.scroll_to_end().is_ok() {
-            shown.changed();
-        }
+        shown.is_new |= shown.screen.scroll_to_end().is_ok();
+        shown.input_dropped = false;
         drop(shown);
         tx.hold_frame(ANSWER);
         self.typed_at = tx.clock();
         // Another client can have given the pane its size. Who types gets it back.
-        let pane = self.terminal.get_mut().view.size().ok();
+        let pane = self.terminal.get_mut().size;
         if let Some(size) = self.size
             && self.contact == Contact::Showing
-            && pane != Some((size.cols.get(), size.rows.get()))
+            && pane != (size.cols.get(), size.rows.get())
         {
             self.pane.tell(Tell::Resize(size));
         }
@@ -373,6 +382,28 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_that_changed_is_drawn_again() {
+        let mut screen = kea_term::Screen::new(2, 2).unwrap();
+        let (mut view, mut terminal) = (View::new().unwrap(), Terminal::default());
+        let mut show = |output: &str, terminal: &mut Terminal| {
+            screen.write(output.as_bytes());
+            view.update(&mut screen).unwrap();
+            copy(&mut view, terminal).unwrap();
+        };
+        // The cursor stays on the second row, so only the text can change the first.
+        show("a\r\n", &mut terminal);
+        for row in &mut terminal.rows {
+            let drawn = GridRow::new(String::new(), Vec::new(), Theme::default().font);
+            row.drawn = Some((None, Rc::new(drawn)));
+        }
+        show("", &mut terminal);
+        assert!(terminal.rows.iter().all(|row| row.drawn.is_some()));
+        show("\x1b7\x1b[Hb\x1b8", &mut terminal);
+        assert_eq!(terminal.rows[0].cells[0].text, "b");
+        assert!(terminal.rows[0].drawn.is_none());
+    }
 
     #[test]
     fn a_cursor_stays_on_while_one_types_and_then_blinks() {
