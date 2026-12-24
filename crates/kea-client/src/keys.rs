@@ -65,9 +65,19 @@ struct Entry {
 impl KeysFile {
     pub fn read(text: &str) -> Result<KeysFile, Wrong> {
         let line = |at: usize| 1 + text.bytes().take(at).filter(|b| *b == b'\n').count();
-        let raw: Raw = toml::from_str(text).map_err(|e| Wrong {
-            line: line(e.span().map_or(0, |span| span.start)),
-            why: e.message().to_owned(),
+        let raw: Raw = toml::from_str(text).map_err(|e| {
+            let at = e.span().unwrap_or_default();
+            let why = match (e.message(), text.get(at.clone())) {
+                // The library does not say which one.
+                ("duplicate key", Some(key)) if !key.is_empty() => {
+                    format!("the key {key} is there twice")
+                }
+                (why, _) => why.to_owned(),
+            };
+            Wrong {
+                line: line(at.start),
+                why,
+            }
         })?;
         fn placed<T>(part: Spanned<T>, line: impl Fn(usize) -> usize) -> Placed<T> {
             Placed {

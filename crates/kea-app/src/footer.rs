@@ -161,17 +161,17 @@ pub fn view(
             .radius(DOT / 2.0)
             .fill(rgb(theme.failed));
         let says = text(trouble.clone()).font(theme.font).color(ink);
-        row()
+        // The text gives way to what is at the right end, as the folder does: so it is a child of
+        // the footer itself.
+        let says = says
             .key("trouble")
             .role("alert")
             .label(trouble.clone())
             // A narrow window does not have all of it.
             .help(trouble)
             .min_w(0.0)
-            .gap(8.0)
-            .items_center()
-            .child(dot)
-            .child(says.min_w(0.0).truncate())
+            .truncate();
+        [dot, says]
     });
     let (machine, folder) = match trouble {
         Some(_) => (None, None),
@@ -183,7 +183,7 @@ pub fn view(
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
         .pt(LINE)
-        .children(trouble)
+        .children(trouble.into_iter().flatten())
         .children(machine)
         .children(folder)
         .child(spacer())

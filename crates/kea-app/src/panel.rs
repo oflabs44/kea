@@ -470,7 +470,7 @@ mod tests {
         );
         assert_eq!(found(&all, "pi split")[0].does, places[2].does);
         assert!(found(&all, "tab").iter().all(|line| line.sign.is_none()));
-        assert!(!actions.is_empty());
+        assert_eq!(actions.len(), COMMANDS.len());
 
         let hidden = lines(
             &[machine("mac", work())],

@@ -320,16 +320,19 @@ pub fn follow(profile: &Profile, wake: Wake) -> Result<(Read, mpsc::Receiver<Rea
     let first = read(&path);
     let (tell, reads) = mpsc::channel();
     std::thread::spawn(move || {
+        // How many looks found no file, or a link to nothing.
+        let mut gone = 0_u32;
         loop {
             std::thread::sleep(LOOK);
-            let mut now = seen(&path);
-            // An editor can take the file away for a moment while it saves. So it must be gone twice.
-            if now.is_none() && before.is_none() {
-                let _ = write(&path);
-                now = seen(&path);
-            }
+            let now = seen(&path);
+            gone = match now {
+                Some(_) => 0,
+                None => gone.saturating_add(1),
+            };
+            // An editor can take the file away for a moment while it saves. So it must be gone twice
+            // before the window says so. Kea writes no new one now: the person may be moving it.
             // Before the reading: what changes during it is seen the next time.
-            let is_new = now.is_some() && now != before;
+            let is_new = (now.is_some() && now != before) || gone == 2;
             before = now;
             if is_new {
                 if tell.send(read(&path)).is_err() {
@@ -370,6 +373,20 @@ fn write(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_starting_file_is_never_written_over_a_file_of_the_person() {
+        let folder = std::env::temp_dir().join(format!("kea-keys-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("keys.toml");
+        fs::write(&path, "mine").unwrap();
+        write(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        fs::remove_file(&path).unwrap();
+        write(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), START);
+        fs::remove_dir_all(&folder).unwrap();
+    }
     use kea_client::Direction::{Down, Left, Right, Up};
 
     #[test]
@@ -428,7 +445,7 @@ mod tests {
             (
                 "[leader_map]\n'v' = 'pane.zoom'\n'v' = 'tab.new'",
                 5,
-                "duplicate",
+                "the key 'v' is there twice",
             ),
             ("[leader_map]\nv = 1", 4, "expected a string"),
             ("[leader_maps]", 3, "leader_maps"),

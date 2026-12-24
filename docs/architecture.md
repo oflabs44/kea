@@ -387,7 +387,7 @@ theme = "paper"
 check_every = "2m"
 ```
 
-**The keys are in a file of their own,** `keys.toml`, beside the settings file ([decision 6](decisions/6-keys-of-the-person.md)). The app writes it once, when it is not there, and never changes it after that: it is the person's. The code has no other keys. What is not in the file has no key, and the command panel lists every action, also one without a key.
+**The keys are in a file of their own,** `keys.toml`, beside the settings file ([decision 6](decisions/6-keys-of-the-person.md)). The app writes it once, at a start when it is not there, and never changes it after that: it is the person's. The code has no other keys for actions (copy, paste, and the keys inside the panel's field are still in the code). What is not in the file has no key, and the command panel lists every action, also one without a key.
 
 ```toml
 leader_anywhere = "ctrl+b"

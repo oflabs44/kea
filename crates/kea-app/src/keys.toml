@@ -1,10 +1,11 @@
 # The keys of the Kea window. This file is yours: Kea wrote it once and never changes it.
 # A change works when you save. When something is wrong, the keys from before stay, and the bottom of the
-# window says the line. When you delete the file, Kea writes a new one like this.
+# window says the line. When you delete the file, Kea writes a new one like this at its next start.
 #
 # A key is a character or a name, with ctrl+, alt+, shift+, or cmd+ before it: "v", "?", "ctrl+left", "f5".
 # The names: enter tab esc backspace delete insert home end pageup pagedown up down left right space f1 to f24.
-# Write the character that the key types: "?" and not "shift+/". On a Mac, Option types characters, so
+# Write the character that the key types: "?" and not "shift+/". With ctrl+, say the Shift too:
+# "ctrl+shift+?". On a Mac, Option types characters, so
 # alt+ works there only with a name, such as "alt+left".
 
 # After this key, the next one is for Kea, also inside a program. Twice sends it to the program.
