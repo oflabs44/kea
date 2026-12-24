@@ -1,7 +1,6 @@
-//! The place of a new pane, before anything runs in it: it asks what goes in. It is of this window alone.
-//! The server hears of it only when the person has chosen, so nothing starts by itself.
+//! An empty pane: it asks what goes in, and nothing starts before the person has chosen.
 
-use kea_client::{Cause, Direction, PaneId, ProjectId, Refused, TabId};
+use kea_client::{Cause, PaneId, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
 use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
@@ -10,150 +9,163 @@ use crate::agent::{DOT, Sign};
 use crate::draw::rgb;
 use crate::layout::TITLE;
 use crate::link::plain;
-use crate::machine::{At, On};
+use crate::machine::On;
 use crate::order::Did;
 use crate::shortcuts::Opens;
 use crate::theme::Theme;
-use crate::window::{Window, bar, cross};
+use crate::window::{Window, bar};
 
-/// Nobody has read a refusal after so few seconds, so a key until then was meant for the program.
-const UNREAD: f64 = 0.5;
+/// Nobody has read what a pane says after so few seconds, so a key until then was meant for something else.
+pub const UNREAD: f64 = 0.5;
 
-/// `No` becomes `Asks` with a split or a new tab. A letter of the list makes it `Starts`, and all that leads
-/// elsewhere makes it `No`: Esc, a click, the leader. `Starts` becomes `Asks` again when the server refuses,
-/// and `No` with every other end.
-pub enum New {
-    No,
-    Asks(Ask),
-    /// The server starts an entry. The keys wait in [`crate::order::Order`].
-    Starts {
-        at: Place,
-        /// The letter of the entry.
-        key: char,
-        /// The panes that the tab had before. The server shows the new one before it knows if its program
-        /// can start, and takes it away again when not.
-        had: Vec<PaneId>,
-    },
+/// The empty pane that has the keys. The other ones only show the list.
+pub struct Empty {
+    pub pane: On<PaneId>,
+    pub does: Does,
 }
 
-/// Where the new pane will be.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Place {
-    /// On this side of a pane of the shown tab.
-    Beside(On<TabId>, On<PaneId>, Direction),
-    /// In a new tab of this project.
-    Tab(On<ProjectId>),
+/// `Unasked` becomes `Asks` with a key, which is dropped, or when the person goes to the pane. A letter of the
+/// list makes `Asks` to `Starts`, and any other text makes it `Typed`, until all of it is taken back. `Starts`
+/// becomes `Asks` when the program did not start. `Taken` ends with the first key after a pause.
+/// When another pane gets the keys, all of this is forgotten.
+pub enum Does {
+    /// The keys came here by themselves, because the pane or the tab that had them went. The next key was
+    /// meant for that one.
+    Unasked,
+    /// A letter of the list chooses.
+    Asks(Asks),
+    /// One typed what chose nothing. No letter chooses now: the `c` in "echo" must not start Claude with the
+    /// rest of the line. Each part is a key or a whole paste.
+    Typed { parts: Vec<String>, before: Asks },
+    /// The server starts the entry with this letter. The keys wait in [`crate::order::Order`].
+    Starts { key: char },
+    /// Somebody else started a program here. Who still types for the list does not mean that program.
+    Taken { since: f64 },
 }
 
-pub struct Ask {
-    pub at: Place,
-    /// What one typed that chose nothing. While there is some, no letter chooses: the `c` in "echo" must
-    /// not start Claude with the rest of the line.
-    typed: String,
-    /// Why the server started nothing, and when it said so.
-    refused: Option<(String, f64)>,
+/// Why the pane asks, and since when.
+#[derive(Clone)]
+pub struct Asks {
+    why: Why,
+    since: f64,
 }
 
-/// What a key does here.
-#[derive(Debug, PartialEq)]
-pub enum Then {
-    Stays,
-    Closes,
-    Starts(char),
+#[derive(Clone)]
+enum Why {
+    /// The person went to the pane.
+    Went,
+    /// A key was dropped.
+    Dropped,
+    /// Something went wrong, and the pane says this.
+    Told(String),
 }
 
-impl New {
-    pub fn at(&self) -> Option<Place> {
+impl Asks {
+    fn is_unread(&self, now: f64) -> bool {
+        !matches!(self.why, Why::Went) && now < self.since + UNREAD
+    }
+}
+
+impl Does {
+    /// The person went to this pane.
+    pub fn went(&mut self, now: f64) {
+        if let Does::Unasked
+        | Does::Asks(Asks {
+            why: Why::Dropped, ..
+        }) = self
+        {
+            let why = Why::Went;
+            *self = Does::Asks(Asks { why, since: now });
+        }
+    }
+
+    /// The pane says what went wrong.
+    pub fn told(&mut self, says: String, now: f64) {
+        let why = Why::Told(says);
+        let asks = Asks { why, since: now };
         match self {
-            New::No => None,
-            New::Asks(ask) => Some(ask.at),
-            New::Starts { at, .. } => Some(*at),
-        }
-    }
-}
-
-impl Place {
-    pub fn machine(self) -> At {
-        match self {
-            Place::Beside(tab, ..) => tab.machine,
-            Place::Tab(project) => project.machine,
-        }
-    }
-}
-
-impl Ask {
-    pub fn new(at: Place) -> Ask {
-        Ask {
-            at,
-            typed: String::new(),
-            refused: None,
+            Does::Typed { before, .. } => *before = asks,
+            _ => *self = Does::Asks(asks),
         }
     }
 
-    /// `kept`: what one typed for the program that did not start.
-    pub fn again(at: Place, why: String, kept: &[Did], now: f64) -> Ask {
-        let mut ask = Ask {
-            refused: Some((why, now)),
-            ..Ask::new(at)
-        };
-        for did in kept {
-            // Without a list, it only remembers the text.
-            ask.hears(did, &[], now);
-        }
-        ask
-    }
-
-    pub fn hears(&mut self, did: &Did, opens: &[Opens], now: f64) -> Then {
-        let c = match did {
-            Did::Key(key) if *key == Key::ESCAPE => return Then::Closes,
-            Did::Key(key) if *key == Key::BACKSPACE => {
-                self.typed.pop();
-                return Then::Stays;
+    /// Gives the letter of the entry to start.
+    pub fn hears(&mut self, did: &Did, opens: &[Opens], now: f64) -> Option<char> {
+        let (parts, before) = match self {
+            Does::Unasked => {
+                let why = Why::Dropped;
+                *self = Does::Asks(Asks { why, since: now });
+                return None;
             }
-            Did::Key(key) => key.types(),
-            Did::Text(text) => {
-                let mut chars = text.chars();
-                let c = chars.next().filter(|_| chars.next().is_none());
-                if c.is_none() {
-                    self.typed.push_str(text);
+            Does::Starts { .. } | Does::Taken { .. } => return None,
+            Does::Asks(asks) => (Vec::new(), asks.clone()),
+            Does::Typed { parts, before } => (std::mem::take(parts), before.clone()),
+        };
+        let takes_text = !parts.is_empty() || before.is_unread(now);
+        let mut parts = parts;
+        match did {
+            Did::Key(key) if *key == Key::ESCAPE => parts.clear(),
+            Did::Key(key) if *key == Key::BACKSPACE => drop(parts.pop()),
+            // Also a paste of a single letter: nobody means the list with it.
+            Did::Paste(text) => parts.push(text.clone()),
+            Did::Chose(_) => {}
+            Did::Key(_) | Did::Text(_) => {
+                let typed = match did {
+                    Did::Key(key) => key.types().map(String::from),
+                    Did::Text(text) => Some(text.clone()),
+                    Did::Paste(_) | Did::Chose(_) => None,
+                };
+                // Also with Caps Lock.
+                let is_its = |opens: &&Opens| {
+                    let typed = typed.as_ref().map(|typed| typed.to_lowercase());
+                    typed.is_some_and(|typed| typed.chars().eq([opens.key]))
+                };
+                if let Some(opens) = opens.iter().find(is_its).filter(|_| !takes_text) {
+                    return Some(opens.key);
                 }
-                c
-            }
-            // Also one of a single letter: nobody means the list with it.
-            Did::Paste(text) => {
-                self.typed.push_str(text);
-                None
-            }
-            Did::Chose(_) => None,
-        };
-        let Some(c) = c else { return Then::Stays };
-        // Also with Caps Lock.
-        let is_its = |opens: &&Opens| c.to_lowercase().eq([opens.key]);
-        match opens.iter().find(is_its) {
-            Some(opens) if !self.takes_text(now) => Then::Starts(opens.key),
-            _ => {
-                self.typed.push(c);
-                Then::Stays
+                parts.extend(typed);
             }
         }
+        *self = match parts.is_empty() {
+            true => Does::Asks(before),
+            false => Does::Typed { parts, before },
+        };
+        None
     }
 
     /// Whether the next key goes on with a text, and chooses nothing.
     pub fn takes_text(&self, now: f64) -> bool {
-        let is_unread = (self.refused.as_ref()).is_some_and(|(_, since)| now < since + UNREAD);
-        !self.typed.is_empty() || is_unread
+        match self {
+            Does::Asks(asks) => asks.is_unread(now),
+            Does::Unasked | Does::Typed { .. } | Does::Starts { .. } | Does::Taken { .. } => true,
+        }
     }
 
-    /// For the person, under the list.
-    fn says(&self) -> impl Iterator<Item = Says> {
-        let typed = (!self.typed.is_empty()).then(|| {
-            let typed: String = self.typed.chars().take(40).collect();
-            Says::Typed(typed.replace(char::is_control, " "))
-        });
-        let refused = self.refused.iter().map(|(why, _)| Says::Wrong(why.clone()));
-        refused.chain(typed)
+    /// For the person, under the list. `waits`: what the window says while the program starts slowly.
+    pub fn says(&self, waits: Option<&'static str>) -> Vec<Says> {
+        let told = |asks: &Asks| match &asks.why {
+            Why::Told(says) => Some(Says::Wrong(says.clone())),
+            Why::Went | Why::Dropped => None,
+        };
+        let waits = waits.map(|waits| Says::Note(waits.to_owned()));
+        let (first, then) = match self {
+            Does::Asks(asks) => (told(asks), waits),
+            Does::Typed { parts, before } => {
+                let typed = parts.concat().replace(char::is_control, " ");
+                // The end, so that one sees what Backspace does.
+                let more = typed.chars().count().saturating_sub(MOST);
+                let end: String = typed.chars().skip(more).collect();
+                let dots = if more > 0 { "…" } else { "" };
+                (told(before), Some(Says::Typed(format!("{dots}{end}"))))
+            }
+            Does::Unasked | Does::Starts { .. } | Does::Taken { .. } => (None, waits),
+        };
+        first.into_iter().chain(then).collect()
     }
 }
+
+/// So many characters of a wrong text show.
+const MOST: usize = 40;
 
 /// Why this entry did not start. `elsewhere`: the name of its machine, when it is another one.
 pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String {
@@ -175,12 +187,15 @@ pub enum Says {
     Note(String),
 }
 
-/// All that the picture of the choice needs. It knows nothing of where the new pane will be, or if there is
-/// one already.
+/// All that the picture of an empty pane needs.
 pub struct Shown<'a> {
-    pub title: &'static str,
+    pub pane: On<PaneId>,
+    /// The pane has the keys, and a letter chooses. The others are quieter, as a terminal without the keys is.
+    pub is_active: bool,
     /// The button at the right end of the title.
     pub close: El,
+    /// After the title.
+    pub zoomed: Option<El>,
     pub opens: &'a [Opens],
     /// The letter of the entry that starts now.
     pub chosen: Option<char>,
@@ -197,6 +212,10 @@ static PLUS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
 );
 
+/// Of an empty pane, wherever Kea names it.
+pub const NAME: &str = "New pane";
+/// How strong a pane without the keys shows.
+pub const QUIET: f32 = 0.8;
 const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
@@ -212,46 +231,13 @@ const ABOVE: f32 = 14.0;
 /// From the dot to its text, as in the footer.
 const BESIDE: f32 = 8.0;
 
-/// The place of the new pane in this window. `waits`: what the window says while the program starts slowly.
-pub fn view(
-    new: &New,
-    opens: &[Opens],
-    waits: Option<&'static str>,
-    size: (f32, f32),
-    buttons: (f32, f32),
-    theme: &Theme,
-) -> Option<El> {
-    let title = match new.at()? {
-        Place::Beside(..) => "New pane",
-        Place::Tab(_) => "New tab",
-    };
-    let (says, chosen) = match new {
-        New::No => return None,
-        New::Asks(ask) => (ask.says().collect(), None),
-        New::Starts { key, .. } => {
-            let waits = waits.map(|waits| Says::Note(waits.to_owned()));
-            (waits.into_iter().collect(), Some(*key))
-        }
-    };
-    let close = cross("Close this place".to_owned(), true, theme).on_press(Window::leave);
-    let shown = Shown {
-        title,
-        close,
-        opens,
-        chosen,
-        says,
-        size,
-        buttons,
-    };
-    // A click here is not for the pane that was there.
-    Some(show(shown, theme).key("new-pane").on_press(Window::stay))
-}
-
 /// The title with its plus, and in the middle under it the question, the rows, and what is to say.
 pub fn show(shown: Shown, theme: &Theme) -> El {
     let Shown {
-        title,
+        pane,
+        is_active,
         close,
+        zoomed,
         opens,
         chosen,
         mut says,
@@ -263,11 +249,16 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         let how = "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].";
         says = vec![Says::Note(how.to_owned())];
     }
-    let sign = icon(&PLUS, 16.0).color(rgb(theme.ink));
-    let name = text(title).font(theme.strong).color(rgb(theme.ink));
+    let (font, color) = match is_active {
+        true => (theme.strong, theme.ink),
+        false => (theme.font, theme.quiet),
+    };
+    let sign = icon(&PLUS, 16.0).color(rgb(color));
+    let name = text(NAME).font(font).color(rgb(color));
     let bar = bar(buttons, theme)
         .child(el().size(20.0, 20.0).center().child(sign))
         .child(name.truncate().ml(8.0))
+        .children(zoomed)
         .child(rune::spacer())
         .child(close);
 
@@ -283,7 +274,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         parts.push(question.mx(INSIDE).mb(UNDER));
         tall += height + UNDER + opens.len() as f32 * ROW;
     }
-    parts.extend((opens.iter()).map(|opens| line(opens, chosen, theme).w(width)));
+    parts.extend((opens.iter()).map(|opens| line(pane, opens, chosen, theme).w(width)));
     let has_message = !says.is_empty();
     for says in says {
         let (says, height) = under(says, width - 2.0 * INSIDE, theme);
@@ -311,9 +302,9 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
             .children(parts)
             .child(el().h(MARGIN)),
     };
-    let place = col().w_full().h_full().clip_x().clip_y();
-    // Over the pane that starts.
-    place.fill(rgb(theme.surface)).child(bar).child(list)
+    let list = list.opacity(if is_active { 1.0 } else { QUIET });
+    let place = col().key("choice").w_full().h_full().clip_x().clip_y();
+    place.child(bar).child(list)
 }
 
 /// Text in as many lines as it needs, and how high that is.
@@ -348,7 +339,7 @@ fn under(says: Says, width: f32, theme: &Theme) -> (El, f32) {
 }
 
 /// One thing that can open. All of it can be clicked.
-fn line(opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
+fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
     let key = opens.key;
     let font = TextStyle {
         weight: 600.0,
@@ -370,7 +361,7 @@ fn line(opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
         .child(el().w(16.0).child(written))
         .child(Sign::opens(opens.command.as_deref()).view(None, true, theme))
         .child(name.color(rgb(theme.ink)).truncate())
-        .on_press(move |s: &mut Window, tx: &mut Tx| s.open(key, tx));
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick_in(pane, key, tx));
     match chosen == Some(key) {
         true => line.fill(rgb(theme.selected)),
         false => line,

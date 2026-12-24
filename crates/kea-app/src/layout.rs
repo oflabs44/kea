@@ -190,63 +190,6 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
     }
 }
 
-/// Room for a new pane, and the line between it and the pane that gives it.
-pub struct Room {
-    pub at: Rect,
-    /// `None`: it is one of the borders already.
-    pub line: Option<Rect>,
-}
-
-impl Places<'_> {
-    /// The pane gives half of its place on this side, as the server does it at a split. No other pane and no
-    /// border moves. `None`: there is no such pane.
-    pub fn make_room(&mut self, pane: PaneId, side: Direction) -> Option<Room> {
-        let (_, old) = self.panes.iter_mut().find(|(there, _)| there.id == pane)?;
-        let all = *old;
-        let (first, second, line) = match side {
-            Direction::Left | Direction::Right => {
-                let w = (all.w / 2.0).round();
-                let x = all.x + w;
-                let line = Rect {
-                    x: x - LINE,
-                    w: LINE,
-                    ..all
-                };
-                (
-                    Rect { w, ..all },
-                    Rect {
-                        x,
-                        w: all.w - w,
-                        ..all
-                    },
-                    line,
-                )
-            }
-            Direction::Up | Direction::Down => {
-                let h = (all.h / 2.0).round();
-                let y = all.y + h;
-                let line = Rect { y, h: LINE, ..all };
-                (
-                    Rect { h, ..all },
-                    Rect {
-                        y,
-                        h: all.h - h,
-                        ..all
-                    },
-                    line,
-                )
-            }
-        };
-        let (kept, at) = match side {
-            Direction::Right | Direction::Down => (first, second),
-            Direction::Left | Direction::Up => (second, first),
-        };
-        *old = kept;
-        let line = Some(line);
-        Some(Room { at, line })
-    }
-}
-
 /// The thin line around the active pane. It is on the lines that separate the panes from each other and
 /// from the sidebar and the footer, and inside the window where there is no sidebar.
 pub fn frame(pane: Rect) -> Rect {

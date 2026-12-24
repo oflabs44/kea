@@ -4,6 +4,7 @@
 use kea_client::{PaneId, Refused, TabId};
 use serde_json::{Map, Value};
 
+use crate::command::Action;
 use crate::link::{Answer, Ended};
 use crate::machine::{At, On};
 use crate::panel::Choice;
@@ -41,6 +42,8 @@ pub struct Wait {
 pub enum To {
     NewPane,
     NewTab,
+    /// An empty pane, where a program starts.
+    Start(PaneId),
     /// A hidden pane that comes back to a tab.
     Back(PaneId),
     /// The pane that has the focus when this one is closed.
@@ -159,12 +162,27 @@ impl Order {
         matches!(self, Order::Waits(_))
     }
 
+    /// The next key is for an empty pane that is not there yet.
+    pub fn awaits_empty(&self) -> bool {
+        let Order::Waits(wait) = self else {
+            return false;
+        };
+        match wait.kept.last() {
+            None => matches!(wait.to, To::NewPane | To::NewTab),
+            Some(Did::Chose(Choice::Act(action))) => {
+                matches!(action, Action::Split(_) | Action::NewTab)
+            }
+            Some(_) => false,
+        }
+    }
+
     /// For the person, when it takes long.
     pub fn says(&self) -> Option<&'static str> {
         match self {
             Order::Waits(wait) if wait.is_slow => Some(match wait.to {
                 To::NewPane => "Opening a pane… What you type goes there.",
                 To::NewTab => "Opening a tab… What you type goes there.",
+                To::Start(_) => "Starting… What you type goes to the program.",
                 To::Back(_) => "Bringing the pane back… What you type goes there.",
                 To::Next => "Closing this pane… What you type goes to the next one.",
             }),
@@ -185,6 +203,7 @@ impl To {
                 id("pane").map(|pane| machine.on(PaneId(pane))),
             ),
             To::NewTab => End::Goes(machine, tab, None),
+            To::Start(pane) => End::Goes(machine, None, Some(machine.on(pane))),
             To::Back(pane) => End::Goes(machine, tab, Some(machine.on(pane))),
             To::Next => End::Goes(machine, None, None),
         }

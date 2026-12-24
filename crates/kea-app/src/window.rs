@@ -8,7 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab, TabId,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reason, Reported,
+    Tab, TabId,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -19,12 +20,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use crate::agent::{self, Sign};
-use crate::choice::{self, Ask, New, Place, Then as Opening};
+use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
-use crate::layout::{self, Border, Move, Places, Rect, Room, TITLE, has, place};
+use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, works};
@@ -84,8 +85,8 @@ pub struct Window {
     hears: Hears,
     clicked: Clicked,
     order: Order,
-    /// The place of a new pane. While there is one, it has the keys, and no pane has them.
-    new: New,
+    /// `None`: a pane with a program has the keys, or there is no pane.
+    empty: Option<Empty>,
     moving: Moving,
     /// The panes of the tab that have a terminal.
     terminals: Vec<Terminal>,
@@ -293,7 +294,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     // taken with the state of before would give the keys to the old pane for a frame.
     let shown = s.shown;
     let ended = s.order.settle(now);
-    let mut is_new = s.settle() || ended.is_some();
+    let mut is_new = s.settle(now) || ended.is_some();
     while let Ok(read) = s.reads.try_recv() {
         s.take_keys(read);
         is_new = true;
@@ -451,13 +452,9 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // The buttons of the window, where the app has to leave room for them.
     let buttons = cx.chrome_insets();
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
-    // The new tab has no row before it is there, and the tab below it does not show.
-    let current = s
-        .at()
-        .filter(|_| !matches!(s.new.at(), Some(Place::Tab(_))));
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, current, &s.folded, s.is_slow, s.time),
+            sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
             has_top: buttons.height > 0.0,
             height: area.h,
             shimmer,
@@ -508,27 +505,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             taken(place.x + place.w >= w, buttons.trailing),
         )
     };
-    let new = |place: Rect| {
-        let (opens, waits) = (&s.shortcuts.keys.opens, s.order.says());
-        let new = choice::view(
-            &s.new,
-            opens,
-            waits,
-            (place.w, place.h),
-            taken(&place),
-            theme,
-        );
-        at(place).children(new)
-    };
     // With no sidebar, a Mac's window moves by the place around its buttons.
     let handle = (area.x == 0.0 && buttons.leading > 0.0).then(|| {
         el().absolute(0.0, 0.0)
             .size(beside_buttons(buttons.leading), TITLE)
             .window_drag()
     });
-    if let Some(Place::Tab(_)) = s.new.at() {
-        return window.child(new(area)).children(handle).children(over);
-    }
     let Some(layout) = s.layout() else {
         let says = s
             .says()
@@ -537,13 +519,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .child(at(area).px(24.0).center().children(says))
             .children(over);
     };
-    let mut places = s.zoomed(place(&layout, area), area);
-    let room = s.room(&mut places);
+    let places = s.zoomed(place(&layout, area), area);
     let shows = Shows {
         theme,
         cell: cell(theme),
         // Else an input method would still write into the terminal.
-        has_keys: cx.window_focused() && over.is_none() && room.is_none(),
+        has_keys: cx.window_focused() && over.is_none(),
         is_lit: s.is_lit,
         composed: &s.composed,
         shimmer,
@@ -551,22 +532,17 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
         at(*place)
-            .child(s.pane(pane, place.w, taken(place), &shows))
+            .child(s.pane(pane, (place.w, place.h), taken(place), &shows))
             .key(format!("pane-{}-{}", s.shown.machine().0, pane.id.0))
     });
     let borders = places.borders.iter();
     let lines = borders.map(|border| border.line);
-    let lines = lines.chain(room.as_ref().and_then(|room| room.line));
     let lines = lines.map(|line| at(line).fill(rgb(theme.line)));
     // An only pane is the active one without a sign.
     let active = (places.panes.iter())
         .find(|(pane, _)| Some(s.on(pane)) == s.focus() && !places.borders.is_empty());
-    let active = match &room {
-        Some(room) => Some(room.at),
-        None => active.map(|(_, place)| *place),
-    };
     let active =
-        active.map(|place| at(layout::frame(place)).border(layout::LINE, rgb(theme.active)));
+        active.map(|(_, place)| at(layout::frame(*place)).border(layout::LINE, rgb(theme.active)));
     let grabs = places.borders.iter().map(|border| {
         let grabbed = border.clone();
         at(border.grab)
@@ -579,7 +555,6 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     });
     window
         .children(panes)
-        .children(room.map(|room| new(room.at)))
         .children(handle)
         .children(lines)
         .children(active)
@@ -631,14 +606,16 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     match typed(event) {
         None => return false,
         Some(Typed::Copy) => {}
+        // A key that is still held from before chooses nothing.
+        Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
             // The clipboard can be late, and the person elsewhere by then.
-            let to = |s: &Window| (s.focus(), s.new.at());
+            let to = |s: &Window| (s.focus(), s.empty.is_some());
             let (machine, before) = (s.shown.machine(), (!s.order.waits()).then(|| to(s)));
             tx.read_clipboard(move |s: &mut Window, content, tx| {
                 let text = content.text();
                 if s.shown.machine() != machine || before.is_some_and(|before| before != to(s)) {
-                    s.complain(INPUT_DROPPED);
+                    s.complain(INPUT_DROPPED, tx.clock());
                 } else if !text.is_empty() {
                     s.does(Did::Paste(text.to_owned()), tx);
                 }
@@ -683,7 +660,7 @@ impl Window {
             home: std::env::home_dir(),
             hears: Hears::Leader(Leader::Off),
             order: Order::Direct,
-            new: New::No,
+            empty: None,
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
@@ -748,7 +725,7 @@ impl Window {
         agent.map(|agent| &agent.reported)
     }
 
-    /// Of the active pane, or of the one that a new pane takes its folder from.
+    /// Of the active pane.
     fn footer(&self) -> El {
         let focus = self.focus();
         let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
@@ -757,9 +734,7 @@ impl Window {
         let at = self.shown.machine();
         let machine = &self.machines[at.0];
         let terminal = self.terminals.iter().find(|t| Some(t.id) == focus);
-        let new = self.new.at();
-        let has_folder = !matches!(new, Some(Place::Tab(_)));
-        let folder = pane.filter(|_| has_folder).and_then(|(pane, _)| {
+        let folder = pane.and_then(|(pane, _)| {
             let started = std::ffi::OsString::from(pane.folder.clone());
             let reported = terminal.map_or("", Terminal::folder);
             // Nobody knows that of another machine.
@@ -769,7 +744,6 @@ impl Window {
         let shows = |t: &&Terminal| *t.contact() == Contact::Showing;
         let cursor = terminal.filter(shows).and_then(Terminal::cursor);
         let says = footer::says(self.agent(focus), cursor, self.time);
-        let says = says.filter(|_| new.is_none());
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         footer::view(other, folder, says, self.shortcuts.trouble(), &self.theme)
     }
@@ -839,6 +813,7 @@ impl Window {
                 .retain(|tab, _| tab.machine != at || tabs.contains(tab));
         }
         let before = before.last().filter(|_| self.shown.machine() == at);
+        let begins = matches!(self.shown, Shown::First | Shown::With(_));
         let shown = self
             .shown
             .next(before.map(|before| &**before), &self.machines);
@@ -851,102 +826,145 @@ impl Window {
             self.composed.clear();
         }
         self.keep_zoom();
-        if !self.has_place() {
-            self.leave();
+        self.keep_empty(now);
+        // The person opened the window on this tab.
+        if begins && matches!(self.shown, Shown::Tab(_)) {
+            self.went(now);
         }
     }
 
-    /// Whether the place of the new pane is still there.
-    fn has_place(&self) -> bool {
-        match self.new.at() {
-            None => true,
-            Some(Place::Beside(tab, pane, _)) => {
-                self.at() == Some(tab) && self.panes().contains(&pane.id)
-            }
-            Some(Place::Tab(project)) => {
-                let mut projects = (self.server().last().into_iter()).flat_map(|w| &w.projects);
-                self.shown.machine() == project.machine && projects.any(|p| p.id == project.id)
-            }
-        }
-    }
-
-    /// Asks what goes in a new pane here.
-    fn ask(&mut self, at: Place) {
-        // It belongs to the pane before.
-        self.composed.clear();
-        self.new = New::Asks(Ask::new(at));
-        self.resize();
-    }
-
-    /// The place of the new pane goes, and the pane from before has the keys again.
-    pub fn leave(&mut self) {
-        if self.new.at().is_some() {
-            self.new = New::No;
-            // Meanwhile, the keys of the tab can have gone to another pane.
-            self.keep_zoom();
-            self.resize();
-        }
-    }
-
-    /// The name of the machine of this place, when it is another one.
-    fn elsewhere(&self, at: Place) -> Option<&str> {
-        let machine = at.machine();
-        (machine != HERE).then(|| &self.machines[machine.0].name[..])
-    }
-
-    /// Somebody clicked in the place of the new pane, beside the list.
-    pub fn stay(&mut self) {
-        self.hears = Hears::Leader(Leader::Off);
-    }
-
-    /// Starts the entry with this letter in the new pane.
-    pub fn open(&mut self, key: char, tx: &mut Tx) {
-        let New::Asks(Ask { at, .. }) = self.new else {
+    /// After a change of the focus or of what is in the pane that has it.
+    fn keep_empty(&mut self, now: f64) {
+        let Some(pane) = self.focus() else {
+            self.empty = None;
             return;
         };
+        let does = (self.empty.take()).and_then(|empty| (empty.pane == pane).then_some(empty.does));
+        let does = match (does, self.is_empty(pane)) {
+            // The server shows the program before it knows if it can start.
+            (Some(does @ Does::Starts { .. }), _) => does,
+            (Some(does @ Does::Taken { .. }), false) => does,
+            (Some(_), false) => Does::Taken { since: now },
+            (Some(does @ (Does::Unasked | Does::Asks(_) | Does::Typed { .. })), true) => does,
+            (Some(Does::Taken { .. }) | None, true) => Does::Unasked,
+            (None, false) => return,
+        };
+        self.empty = Some(Empty { pane, does });
+    }
+
+    /// The person went to the pane that has the keys now.
+    fn went(&mut self, now: f64) {
+        if let Some(empty) = &mut self.empty {
+            empty.does.went(now);
+        }
+    }
+
+    /// Whether nothing is in this pane of the shown tab.
+    fn is_empty(&self, pane: On<PaneId>) -> bool {
+        let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
+        let mut panes = panes.into_iter().flat_map(|places| places.panes);
+        panes.any(|(there, _)| self.on(there) == pane && matches!(there.content, Content::Empty))
+    }
+
+    /// Whether the pane that has the keys shows its list, and a key can choose.
+    fn asks(&self) -> bool {
+        self.empty.as_ref().is_some_and(|empty| match empty.does {
+            Does::Unasked | Does::Asks(_) | Does::Typed { .. } => true,
+            Does::Starts { .. } | Does::Taken { .. } => false,
+        })
+    }
+
+    /// Whether this window starts a program in this pane and waits for it.
+    fn starts_in(&self, pane: On<PaneId>) -> bool {
+        let empty = self.empty.as_ref().filter(|empty| empty.pane == pane);
+        empty.is_some_and(|empty| matches!(empty.does, Does::Starts { .. }))
+    }
+
+    /// Somebody clicked a line of the list in this pane.
+    pub fn pick_in(&mut self, pane: On<PaneId>, key: char, tx: &mut Tx) {
+        if let Some(tab) = self.at() {
+            self.click(tab, Some(pane), tx);
+            self.does(Did::Chose(Choice::Open(pane, key)), tx);
+        }
+    }
+
+    /// Starts the entry with this letter in the empty pane, if that has the keys.
+    fn open(&mut self, pane: On<PaneId>, key: char, tx: &mut Tx) {
         let mut entries = self.shortcuts.keys.opens.iter();
         let Some(entry) = entries.find(|entry| entry.key == key) else {
             return;
         };
-        let (command, to, mut args) = match at {
-            Place::Beside(_, pane, side) => {
-                let mut args = about(pane.id);
-                args.insert("direction".to_owned(), json!(side));
-                ("pane.split", To::NewPane, args)
-            }
-            Place::Tab(project) => {
-                let args = Map::from_iter([("project".to_owned(), json!(project.id))]);
-                ("tab.new", To::NewTab, args)
-            }
-        };
+        if !self.asks() || self.focus() != Some(pane) {
+            return;
+        }
+        let mut args = about(pane.id);
         if let Some(program) = &entry.command {
             args.insert("program".to_owned(), json!(program));
         }
-        // The letter can still be held, and its repeats are not for the program.
-        self.hears = Hears::Leader(Leader::Ended);
-        let machine = at.machine();
-        let is_connected = self.machines[machine.0].server.now().is_some();
-        let answer = is_connected.then(|| self.call(command, machine, None, args));
-        self.new = match answer.flatten() {
-            Some(answer) => {
-                self.wait(to, machine, Some(answer), tx);
-                let had = self.panes();
-                New::Starts { at, key, had }
-            }
-            None => New::Asks(Ask::again(
-                at,
-                format!("{} did not start: Not connected.", entry.name),
-                &[],
-                tx.clock(),
-            )),
+        let not_connected = format!("{} did not start: Not connected.", entry.name);
+        self.swallow();
+        let is_connected = self.machines[pane.machine.0].server.now().is_some();
+        let answer = is_connected.then(|| self.call("pane.start", pane.machine, None, args));
+        let Some(answer) = answer.flatten() else {
+            return self.complain(&not_connected, tx.clock());
         };
+        let does = Does::Starts { key };
+        self.empty = Some(Empty { pane, does });
+        self.wait(To::Start(pane.id), pane.machine, Some(answer), tx);
+    }
+
+    /// The program did not start, or nobody knows. What was typed for it reaches nothing.
+    fn did_not_start(&mut self, pane: On<PaneId>, why: String, kept: Vec<Did>, tx: &mut Tx) {
+        let now = tx.clock();
+        self.empty = None;
+        if !self.is_empty(pane) {
+            // It has the program of somebody else, or its own one can still come.
+            let does = Does::Taken { since: now };
+            self.empty = Some(Empty { pane, does });
+            let why = match kept.is_empty() {
+                true => why,
+                false => format!("{why} {INPUT_DROPPED}"),
+            };
+            return self.complain(&why, now);
+        }
+        let mut does = Does::Unasked;
+        does.told(why, now);
+        // The text stands there as one that chose nothing, so that its rest does not choose either. What the
+        // person chose after it is meant in any case, such as a close, and what follows is for that.
+        let is_text = |did: &Did| !matches!(did, Did::Chose(_));
+        let texts = kept.iter().take_while(|did| is_text(did)).count();
+        let mut kept = kept.into_iter();
+        for did in kept.by_ref().take(texts) {
+            does.hears(&did, &[], now);
+        }
+        self.empty = Some(Empty { pane, does });
+        kept.for_each(|did| self.does(did, tx));
+    }
+
+    /// The key that was just pressed can still be held, and its repeats are for nobody.
+    fn swallow(&mut self) {
+        if let Hears::Leader(leader @ Leader::Off) = &mut self.hears {
+            *leader = Leader::Ended;
+        }
     }
 
     /// Somebody clicked this tab, or a pane in it.
     pub fn click(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         self.hears = Hears::Leader(Leader::Off);
+        let focus = self.focus();
+        if self.at() == Some(tab)
+            && (pane.is_none() || pane == focus)
+            && focus.is_some_and(|focus| self.starts_in(focus))
+        {
+            // It has the keys already.
+            return;
+        }
         if self.order.click(tab.machine) {
-            self.complain(INPUT_DROPPED);
+            self.complain(INPUT_DROPPED, tx.clock());
+        }
+        // Nobody listens any more for the end of the start.
+        if !self.order.waits() && focus.is_some_and(|focus| self.starts_in(focus)) {
+            self.empty = None;
         }
         self.does(Did::Chose(Choice::Show(tab, pane)), tx);
     }
@@ -958,19 +976,35 @@ impl Window {
         if let Did::Chose(Choice::Act(action @ (Action::Find | Action::Hidden))) = did {
             return self.act(action, tx);
         }
+        let is_early = self.order.awaits_empty();
         let did = match self.order.take(did) {
             Taken::Now(did) => did,
-            Taken::Kept => return,
-            Taken::Dropped => return self.complain(INPUT_DROPPED),
+            Taken::Kept => {
+                if is_early {
+                    self.swallow();
+                }
+                return;
+            }
+            Taken::Dropped => return self.complain(INPUT_DROPPED, tx.clock()),
         };
-        if let New::Asks(ask) = &mut self.new
+        let now = tx.clock();
+        if let Some(Empty { pane, does }) = &mut self.empty
             && !matches!(did, Did::Chose(_))
         {
-            return match ask.hears(&did, &self.shortcuts.keys.opens, tx.clock()) {
-                Opening::Stays => {}
-                Opening::Closes => self.leave(),
-                Opening::Starts(key) => self.open(key, tx),
-            };
+            let pane = *pane;
+            match does {
+                Does::Taken { since } if now < *since + choice::UNREAD => {
+                    *since = now;
+                    return self.complain(INPUT_DROPPED, now);
+                }
+                Does::Taken { .. } => self.empty = None,
+                _ => {
+                    if let Some(key) = does.hears(&did, &self.shortcuts.keys.opens, now) {
+                        self.open(pane, key, tx);
+                    }
+                    return;
+                }
+            }
         }
         match did {
             Did::Text(text) => self.send(Box::new(|_| Ok(text.into_bytes())), tx),
@@ -979,6 +1013,8 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
+                Choice::Close(pane) => self.close(pane, tx),
+                Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
         }
@@ -987,49 +1023,74 @@ impl Window {
     /// The keys wait no longer: they go to where `end` says, and what was kept goes there too. With an
     /// action in it that makes them wait again, the rest waits for that one.
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
+        let now = tx.clock();
+        let starts = self.empty.as_ref().and_then(|empty| match empty.does {
+            Does::Starts { key } => Some((empty.pane, key)),
+            _ => None,
+        });
+        if let Some((pane, key)) = starts {
+            let mut entries = self.shortcuts.keys.opens.iter();
+            let entry = entries.find(|entry| entry.key == key);
+            let elsewhere = (pane.machine != HERE).then(|| &self.machines[pane.machine.0].name[..]);
+            let why = match (&end, entry) {
+                (End::Goes(..), _) => None,
+                (End::Refused(refused), _) if refused.reason == Reason::NotEmpty => {
+                    Some("Something else was started here first.".to_owned())
+                }
+                // The words of the server do not say which one.
+                (End::Refused(refused), Some(entry)) => {
+                    Some(choice::why(entry, refused, elsewhere))
+                }
+                (End::Refused(refused), None) => Some(clean(&refused.why)),
+                (End::Late, _) => Some("No answer. The program can still start here.".to_owned()),
+                (End::Lost, _) => {
+                    Some("The connection ended. The program can still start here.".to_owned())
+                }
+            };
+            if let Some(why) = why {
+                return self.did_not_start(pane, why, kept, tx);
+            }
+            self.empty = None;
+        }
         let is_there = match end {
             End::Refused(refused) => {
-                match self.new {
-                    New::Starts { at, key, .. } => {
-                        let mut entries = self.shortcuts.keys.opens.iter();
-                        // The words of the server do not say which one.
-                        let why = match entries.find(|entry| entry.key == key) {
-                            Some(entry) => choice::why(entry, &refused, self.elsewhere(at)),
-                            None => clean(&refused.why),
-                        };
-                        self.new = New::Asks(Ask::again(at, why, &kept, tx.clock()));
-                    }
-                    // Its place is gone, and no other one says it.
-                    New::No if !kept.is_empty() => self.complain(&clean(&refused.why)),
-                    New::No | New::Asks(_) => {}
+                // A terminal says it already.
+                if self.empty.is_some() || !kept.is_empty() {
+                    self.complain(&clean(&refused.why), now);
                 }
                 return;
             }
             // Another pane never gets what was meant for this one.
             End::Goes(machine, tab, pane) => {
-                if let Some(tab) = tab.or(self.at()) {
-                    self.go(tab, pane, tx);
+                // Without both, the keys came to the next pane by themselves.
+                if let Some(at) = tab.or(self.at())
+                    && (tab.is_some() || pane.is_some())
+                {
+                    self.go(at, pane, tx);
                 }
                 self.shown.machine() == machine
                     && tab.is_none_or(|id| self.at() == Some(id))
                     && pane.is_none_or(|id| self.focus() == Some(id))
             }
-            // Nobody knows if it starts. When it does, the pane is there by itself.
-            End::Late | End::Lost => {
-                self.leave();
-                false
+            End::Late if kept.is_empty() => {
+                return self.complain("No answer. It can still happen.", now);
             }
+            End::Late | End::Lost => false,
         };
         if is_there {
             kept.into_iter().for_each(|did| self.does(did, tx));
         } else if !kept.is_empty() {
-            self.complain(INPUT_DROPPED);
+            self.complain(INPUT_DROPPED, now);
         }
     }
 
     /// Says in the active pane what went wrong.
-    fn complain(&mut self, why: &str) {
-        if let Some(terminal) = self.focused() {
+    fn complain(&mut self, why: &str, now: f64) {
+        if self.asks()
+            && let Some(empty) = &mut self.empty
+        {
+            empty.does.told(why.to_owned(), now);
+        } else if let Some(terminal) = self.focused() {
             terminal.trouble()(why.to_owned());
         }
     }
@@ -1070,13 +1131,14 @@ impl Window {
     }
 
     /// Goes back to what the server says, where its answer is there.
-    fn settle(&mut self) -> bool {
+    fn settle(&mut self, now: f64) -> bool {
         let mut is_new = false;
         if let Clicked::Sent(_, answer) = &mut self.clicked
             && answer.is_in()
         {
             self.clicked = Clicked::No;
             self.keep_zoom();
+            self.keep_empty(now);
             is_new = true;
         }
         if let Moving::Sent(_, answer) = &mut self.moving
@@ -1127,31 +1189,8 @@ impl Window {
         self.panes().len()
     }
 
-    /// Makes room for the new pane, if it will be in the shown tab.
-    fn room(&self, places: &mut Places) -> Option<Room> {
-        if let New::Starts { had, .. } = &self.new
-            && let Some((_, at)) = places
-                .panes
-                .iter()
-                .find(|(pane, _)| !had.contains(&pane.id))
-        {
-            return Some(Room {
-                at: *at,
-                line: None,
-            });
-        }
-        match self.new.at()? {
-            Place::Beside(_, pane, side) => places.make_room(pane.id, side),
-            Place::Tab(_) => None,
-        }
-    }
-
     /// Of the shown tab.
     fn zoom(&self) -> Zoom {
-        // It has to show beside its pane. The zoom is back when it goes.
-        if matches!(self.new.at(), Some(Place::Beside(..))) {
-            return Zoom::Off;
-        }
         let zoom = self.at().and_then(|tab| self.zooms.get(&tab));
         zoom.copied().unwrap_or_default()
     }
@@ -1192,19 +1231,16 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self, now: f64) -> bool {
-        // What the keys wait for is a terminal.
-        if matches!(self.hears, Hears::Panel(_)) || self.order.waits() {
+        if matches!(self.hears, Hears::Panel(_)) {
             return true;
         }
-        if let New::Asks(ask) = &self.new {
-            return ask.takes_text(now);
+        if self.order.waits() {
+            return !self.order.awaits_empty();
         }
-        let Some(tab) = self.tab() else {
-            return self.server().now().is_none();
-        };
-        let panes = place(&tab.layout, Rect::default()).panes;
-        let focus = (panes.iter()).find(|(pane, _)| Some(self.on(pane)) == self.focus());
-        focus.is_none_or(|(pane, _)| !matches!(pane.content, Content::Empty))
+        match &self.empty {
+            Some(empty) => empty.does.takes_text(now),
+            None => self.tab().is_some() || self.server().now().is_none(),
+        }
     }
 
     /// Opens the panel.
@@ -1236,17 +1272,20 @@ impl Window {
     }
 
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
-        self.leave();
         let answer = self.call("pane.show", pane.machine, self.focus(), about(pane.id));
         self.wait(To::Back(pane.id), pane.machine, answer, tx);
     }
 
-    /// By the leader or by the cross.
-    fn close(&mut self, pane: On<PaneId>, tx: &mut Tx) {
-        // One that starts goes with the answer.
-        if let New::Asks(_) = self.new {
-            self.leave();
+    /// The cross. While a program starts in the pane, the close comes after it, as with the leader.
+    fn cross(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        self.hears = Hears::Leader(Leader::Off);
+        match self.starts_in(pane) {
+            true => self.does(Did::Chose(Choice::Close(pane)), tx),
+            false => self.close(pane, tx),
         }
+    }
+
+    fn close(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         let answer = self.call("pane.close", pane.machine, Some(pane), about(pane.id));
         if self.focus() == Some(pane) {
             self.wait(To::Next, pane.machine, answer, tx);
@@ -1268,11 +1307,12 @@ impl Window {
         let focus = self.focus();
         match action {
             Action::Split(direction) => {
-                // A tab that is not there yet has nothing to split.
-                if let (Some(tab), Some(pane)) = (self.at(), focus)
-                    && !matches!(self.new.at(), Some(Place::Tab(_)))
-                {
-                    self.ask(Place::Beside(tab, pane, direction));
+                if let Some(pane) = focus {
+                    let mut args = about(pane.id);
+                    args.insert("direction".to_owned(), json!(direction));
+                    args.insert("app".to_owned(), json!("empty"));
+                    let answer = self.call("pane.split", pane.machine, focus, args);
+                    self.wait(To::NewPane, pane.machine, answer, tx);
                 }
             }
             Action::Focus(side) => {
@@ -1281,21 +1321,15 @@ impl Window {
                 else {
                     return;
                 };
-                let mut places = place(&layout, area);
-                let from = match (self.new.at(), self.room(&mut places)) {
-                    (Some(_), room) => room.map(|room| room.at),
-                    (None, _) => {
-                        let mut panes = places.panes.iter();
-                        panes.find(|(at, _)| at.id == pane.id).map(|(_, at)| *at)
-                    }
-                };
-                let next = from.and_then(|from| layout::neighbour(&places.panes, &from, side));
+                let panes = place(&layout, area).panes;
+                let from = panes.iter().find(|(at, _)| at.id == pane.id);
+                let next = from.and_then(|(_, from)| layout::neighbour(&panes, from, side));
                 if let Some(next) = next {
-                    self.leave();
                     self.choose(pane.machine.on(next));
+                    self.keep_empty(tx.clock());
+                    self.went(tx.clock());
                 }
             }
-            Action::Close if self.new.at().is_some() => self.leave(),
             Action::Close => {
                 if let Some(pane) = focus {
                     self.close(pane, tx);
@@ -1306,7 +1340,13 @@ impl Window {
                 let Some(project) = self.project().map(|(project, _)| project) else {
                     return;
                 };
-                self.ask(Place::Tab(project.machine.on(project.id.id)));
+                let machine = project.machine;
+                let args = [
+                    ("project".to_owned(), json!(project.id.id)),
+                    ("app".to_owned(), json!("empty")),
+                ];
+                let answer = self.call("tab.new", machine, focus, Map::from_iter(args));
+                self.wait(To::NewTab, machine, answer, tx);
             }
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
@@ -1321,8 +1361,6 @@ impl Window {
                 Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
                 None => {}
             },
-            // The place of a new pane cannot be zoomed.
-            Action::Zoom if self.new.at().is_some() => {}
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
@@ -1368,7 +1406,6 @@ impl Window {
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
     fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
-        self.leave();
         let work = self.machines[tab.machine.0].server.last();
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
             let before = self.shown;
@@ -1382,6 +1419,10 @@ impl Window {
         };
         if let Some(pane) = pane.filter(is_there) {
             self.choose(pane);
+        }
+        self.keep_empty(tx.clock());
+        if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
+            self.went(tx.clock());
         }
     }
 
@@ -1401,9 +1442,7 @@ impl Window {
         };
         let cell = cell(&self.theme);
         let sizes = self.layout().map_or(Vec::new(), |layout| {
-            let mut places = place(&layout, area);
-            self.room(&mut places);
-            let panes = places.panes.into_iter();
+            let panes = place(&layout, area).panes.into_iter();
             // Those behind a zoomed one keep their size, so nothing in them moves.
             let sizes = panes.map(|(pane, at)| {
                 let is_zoomed = self.zoom() == Zoom::On(self.on(pane));
@@ -1499,18 +1538,64 @@ impl Window {
         sent.then_some(Answer(answer))
     }
 
-    /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
+    /// The title bar, and the terminal or the list under it. `size`: of the pane. `buttons`: what those of the window
     /// take of it, at the left and the right end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: (f32, f32), shows: &Shows) -> El {
+    fn pane(
+        &self,
+        pane: &kea_client::Pane,
+        size: (f32, f32),
+        buttons: (f32, f32),
+        shows: &Shows,
+    ) -> El {
         let (theme, id) = (&self.theme, self.on(pane));
-        let is_active = Some(id) == self.focus() && self.new.at().is_none();
+        let is_active = Some(id) == self.focus();
         let agent = self.agent(Some(id));
         let title = agent::title(&pane.content, agent);
         let close = cross(format!("Close {title}"), is_active, theme);
         let close = close.on_press(move |s: &mut Window, tx: &mut Tx| {
-            s.hears = Hears::Leader(Leader::Off);
-            s.close(id, tx);
+            s.cross(id, tx);
         });
+        let zoomed = (self.zoom() == Zoom::On(id)).then(|| {
+            let says = format!("zoomed, {} more", self.count() - 1);
+            (advance(&says, theme.font), says)
+        });
+        let says_zoomed = |says: String| {
+            let says = text(says).font(theme.font).color(rgb(theme.quiet));
+            says.ml(ZOOMED)
+        };
+        let frame = col()
+            .w_full()
+            .h_full()
+            .clip_x()
+            .clip_y()
+            .hover_group()
+            .press_on_down()
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                if let Some(tab) = s.at() {
+                    s.click(tab, Some(id), tx);
+                }
+            });
+        let empty = self.empty.as_ref().filter(|empty| empty.pane == id);
+        let does = empty.map(|empty| &empty.does);
+        if self.starts_in(id) || matches!(pane.content, Content::Empty) {
+            return frame.child(choice::show(
+                choice::Shown {
+                    pane: id,
+                    is_active: does.is_some_and(|does| !matches!(does, Does::Unasked)),
+                    close,
+                    zoomed: zoomed.map(|(_, says)| says_zoomed(says)),
+                    opens: &self.shortcuts.keys.opens,
+                    chosen: match does {
+                        Some(Does::Starts { key }) => Some(*key),
+                        _ => None,
+                    },
+                    says: does.map_or(Vec::new(), |does| does.says(self.order.says())),
+                    size,
+                    buttons,
+                },
+                theme,
+            ));
+        }
         let status = agent.map(|agent| agent.status);
         let sign = Sign::of(agent).view(status, is_active, theme);
         let sign = match status {
@@ -1521,16 +1606,12 @@ impl Window {
             true => (theme.strong, theme.ink),
             false => (theme.font, theme.quiet),
         };
-        let zoomed = (self.zoom() == Zoom::On(id)).then(|| {
-            let says = format!("zoomed, {} more", self.count() - 1);
-            (advance(&says, theme.font), says)
-        });
         let left = title_left(buttons);
         let name = match status {
             Some(ProgramStatus::Working) => {
                 // Between the sign and what is right of the name.
                 let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-                let room = width - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1);
+                let room = size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1);
                 shows.shimmer.over(&title, font, theme.ink, room)
             }
             _ => text(title).font(font).color(rgb(color)).truncate(),
@@ -1538,10 +1619,7 @@ impl Window {
         let bar = bar(buttons, theme)
             .child(sign)
             .child(name.ml(8.0))
-            .children(zoomed.map(|(_, says)| {
-                let says = text(says).font(theme.font).color(rgb(theme.quiet));
-                says.ml(ZOOMED)
-            }))
+            .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
@@ -1562,7 +1640,7 @@ impl Window {
                 .child(
                     terminal
                         .view(&shows)
-                        .opacity(if is_active { 1.0 } else { 0.8 }),
+                        .opacity(if is_active { 1.0 } else { choice::QUIET }),
                 )
         });
         let waits = self.order.says().filter(|_| is_active).map(Cow::from);
@@ -1581,21 +1659,7 @@ impl Window {
                         .truncate(),
                 )
         });
-        col()
-            .w_full()
-            .h_full()
-            .clip_x()
-            .clip_y()
-            .hover_group()
-            .press_on_down()
-            .on_press(move |s: &mut Window, tx: &mut Tx| {
-                if let Some(tab) = s.at() {
-                    s.click(tab, Some(id), tx);
-                }
-            })
-            .child(bar)
-            .children(body)
-            .children(notice)
+        frame.child(bar).children(body).children(notice)
     }
 
     fn wheel(&mut self, pane: On<PaneId>, row: f32, event: WheelEvent, tx: &mut Tx) -> bool {
@@ -1772,6 +1836,29 @@ pub mod tests {
             let mut tab = tab(100, &[focus]);
             tab.layout = with_programs(layout);
             self.has(vec![project(1000, "shop", vec![tab])]);
+        }
+
+        /// This pane of the only project is empty from now on.
+        fn has_empty(&mut self, mut projects: Vec<Project>, empty: &[u64]) {
+            fn clear(layout: &mut Layout, empty: &[u64]) {
+                match layout {
+                    Layout::Pane(pane) if empty.contains(&pane.id.0) => {
+                        pane.content = Content::Empty
+                    }
+                    Layout::Pane(_) => {}
+                    Layout::Split { parts, .. } => {
+                        parts.iter_mut().for_each(|p| clear(&mut p.layout, empty));
+                    }
+                }
+            }
+            for tab in projects.iter_mut().flat_map(|project| &mut project.tabs) {
+                clear(&mut tab.layout, empty);
+            }
+            self.has(projects);
+        }
+
+        fn key(&mut self, key: kea_term::Key) {
+            self.window.update(|s, tx| s.does(Did::Key(key), tx));
         }
 
         /// The server refuses all commands that wait.
@@ -2100,8 +2187,8 @@ pub mod tests {
         let mut fake = Fake::new(1, nested());
         let with = |id| split(Axis::Row, [(5000, nested()), (5000, pane(id))]);
         fake.called();
-        fake.presses("^st");
-        let below = json!({ "pane": 1, "direction": "down" });
+        fake.presses("^s");
+        let below = json!({ "pane": 1, "direction": "down", "app": "empty" });
         assert_eq!(fake.called(), [("pane.split", below)]);
         fake.shows(1, with(5));
         fake.did(json!({ "pane": 5 }));
@@ -2111,7 +2198,7 @@ pub mod tests {
         fake.shows(5, with(5));
         fake.refuses();
         // Whoever clicks elsewhere before it is there, and typed nothing, stays there.
-        fake.presses("^st");
+        fake.presses("^s");
         fake.called();
         let other = fake.waits.pop().unwrap();
         fake.mouse((100.0, 100.0), (100.0, 100.0));
@@ -2138,8 +2225,9 @@ pub mod tests {
             fake.presses(keys);
             assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(shown))));
         }
-        fake.presses("^ct");
-        assert_eq!(fake.called(), [("tab.new", json!({ "project": 2 }))]);
+        fake.presses("^c");
+        let new = json!({ "project": 2, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", new)]);
         fake.has(tabs(&[10, 11, 12]));
         fake.did(json!({ "tab": 12, "pane": 112 }));
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(12))));
@@ -2171,15 +2259,9 @@ pub mod tests {
             shop
         };
         for (keys, command, now, result, pane) in [
+            ("^v", "pane.split", shop(&[3], &[]), json!({ "pane": 3 }), 3),
             (
-                "^vt",
-                "pane.split",
-                shop(&[3], &[]),
-                json!({ "pane": 3 }),
-                3,
-            ),
-            (
-                "^ct",
+                "^c",
                 "tab.new",
                 shop(&[], &[11]),
                 json!({ "tab": 11, "pane": 111 }),
@@ -2239,7 +2321,7 @@ pub mod tests {
     #[test]
     fn a_click_comes_after_the_keys_that_were_typed_before_it() {
         let mut fake = fake_shop();
-        fake.presses("^vta");
+        fake.presses("^va");
         fake.called();
         // On the pane 2, and then text for it.
         fake.mouse((900.0, 300.0), (900.0, 300.0));
@@ -2273,19 +2355,19 @@ pub mod tests {
         };
         // The server refuses.
         let mut fake = fake_shop();
-        fake.presses("^vta");
+        fake.presses("^va");
         fake.refuses();
         assert_eq!(typed(&mut fake), ["", ""]);
         // What the server said of it stays: this does not write over it.
         assert_ne!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         // The new pane is gone again before the answer.
-        fake.presses("^vtb");
+        fake.presses("^vb");
         fake.called();
         fake.did(json!({ "pane": 77 }));
         assert_eq!(typed(&mut fake), ["", ""]);
         assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         // No answer: the window says that it waits, and then drops them.
-        fake.presses("^vtc");
+        fake.presses("^vc");
         fake.frame();
         assert_eq!(fake.window.state.order.says(), None);
         fake.waits_for(1.0);
@@ -2298,12 +2380,12 @@ pub mod tests {
         fake.presses("d");
         assert_eq!(typed(&mut fake), ["d", ""]);
         // The connection ends: nobody can get them, and the window says so.
-        fake.presses("^vte");
+        fake.presses("^ve");
         fake.loses();
         assert_eq!(typed(&mut fake), ["", ""]);
         assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         // What has no room is not kept, and nothing after it.
-        fake.presses("^vt");
+        fake.presses("^v");
         for _ in 0..1001 {
             fake.presses("f");
         }
@@ -2467,13 +2549,15 @@ pub mod tests {
         let mut empty = tab(100, &[1]);
         empty.layout = pane(1);
         fake.has(vec![project(1000, "shop", vec![empty])]);
+        fake.mouse((500.0, 640.0), (500.0, 640.0));
         fake.presses(" x");
         assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
         fake.refuses();
         // No tab: a new one is what one can want.
         fake.has(vec![project(1000, "shop", vec![])]);
-        fake.presses(" ct");
-        assert_eq!(fake.called(), [("tab.new", json!({ "project": 1000 }))]);
+        fake.presses(" c");
+        let new = json!({ "project": 1000, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", new)]);
     }
 
     #[test]
@@ -2561,7 +2645,7 @@ pub mod tests {
         fake.types("there");
         assert_eq!(panes[0].heard().1, "there");
         assert!(fake.typed_into().is_empty());
-        for (keys, command) in [("^l", "pane.focus"), ("^z", ""), ("^vt", "pane.split")] {
+        for (keys, command) in [("^l", "pane.focus"), ("^z", ""), ("^v", "pane.split")] {
             fake.presses(keys);
             let expected: Vec<_> = Some(command)
                 .filter(|c| !c.is_empty())
@@ -2707,7 +2791,7 @@ pub mod tests {
     #[test]
     fn this_machine_does_not_wait_for_an_action_on_another_one() {
         let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
-        fake.presses("^vta");
+        fake.presses("^va");
         fake.other_called();
         fake.window
             .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
@@ -2717,188 +2801,344 @@ pub mod tests {
         assert_eq!(typed_here(&mut fake), "local");
     }
 
-    /// The list of the starting file: `c`, `p`, and `t`.
-    fn asks(fake: &Fake) -> Option<Place> {
-        match &fake.window.state.new {
-            New::Asks(ask) => Some(ask.at),
-            New::No | New::Starts { .. } => None,
-        }
-    }
+    const BACK: kea_term::Key = kea_term::Key::BACKSPACE;
+    const ESC: kea_term::Key = kea_term::Key::ESCAPE;
 
-    #[test]
-    fn a_new_pane_or_tab_starts_nothing_before_a_letter_of_the_list() {
-        for keys in ["^v", "^c"] {
-            let mut fake = fake_shop();
-            fake.presses(keys);
-            let enter = |fake: &mut Fake| {
-                let (key, mods) = (rune::Key::Enter, rune::Mods::NONE);
-                fake.window.update(|s, tx| {
-                    on_key(s, &KeyEvent { key, mods }, tx);
-                });
-            };
-            enter(&mut fake);
-            // No letter of the list. Then the `c` and the `t` in the same text are none either.
-            fake.presses("echo t");
-            enter(&mut fake);
-            fake.window
-                .update(|s, tx| s.does(Did::Paste("t".to_owned()), tx));
-            fake.frame();
-            assert_eq!(fake.called(), [], "{keys}");
-            assert!(asks(&fake).is_some());
-            // One takes the text back, and chooses.
-            for _ in 0.."echo tt".len() {
-                fake.window
-                    .update(|s, tx| s.does(Did::Key(kea_term::Key::BACKSPACE), tx));
-            }
-            fake.presses("C");
-            let called = fake.called();
-            assert_eq!(called.len(), 1);
-            assert_eq!(called[0].1["program"], json!(["claude"]));
-            assert!(fake.typed_into().is_empty());
-        }
-    }
-
-    #[test]
-    fn what_leads_elsewhere_closes_the_place_of_a_new_pane_and_starts_nothing() {
-        let esc = |fake: &mut Fake| {
-            fake.window
-                .update(|s, tx| s.does(Did::Key(kea_term::Key::ESCAPE), tx));
-        };
-        // The pane 1 has 100 points, and the place the right half of them.
-        let old = |fake: &mut Fake| fake.mouse((20.0, 300.0), (20.0, 300.0));
-        type End<'a> = &'a dyn Fn(&mut Fake);
-        let ends: [(&str, End, u64); 6] = [
-            ("esc", &esc, 1),
-            ("click", &old, 1),
-            ("left", &|fake| fake.presses("^h"), 1),
-            // The place is between 1 and 2.
-            ("right", &|fake| fake.presses("^l"), 2),
-            ("close", &|fake| fake.presses("^x"), 1),
-            ("next tab", &|fake| fake.presses("^n"), 111),
-        ];
-        for (name, end, pane) in ends {
-            let mut fake = fake_shop();
-            fake.has(shop(&[], &[11]));
-            fake.presses("^v");
-            fake.frame();
-            assert!(asks(&fake).is_some());
-            end(&mut fake);
-            assert!(asks(&fake).is_none(), "{name}");
-            let called = fake.called();
-            assert!(called.iter().all(|(c, _)| *c == "pane.focus"), "{name}");
-            fake.presses("t");
-            assert_eq!(fake.typed_into(), [pane], "{name}");
-        }
-        // Its pane goes, or its tab.
-        for now in [vec![tab(10, &[2])], vec![tab(11, &[5])]] {
-            let mut fake = fake_shop();
-            fake.presses("^v");
-            fake.has(vec![project(1, "shop", now)]);
-            assert!(asks(&fake).is_none());
-        }
-        // A tab beside it changes nothing, and nothing of the window does.
+    /// The panes 1 and 2 have programs. The pane 3 is empty, and the person went there by a split.
+    /// The list is the one of the starting file: `c`, `p`, and `t`.
+    fn asking() -> Fake {
         let mut fake = fake_shop();
-        fake.presses("^v^z^b^o^o^b");
-        fake.has(shop(&[], &[11]));
-        assert!(asks(&fake).is_some());
-        // The next one takes its place.
-        fake.presses("^s");
-        let (tab, pane) = (HERE.on(TabId(10)), HERE.on(PaneId(1)));
-        let below = Place::Beside(tab, pane, Direction::Down);
-        assert_eq!(asks(&fake), Some(below));
-        fake.presses("^c^v^h");
-        assert_eq!(asks(&fake), Some(Place::Tab(HERE.on(ProjectId(1)))));
-        assert_eq!(fake.called(), []);
+        fake.presses("^v");
+        fake.has_empty(shop(&[3], &[]), &[3]);
+        fake.did(json!({ "pane": 3 }));
+        focus_is(&mut fake, 3);
+        assert!(fake.window.state.asks());
+        fake
     }
 
-    #[test]
-    fn a_program_that_cannot_start_keeps_the_place_and_nothing_gets_its_keys() {
-        let mut fake = fake_shop();
-        fake.presses("^vpec");
-        assert_eq!(fake.called().len(), 1);
-        // The server shows the new pane for a moment, and takes it away again.
-        fake.has(shop(&[3], &[]));
-        fake.has(shop(&[], &[]));
+    /// The server gives the keys to this pane of [`shop`] with the pane 3, which is empty.
+    fn focus_is(fake: &mut Fake, focus: u64) {
+        fake.called();
+        let mut shop = shop(&[3], &[]);
+        shop[0].tabs[0].focus = Some(PaneId(focus));
+        fake.has_empty(shop, &[3]);
         fake.refuses();
-        assert!(asks(&fake).is_some());
-        // The rest of the line, with letters of the list.
-        fake.presses("ho pct");
-        assert_eq!(fake.called(), []);
-        for _ in 0.."echo pct".len() {
-            fake.window
-                .update(|s, tx| s.does(Did::Key(kea_term::Key::BACKSPACE), tx));
+        fake.called();
+    }
+
+    /// The pane 3 has a program now.
+    fn filled(fake: &mut Fake) {
+        let mut shop = shop(&[3], &[]);
+        shop[0].tabs[0].focus = Some(PaneId(3));
+        fake.has(shop);
+    }
+
+    fn typed(fake: &mut Fake) -> Vec<(u64, String)> {
+        let heard = fake.heard().into_iter();
+        let typed = heard.map(|(pane, _, typed)| (pane, typed));
+        typed.filter(|(_, typed)| !typed.is_empty()).collect()
+    }
+
+    fn starts(program: Option<&str>) -> (&'static str, Value) {
+        let mut args = json!({ "pane": 3 });
+        if let Some(program) = program {
+            args["program"] = json!([program]);
         }
+        ("pane.start", args)
+    }
+
+    #[test]
+    fn an_empty_pane_starts_nothing_before_a_letter_of_the_list() {
+        let mut fake = asking();
+        fake.key(kea_term::Key::ENTER);
+        // No letter of the list. Then the `c` and the `t` in the same text are none either.
+        fake.presses("echo t");
+        fake.key(kea_term::Key::ENTER);
+        fake.window
+            .update(|s, tx| s.does(Did::Paste("cat\nmany lines\n".to_owned()), tx));
+        assert_eq!(fake.called(), []);
+        // One takes the whole paste back, and then each key.
+        for _ in 0..1 + "echo t".len() {
+            fake.key(BACK);
+        }
+        // Esc does it at once, and never closes the pane.
+        fake.presses("xc");
+        fake.key(ESC);
+        fake.key(ESC);
+        assert_eq!(fake.called(), []);
+        fake.presses("C");
+        assert_eq!(fake.called(), [starts(Some("claude"))]);
+        assert_eq!(typed(&mut fake), []);
+    }
+
+    #[test]
+    fn a_letter_that_is_still_held_starts_nothing() {
+        for came in [false, true] {
+            let mut fake = fake_shop();
+            fake.presses("^c");
+            for _ in 0..40 {
+                fake.holds("c");
+            }
+            if came {
+                let mut two = shop(&[], &[11]);
+                two[0].tabs[1].focus = Some(PaneId(111));
+                fake.has_empty(two, &[111]);
+                fake.did(json!({ "tab": 11, "pane": 111 }));
+                assert!(fake.window.state.asks());
+            }
+            fake.called();
+            for _ in 0..40 {
+                fake.holds("c");
+            }
+            assert_eq!(fake.called(), []);
+        }
+        // Nor does the letter that chose run into the program, when the server is late.
+        let mut fake = fake_shop();
+        fake.presses("^vt");
+        fake.holds("t");
+        fake.has_empty(shop(&[3], &[]), &[3]);
+        fake.did(json!({ "pane": 3 }));
+        assert_eq!(fake.called().last(), Some(&starts(None)));
+        fake.holds("t");
+        filled(&mut fake);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), []);
+    }
+
+    #[test]
+    fn a_split_a_letter_and_a_command_in_one_go_reach_the_new_program() {
+        let mut fake = fake_shop();
+        fake.presses("^vtecho");
+        assert_eq!(fake.called().len(), 1);
+        fake.has_empty(shop(&[3], &[]), &[3]);
+        fake.did(json!({ "pane": 3 }));
+        assert_eq!(fake.called().last(), Some(&starts(None)));
+        // The server shows the program before it says that it runs.
+        filled(&mut fake);
+        fake.presses(" hi");
+        assert_eq!(typed(&mut fake), []);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), [(3, "echo hi".to_owned())]);
+    }
+
+    #[test]
+    fn a_space_after_a_split_is_the_leader_and_one_after_the_letter_is_text() {
+        let mut fake = fake_shop();
+        fake.presses("^v x");
+        fake.has_empty(shop(&[3], &[]), &[3]);
+        fake.did(json!({ "pane": 3 }));
+        let close = ("pane.close", json!({ "pane": 3 }));
+        assert_eq!(fake.called().last(), Some(&close));
+        let mut fake = asking();
+        fake.presses("t x");
+        filled(&mut fake);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), [(3, " x".to_owned())]);
+    }
+
+    #[test]
+    fn when_the_keys_come_to_an_empty_pane_by_themselves_the_first_one_is_dropped() {
+        // Its neighbour ends while one types.
+        let came = || {
+            let mut fake = asking();
+            focus_is(&mut fake, 1);
+            fake.presses("a");
+            focus_is(&mut fake, 3);
+            assert!(fake.window.state.asks());
+            fake
+        };
+        // The word that one types, and one can choose after a moment.
+        let mut fake = came();
+        fake.presses("ct");
+        assert_eq!(fake.called(), []);
+        fake.key(ESC);
         fake.waits_for(1.0);
         fake.presses("t");
-        assert_eq!(fake.called().len(), 1);
+        assert_eq!(fake.called(), [starts(None)]);
+        // Also a space is no leader then.
+        let mut fake = came();
+        fake.presses(" x");
+        assert_eq!(fake.called(), []);
+        // Who goes there can choose at once: by a click in it, and by the keys.
+        let mut fake = came();
+        fake.mouse((250.0, 640.0), (250.0, 640.0));
+        fake.presses("t");
+        assert_eq!(fake.called(), [starts(None)]);
+        let mut fake = came();
+        fake.presses("^h^l");
+        fake.called();
+        fake.presses("t");
+        assert_eq!(fake.called(), [starts(None)]);
+        // The person closed the pane before it, with a letter after that.
+        let mut fake = asking();
+        focus_is(&mut fake, 1);
+        fake.presses("^xc");
+        fake.called();
+        let mut left = shop(&[], &[]);
+        left[0].tabs[0] = tab(10, &[3, 2]);
+        fake.has_empty(left, &[3]);
+        fake.did(json!({ "closed": "ended" }));
+        assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn a_wrong_text_is_gone_when_one_comes_back() {
+        let mut fake = asking();
+        fake.presses("ec^h");
+        focus_is(&mut fake, 2);
+        fake.presses("b^l");
+        focus_is(&mut fake, 3);
+        fake.presses("p");
+        assert_eq!(fake.called(), [starts(Some("pi"))]);
+        assert_eq!(typed(&mut fake), [(2, "b".to_owned())]);
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_leaves_the_pane_and_nothing_gets_its_keys() {
+        let mut fake = asking();
+        fake.presses("pec");
+        assert_eq!(fake.called(), [starts(Some("pi"))]);
+        // The server shows the program for a moment, and takes it away again.
+        filled(&mut fake);
+        focus_is(&mut fake, 3);
+        // The rest of the line, with letters of the list, also after a while.
+        fake.waits_for(1.0);
+        fake.presses("ho pct");
+        assert_eq!(fake.called(), []);
+        fake.key(ESC);
+        fake.presses("t");
+        assert_eq!(fake.called(), [starts(None)]);
         // It says no before one typed anything more.
         fake.refuses();
         fake.presses("c");
         assert_eq!(fake.called(), []);
-        fake.window
-            .update(|s, tx| s.does(Did::Key(kea_term::Key::BACKSPACE), tx));
+        fake.key(ESC);
         fake.waits_for(1.0);
         fake.presses("c");
         assert_eq!(fake.called().len(), 1);
-        assert!(fake.typed_into().is_empty());
+        assert_eq!(typed(&mut fake), []);
+        // No answer, or no connection: the pane says so, and asks again.
+        let told = |fake: &Fake| {
+            let empty = fake.window.state.empty.as_ref();
+            empty.is_some_and(|empty| !empty.does.says(None).is_empty())
+        };
+        fake.waits_for(9.0);
+        assert!(fake.window.state.asks() && told(&fake));
+        fake.presses("c");
+        fake.loses();
+        assert!(fake.window.state.asks() && told(&fake));
     }
 
     #[test]
-    fn a_click_on_a_line_of_the_list_starts_it_beside_its_pane() {
-        let mut fake = fake_shop();
-        let sizes = |fake: &mut Fake| {
-            let heard = fake.heard().into_iter();
-            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+    fn what_was_typed_never_reaches_a_program_that_somebody_else_started() {
+        // Both start one. The other one has it.
+        let mut fake = asking();
+        fake.presses("trm");
+        fake.called();
+        filled(&mut fake);
+        let taken = Refused {
+            reason: Reason::NotEmpty,
+            cause: None,
+            ..no()
         };
-        let before = sizes(&mut fake);
-        fake.presses("^v");
+        let _ = fake.waits.pop().unwrap().send(Err(taken));
         fake.frame();
-        // The pane gives half of its 100 points, and the other one nothing.
-        let now = sizes(&mut fake);
-        assert!(now[0].0 < before[0].0 && now[1] == before[1]);
-        // Beside the list, and then on its third line.
-        fake.mouse((75.0, 500.0), (75.0, 500.0));
-        assert!(asks(&fake).is_some());
-        fake.mouse((75.0, 435.0), (75.0, 435.0));
-        let right = json!({ "pane": 1, "direction": "right" });
-        assert_eq!(fake.called(), [("pane.split", right)]);
-        fake.presses("a");
-        fake.has(shop(&[3], &[]));
-        // The new pane is there before the answer, and the place is only over it.
-        let room = |fake: &Fake| {
-            let layout = fake.window.state.layout().unwrap().into_owned();
-            let mut places = place(&layout, fake.window.state.area().unwrap().0);
-            let room = fake.window.state.room(&mut places).unwrap().at;
-            (room, places.panes[2].1)
-        };
-        let (over, new) = room(&fake);
-        assert_eq!(over, new);
-        fake.did(json!({ "pane": 3 }));
-        assert!(fake.window.state.new.at().is_none());
-        assert_eq!(fake.typed_into(), [3]);
+        fake.presses(" -r x");
+        assert_eq!(typed(&mut fake), []);
+        // After a pause, the person has seen it.
+        fake.waits_for(1.0);
+        fake.presses("y");
+        assert_eq!(typed(&mut fake), [(3, "y".to_owned())]);
+        // An agent fills it while one types for the list.
+        let mut fake = asking();
+        filled(&mut fake);
+        fake.presses("t");
+        assert_eq!(fake.called(), []);
+        assert_eq!(typed(&mut fake), []);
     }
 
     #[test]
-    fn a_new_pane_of_another_machine_starts_there_and_its_keys_stay_there() {
-        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
-        for keys in ["^vtrm", "^ctrm"] {
-            fake.presses(keys);
-            assert_eq!(fake.other_called().1.len(), 1);
-            fake.refuses();
-            assert_eq!(asks(&fake).unwrap().machine(), At(1));
-            fake.presses("t");
-            assert!(fake.other_called().1.is_empty());
-            // Away: nothing can start, and the place says so.
-            fake.window
-                .update(|s, tx| s.does(Did::Key(kea_term::Key::ESCAPE), tx));
+    fn a_close_while_a_program_starts_comes_after_it_and_later_text_goes_to_the_next_pane() {
+        type Closes<'a> = &'a dyn Fn(&mut Fake);
+        let cross: Closes = &|fake| fake.mouse((980.0, 18.0), (980.0, 18.0));
+        for closes in [cross, &|fake: &mut Fake| fake.presses("^x")] {
+            for refused in [false, true] {
+                let mut fake = asking();
+                fake.presses("tone");
+                fake.frame();
+                fake.called();
+                closes(&mut fake);
+                fake.presses("two");
+                assert_eq!(fake.called(), []);
+                let expected = match refused {
+                    true => {
+                        fake.refuses();
+                        vec![]
+                    }
+                    false => {
+                        filled(&mut fake);
+                        fake.did(json!({}));
+                        vec![(3, "one".to_owned())]
+                    }
+                };
+                let close = ("pane.close", json!({ "pane": 3 }));
+                assert_eq!(fake.called(), [close]);
+                assert_eq!(typed(&mut fake), expected);
+                fake.has(shop(&[], &[]));
+                fake.did(json!({ "closed": "ended" }));
+                assert_eq!(typed(&mut fake), [(1, "two".to_owned())]);
+            }
         }
-        fake.presses("^v");
-        fake.other_away();
+    }
+
+    #[test]
+    fn a_click_while_a_program_starts_stays_or_goes_elsewhere() {
+        let mut fake = asking();
         fake.presses("t");
-        assert!(asks(&fake).is_some());
-        fake.window
-            .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
-        assert!(asks(&fake).is_none());
+        fake.called();
+        // In the pane itself: the keys still wait for it.
+        fake.mouse((980.0, 640.0), (980.0, 640.0));
+        fake.presses("a");
+        filled(&mut fake);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), [(3, "a".to_owned())]);
+        // In another one: that has the keys at once.
+        let mut fake = asking();
+        fake.presses("t");
+        fake.called();
+        fake.mouse((50.0, 300.0), (50.0, 300.0));
+        fake.presses("b");
+        assert_eq!(typed(&mut fake), [(1, "b".to_owned())]);
+    }
+
+    #[test]
+    fn a_click_on_a_line_of_any_empty_pane_starts_it_there() {
+        for focus in [3, 1] {
+            let mut fake = asking();
+            focus_is(&mut fake, focus);
+            // The third line. The pane is from 200 to 1000.
+            fake.mouse((600.0, 398.0), (600.0, 398.0));
+            assert_eq!(fake.called().last(), Some(&starts(None)), "{focus}");
+        }
+    }
+
+    #[test]
+    fn an_empty_pane_of_another_machine_is_filled_there_and_its_keys_stay_there() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        let mut empty = tab(10, &[1]);
+        empty.layout = pane(1);
+        fake.other_is(pc_work(vec![project(1, "bar", vec![empty])]));
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        fake.presses("trm");
+        assert_eq!(fake.other_called().1, ["pane.start"]);
+        fake.refuses();
+        fake.key(ESC);
+        // Away: nothing can start, and the pane says so.
+        fake.other_away();
+        fake.waits_for(1.0);
+        fake.presses("t");
+        assert!(fake.other_called().1.is_empty());
+        assert!(fake.window.state.asks());
         assert_eq!(fake.called(), []);
         assert_eq!(typed_here(&mut fake), "");
     }

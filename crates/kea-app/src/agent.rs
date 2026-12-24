@@ -45,7 +45,7 @@ pub fn title(content: &Content, agent: Option<&Reported>) -> String {
             let name = std::path::Path::new(&path).file_name().unwrap_or(&path);
             name.to_string_lossy().into_owned()
         }
-        Content::Empty => "Empty".to_owned(),
+        Content::Empty => crate::choice::NAME.to_owned(),
         Content::Unknown(_) => "This needs a newer Kea".to_owned(),
     }
 }
