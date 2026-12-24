@@ -96,10 +96,11 @@ impl Shimmer {
             let name = text(name.to_owned()).font(font);
             name.color(rgb(color).alpha(alpha)).w(width).truncate()
         };
-        let dim = written(0.6);
         let Self::Moves { wait } = self else {
-            return dim;
+            // Dimmed and still, it would look like an agent that does nothing.
+            return written(1.0);
         };
+        let dim = written(0.6);
         // A window slides over the name, and the bright name in it slides back by as much, so it stays
         // in its place. Rune moves such a pair without drawing the rest of the window again, and draws
         // nothing while the curve is flat.

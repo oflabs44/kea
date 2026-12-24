@@ -243,8 +243,9 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
         .on_ime(on_ime)
         // Else a key after the way back to the window would still be Kea's.
         .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
-            if !has {
-                s.leader = Leader::Off;
+            // An open panel stays.
+            if !has && matches!(s.hears, Hears::Leader(_)) {
+                s.hears = Hears::Leader(Leader::Off);
             }
         })
         .run();
@@ -566,7 +567,7 @@ impl Window {
         let panes = panes.map_or(Vec::new(), |places| places.panes);
         let pane = panes.iter().find(|(pane, _)| Some(pane.id) == focus);
         let terminal = self.terminals.iter().find(|t| Some(t.id) == focus);
-        let folder = pane.map(|(pane, _)| {
+        let folder = pane.and_then(|(pane, _)| {
             let started = std::ffi::OsString::from(pane.folder.clone());
             let reported = terminal.map_or("", Terminal::folder);
             let home = self.home.as_deref();

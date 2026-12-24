@@ -42,7 +42,10 @@ pub fn says(agent: Option<&Reported>, cursor: Option<(u16, u16)>, time: u64) -> 
     let does = match agent.status {
         ProgramStatus::Working => "Working",
         ProgramStatus::Blocked { .. } => "Waiting",
-        ProgramStatus::Idle | ProgramStatus::Done | ProgramStatus::Error => return None,
+        // Else, in a tab with several panes, nobody sees which one it was.
+        ProgramStatus::Done => return Some("Done".to_owned()),
+        ProgramStatus::Error => return Some("Failed".to_owned()),
+        ProgramStatus::Idle => return None,
     };
     let Some(since) = counts_from(agent) else {
         return Some(does.to_owned());
@@ -55,25 +58,50 @@ pub fn says(agent: Option<&Reported>, cursor: Option<(u16, u16)>, time: u64) -> 
 }
 
 /// The folder that the program last reported (OSC 7), or else the one that the pane started in.
-/// `machine`: a shell on another one, over SSH, reports a folder that is not here.
-pub fn folder(reported: &str, started: &str, machine: &str, home: Option<&Path>) -> String {
-    let folder = here(reported, machine).unwrap_or_else(|| started.to_owned());
+/// `machine`: a shell on another one, over SSH, reports a folder that is not here. Then nobody knows
+/// the folder, and the footer has none.
+pub fn folder(reported: &str, started: &str, machine: &str, home: Option<&Path>) -> Option<String> {
+    let folder = match here(reported, machine) {
+        Reports::Here(folder) => folder,
+        Reports::Nothing => started.to_owned(),
+        Reports::Elsewhere => return None,
+    };
     let inside = home.and_then(|home| Path::new(&folder).strip_prefix(home).ok());
-    match inside {
+    Some(match inside {
         Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
         Some(inside) => format!("~/{}", inside.display()),
         None => folder,
-    }
+    })
+}
+
+/// What a report says about the folder.
+enum Reports {
+    Here(String),
+    /// A folder of another machine.
+    Elsewhere,
+    /// None, or one that nobody can read.
+    Nothing,
 }
 
 /// The path in `file://<host>/<path>`, where some bytes are written as `%20`.
-fn here(reported: &str, machine: &str) -> Option<String> {
-    let rest = reported.strip_prefix("file://")?;
-    let (host, path) = rest.split_at(rest.find('/')?);
+fn here(reported: &str, machine: &str) -> Reports {
+    let Some((host, path)) = reported
+        .strip_prefix("file://")
+        .and_then(|rest| Some(rest.split_at(rest.find('/')?)))
+    else {
+        return Reports::Nothing;
+    };
     let name = host.split('.').next().unwrap_or_default();
     if !(host.is_empty() || host == "localhost" || name.eq_ignore_ascii_case(machine)) {
-        return None;
+        return Reports::Elsewhere;
     }
+    match decoded(path) {
+        Some(path) => Reports::Here(path),
+        None => Reports::Nothing,
+    }
+}
+
+fn decoded(path: &str) -> Option<String> {
     let mut parts = path.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {
@@ -127,9 +155,8 @@ mod tests {
         assert_eq!(says(waits, 1130), "Waiting for 2 min");
         // Since before the server started.
         assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
-        for state in ["idle", "done", "error"] {
-            assert_eq!(says(json!({ "state": state, "since": 1000 }), 1130), "");
-        }
+        let ended = |state| says(json!({ "state": state, "since": 1000 }), 1130);
+        assert_eq!(["idle", "done", "error"].map(ended), ["", "Done", "Failed"]);
         assert_eq!(super::says(None, Some((3, 7)), 0).unwrap(), "3:7");
         assert_eq!(super::says(None, None, 0), None);
     }
@@ -137,12 +164,13 @@ mod tests {
     #[test]
     fn the_folder_is_the_reported_one_when_it_is_on_this_machine() {
         let home = Some(Path::new("/home/me"));
-        let folder = |reported| folder(reported, "/home/me/code", "pc", home);
+        let folder = |reported| folder(reported, "/home/me/code", "pc", home).unwrap_or_default();
         assert_eq!(folder(""), "~/code");
         assert_eq!(folder("file:///srv/a%20b/%C3%A9"), "/srv/a b/é");
         assert_eq!(folder("file://pc.lan/home/me"), "~");
         assert_eq!(folder("file://PC/home/mel"), "/home/mel");
-        assert_eq!(folder("file://nas/srv"), "~/code");
+        // Over SSH: the start folder would be a wrong answer.
+        assert_eq!(folder("file://nas/srv"), "");
         // Not whole, or not such an address.
         for bad in ["file://pc", "file:///a%2", "file:///a%é", "nonsense"] {
             assert_eq!(folder(bad), "~/code");

@@ -70,7 +70,7 @@ input:focus-visible{outline:none}
 .cell{width:20px;height:20px;flex:none;display:grid;place-items:center;position:relative;color:var(--mut)}.on>.head .cell,.cur .cell{color:var(--ink)}
 .cell.working{color:var(--ink)}
 .cell.blocked,.cell.error{color:var(--ink)}
-/* while an agent works, its name is dimmed, and a soft band of light crosses it in 1.8 s, then rests for 1.4 s. All names in step. With less motion: only dimmed */
+/* while an agent works, its name is dimmed, and a soft band of light crosses it in 1.8 s, then rests for 1.4 s. All names in step. With less motion: bright and still, so that it does not look idle */
 .works{color:var(--ink);mask:linear-gradient(90deg,#0000,#000,#0000) -40px 0/40px 100% no-repeat,linear-gradient(rgb(0 0 0/.6) 0 0);animation:shimmer 3.2s linear infinite}@keyframes shimmer{56.25%,100%{mask-position:calc(100% + 40px) 0,0 0}}
 /* else a dot at the right end of its row: orange = needs you, green = done, red = failed */
 .dot{width:8px;height:8px;border-radius:50%;flex:none;margin-left:auto}.dot.blocked{background:var(--wing)}.dot.done{background:var(--ok)}.dot.error{background:var(--bad)}
@@ -106,7 +106,7 @@ input:focus-visible{outline:none}
 :focus-visible{border-radius:4px}
 .term .you{border-radius:5px}
 .pop{animation:pop .16s cubic-bezier(.32,.72,0,1)}@keyframes pop{from{opacity:0;transform:scale(.98)}}
-@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}.works{mask:none}}
 </style><div id="stage"></div><script>const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const P={ // panes
  a1:{kind:'claude',title:'Claude',st:'blocked',since:2,msg:'Run the full check',log:`<span class="you">&gt; Tabs should keep their size when the window comes back from the PC</span>
