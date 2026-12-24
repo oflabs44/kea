@@ -11,11 +11,12 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
-use tokio::sync::watch;
+use kea_protocol::worker::Exit;
+use tokio::sync::{broadcast, watch};
 
 use crate::Begun;
 use crate::commands;
-use crate::engine::Engine;
+use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
@@ -53,6 +54,9 @@ pub struct Core {
     pub streams: Streams,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
+    /// Each end of a program. A pane that somebody ends goes with it, so the state has no place for
+    /// this.
+    ends: broadcast::Sender<(Terminal, Exit)>,
     phase: watch::Sender<Phase>,
     registry: Registry,
     pub home: PathBuf,
@@ -72,6 +76,17 @@ struct Current {
     to_save: u64,
     /// One for each worker of the model.
     links: BTreeMap<WorkerId, Link>,
+}
+
+/// How long a command can take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    NoTime,
+    /// It waits for a worker, so others must not wait for it.
+    Long,
+    /// It waits for something that can never come, and changes nothing. So it ends when nobody
+    /// waits for it any more.
+    AnyTime,
 }
 
 /// What a command did to the state.
@@ -111,6 +126,7 @@ impl Core {
             streams: Streams::default(),
             starter,
             told_lingering: AtomicBool::new(false),
+            ends: broadcast::Sender::new(256),
             phase: watch::Sender::new(Phase::Serving),
             home,
             run: file::random()?,
@@ -145,9 +161,13 @@ impl Core {
         self.registry.describe(command)
     }
 
-    /// Whether a command waits for a worker, so that others must not wait for it.
-    pub fn is_slow(&self, command: &str) -> bool {
-        matches!(self.registry.handler(command), Ok(Handler::Work(_)))
+    /// How long a command can take.
+    pub fn takes(&self, command: &str) -> Takes {
+        match self.registry.handler(command) {
+            Ok(Handler::Work(_)) => Takes::Long,
+            Ok(Handler::Wait(_)) => Takes::AnyTime,
+            Ok(Handler::Change(_)) | Err(_) => Takes::NoTime,
+        }
     }
 
     /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
@@ -157,6 +177,16 @@ impl Core {
             Handler::Change(run) => {
                 let (revision, effect, result) = self.change(|draft| run(draft, args))?;
                 (revision, effect, Answer::from(result))
+            }
+            Handler::Wait(run) => {
+                let answer = tokio::select! {
+                    biased;
+                    answer = run(self.clone(), args)? => answer?,
+                    () = self.reaches(Phase::Closed) => {
+                        return refuse(Reason::Stopped, "the server was stopped");
+                    }
+                };
+                (0, Effect::Nothing, answer)
             }
             Handler::Work(run) => {
                 let answer = tokio::select! {
@@ -329,6 +359,16 @@ impl Core {
             current.model = model;
         }
         Ok(())
+    }
+
+    pub fn tell_end(&self, terminal: Terminal, exit: Exit) {
+        // Mostly nobody waits.
+        let _ = self.ends.send((terminal, exit));
+    }
+
+    /// Those that come from now on.
+    pub fn ends(&self) -> broadcast::Receiver<(Terminal, Exit)> {
+        self.ends.subscribe()
     }
 
     pub fn link(&self, worker: &WorkerId) -> Option<Link> {

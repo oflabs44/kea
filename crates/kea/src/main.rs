@@ -47,7 +47,8 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
-start. 'kea attach' ends as the program of the pane does.
+start. 'kea attach' and 'kea wait' end as the program of the pane does: see
+their help.
 ";
 
 const EVENTS_HELP: &str = "\

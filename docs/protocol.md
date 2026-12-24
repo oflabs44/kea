@@ -496,11 +496,13 @@ The server closes the connection when the first frame is no good hello, when non
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
 **A command that waits for a worker** runs beside the others of the same client, so answers can come in another order. At most 16 of them run at once for one client, and then the server does not read its next request. A worker that says nothing for 5 seconds makes such a command end with `no_answer`. A command goes on when its client goes.
+
+**A command that waits for something that can never come** (`pane.wait`) changes nothing. So it ends when its client goes, it does not count for the 16, and it has no time limit of its own. One client can have 256 of them at once. One more is refused with `no_room`.
 
 **An optional field of a result that has no value is left out**, as in the state. It is never null. So a client reads a field that is not there as none.
 
@@ -537,9 +539,33 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
 - **`pane.close` and `tab.close`** hide a pane whose program has not ended, or left something that still runs. The others end, and so does an [idle shell](#is-the-shell-idle). When the worker does not answer, they hide.
 - **`pane.end`** ends the program and all that it started in its session, as in [Ending a program](#ending-a-program). It takes up to about 7 seconds. `left` has the processes that the system could not end. The wish is on disk before the first signal goes out, so when the server stops in the middle, the next one finishes it. Only when the disk takes nothing, the program ends all the same, and a server that dies then has forgotten the wish. Two clients can end the same pane, and both get an answer when it is gone.
+- **Typing into a pane and waiting for its end:** see [below](#typing-and-waiting).
 - **A terminal has 80 columns and 24 rows** until somebody sets another size.
 - **`pane.set-size`** sets the size of a terminal: at most 1000 columns and 500 rows, or it is refused with `invalid_params`. The program is told, and the screen follows when the output for the old size is read. After the program ended, it is refused with `ended`.
 - **The server sends each new size to the worker twice**, the second time 200 ms after the first was done, if nobody asked for another one meanwhile. A shell that draws its prompt at that moment can put the old size back (bash 3.2, the one of macOS, in about 1 of 100 resizes). The worker cannot see that, so the server always does it. When the size held, the system does nothing. The price: when a program sets another size itself in these 200 ms (`stty cols 100`), it is lost.
+
+### Typing and waiting
+
+These need no stream, so that a script or an agent can do them with one command each.
+
+- **`pane.send`** pastes `text` (at most 512 KiB), and with `enter` it presses Enter after it. The command line's `-` reads the text from the standard input and leaves out the end of its last line. A program that reads lines in the terminal's normal line mode gets no line longer than the system allows there (1,024 bytes on macOS, about 4,096 on Linux): that is the system's rule for every terminal, not Kea's. A program that asked for bracketed paste (mode 2004) gets the text in brackets. For any other, the end of a line becomes Enter. Each control character but the tab and the end of a line becomes a space (U+0000 to U+001F, and U+007F to U+009F), so no text can end the brackets or press another key. On the command line, `-` as the text reads it from the standard input, without the end of its last line: the system limits an argument, on Linux to 128 KiB.
+- **`pane.press`** presses `keys`, one after the other. A key is one character (`a`, `?`), or `enter`, `tab`, `escape` (or `esc`), `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f24`. Before it can stand `ctrl+`, `alt+`, `shift+`, and `super+`. Large and small letters are the same in names and after `ctrl+`. One word that is no key, and nothing is pressed.
+- **The bytes are those that the program expects now:** the server looks at its modes after all output that it has. So the arrows follow the cursor key mode, and a program that asked for the keyboard of Kitty or for `modifyOtherKeys` gets that.
+- **The answer comes when the worker has given the input to the terminal**, or put it in the program's queue, whole. When there is no room, nothing of it goes there, and it is refused with `input_full`. The answer does not say that the program read it. Input has no number, so the server finds a drop by its length: when a person types so many bytes at the same moment and loses them, the agent can hear `input_full` for a text that arrived. So look at the screen before you send again. After `no_answer` or `no_worker`, nobody knows, so do not send it again.
+- **`pane.wait`** answers when the program has ended, and at once when it ended before. The result is `exit`: a code, a signal, or `unknown`. With `timeout` (a number of seconds, or a text such as `30s`, `5m`, `1h`), it is refused with `time_limit` after that. An end by `pane.end` counts too, although the pane is gone then. When the worker is lost, nobody knows how the program ended (`no_worker`). The program can leave processes that go on.
+
+**`kea wait`** ends as the program did, so a script can use it as if it had started the program itself:
+
+| Exit code | What |
+| --- | --- |
+| 0 to 255 | The code of the program |
+| 128 and the number | A signal ended it, such as 137 for `kill` |
+| 124 | The time was over, and the program still runs |
+| 125 | Kea could not wait, or nobody saw how it ended |
+
+A program can also end with 124, 125, or more than 128 by itself. Where that counts, take `--json`: the result `{"exit":{"code":124}}` goes to stdout, and an error goes to stderr. `env`, `timeout`, and shells have the same numbers.
+
+**Why two commands, and words such as `ctrl+c`:** `tmux send-keys` takes text and names in one list, so a text that is also a name (`Enter`) needs an option, and a wrong name is typed as text. Here a text is always text, and a wrong name is an error. `kea send` stays free: it is the name for a message to a pane.
 
 ### Screens of terminals
 
@@ -669,7 +695,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 
 #### A client that is too slow
 
-**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. It sees a hole in what scrolled by, and the rows before the screen are in the new picture. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
+**It misses steps, and never the result.** The server keeps at most 256 KiB for a stream that its client did not take. When more comes, it drops all of that. When the client took nearly everything that is on its way, the server makes a new picture, and sends `stream.screen` and the output after it. So the client jumps to the present screen. What scrolled by in the meantime is not in it: a picture has the screen, and no rows before it. `pane.capture` with `lines` has them. A picture that began always goes out whole, or a very slow client would never see one. At least 50 ms are between two pictures.
 
 It stops neither the program, nor another client, nor its own commands. The most memory for one stream is 256 KiB and one picture.
 
@@ -768,6 +794,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 114 | `stopped` | The server was stopped before the command was done |
 | 115 | `no_screen` | The server switched the screen of the terminal off |
 | 116 | `own_pane` | A pane cannot be shown inside itself |
+| 117 | `time_limit` | What the client waited for did not come in the time that it gave |
 
 ### Choices that can grow
 

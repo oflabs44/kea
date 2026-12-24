@@ -22,10 +22,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
 use crate::commands;
-use crate::core::{Core, Phase};
+use crate::core::{Core, Phase, Takes};
 use crate::model::Refusal;
 use crate::streams::{Next, Stream};
 
@@ -36,6 +37,9 @@ const READ: usize = 64 << 10;
 
 /// So many slow commands of one client run at the same time. Then it is not read.
 const SLOW: usize = 16;
+
+/// So many commands of one client wait for the end of a program at the same time.
+const MOST_WAITING: usize = 256;
 
 /// So many bytes can wait for a client that does not take its answers. Then it is not read. One
 /// more answer can come on top, and those of the slow commands.
@@ -73,6 +77,8 @@ struct Connection {
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
     slow: Slow,
+    /// The commands that only wait. They end with this.
+    waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
     streams: Shows,
 }
 
@@ -156,6 +162,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
             tell,
             done,
         },
+        waits: JoinSet::new(),
         revisions: core.revisions(),
         core,
         reader,
@@ -213,7 +220,12 @@ impl Connection {
             };
             let (open, waits) = (self.slow.open, self.out.waits());
             let is_last = self.stage != Stage::Talks;
-            if is_last && open == 0 && waits == 0 && self.streams.turns.is_empty() {
+            if is_last
+                && open == 0
+                && waits == 0
+                && self.waits.is_empty()
+                && self.streams.turns.is_empty()
+            {
                 return Ok(());
             }
             let mut revisions = self.revisions.clone();
@@ -225,6 +237,7 @@ impl Connection {
                 writer,
                 out,
                 slow,
+                waits: waiting,
                 streams,
                 ..
             } = self;
@@ -242,6 +255,12 @@ impl Connection {
                 Some(finished) = slow.done.recv(), if open > 0 => {
                     slow.open -= 1;
                     self.finish(finished)?;
+                    continue;
+                }
+                Some(done) = waiting.join_next(), if waits < MOST_WAITS => {
+                    // An error is a panic, and says nothing about whose it was.
+                    let (id, called) = done.map_err(io::Error::other)?;
+                    self.done(id, called)?;
                     continue;
                 }
                 // Several changes while a client is slow come as one.
@@ -266,6 +285,8 @@ impl Connection {
                     self.stage = Stage::OnlyListens;
                     self.subscription = Subscription::None;
                     self.detach_all();
+                    // Most likely nobody is there any more.
+                    self.waits = JoinSet::new();
                 }
                 Err(e) => {
                     let out = &self.out;
@@ -461,7 +482,15 @@ impl Connection {
                 self.done(id, Ok(Commands { commands }))
             }
             Ask::DescribeCommand { command } => self.done(id, core.describe(&command)),
-            Ask::CallCommand { command, args } if core.is_slow(&command) => {
+            Ask::CallCommand { command, args } if core.takes(&command) == Takes::AnyTime => {
+                if self.waits.len() >= MOST_WAITING {
+                    let why = "one client can wait at most 256 times at once";
+                    return self.refuse(Some(id), Reason::NoRoom, why);
+                }
+                (self.waits).spawn(async move { (id, core.call(&command, args).await) });
+                Ok(())
+            }
+            Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {

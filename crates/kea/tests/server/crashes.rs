@@ -2,15 +2,19 @@
 //! crash of the terminal library. Nobody knows output that crashes it, so a variable names some.
 
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
-use std::thread::{self, sleep};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use kea_client::{PaneId, PaneName};
 use serde_json::{Value, json};
+use tokio::time::sleep as pause;
 
 use crate::client::{Home, LIMIT, Server, eventually};
 use crate::screens::{capture, home, home_alone, screen, shows, signal, texts};
+use crate::streams::{open, size};
 use crate::workers::{goes_on, tab};
 
 const ABORTS: &str = "KEA_TEST_SCREEN_ABORTS";
@@ -513,58 +517,79 @@ fn a_program_that_puts_the_old_size_back_gets_the_new_one_again() {
     eventually("the new size", || size("size") == "30 100\n");
 }
 
-/// The bash of macOS puts the old size back in about 1 of 100 resizes while it draws its prompt.
-/// It draws a new one at each interrupt.
+/// Whether the terminal has another size than 30 rows and `cols` columns.
+async fn is_old(tty: &str, cols: u16) -> usize {
+    let tty = tty.to_owned();
+    let asked = tokio::task::spawn_blocking(move || {
+        let input = fs::File::open(tty).unwrap();
+        Command::new("stty").arg("size").stdin(input).output()
+    });
+    let found = asked.await.unwrap().unwrap().stdout;
+    usize::from(found != format!("30 {cols}\n").as_bytes())
+}
+
+/// The bash of macOS puts the old size back when a new one comes while it draws its prompt. That
+/// moment is far shorter than 1 ms, so this types Enter, waits a random time, and sends the size on
+/// the same connection. Good on macOS: after 50 ms more than 0, and after 400 ms 0 or close to it.
+/// About 90 seconds.
 #[test]
 #[ignore = "a measurement, for the bash of macOS"]
 fn how_often_bash_puts_the_old_size_back() {
-    const PANES: usize = 8;
-    const ROUNDS: usize = 80;
-    let (home, _server) = home();
-    let script = r#"tty > "$0tty$1"; (sleep 0.4; while kill -INT $$; do sleep 0.005; done) 2> "$0err$1" &
-        exec /bin/bash --norc --noprofile -i"#;
-    let measure = |n: usize| {
-        let (mark, n) = (home.mark(), n.to_string());
-        let new = [
-            "tab",
-            "new",
-            "shop",
-            "--",
-            "/bin/bash",
-            "-c",
-            script,
-            &mark,
-            &n,
-        ];
-        let pane = home.run(&new)["pane"].to_string();
-        let file = home.path.join(format!("tty{n}"));
-        let tty = || fs::read_to_string(&file).unwrap_or_default();
-        eventually("the terminal", || tty().ends_with('\n'));
-        sleep(Duration::from_millis(500));
-        let has = |cols: usize| {
-            let input = fs::File::open(tty().trim()).unwrap();
-            let size = Command::new("stty").arg("size").stdin(input).output();
-            size.unwrap().stdout == format!("30 {cols}\n").as_bytes()
-        };
-        let (mut first, mut last) = (0, 0);
-        for round in 0..ROUNDS {
-            let cols = 100 + round;
-            home.run(&["pane", "set-size", &pane, &cols.to_string(), "30"]);
-            sleep(Duration::from_millis(50));
-            first += usize::from(!has(cols));
-            sleep(Duration::from_millis(350));
-            last += usize::from(!has(cols));
+    const PANES: usize = 16;
+    const ROUNDS: u16 = 190;
+    let (home, _server) = home_alone();
+    let ttys: Vec<_> = (0..PANES)
+        .map(|n| {
+            let script = r#"tty > "$0tty$1"; exec /bin/bash --norc --noprofile -i"#;
+            let (mark, n) = (home.mark(), n.to_string());
+            let run = ["tab", "new", "shop", "--", "sh", "-c", script, &mark, &n];
+            let pane = home.run(&run)["pane"].as_u64().unwrap();
+            let file = home.path.join(format!("tty{n}"));
+            let tty = || fs::read_to_string(&file).unwrap_or_default();
+            eventually("the terminal", || tty().ends_with('\n'));
+            (pane, tty().trim().to_owned())
+        })
+        .collect();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let found = runtime.unwrap().block_on(async {
+        let connection = open(&home).await;
+        let mut tasks = tokio::task::JoinSet::new();
+        for (pane, tty) in ttys {
+            let connection = connection.clone();
+            tasks.spawn(async move {
+                let pane = PaneName::Id(PaneId(pane));
+                let mut stream = connection
+                    .attach(pane, Some(size(99, 30)), None)
+                    .await
+                    .unwrap();
+                tokio::spawn(async move { while stream.output.next().await.is_ok() {} });
+                pause(Duration::from_millis(500)).await;
+                let (mut first, mut last) = (0, 0);
+                for round in 0..ROUNDS {
+                    let cols = 100 + round;
+                    let random = RandomState::new().build_hasher().finish() % 1500;
+                    let wait = Duration::from_micros(random);
+                    stream.input.send(b"\r").await;
+                    let begin = Instant::now();
+                    // A timer of tokio counts whole milliseconds.
+                    while begin.elapsed() < wait {
+                        tokio::task::yield_now().await;
+                    }
+                    stream.input.resize(size(cols, 30));
+                    pause(Duration::from_millis(50)).await;
+                    first += is_old(&tty, cols).await;
+                    pause(Duration::from_millis(350)).await;
+                    last += is_old(&tty, cols).await;
+                }
+                (first, last)
+            });
         }
-        (first, last)
-    };
-    let found: Vec<_> = thread::scope(|scope| {
-        let all: Vec<_> = (0..PANES)
-            .map(|n| scope.spawn(move || measure(n)))
-            .collect();
-        all.into_iter().map(|one| one.join().unwrap()).collect()
+        tasks.join_all().await
     });
     let first: usize = found.iter().map(|(first, _)| first).sum();
     let last: usize = found.iter().map(|(_, last)| last).sum();
-    let all = PANES * ROUNDS;
+    let all = PANES * usize::from(ROUNDS);
     println!("of {all} resizes, the old size was back after 50 ms: {first}, after 400 ms: {last}");
 }

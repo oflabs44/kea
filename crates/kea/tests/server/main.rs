@@ -1,5 +1,6 @@
 //! Drives a real server from outside: through the command line, and through its socket.
 
+mod agent;
 mod alone;
 mod arrange;
 mod attach;
