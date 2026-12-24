@@ -89,11 +89,31 @@ pub struct Machine {
     pub(crate) profile: Profile,
     /// The file that remembers which Kea it was.
     pub(crate) known: PathBuf,
+    pub(crate) from: From,
+}
+
+/// Where a machine is from.
+#[derive(Clone)]
+pub(crate) enum From {
+    /// The settings file.
+    Settings,
+    /// Only its name, which `ssh` gets as the one address.
+    Name,
 }
 
 impl Machine {
     pub fn all(profile: &Profile) -> Result<Vec<Machine>, String> {
         settings::machines(profile)
+    }
+
+    /// The machine of the settings with this name, else the one that `ssh` knows by it. `None`:
+    /// the name is in no settings and is nothing that `ssh` takes.
+    pub fn named(profile: &Profile, name: &str) -> Result<Option<Machine>, String> {
+        let mut all = Machine::all(profile)?.into_iter();
+        match all.find(|machine| machine.name == name) {
+            Some(machine) => Ok(Some(machine)),
+            None => settings::by_ssh_name(profile, name),
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -251,6 +271,12 @@ impl Machine {
             why += &format!(
                 "\nThe other Kea was asked nothing. When no server ran there, one can have been started. If \
                  the one on {0} is a new one, remember it with: kea machine forget {0}",
+                self.name
+            );
+        }
+        if matches!(self.from, From::Name) {
+            why += &format!(
+                "\n'{}' is in no settings file, so ssh got it as it is. See 'kea machine --help'",
                 self.name
             );
         }

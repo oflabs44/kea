@@ -28,6 +28,10 @@ $XDG_CONFIG_HOME:
               ~/.cargo/bin, /opt/homebrew/bin, or /usr/local/bin
   profile     The profile there. Without it: the same as here
 
+A name that is not in the settings goes to 'ssh' as it is, so '--on' takes any
+name that works with 'ssh'. 'forget' takes such a name too, and 'list' shows
+only the machines of the settings.
+
 The first connection remembers which Kea it met, and says so. Later, another one
 is refused at every address before it is asked anything. A command that needs a
 server can still start one there, when none ran.
@@ -90,26 +94,15 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Fai
     }
 }
 
-/// The machine with this name, or how to have one.
+/// The machine with this name: one of the settings, else one that `ssh` knows by this name.
 pub fn find(profile: &Profile, name: &str) -> Result<Machine, Failure> {
-    let all = Machine::all(profile).map_err(Failure::Other)?;
-    let known: Vec<_> = all
-        .iter()
-        .map(|machine| machine.name().to_owned())
-        .collect();
-    if let Some(machine) = all.into_iter().find(|machine| machine.name() == name) {
-        return Ok(machine);
+    match Machine::named(profile, name).map_err(Failure::Other)? {
+        Some(machine) => Ok(machine),
+        None => Err(Failure::Usage(format!(
+            "'{name}' is no machine of the settings, and no name that ssh takes: a host or \
+             'user@host'. See 'kea machine --help'"
+        ))),
     }
-    let path = profile.settings().map_err(Failure::Other)?;
-    let known = match known.is_empty() {
-        true => "It has none yet".to_owned(),
-        false => format!("It has: {}", known.join(", ")),
-    };
-    Err(Failure::Usage(format!(
-        "no machine '{name}' is in {}. {known}. Add one with two lines:\n\
-         [machines.pc]\naddresses = [\"<what ssh takes>\"]",
-        path.display()
-    )))
 }
 
 fn list(machines: &[Machine], profile: &Profile, json: bool) -> Result<String, Failure> {
