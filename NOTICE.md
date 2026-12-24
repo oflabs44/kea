@@ -10,6 +10,10 @@ Code in this repository that comes from other projects.
 | `foreign` in `crates/kea-server/src/environment.rs` | Kea v1, branch `kea-serve`: `src/pty.rs`, changed |
 | `crates/kea-term/src/lib.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/screen.rs` and `status.rs`, and `src/vt.rs`, changed |
 | `crates/kea-server/src/login.rs` | Kea v1: `src/login_env.rs`, changed |
+| `crates/kea-term/src/view.rs` | Kea v1: `src/vt.rs`, changed |
+| `crates/kea-app/src/draw.rs` | Kea v1: `src/term.rs` and the drawing of rows in `src/main.rs`, changed |
+| `crates/kea-app/src/keys.rs`, `crates/kea-app/src/timing.rs` | Kea v1: `src/keys.rs` and `src/timing.rs`, changed |
+| `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
 ## Kea v1
 
@@ -48,8 +52,9 @@ SOFTWARE.
 | [simdutf](https://github.com/simdutf/simdutf), in libghostty-vt | MIT or Apache 2.0, Copyright 2021 The simdutf authors |
 | [Wuffs](https://github.com/google/wuffs), in libghostty-vt | MIT or Apache 2.0, Copyright 2023 The Wuffs Authors |
 | [Highway](https://github.com/google/highway), in libghostty-vt | BSD 3-Clause (below) or Apache 2.0, Copyright (c) The Highway Project Authors |
+| [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 
-The MIT licence of all of them:
+The MIT licence of all that have it:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

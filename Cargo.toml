@@ -33,6 +33,8 @@ libc = "0.2.192"
 # first build, checks its SHA-256, and builds it with Zig (`mise.toml`). Zig downloads five more
 # packages to `~/.cache/zig` and checks their hashes (`NOTICE.md`). Nothing comes at run time.
 libghostty-vt-sys = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", default-features = false, features = ["vendored"] }
+# The window of `kea-app`, and only of it. The revision that Kea v1 uses.
+rune = { git = "https://github.com/anomalyco/rune", rev = "f8b0f946fa0c491f3bfc8fb157b4a9689f386430" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Each crate adds the features that it needs.

@@ -163,18 +163,21 @@ impl Screen {
         pressed.map(|()| out)
     }
 
-    /// What a program gets when somebody pastes this text. Control characters become spaces, but for
-    /// the tab, and the end of a line is Enter for a program that does not know of pastes.
-    pub fn paste(&self, text: &str) -> Result<Vec<u8>, Error> {
-        let mut mode = ffi::TerminalModeConfig {
-            mode: 2004,
-            value: false,
-        };
+    /// Whether a mode of the DEC kind (`ESC [ ? … h`) is on.
+    pub(crate) fn mode(&self, mode: ffi::Mode) -> Result<bool, Error> {
+        let mut mode = ffi::TerminalModeConfig { mode, value: false };
         // SAFETY: MODE reads and writes a `GhosttyTerminalModeConfig` whose `mode` is set.
         check("ghostty_terminal_get", unsafe {
             let to = (&raw mut mode).cast::<c_void>();
             ffi::ghostty_terminal_get(self.terminal.0, ffi::TerminalData::MODE, to)
         })?;
+        Ok(mode.value)
+    }
+
+    /// What a program gets when somebody pastes this text. Control characters become spaces, but for
+    /// the tab, and the end of a line is Enter for a program that does not know of pastes.
+    pub fn paste(&self, text: &str) -> Result<Vec<u8>, Error> {
+        let brackets = self.mode(2004)?;
         // The library lets some control characters through, and they are keys: U+0010 is Ctrl+P.
         let is_key = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
         let mut text = text.replace(is_key, " ").into_bytes();
@@ -186,7 +189,7 @@ impl Screen {
             ffi::ghostty_paste_encode(
                 text.as_mut_ptr().cast(),
                 text.len(),
-                mode.value,
+                brackets,
                 out.as_mut_ptr(),
                 out.len(),
                 &raw mut len,

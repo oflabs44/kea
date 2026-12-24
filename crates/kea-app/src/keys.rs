@@ -1,0 +1,149 @@
+//! What a key of the window does in a terminal.
+//!
+//! Adapted from Kea v1 (`src/keys.rs`, see `NOTICE.md`).
+
+use rune::{Key, KeyEvent};
+
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    /// The terminal encodes it by the modes of its program.
+    Key(kea_term::Key),
+    /// Text as it is, such as a character that AltGr makes.
+    Text(String),
+    /// Cmd+V on a Mac, Ctrl+Shift+V elsewhere.
+    Paste,
+    /// Cmd+C on a Mac, Ctrl+Shift+C elsewhere. Nothing can be selected yet. It must not become the
+    /// Ctrl+C that ends a program.
+    Copy,
+}
+
+/// `None`: it is not for a terminal, such as Caps Lock or a key of the system.
+pub fn typed(event: &KeyEvent) -> Option<Typed> {
+    let held = event.mods;
+    let shortcut = match cfg!(target_os = "macos") {
+        true => held.logo && !held.ctrl,
+        false => held.ctrl && held.shift && !held.logo,
+    };
+    match event.key {
+        Key::Command('v') if shortcut => return Some(Typed::Paste),
+        Key::Command('c') if shortcut => return Some(Typed::Copy),
+        // Those of the system and its menus, such as Cmd+Q. `held.cmd` says nothing new: it comes with
+        // Cmd on a Mac, and with Ctrl elsewhere.
+        _ if held.logo => return None,
+        _ => {}
+    }
+    // The name of the key, and if Shift is still to be said: "A" and "?" have it in them.
+    let (name, shift) = match &event.key {
+        Key::Text(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (None, _) => return None,
+                // Ctrl and Alt together are AltGr, which was used to make this character.
+                (Some(c), None) if !(held.ctrl && held.alt) => {
+                    // With Shift, a space is still a space.
+                    (c.to_string(), held.shift && c == ' ')
+                }
+                _ => return Some(Typed::Text(text.clone())),
+            }
+        }
+        Key::Command(c) => (c.to_string(), held.shift),
+        Key::Function(n) => (format!("f{n}"), held.shift),
+        key => {
+            let name = match key {
+                Key::Enter => "enter",
+                Key::Escape => "escape",
+                Key::Tab => "tab",
+                Key::Backspace => "backspace",
+                Key::Delete => "delete",
+                Key::Insert => "insert",
+                Key::Left => "left",
+                Key::Right => "right",
+                Key::Up => "up",
+                Key::Down => "down",
+                Key::Home => "home",
+                Key::End => "end",
+                Key::PageUp => "pageup",
+                Key::PageDown => "pagedown",
+                _ => return None,
+            };
+            (name.to_owned(), held.shift)
+        }
+    };
+    let mut whole = String::new();
+    for (is_held, word) in [(held.ctrl, "ctrl+"), (held.alt, "alt+"), (shift, "shift+")] {
+        if is_held {
+            whole += word;
+        }
+    }
+    (whole + &name).parse().ok().map(Typed::Key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::Mods;
+
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        // As Rune says it on each system.
+        cmd: !cfg!(target_os = "macos"),
+        ..Mods::NONE
+    };
+
+    /// What a program gets, or the other thing that it is.
+    fn sent(key: Key, mods: Mods) -> Result<String, Option<Typed>> {
+        match typed(&KeyEvent { key, mods }) {
+            Some(Typed::Key(key)) => {
+                let screen = kea_term::Screen::new(80, 24).unwrap();
+                Ok(String::from_utf8(screen.press(&[key]).unwrap()).unwrap())
+            }
+            other => Err(other),
+        }
+    }
+
+    #[test]
+    fn a_program_gets_what_was_typed() {
+        let text = |text: &str| Key::Text(text.to_owned());
+        let ctrl_shift = CTRL | Mods::SHIFT;
+        for (key, mods, bytes) in [
+            (text("a"), Mods::NONE, "a"),
+            (text("A"), Mods::SHIFT, "A"),
+            (text("?"), Mods::SHIFT, "?"),
+            (text("+"), Mods::NONE, "+"),
+            (text(" "), Mods::SHIFT, " "),
+            (text("é"), Mods::NONE, "é"),
+            (text("x"), Mods::ALT, "\x1bx"),
+            (Key::Command('c'), CTRL, "\x03"),
+            // Rune gives it as text on a Mac.
+            (text("c"), CTRL, "\x03"),
+            (text(" "), CTRL, "\0"),
+            (Key::Enter, Mods::NONE, "\r"),
+            (Key::Tab, Mods::SHIFT, "\x1b[Z"),
+            (Key::Right, ctrl_shift, "\x1b[1;6C"),
+            (Key::Function(5), Mods::NONE, "\x1b[15~"),
+        ] {
+            assert_eq!(
+                sent(key.clone(), mods),
+                Ok(bytes.to_owned()),
+                "{key:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn altgr_makes_text_and_the_keys_of_the_system_are_not_for_programs() {
+        let at = || "@".to_owned();
+        assert_eq!(
+            sent(Key::Text(at()), CTRL | Mods::ALT),
+            Err(Some(Typed::Text(at())))
+        );
+        assert_eq!(sent(Key::Text("q".into()), Mods::LOGO), Err(None));
+        assert_eq!(sent(Key::CapsLock, Mods::NONE), Err(None));
+        let shortcut = match cfg!(target_os = "macos") {
+            true => Mods::LOGO | Mods::CMD,
+            false => CTRL | Mods::SHIFT,
+        };
+        assert_eq!(sent(Key::Command('v'), shortcut), Err(Some(Typed::Paste)));
+        assert_eq!(sent(Key::Command('c'), shortcut), Err(Some(Typed::Copy)));
+    }
+}
