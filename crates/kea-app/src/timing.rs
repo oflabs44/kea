@@ -4,6 +4,10 @@
 //!   in the first cell, where the program of the test (`timing/echo.py`) answers. `drawn`: it was given to the GPU. `shown`: the system says that it was on the
 //!   screen, or 0 when it does not say.
 //! - `frame <time>`: a frame was drawn, that long after the start.
+//! - `gap <start> <length> ...`: in the first seconds, no frame was drawn for that long. Then the longest
+//!   wait for a drawable, the longest try to draw, and the tries that drew nothing with Rune's reason.
+//!   Short waits and no such try: nothing asked for a frame.
+//! - `size <time> <width> <height>`: the first frame of a new size, that long after the start.
 //!
 //! To measure: `kea tab new <project> -- python3 crates/kea-app/timing/echo.py`, with `flood` after it
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
@@ -20,13 +24,49 @@ pub mod press;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use rune::{App, FrameOutcome, Tx};
+use rune::{App, FrameOutcome, FrameStage, StageBoundary, Tx};
 
 use crate::window::Window;
 
+/// How long after the start a gap counts, and how long it is at least.
+const FIRST: Duration = Duration::from_secs(5);
+const GAP: Duration = Duration::from_millis(200);
+
+/// What happened since the last frame that was drawn.
+#[derive(Default)]
+struct Since {
+    /// When that was, and the size of the window.
+    drawn: Option<(Instant, (f32, f32))>,
+    acquire: Longest,
+    redraw: Longest,
+    skipped: Vec<&'static str>,
+}
+
+/// Of one step of Rune.
+#[derive(Default)]
+struct Longest {
+    began: Option<Instant>,
+    took: Duration,
+}
+
+impl Longest {
+    fn step(&mut self, boundary: StageBoundary, at: Instant) {
+        match boundary {
+            StageBoundary::Begin => self.began = Some(at),
+            StageBoundary::End => {
+                let took = self.began.take().map_or(Duration::ZERO, |began| at - began);
+                self.took = self.took.max(took);
+            }
+        }
+    }
+}
+
 thread_local! {
+    static SINCE: RefCell<Since> = RefCell::default();
+    /// From when a key event was made to when it came to the window, in microseconds.
+    static CAME: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
     static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The key events that Rune gave to the window.
     static GOT: Cell<u32> = const { Cell::new(0) };
@@ -47,13 +87,33 @@ pub fn watch(app: App<Window>) -> App<Window> {
     #[cfg(target_os = "macos")]
     press::start(app.handle());
     let start = Instant::now();
-    app.on_frame_encoded(move |frame| {
-        if frame.outcome() == FrameOutcome::Drawn {
+    app.on_frame_stage(|event| {
+        SINCE.with_borrow_mut(|since| match event.stage() {
+            FrameStage::Acquire => since.acquire.step(event.boundary(), event.at()),
+            FrameStage::Redraw => since.redraw.step(event.boundary(), event.at()),
+            _ => {}
+        });
+    })
+    .on_window_key(|key| {
+        if let (true, Some(made)) = (key.pressed(), key.input_time()) {
+            let came = key.at().saturating_duration_since(made).as_micros();
+            CAME.with_borrow_mut(|all| all.push(came));
+        }
+    })
+    .on_frame_encoded(move |frame| match frame.outcome() {
+        FrameOutcome::Drawn => {
             LAST_FRAME.set(Some((frame.seq(), frame.at())));
             println!("frame {}", (frame.at() - start).as_micros());
         }
+        FrameOutcome::Skipped => SINCE.with_borrow_mut(|since| {
+            since.skipped.push(frame.exec_path().as_str());
+        }),
+        _ => {}
     })
-    .on_frame_drawn(|runtime| {
+    .on_frame_drawn(move |runtime| {
+        if let Some((_, at)) = LAST_FRAME.get() {
+            drawn(start, at, runtime.window_viewport());
+        }
         let answer = runtime.state.first();
         if ANSWER.replace(answer.clone()) != answer
             && let (Some(pressed), Some((frame, at))) = (PRESSED.take(), LAST_FRAME.get())
@@ -73,6 +133,31 @@ pub fn watch(app: App<Window>) -> App<Window> {
     })
 }
 
+/// A frame was drawn. Prints the time without one before it, if that was long, and a new size.
+fn drawn(start: Instant, now: Instant, size: (f32, f32)) {
+    let since = SINCE.replace(Since {
+        drawn: Some((now, size)),
+        ..Since::default()
+    });
+    let Some((before, was)) = since.drawn else {
+        return;
+    };
+    if before - start < FIRST && now - before >= GAP {
+        println!(
+            "gap {} {}: drawable {}, draw {}, skipped {:?}",
+            (before - start).as_micros(),
+            (now - before).as_micros(),
+            since.acquire.took.as_micros(),
+            since.redraw.took.as_micros(),
+            since.skipped,
+        );
+    }
+    if size != was {
+        let at = (now - start).as_micros();
+        println!("size {at} {} {}", size.0, size.1);
+    }
+}
+
 /// The times of a run that sent so many keys.
 #[cfg(target_os = "macos")]
 fn summary(sent: u32) -> Result<(), String> {
@@ -87,5 +172,11 @@ fn summary(sent: u32) -> Result<(), String> {
     let (median, p95) = (times[drawn / 2], times[drawn * 95 / 100]);
     println!("{sent} keys sent, {got} came to the window, {drawn} answers drawn");
     println!("key to frame, in microseconds: median {median}, p95 {p95}, max {max}");
+    let mut came = CAME.take();
+    came.sort_unstable();
+    if let Some(max) = came.last() {
+        let (median, p95) = (came[came.len() / 2], came[came.len() * 95 / 100]);
+        println!("key made to window, in microseconds: median {median}, p95 {p95}, max {max}");
+    }
     Ok(())
 }

@@ -91,6 +91,9 @@ pub fn start(app: AppHandle<Window>) {
         if run == "delay" {
             for n in 0..LETTERS {
                 ask(&app, |_| press(LETTER)).unwrap_or_else(|why| fail(&why));
+                // Rune runs that just before its thread sleeps, and an event from the thread itself does
+                // not wake it: the key would wait for the next refresh. A person's key comes from outside.
+                ask(&app, |_| ());
                 // Each time from 20 to 45 ms, in a mixed order.
                 thread::sleep(Duration::from_millis(u64::from(20 + n * 7 % 26)));
             }

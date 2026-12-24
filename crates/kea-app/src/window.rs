@@ -7,18 +7,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, Project, Reported, Tab, TabId,
-    Terminal as Program,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab,
+    TabId, Terminal as Program,
 };
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
-    Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
+    ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
-use crate::agent;
+use crate::agent::{self, Sign};
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
@@ -50,6 +50,9 @@ static CROSS: Icon = Icon::svg(
     "cross",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
+
+/// The timer for the footer's next minute.
+const MINUTE: WakeKey = WakeKey::new(1);
 
 pub struct Window {
     link: Link,
@@ -175,6 +178,9 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
     spec.min_size = Some(LEAST);
     // A key goes to the program when it comes, and not with the next frame.
     let app = App::new(spec).keyboard_dispatch(KeyboardDispatch::Immediate);
+    // On a Mac, Rune else draws inside the resize that a window manager makes, and the system shows that
+    // frame only after the event. A second resize before that can wait a second for a free drawable.
+    let app = app.resize_sync(ResizeSync::Off);
     // On a Mac, the window has no bar of the system, and its buttons are at the top of the sidebar. A
     // desktop that draws the frame itself, such as Hyprland, keeps its own.
     let app = app.titlebar(Titlebar::new(TITLE).traffic_lights(14.0, 12.0));
@@ -235,7 +241,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some(since) = s.agent(s.focus()).and_then(footer::counts_from) {
         let (minutes, left) = footer::minutes(since, time);
         is_new |= minutes != footer::minutes(since, before).0;
-        tx.wake_at(now + left as f64);
+        // With a key: else each look adds a timer for the same minute.
+        tx.wake_at_key(MINUTE, now + left as f64);
     }
     let connects = s.server == Server::Connecting;
     if connects && now < SLOW {
@@ -345,13 +352,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
         let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
-        let room = if is_under_buttons {
+        let taken = if is_under_buttons {
             buttons.trailing
         } else {
             0.0
         };
         at(*place)
-            .child(s.pane(pane, room, &shows))
+            .child(s.pane(pane, place.w, taken, &shows))
             .key(format!("pane-{}", pane.id.0))
     });
     let borders = places.borders.iter();
@@ -468,6 +475,11 @@ impl Window {
         let Server::Known(work) = &self.server else {
             return None;
         };
+        // Without its screen, nobody knows what the agent does now: the state is of before.
+        let terminal = self.terminals.iter().find(|t| Some(t.id) == pane)?;
+        if *terminal.contact() != Contact::Showing {
+            return None;
+        }
         let agent = work.statuses.iter().find(|agent| Some(agent.pane) == pane);
         agent.map(|agent| &agent.reported)
     }
@@ -485,7 +497,8 @@ impl Window {
             let home = self.home.as_deref();
             footer::folder(reported, &started.to_string_lossy(), &self.machine, home)
         });
-        let cursor = terminal.and_then(Terminal::cursor);
+        let shows = |t: &&Terminal| *t.contact() == Contact::Showing;
+        let cursor = terminal.filter(shows).and_then(Terminal::cursor);
         let says = footer::says(self.agent(focus), cursor, self.time);
         footer::view(folder, says, &self.theme)
     }
@@ -826,12 +839,11 @@ impl Window {
         sent.then_some(Answer(answer))
     }
 
-    /// The title bar, and the terminal under it. `room`: what the buttons of the window take at the right
-    /// end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, room: f32, shows: &Shows) -> El {
+    /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
+    /// take of it, at the right end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: f32, shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
-        let ink = rgb(if is_active { theme.ink } else { theme.quiet });
         let agent = self.agent(Some(id));
         let app = agent.and_then(|agent| agent.app.as_deref());
         let title = app.map_or_else(|| title(&pane.content), |app| agent::name(app).to_owned());
@@ -855,28 +867,34 @@ impl Window {
                 s.call("pane.close", Some(id), about(id));
             });
         let status = agent.map(|agent| agent.status);
-        let sign = agent::sign(status, is_active, theme.surface, theme, shows.shimmer);
+        let sign = Sign::of(agent).view(status, is_active, theme);
         let sign = match status {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
+        };
+        let (font, color) = match is_active {
+            true => (theme.strong, theme.ink),
+            false => (theme.font, theme.quiet),
+        };
+        let name = match status {
+            Some(ProgramStatus::Working) => {
+                // Between the sign and the button that closes it.
+                let room = width - (12.0 + 20.0 + 8.0) - (24.0 + 8.0 + buttons);
+                shows.shimmer.over(&title, font, theme.ink, room)
+            }
+            _ => text(title).font(font).color(rgb(color)).truncate(),
         };
         let bar = row()
             .w_full()
             .h(TITLE)
             .pl(12.0)
-            .pr(8.0 + room)
+            .pr(8.0 + buttons)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
             .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
             .child(sign)
-            .child(
-                text(title)
-                    .font(if is_active { theme.strong } else { theme.font })
-                    .color(ink)
-                    .ml(8.0)
-                    .truncate(),
-            )
+            .child(name.ml(8.0))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
