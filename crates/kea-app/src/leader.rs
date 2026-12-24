@@ -19,6 +19,8 @@ pub enum Action {
     NewTab,
     NextTab,
     PreviousTab,
+    /// Opens the panel.
+    Find,
 }
 
 /// What can come next, as the hints list it.
@@ -27,8 +29,8 @@ pub type Menu = &'static [Hint];
 /// One line of the hints: keys, and what they do.
 #[derive(Debug)]
 pub struct Hint {
-    says: &'static str,
-    keys: &'static [(char, Action)],
+    pub says: &'static str,
+    pub keys: &'static [(char, Action)],
 }
 
 const fn hint(says: &'static str, keys: &'static [(char, Action)]) -> Hint {
@@ -57,9 +59,10 @@ pub const KEYS: Menu = &[
     ),
     hint("Split down", &[('s', Action::Split(Direction::Down))]),
     hint("Close this pane", &[('x', Action::Close)]),
+    hint("New tab", &[('c', Action::NewTab)]),
     hint("Next tab", &[('n', Action::NextTab)]),
     hint("Previous tab", &[('p', Action::PreviousTab)]),
-    hint("New tab", &[('c', Action::NewTab)]),
+    hint("Find anything", &[('f', Action::Find)]),
 ];
 
 /// Where the leader is.
@@ -146,6 +149,11 @@ pub fn pressed(event: &KeyEvent, is_repeat: bool, takes_text: bool) -> Press {
         Some(c) => Press::Letter(c.to_ascii_lowercase()),
         None => Press::Other,
     }
+}
+
+/// How the panel names the way to do something by keys.
+pub fn written(key: char) -> String {
+    format!("ctrl+{ANYWHERE} {key}")
 }
 
 /// The room of the hints from the edges of the window, and their width.
@@ -256,6 +264,7 @@ mod tests {
             Action::NewTab,
             Action::NextTab,
             Action::PreviousTab,
+            Action::Find,
         ];
         for action in focus.iter().chain(&splits).chain(&others) {
             assert!(all.iter().any(|(_, has)| has == action), "{action:?}");

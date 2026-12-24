@@ -22,9 +22,10 @@ use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
-use crate::leader::{self, Action, Leader, Then};
+use crate::leader::{self, Action, Leader, Press, Then};
 use crate::link::{Link, Server, Wake, Want, Work, about};
 use crate::pane::{Contact, Pane};
+use crate::panel::{Choice, Lists, Panel};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
@@ -66,7 +67,7 @@ pub struct Window {
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
-    leader: Leader,
+    hears: Hears,
     clicked: Clicked,
     opens: Opens,
     moving: Moving,
@@ -127,6 +128,13 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
     Some(tab.id)
 }
 
+/// What hears a key before the program does. The leader opens the panel, and a choice there, Esc, or a
+/// click elsewhere leads back.
+enum Hears {
+    Leader(Leader),
+    Panel(Box<Panel>),
+}
+
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
 /// once, at the end. `No` becomes `Held`, that becomes `Sent` or `No`, and `Sent` becomes `No`.
 enum Moving {
@@ -150,6 +158,8 @@ enum Opens {
     Nothing,
     Pane(Answer),
     Tab(Answer),
+    /// A hidden pane that comes back to a tab.
+    Hidden(PaneId, Answer),
 }
 
 /// Of a command that changes the tab. When it is in, the window has the state from after it.
@@ -317,7 +327,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         w,
         h: footer::HEIGHT,
     };
-    let hints = (s.leader.waits()).map(|menu| leader::hints(menu, (w, h), theme));
+    let over = match &s.hears {
+        Hears::Leader(leader) => leader
+            .waits()
+            .map(|menu| leader::hints(menu, (w, h), theme)),
+        Hears::Panel(panel) => Some(panel.view((w, h), theme)),
+    };
     let window = el()
         .w_full()
         .h_full()
@@ -336,14 +351,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
             .child(at(area).px(24.0).center().children(says))
-            .children(hints);
+            .children(over);
     };
     let places = place(&layout, area);
     let shows = Shows {
         theme,
         cell: cell(theme),
-        // While the leader waits, an input method does not get the keys either.
-        has_keys: cx.window_focused() && s.leader.waits().is_none(),
+        // Else an input method would still write into the terminal.
+        has_keys: cx.window_focused() && over.is_none(),
         is_lit: s.is_lit,
         composed: &s.composed,
         shimmer,
@@ -382,7 +397,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(lines)
         .children(active)
         .children(grabs)
-        .children(hints)
+        .children(over)
 }
 
 /// The panes take the size of the window.
@@ -397,8 +412,14 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
     let press = leader::pressed(event, tx.key_repeat(), s.takes_text());
-    let (leader, then) = s.leader.press(press);
-    s.leader = leader;
+    let leader = match &s.hears {
+        Hears::Leader(leader) => *leader,
+        Hears::Panel(_) if press == Press::Leader => Leader::Off,
+        // For its text field.
+        Hears::Panel(_) => return false,
+    };
+    let (leader, then) = leader.press(press);
+    s.hears = Hears::Leader(leader);
     match then {
         Then::Program => {}
         // The system still gets its own, such as Cmd+Q.
@@ -447,7 +468,7 @@ impl Window {
             machine,
             time: footer::time(),
             home: std::env::home_dir(),
-            leader: Leader::Off,
+            hears: Hears::Leader(Leader::Off),
             opens: Opens::Nothing,
             moving: Moving::No,
             terminals: Vec::new(),
@@ -558,7 +579,7 @@ impl Window {
 
     /// A person chose this tab.
     pub fn open(&mut self, tab: TabId, now: f64) {
-        self.leader = Leader::Off;
+        self.hears = Hears::Leader(Leader::Off);
         self.opens = Opens::Nothing;
         self.show(Shown::Tab(tab), now);
     }
@@ -597,13 +618,17 @@ impl Window {
     /// Goes back to what the server says, where its answer is there.
     fn settle(&mut self, now: f64) -> bool {
         let mut is_new = false;
-        if let Opens::Pane(answer) | Opens::Tab(answer) = &mut self.opens
+        if let Opens::Pane(answer) | Opens::Tab(answer) | Opens::Hidden(_, answer) = &mut self.opens
             && let Some(result) = answer.take()
         {
             let id = |name| result.get(name).and_then(Value::as_u64);
             match std::mem::replace(&mut self.opens, Opens::Nothing) {
                 Opens::Pane(_) => id("pane").map(|id| self.choose(PaneId(id))),
                 Opens::Tab(_) => id("tab").map(|id| self.show(Shown::Tab(TabId(id)), now)),
+                Opens::Hidden(pane, _) => id("tab").map(|id| {
+                    self.show(Shown::Tab(TabId(id)), now);
+                    self.choose(pane);
+                }),
                 Opens::Nothing => None,
             };
             is_new = true;
@@ -636,7 +661,7 @@ impl Window {
     }
 
     fn click(&mut self, pane: PaneId) {
-        self.leader = Leader::Off;
+        self.hears = Hears::Leader(Leader::Off);
         self.choose(pane);
     }
 
@@ -656,12 +681,51 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self) -> bool {
+        if matches!(self.hears, Hears::Panel(_)) {
+            return true;
+        }
         let Some(tab) = self.tab() else {
             return !matches!(self.server, Server::Known(_));
         };
         let panes = place(&tab.layout, Rect::default()).panes;
         let focus = panes.iter().find(|(pane, _)| Some(pane.id) == self.focus());
         focus.is_none_or(|(pane, _)| !matches!(pane.content, Content::Empty))
+    }
+
+    /// Opens the panel.
+    pub fn find(&mut self, lists: Lists) {
+        if let Server::Known(work) = &self.server {
+            // It belongs to the pane below.
+            self.composed.clear();
+            self.hears = Hears::Panel(Box::new(Panel::new(work, lists)));
+        }
+    }
+
+    pub fn panel(&mut self) -> Option<&mut Panel> {
+        match &mut self.hears {
+            Hears::Panel(panel) => Some(panel),
+            Hears::Leader(_) => None,
+        }
+    }
+
+    /// The key that closes it can still be held, and its repeats are not for the program.
+    pub fn close_panel(&mut self) {
+        self.hears = Hears::Leader(Leader::Ended);
+    }
+
+    /// A person chose this in the panel.
+    pub fn pick(&mut self, choice: Choice, tx: &mut Tx) {
+        self.close_panel();
+        match choice {
+            Choice::Show(tab) => self.go(tab, tx),
+            Choice::BringBack(pane) => self.bring_back(pane),
+            Choice::Act(action) => self.act(action, tx),
+        }
+    }
+
+    fn bring_back(&mut self, pane: PaneId) {
+        let answer = self.call("pane.show", self.focus(), about(pane));
+        self.opens = answer.map_or(Opens::Nothing, |answer| Opens::Hidden(pane, answer));
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -700,6 +764,7 @@ impl Window {
             }
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
+            Action::Find => self.find(Lists::Everything),
         }
     }
 
@@ -725,8 +790,20 @@ impl Window {
             project.tabs.get(next as usize)
         });
         if let Some(tab) = next.map(|tab| tab.id) {
+            self.go(tab, tx);
+        }
+    }
+
+    /// Goes to a tab, if it is still there.
+    fn go(&mut self, tab: TabId, tx: &mut Tx) {
+        let Server::Known(work) = &self.server else {
+            return;
+        };
+        let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
+        if tabs.any(|there| there.id == tab) {
             let before = self.shown;
-            self.open(tab, tx.clock());
+            self.show(Shown::Tab(tab), tx.clock());
+            self.opens = Opens::Nothing;
             self.reveal(before, tx);
         }
     }
@@ -861,7 +938,7 @@ impl Window {
                     .group_color(rgb(theme.ink)),
             )
             .on_press(move |s: &mut Window| {
-                s.leader = Leader::Off;
+                s.hears = Hears::Leader(Leader::Off);
                 s.call("pane.close", Some(id), about(id));
             });
         let status = agent.map(|agent| agent.status);
@@ -1336,7 +1413,10 @@ pub mod tests {
         fake.frame();
         fake.mouse((100.0, 600.0), (100.0, 600.0));
         assert_eq!(fake.called(), []);
-        assert!(fake.window.state.leader.waits().is_some());
+        assert!(matches!(
+            fake.window.state.hears,
+            Hears::Leader(Leader::Waits(_))
+        ));
         fake.mouse((100.0, 100.0), (100.0, 100.0));
         fake.called();
         fake.presses("x");
@@ -1389,6 +1469,46 @@ pub mod tests {
         fake.has(tabs(&[10, 11, 12]));
         fake.did(json!({ "tab": 12, "pane": 112 }));
         assert_eq!(fake.window.state.shown, Shown::Tab(TabId(12)));
+    }
+
+    #[test]
+    fn a_hidden_pane_comes_back_from_the_panel_and_gets_the_keys() {
+        let mut fake = Fake::empty();
+        let projects = |tabs, panes: &[u64]| {
+            let mut shop = project(1, "shop", tabs);
+            shop.hidden = hidden(panes);
+            vec![shop]
+        };
+        let field = |fake: &mut Fake| {
+            let panel = fake.window.state.panel().map(|panel| panel.chosen());
+            panel.flatten()
+        };
+        fake.has(projects(vec![tab(10, &[1]), tab(11, &[2])], &[3, 4]));
+        fake.frame();
+        // The row below the two tabs.
+        fake.mouse((-100.0, 147.0), (-100.0, 147.0));
+        assert_eq!(field(&mut fake), Some(Choice::BringBack(PaneId(3))));
+        fake.called();
+        // While it is open, no key goes to the program or to the leader.
+        fake.presses("x ");
+        assert!(fake.typed_into().is_empty());
+        fake.window
+            .update(|s, tx| s.pick(Choice::BringBack(PaneId(4)), tx));
+        assert_eq!(fake.called(), [("pane.show", json!({ "pane": 4 }))]);
+        assert_eq!(field(&mut fake), None);
+        fake.has(projects(vec![tab(10, &[1]), tab(11, &[2, 4])], &[3]));
+        fake.did(json!({ "tab": 11 }));
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 4 }))]);
+        fake.presses("a");
+        assert_eq!(fake.typed_into(), [4]);
+        // The leader closes the panel, and a tab that is gone is no choice.
+        fake.presses("^f^");
+        assert!(fake.window.state.panel().is_none());
+        fake.presses("f");
+        fake.window
+            .update(|s, tx| s.pick(Choice::Show(TabId(99)), tx));
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
     }
 
     #[test]

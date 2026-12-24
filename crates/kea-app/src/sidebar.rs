@@ -17,6 +17,7 @@ use crate::agent::{self, Sign, word};
 use crate::draw::rgb;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::Work;
+use crate::panel::Lists;
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -452,7 +453,11 @@ impl Row<'_> {
                             .map(|sign| sign.view(self.status, self.is_current, theme)),
                     )
             }
-            Is::Hidden(id) => line.key(format!("hidden-{}", id.0)).pl(TAB + SIGN + GAP),
+            Is::Hidden(id) => line
+                .key(format!("hidden-{}", id.0))
+                .pl(TAB + SIGN + GAP)
+                .hover_fill(rgb(theme.selected).alpha(0.5))
+                .on_press(move |s: &mut Window| s.find(Lists::Hidden(id))),
         };
         let dot = self.status.and_then(|status| agent::dot(status, theme));
         line.pr(AFTER)

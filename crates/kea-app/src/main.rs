@@ -8,6 +8,7 @@ mod layout;
 mod leader;
 mod link;
 mod pane;
+mod panel;
 mod sidebar;
 mod terminal;
 mod theme;
