@@ -96,6 +96,10 @@ pub struct View {
     colors: ffi::RenderStateColors,
 }
 
+// SAFETY: As for `Screen`: the library binds none of these to a thread, and wants one call at a time.
+// It follows no pointer into a terminal but in `update`, which borrows the terminal.
+unsafe impl Send for View {}
+
 impl Drop for View {
     fn drop(&mut self) {
         // SAFETY: The library made each (or it is NULL, which is allowed), and it is freed once.
@@ -137,8 +141,18 @@ impl View {
         let mut colors = ffi::sized!(ffi::RenderStateColors);
         // SAFETY: COLORS is a sized `GhosttyRenderStateColors`.
         unsafe { self.get(ffi::RenderStateData::COLORS, &mut colors) }?;
-        self.colors = colors;
-        Ok(())
+        let before = std::mem::replace(&mut self.colors, colors);
+        let defaults = |c: &ffi::RenderStateColors| (parts(c.foreground), parts(c.background));
+        if defaults(&before) == defaults(&self.colors) {
+            return Ok(());
+        }
+        // The cells have these colours in them, and the library marks no row for them.
+        let all = ffi::RenderStateDirty::FULL;
+        // SAFETY: The state is valid, and DIRTY takes a `GhosttyRenderStateDirty`.
+        check("ghostty_render_state_set", unsafe {
+            let value = (&raw const all).cast();
+            ffi::ghostty_render_state_set(self.state, ffi::RenderStateOption::DIRTY, value)
+        })
     }
 
     /// Columns and rows.
@@ -445,14 +459,50 @@ mod tests {
             [([3; 3], none), ([7, 8, 9], none), ([1; 3], none)]
         );
         assert_eq!(colors[3].1, [3; 3]);
-        // The program changes the palette and the background.
-        screen.write(b"\x1b]4;1;rgb:0a/0b/0c\x1b\\\x1b]11;rgb:0d/0e/0f\x1b\\");
+        // The program changes the palette.
+        screen.write(b"\x1b]4;1;rgb:0a/0b/0c\x1b\\");
         let cells = &rows(&mut view, &mut screen)[0].1;
         assert_eq!(cells[0].color, [10, 11, 12]);
-        assert_eq!(
-            (cells[2].background, view.background()),
-            ([13, 14, 15], [13, 14, 15])
-        );
+    }
+
+    #[test]
+    fn all_rows_come_again_when_the_default_colours_change() {
+        let (mut screen, mut view) = (Screen::new(4, 2).unwrap(), View::new().unwrap());
+        screen.set_colors(&COLORS).unwrap();
+        // The cursor is on the second row, and the text on the first.
+        screen.write(b"a\r\n");
+        rows(&mut view, &mut screen);
+        for (change, text, background) in [
+            ("\x1b]10;rgb:07/08/09\x1b\\", [7, 8, 9], [2; 3]),
+            ("\x1b]11;rgb:0d/0e/0f\x1b\\", [7, 8, 9], [13, 14, 15]),
+            ("\x1b[?5h", [13, 14, 15], [7, 8, 9]),
+        ] {
+            screen.write(change.as_bytes());
+            let rows = rows(&mut view, &mut screen);
+            let (y, cells) = &rows[0];
+            assert_eq!(
+                (*y, cells[0].color, cells[0].background, view.background()),
+                (0, text, background, background),
+                "{change:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cursor_is_on_the_row_that_shows_it() {
+        let (mut screen, mut view) = (Screen::new(4, 3).unwrap(), View::new().unwrap());
+        let mut row = |screen: &mut Screen| {
+            view.update(screen).unwrap();
+            view.cursor().unwrap().map(|cursor| cursor.row)
+        };
+        screen.write(b"1\r\n2\r\n3\r\n4\r\n5\x1b[2;1H");
+        assert_eq!(row(&mut screen), Some(1));
+        screen.scroll(-1).unwrap();
+        assert_eq!(row(&mut screen), Some(2));
+        screen.scroll(-1).unwrap();
+        assert_eq!(row(&mut screen), None);
+        screen.scroll_to_end().unwrap();
+        assert_eq!(row(&mut screen), Some(1));
     }
 
     #[test]

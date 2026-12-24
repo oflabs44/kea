@@ -92,6 +92,26 @@ impl Key {
         text: None,
     };
 
+    /// Ctrl+[ is Escape, Ctrl+I is Tab, and Ctrl+M is Enter: in the old bytes they are the same key.
+    /// The library sends `ESC [ 91 ; 5 u` and the like even to a program that did not ask for it, as
+    /// Ghostty does. Vim, for one, needs the Escape.
+    fn old_name(&self) -> Option<Key> {
+        if self.modifiers & !ffi::MODS_ALT != ffi::MODS_CTRL {
+            return None;
+        }
+        let code = match self.text? {
+            '[' => ffi::Key::ESCAPE,
+            'i' => ffi::Key::TAB,
+            'm' => ffi::Key::ENTER,
+            _ => return None,
+        };
+        Some(Key {
+            code,
+            modifiers: self.modifiers & !ffi::MODS_CTRL,
+            text: None,
+        })
+    }
+
     fn typing(character: char, mut modifiers: ffi::Mods) -> Result<Key, ()> {
         if character.is_control() {
             return Err(());
@@ -150,7 +170,10 @@ impl Screen {
                     (&raw const alt).cast(),
                 )
             })?;
+            let asks_for_nothing = self.asks_for_no_keyboard()?;
             for key in keys {
+                let old = key.old_name().filter(|_| asks_for_nothing);
+                let key = old.as_ref().unwrap_or(key);
                 // Only programs that ask for it hear of the release.
                 for action in [ffi::KeyAction::PRESS, ffi::KeyAction::RELEASE] {
                     out.extend(encode(encoder, key, action)?);
@@ -161,6 +184,20 @@ impl Screen {
         // SAFETY: It is valid, and nothing uses it after this.
         unsafe { ffi::ghostty_key_encoder_free(encoder) };
         pressed.map(|()| out)
+    }
+
+    /// The program has not asked for a protocol that tells more of a key than the old bytes: that of
+    /// Kitty, `modifyOtherKeys`, or that of Windows (mode 9001).
+    fn asks_for_no_keyboard(&self) -> Result<bool, Error> {
+        use ffi::TerminalData as Data;
+        // SAFETY: KITTY_KEYBOARD_FLAGS is a `uint8_t`, and MODIFY_OTHER_KEYS_STATE_2 a `bool`.
+        let (kitty, others) = unsafe {
+            (
+                self.terminal.get::<u8>(Data::KITTY_KEYBOARD_FLAGS)?,
+                self.terminal.get::<bool>(Data::MODIFY_OTHER_KEYS_STATE_2)?,
+            )
+        };
+        Ok(kitty == 0 && !others && !self.mode(9001)?)
     }
 
     /// Whether a mode of the DEC kind (`ESC [ ? … h`) is on.
@@ -278,6 +315,13 @@ mod tests {
         ] {
             assert_eq!(pressed("", keys), bytes, "{keys}");
         }
+    }
+
+    #[test]
+    fn a_program_that_asks_for_nothing_gets_escape_tab_and_enter_from_ctrl() {
+        assert_eq!(pressed("", "ctrl+[ ctrl+i ctrl+m ctrl+h"), "\x1b\t\r\x08");
+        assert_eq!(pressed("", "ctrl+alt+["), "\x1b\x1b");
+        assert_eq!(pressed("\x1b[>1u", "ctrl+["), "\x1b[91;5u");
     }
 
     #[test]
