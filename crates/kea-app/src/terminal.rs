@@ -221,7 +221,7 @@ impl Terminal {
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
             (Contact::Over(why), _) => {
                 return Some(match &self.trouble {
-                    Some(trouble) => format!("{why} {trouble}").into(),
+                    Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
                     None => why.into(),
                 });
             }
