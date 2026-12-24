@@ -15,6 +15,10 @@ pub struct Theme {
     pub quiet: Rgb,
     /// The line around the active pane.
     pub active: Rgb,
+    /// What an agent does. Nothing else of Kea has the first of them.
+    pub needs_you: Rgb,
+    pub done: Rgb,
+    pub failed: Rgb,
     /// A cursor whose colour the program did not set.
     pub cursor: Rgb,
     /// The 16 colours that programs name: black, red, green, yellow, blue, magenta, cyan, white, and
@@ -23,6 +27,8 @@ pub struct Theme {
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
+    /// For the name of what one chose in a list.
+    pub medium: TextStyle,
     /// For terminals.
     pub mono: TextStyle,
 }
@@ -58,6 +64,9 @@ impl Default for Theme {
             ink: hex(0xe8e9e0),
             quiet: hex(0x9ca193),
             active: hex(0xa1b473),
+            needs_you: hex(0xfd9149),
+            done: hex(0x9cc685),
+            failed: hex(0xf47b74),
             cursor: hex(0xe8e9e0),
             ansi: [
                 0x33392c, 0xf47b74, 0x9cc685, 0xd6c480, 0x7fafe2, 0xcf9ed1, 0x7cced2, 0xd1d2c9,
@@ -67,6 +76,10 @@ impl Default for Theme {
             font,
             strong: TextStyle {
                 weight: 600.0,
+                ..font
+            },
+            medium: TextStyle {
+                weight: 500.0,
                 ..font
             },
             // Without ligatures: a character stays in its cell.

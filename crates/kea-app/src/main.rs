@@ -1,10 +1,11 @@
-//! The window of Kea. For now it shows one tab with all its panes.
+//! The window of Kea: a sidebar with the projects and their tabs, and the panes of one tab.
 
 mod draw;
 mod keys;
 mod layout;
 mod link;
 mod pane;
+mod sidebar;
 mod terminal;
 mod theme;
 #[cfg(feature = "timing")]
@@ -18,11 +19,12 @@ use std::process::ExitCode;
 use kea_client::{PaneId, Profile};
 
 const HELP: &str = "\
-Shows a tab of Kea in a window, with all its panes. The server must run.
+The window of Kea. The server must run.
 
-Usage: kea-app [--profile <name>] <pane>
+Usage: kea-app [--profile <name>] [<pane>]
 
-  <pane>            The number of a pane in the tab, as 'kea project show' says it
+  <pane>            Shows the tab with this pane first. 'kea project show' says its number
+                    (default: the first tab)
 
 Options:
   --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
@@ -54,7 +56,9 @@ fn main() -> ExitCode {
 }
 
 /// `None`: show the help.
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<(Profile, PaneId)>, String> {
+fn parse(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Option<(Profile, Option<PaneId>)>, String> {
     let (mut profile, mut pane) = (None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -68,6 +72,5 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<(Profile, Pa
             _ => return Err(format!("'{}' is not the number of a pane", arg.display())),
         }
     }
-    let pane = pane.ok_or("the number of a pane is missing")?;
     Ok(Some((Profile::choose(profile)?, pane)))
 }

@@ -1,14 +1,17 @@
-//! The window: it draws the panes of a tab, and gives the keys to the one that has the focus.
+//! The window: it draws the sidebar and the panes of a tab, and gives the keys to the pane that has the
+//! focus.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_client::{Content, Direction, Layout, Life, PaneId, Profile, Terminal as Program};
+use kea_client::{
+    Content, Direction, Layout, Life, PaneId, Profile, Tab, TabId, Terminal as Program,
+};
 use rune::text::{advance, measure};
 use rune::{
-    App, AppSpec, Chrome, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase, Tx,
-    WheelEvent, col, el, icon, row, spacer, text,
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
+    Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::json;
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -16,8 +19,9 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 use crate::draw::rgb;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
-use crate::link::{Link, Tab, Wake, Want, about};
-use crate::pane::Pane;
+use crate::link::{Link, Server, Wake, Want, Work, about};
+use crate::pane::{Contact, Pane};
+use crate::sidebar::{self, Folded, Shimmer, Sidebar};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
@@ -32,9 +36,12 @@ const BLINK: f64 = 0.53;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
+/// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
+/// of it, without the sidebar.
+const LEAST: (f32, f32) = (480.0, 320.0);
 
 /// The signs of the design (`docs/design/app.js`).
-static TERMINAL: Icon = Icon::svg(
+pub static TERMINAL: Icon = Icon::svg(
     "terminal",
     r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
 );
@@ -46,8 +53,12 @@ static CROSS: Icon = Icon::svg(
 pub struct Window {
     link: Link,
     theme: Theme,
-    /// As the server last said.
-    tab: Tab,
+    /// As it last said.
+    server: Server,
+    shown: Shown,
+    pub folded: Folded,
+    /// The name of the machine.
+    machine: String,
     clicked: Clicked,
     moving: Moving,
     /// The panes of the tab that have a terminal.
@@ -61,6 +72,50 @@ pub struct Window {
     is_lit: bool,
     /// It has been connecting for [`SLOW`].
     is_slow: bool,
+}
+
+/// The tab that the window shows. This is of the window alone: another one can show another tab.
+/// `With` and `First` become `Tab` when there is such a tab. When it goes, `Tab` becomes the one that takes
+/// its place in the project, or `First`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    /// The one that has this pane.
+    With(PaneId),
+    /// The first one that there is.
+    First,
+    Tab(TabId),
+}
+
+impl Shown {
+    /// After a change of the server. `before`: what it had, when the window knew it.
+    fn next(self, before: Option<&Work>, now: &Work) -> Shown {
+        let mut tabs = now.projects.iter().flat_map(|project| &project.tabs);
+        let found = match self {
+            Shown::With(pane) => tabs.find(|tab| has(&tab.layout, pane)),
+            Shown::First => tabs.next(),
+            Shown::Tab(shown) => {
+                if tabs.any(|tab| tab.id == shown) {
+                    return self;
+                }
+                return match before.and_then(|before| neighbour(shown, before, now)) {
+                    Some(tab) => Shown::Tab(tab),
+                    None => Shown::First.next(None, now),
+                };
+            }
+        };
+        found.map_or(self, |tab| Shown::Tab(tab.id))
+    }
+}
+
+/// The tab that is now where this one was in its project, or else the last one there.
+fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
+    let (project, at) = before.projects.iter().find_map(|project| {
+        let at = project.tabs.iter().position(|tab| tab.id == gone)?;
+        Some((project.id, at))
+    })?;
+    let project = now.projects.iter().find(|now| now.id == project)?;
+    let tab = project.tabs.get(at).or(project.tabs.last())?;
+    Some(tab.id)
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -89,23 +144,26 @@ impl Answer {
     }
 }
 
-/// Until the window closes. It shows the tab that has this pane.
-pub fn run(profile: Profile, pane: PaneId) -> Result<(), String> {
+/// Until the window closes. It begins with the tab that has this pane, or with the first one.
+pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
     let mut spec = AppSpec::without_init("Kea", (1000.0, 660.0), view);
     spec.poll = Some(poll);
     spec.fonts = FONTS;
+    spec.min_size = Some(LEAST);
     // A key goes to the program when it comes, and not with the next frame.
     let app = App::new(spec).keyboard_dispatch(KeyboardDispatch::Immediate);
-    // On a Mac, the title bar of the system. Without this, its buttons are on top of the first row.
-    let app = app.chrome(Chrome {
-        full_size_content: false,
-        ..Chrome::DEFAULT
-    });
+    // On a Mac, the window has no bar of the system, and its buttons are at the top of the sidebar. A
+    // desktop that draws the frame itself, such as Hyprland, keeps its own.
+    let app = app.titlebar(Titlebar::new(TITLE).traffic_lights(14.0, 12.0));
     let handle = app.handle();
     let wake: Wake = Arc::new(move || {
         handle.update_urgent(|_, _| {});
     });
-    let window = Window::new(Link::open(profile, pane, wake)?);
+    let window = Window::new(
+        Link::open(profile, wake)?,
+        pane.map_or(Shown::First, Shown::With),
+        sidebar::machine(),
+    );
     #[cfg(feature = "timing")]
     let app = crate::timing::watch(app);
     // Rune reads arguments of its own if it gets none here.
@@ -120,17 +178,23 @@ pub fn run(profile: Profile, pane: PaneId) -> Result<(), String> {
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
-    // Before the tab: the link gives the tab first and the answer after it. An answer that is taken
-    // with the tab of before would give the keys to the old pane for a frame.
+    // Before the state: the link gives the state first and the answer after it. An answer that is
+    // taken with the state of before would give the keys to the old pane for a frame.
     let mut is_new = s.settle();
-    let tab = {
+    let server = {
         // `Receiver::has_changed` would miss the last words of a connection that ended.
-        let tab = s.link.tab.borrow_and_update();
-        tab.has_changed().then(|| tab.clone())
+        let server = s.link.server.borrow_and_update();
+        server.has_changed().then(|| server.clone())
     };
-    is_new |= tab.is_some();
-    if let Some(tab) = tab {
-        s.follow(tab, now);
+    is_new |= server.is_some();
+    if let Some(server) = server {
+        let shown = s.shown;
+        s.follow(server, now);
+        if let Shown::Tab(tab) = s.shown
+            && s.shown != shown
+        {
+            tx.scroll_into_view(format!("tab-{}", tab.0));
+        }
     }
     let ending = s.ending();
     for terminal in &mut s.terminals {
@@ -147,7 +211,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(next);
     }
     let was_lit = std::mem::replace(&mut s.is_lit, is_lit || !blinks);
-    let connects = s.tab == Tab::Connecting;
+    let connects = s.server == Server::Connecting;
     if connects && now < SLOW {
         tx.wake_at(SLOW);
     }
@@ -175,14 +239,39 @@ fn at(place: Rect) -> El {
     el().absolute(place.x, place.y).size(place.w, place.h)
 }
 
+/// The place of the panes in a window of this size: beside the sidebar, where there is room for it.
+fn beside(w: f32, h: f32) -> Rect {
+    let x = if w < LEAST.0 { 0.0 } else { sidebar::WIDTH };
+    Rect {
+        x,
+        y: 0.0,
+        w: w - x,
+        h,
+    }
+}
+
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
+    // Else a light desktop gives dark window buttons, on our dark surface.
+    cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
-    let area = Rect {
-        w,
-        h,
-        ..Rect::default()
-    };
+    let area = beside(w, h);
+    // The buttons of the window, where the app has to leave room for them.
+    let buttons = cx.chrome_insets();
+    let sidebar = (area.x > 0.0).then(|| {
+        let sidebar = Sidebar {
+            machine: &s.machine,
+            rows: match &s.server {
+                Server::Known(work) => sidebar::rows(work, s.tab().map(|tab| tab.id), &s.folded),
+                Server::Connecting | Server::Unreachable(_) => Vec::new(),
+            },
+            folded: &s.folded,
+            has_top: buttons.height > 0.0,
+            height: h,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
+        };
+        sidebar.view(theme)
+    });
     let window = el()
         .w_full()
         .h_full()
@@ -190,20 +279,15 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .clip_y()
         // A terminal does not fade between two screens, and a pane is there at once.
         .instant_changes()
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .fill(rgb(theme.surface))
-        .on_layout_tx(fit);
+        .on_layout_tx(fit)
+        .children(sidebar);
     let Some(layout) = s.layout() else {
-        let says = match &s.tab {
-            Tab::Nothing(why) => Some(why.as_str()),
-            Tab::Connecting if s.is_slow => Some("Connecting…"),
-            Tab::Connecting | Tab::Showing { .. } => None,
-        };
-        let says = says.map(|says| {
-            text(says.to_owned())
-                .font(theme.font)
-                .color(rgb(theme.quiet))
-        });
-        return window.center().children(says);
+        let says = s
+            .says()
+            .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
+        return window.child(at(area).px(24.0).center().children(says));
     };
     let places = place(&layout, area);
     let shows = Shows {
@@ -215,8 +299,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
+        let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
+        let room = if is_under_buttons {
+            buttons.trailing
+        } else {
+            0.0
+        };
         at(*place)
-            .child(s.pane(pane, &shows))
+            .child(s.pane(pane, room, &shows))
             .key(format!("pane-{}", pane.id.0))
     });
     let borders = places.borders.iter();
@@ -224,8 +314,9 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // An only pane is the active one without a sign.
     let active = (places.panes.iter())
         .find(|(pane, _)| Some(pane.id) == s.focus() && !places.borders.is_empty());
-    let active = active
-        .map(|(_, place)| at(layout::frame(*place, area)).border(layout::LINE, rgb(theme.active)));
+    let active = active.map(|(_, place)| {
+        at(layout::frame(*place, (w, h))).border(layout::LINE, rgb(theme.active))
+    });
     let grabs = places.borders.iter().map(|border| {
         let grabbed = border.clone();
         at(border.grab)
@@ -247,12 +338,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
 fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
     // This frame has the new places. The next output draws the rows for them.
     tx.live_only();
-    let area = Rect {
-        w,
-        h,
-        ..Rect::default()
-    };
-    s.area = Some((area, tx.scale()));
+    s.area = Some((beside(w, h), tx.scale()));
     s.resize();
 }
 
@@ -288,11 +374,14 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
 }
 
 impl Window {
-    fn new(link: Link) -> Window {
+    fn new(link: Link, shown: Shown, machine: String) -> Window {
         Window {
             link,
             theme: Theme::default(),
-            tab: Tab::Connecting,
+            server: Server::Connecting,
+            shown,
+            folded: Folded::default(),
+            machine,
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
@@ -304,11 +393,41 @@ impl Window {
         }
     }
 
-    /// As it is drawn: with the border where a person moved it. `None`: there is no tab.
-    fn layout(&self) -> Option<Cow<'_, Layout>> {
-        let Tab::Showing { layout, .. } = &self.tab else {
+    /// `None`: there is nothing to show, and [`Window::says`] has the reason.
+    fn tab(&self) -> Option<&Tab> {
+        let (Server::Known(work), Shown::Tab(shown)) = (&self.server, self.shown) else {
             return None;
         };
+        let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
+        tabs.find(|tab| tab.id == shown)
+    }
+
+    /// What the window says in the place of a tab.
+    fn says(&self) -> Option<String> {
+        let work = match &self.server {
+            Server::Known(work) => work,
+            Server::Unreachable(why) => return Some(why.clone()),
+            Server::Connecting => return self.is_slow.then(|| "Connecting…".to_owned()),
+        };
+        let mut hidden = work.projects.iter().flat_map(|project| &project.hidden);
+        Some(match self.shown {
+            Shown::With(pane) if hidden.any(|hidden| hidden.pane.id == pane) => format!(
+                "Pane {0} is hidden. Bring it back with 'kea pane show {0}'.",
+                pane.0
+            ),
+            Shown::With(pane) => format!("There is no pane {}.", pane.0),
+            Shown::First | Shown::Tab(_) if work.projects.is_empty() => {
+                "There is no project. Make one with 'kea project new <name>'.".to_owned()
+            }
+            Shown::First | Shown::Tab(_) => {
+                "There is no tab. Open one with 'kea tab new <project>'.".to_owned()
+            }
+        })
+    }
+
+    /// As it is drawn: with the border where a person moved it. `None`: there is no tab.
+    fn layout(&self) -> Option<Cow<'_, Layout>> {
+        let layout = &self.tab()?.layout;
         match &self.moving {
             Moving::No => Some(Cow::Borrowed(layout)),
             Moving::Held(_, moved) | Moving::Sent(moved, _) => {
@@ -319,20 +438,43 @@ impl Window {
         }
     }
 
-    /// Takes what the server says about the tab.
-    fn follow(&mut self, tab: Tab, now: f64) {
-        let before = self.focus();
-        self.tab = tab;
+    /// Takes what the server says.
+    fn follow(&mut self, server: Server, now: f64) {
+        let focus = self.focus();
+        let before = std::mem::replace(&mut self.server, server);
+        if let Server::Known(work) = &self.server {
+            let before = match &before {
+                Server::Known(before) => Some(&**before),
+                Server::Connecting | Server::Unreachable(_) => None,
+            };
+            let shown = self.shown.next(before, work);
+            self.show(shown, now);
+        }
         // Unfinished text of an input method does not move to another pane.
-        if self.focus() != before {
+        if self.focus() != focus {
             self.composed.clear();
         }
-        let Tab::Showing { layout, .. } = &self.tab else {
+    }
+
+    /// A person chose this tab.
+    pub fn open(&mut self, tab: TabId, now: f64) {
+        self.show(Shown::Tab(tab), now);
+    }
+
+    fn show(&mut self, shown: Shown, now: f64) {
+        if self.shown != shown {
+            // All of this belongs to the tab before.
+            self.composed.clear();
+            self.clicked = Clicked::No;
+            self.moving = Moving::No;
+            self.shown = shown;
+        }
+        let Some(layout) = self.tab().map(|tab| tab.layout.clone()) else {
             self.terminals.clear();
             return;
         };
-        let places = place(layout, Rect::default());
-        self.terminals.retain(|terminal| has(layout, terminal.id));
+        let places = place(&layout, Rect::default());
+        self.terminals.retain(|terminal| has(&layout, terminal.id));
         for (pane, _) in &places.panes {
             if !matches!(pane.content, Content::Terminal(_))
                 || self.terminals.iter().any(|terminal| terminal.id == pane.id)
@@ -341,8 +483,10 @@ impl Window {
             }
             // Without memory for it, the pane stays empty.
             if let Ok((half, reader)) = Pane::new(self.theme.terminal()) {
+                if !self.link.want(Want::Show(pane.id, Box::new(reader))) {
+                    half.shown().contact = Contact::Over("Not connected.".to_owned());
+                }
                 self.terminals.push(Terminal::new(pane.id, half, now));
-                self.link.want(Want::Show(pane.id, Box::new(reader)));
             }
         }
         self.resize();
@@ -369,9 +513,7 @@ impl Window {
 
     /// The pane that gets the keys.
     fn focus(&self) -> Option<PaneId> {
-        let Tab::Showing { layout, focus } = &self.tab else {
-            return None;
-        };
+        let Tab { layout, focus, .. } = self.tab()?;
         let clicked = match self.clicked {
             Clicked::Sent(pane, _) => Some(pane),
             Clicked::No => None,
@@ -411,10 +553,10 @@ impl Window {
 
     /// The panes that somebody ended, and that are not gone yet.
     fn ending(&self) -> Vec<PaneId> {
-        let Tab::Showing { layout, .. } = &self.tab else {
+        let Some(tab) = self.tab() else {
             return Vec::new();
         };
-        let panes = place(layout, Rect::default()).panes.into_iter();
+        let panes = place(&tab.layout, Rect::default()).panes.into_iter();
         let ending = panes.filter(|(pane, _)| {
             matches!(&pane.content, Content::Terminal(program) if program.state == Life::Ending)
         });
@@ -489,8 +631,9 @@ impl Window {
         sent.then_some(Answer(answer))
     }
 
-    /// The title bar, and the terminal under it.
-    fn pane(&self, pane: &kea_client::Pane, shows: &Shows) -> El {
+    /// The title bar, and the terminal under it. `room`: what the buttons of the window take at the right
+    /// end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, room: f32, shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
         let ink = rgb(if is_active { theme.ink } else { theme.quiet });
@@ -521,7 +664,7 @@ impl Window {
             .w_full()
             .h(TITLE)
             .pl(12.0)
-            .pr(8.0)
+            .pr(8.0 + room)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
@@ -613,7 +756,7 @@ impl Window {
 }
 
 /// The name of what is in a pane.
-fn title(content: &Content) -> String {
+pub fn title(content: &Content) -> String {
     match content {
         Content::Terminal(Program { command, .. }) => {
             let path = std::ffi::OsString::from(command.clone());
@@ -626,23 +769,49 @@ fn title(content: &Content) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
     use crate::pane::Reader;
-    use kea_client::Axis;
+    use kea_client::{Axis, Project, ProjectId};
     use tokio::sync::{mpsc, watch};
 
-    /// A window of 1000 by 660 points without a screen and without a server.
+    pub fn tab(id: u64, panes: &[u64]) -> Tab {
+        let layout = match panes {
+            [one] => pane(*one),
+            _ => split(Axis::Row, panes.iter().map(|id| (1000, pane(*id)))),
+        };
+        Tab {
+            id: TabId(id),
+            name: None,
+            layout: with_programs(layout),
+            focus: Some(PaneId(panes[0])),
+        }
+    }
+
+    pub fn project(id: u64, name: &str, tabs: Vec<Tab>) -> Project {
+        Project {
+            id: ProjectId(id),
+            name: name.to_owned(),
+            folders: Vec::new(),
+            tabs,
+            hidden: Vec::new(),
+            worker: None,
+        }
+    }
+
+    /// Without a screen and without a server. Beside the sidebar are 1000 by 660 points.
     struct Fake {
         window: rune::Runtime<Window>,
-        server: watch::Sender<Tab>,
+        server: watch::Sender<Server>,
         wants: mpsc::UnboundedReceiver<Want>,
         readers: Vec<(u64, Reader)>,
         /// Of the commands that the server did not answer.
         waits: Vec<oneshot::Sender<()>>,
         now: f64,
     }
+
+    const SIDE: f32 = sidebar::WIDTH;
 
     /// Each pane gets a terminal.
     fn with_programs(mut layout: Layout) -> Layout {
@@ -662,28 +831,40 @@ mod tests {
     }
 
     impl Fake {
+        /// It shows a tab with this layout.
         fn new(focus: u64, layout: Layout) -> Fake {
-            let (link, server, wants) = Link::fake();
-            let window = Window::new(link);
-            let env = rune::Env::new(true, 1.0);
-            let mut fake = Fake {
-                window: rune::Runtime::new(window, view, (1000.0, 660.0), env),
-                server,
-                wants,
-                readers: Vec::new(),
-                waits: Vec::new(),
-                now: 0.0,
-            };
+            let mut fake = Fake::empty();
             fake.shows(focus, layout);
             // The first layout is told with the next frame.
             fake.frame();
             fake
         }
 
-        fn shows(&mut self, focus: u64, layout: Layout) {
-            let (layout, focus) = (with_programs(layout), Some(PaneId(focus)));
-            self.server.send_replace(Tab::Showing { layout, focus });
+        fn empty() -> Fake {
+            let (link, server, wants) = Link::fake();
+            let window = Window::new(link, Shown::First, "pc".to_owned());
+            let env = rune::Env::new(true, 1.0);
+            Fake {
+                window: rune::Runtime::new(window, view, (SIDE + 1000.0, 660.0), env),
+                server,
+                wants,
+                readers: Vec::new(),
+                waits: Vec::new(),
+                now: 0.0,
+            }
+        }
+
+        fn has(&mut self, projects: Vec<Project>) {
+            let statuses = Vec::new();
+            let work = Work { projects, statuses };
+            self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
+        }
+
+        fn shows(&mut self, focus: u64, layout: Layout) {
+            let mut tab = tab(100, &[focus]);
+            tab.layout = with_programs(layout);
+            self.has(vec![project(1000, "shop", vec![tab])]);
         }
 
         /// The window hears that all commands are done, or that they failed.
@@ -702,7 +883,9 @@ mod tests {
             self.now += 1.0 / 60.0;
         }
 
+        /// From the left edge of the panes. Below 0 is the sidebar.
         fn mouse(&mut self, from: (f32, f32), to: (f32, f32)) {
+            let [from, to] = [from, to].map(|(x, y)| (SIDE + x, y));
             self.window.pointer_move(from.0, from.1);
             self.frame();
             self.window.pointer_down(from.0, from.1);
@@ -772,11 +955,7 @@ mod tests {
             fake.shows(1, nested());
             fake.types("c");
             assert_eq!(fake.typed_into(), [pane]);
-            fake.server.send_modify(|tab| {
-                if let Tab::Showing { focus, .. } = tab {
-                    *focus = Some(PaneId(pane));
-                }
-            });
+            fake.shows(pane, nested());
             fake.answers();
             fake.types("d");
             assert_eq!(fake.typed_into(), [pane]);
@@ -793,6 +972,74 @@ mod tests {
         fake.answers();
         fake.types("f");
         assert_eq!(fake.typed_into(), [3]);
+    }
+
+    #[test]
+    fn a_click_in_the_sidebar_shows_that_tab_and_gives_it_the_keys() {
+        let mut fake = Fake::empty();
+        let projects = || {
+            let shop = project(1, "shop", vec![tab(10, &[1]), tab(11, &[2, 3])]);
+            vec![shop, project(2, "bar", vec![tab(20, &[4])])]
+        };
+        fake.has(projects());
+        fake.frame();
+        fake.types("a");
+        assert_eq!(fake.typed_into(), [1]);
+        // The rows: the machine until 38, `shop` from 44, its tabs from 72 and 102, `bar` from 146, and
+        // its tab from 174.
+        let press = |fake: &mut Fake, y| fake.mouse((-100.0, y), (-100.0, y));
+        for (y, shown, pane) in [(117.0, 11, 2), (189.0, 20, 4), (87.0, 10, 1)] {
+            fake.readers.clear();
+            press(&mut fake, y);
+            assert_eq!(fake.window.state.shown, Shown::Tab(TabId(shown)));
+            fake.types("b");
+            assert_eq!(fake.typed_into(), [pane]);
+        }
+        // Folded, `bar` is where the first tab was, and the window still shows the same tab.
+        press(&mut fake, 58.0);
+        press(&mut fake, 97.0);
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(10)));
+        assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn when_its_tab_is_closed_the_window_shows_the_one_that_takes_its_place() {
+        let mut fake = Fake::empty();
+        let both = |tabs: &[u64]| {
+            let tabs = tabs.iter().map(|id| tab(*id, &[id + 100])).collect();
+            vec![
+                project(1, "bar", vec![tab(9, &[109])]),
+                project(2, "shop", tabs),
+            ]
+        };
+        // It has said nothing of a tab yet, and then the first one comes.
+        fake.has(vec![]);
+        assert!(fake.window.state.says().unwrap().contains("project new"));
+        fake.has(vec![project(1, "bar", vec![])]);
+        assert!(fake.window.state.says().unwrap().contains("tab new"));
+        fake.has(both(&[10, 11, 12]));
+        assert_eq!(fake.window.state.shown, Shown::Tab(TabId(9)));
+
+        fake.window.state.open(TabId(11), 0.0);
+        for (left, shown) in [(&[10, 12][..], 12), (&[10], 10), (&[], 9)] {
+            fake.has(both(left));
+            assert_eq!(fake.window.state.shown, Shown::Tab(TabId(shown)));
+            fake.types("a");
+            assert_eq!(fake.typed_into(), [shown + 100]);
+            fake.readers.clear();
+        }
+    }
+
+    #[test]
+    fn the_window_waits_for_the_tab_of_its_pane() {
+        let mut work = Work {
+            projects: vec![project(1, "shop", vec![tab(10, &[1])])],
+            ..Work::default()
+        };
+        let asked = Shown::With(PaneId(2));
+        assert_eq!(asked.next(None, &work), asked);
+        work.projects[0].tabs.push(tab(11, &[3, 2]));
+        assert_eq!(asked.next(None, &work), Shown::Tab(TabId(11)));
     }
 
     #[test]
