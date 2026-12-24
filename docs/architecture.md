@@ -146,6 +146,7 @@ kea = "/home/me/bin/kea"
 profile = "dev"
 ```
 
+- **A name that is not in the file** goes to `ssh` as it is, as the one address. So `--on` takes any name that works with `ssh`, and the file is only for more addresses, a `kea` path, or a profile.
 - **Addresses** go to `ssh` in this order. The next one begins when the one before failed, or after 1 second, so a dead one does not cost its whole 10 seconds. Keys, ports, and ways around, such as a Cloudflare tunnel, are in `~/.ssh/config`.
 - **`kea`** is only for a place where Kea does not look. It looks on the PATH, which is short for a command over SSH, and then in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before it is asked anything, so nobody types into the wrong machine. A command that needs a server can still start one there, when none ran. `kea machine forget <name>` is for a machine that really has a new Kea.

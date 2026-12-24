@@ -340,10 +340,20 @@ fn a_way_that_does_not_work_says_why() {
             .2
             .contains("must be updated")
     );
-    let out = near.kea(&["--on", "mac", "project", "list"]);
+    // A name that is not in the settings goes to `ssh` as it is.
+    near.host("other", "echo 'no way to other' >&2; exit 255");
+    let out = near.kea(&["--on", "other", "project", "list"]);
     let why = String::from_utf8(out.stderr).unwrap();
     assert!(
-        out.status.code() == Some(2) && why.contains("It has: pc"),
+        out.status.code() == Some(3)
+            && why.contains("no way to other")
+            && why.contains("'other' is in no settings file"),
+        "{why}"
+    );
+    let out = near.kea(&["--on", "-oProxyCommand=x", "project", "list"]);
+    let why = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.code() == Some(2) && why.contains("no name that ssh takes"),
         "{why}"
     );
 }

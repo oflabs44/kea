@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::Profile;
-use crate::machine::Machine;
+use crate::machine::{From, Machine};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +36,23 @@ pub fn machines(profile: &Profile) -> Result<Vec<Machine>, String> {
     };
     let known = profile.folder()?.join("machines");
     read(&text, profile, &known).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// A machine that is not in the settings: its name goes to `ssh` as the one address, so any name
+/// that works with `ssh` works here. `None`: it is no such name.
+pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, String> {
+    // It also becomes the name of a file.
+    if check_address(name).is_err() || name.contains('/') || name.starts_with('.') {
+        return Ok(None);
+    }
+    Ok(Some(Machine {
+        known: profile.folder()?.join("machines").join(name),
+        name: name.to_owned(),
+        addresses: vec![name.to_owned()],
+        kea: None,
+        profile: profile.clone(),
+        from: From::Name,
+    }))
 }
 
 fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, String> {
@@ -78,6 +95,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             addresses,
             kea,
             profile: theirs,
+            from: From::Settings,
         })
     };
     settings.machines.into_iter().map(machine).collect()
