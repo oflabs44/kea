@@ -58,6 +58,8 @@ Left for later, not built:
 
 The Rune window: machines and projects in a sidebar, tabs, panes, native terminals, floating panes, hidden panes. The leader, the hints, the command panel. Settings and themes that apply when saved.
 
+The look follows [the design](design/README.md) that Oladayo accepted as the starting point on 24 December 2026. Its HTML is a picture, not code to port.
+
 From the trials: the typing limit is measured at the same moment as plain SSH on the same network.
 
 **You can try:** a day of terminal and agent work in Kea in place of Rex, on the Mac, with projects on the PC.

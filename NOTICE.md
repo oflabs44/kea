@@ -102,3 +102,17 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+# In the design
+
+`docs/design` is a picture of the window, not a part of the program.
+
+| What | From | Licence |
+| --- | --- | --- |
+| `f/instrument-sans-latin-wght-normal.woff2`, and its copy in `kea-design.html` | Instrument Sans | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
+| `f/jetbrains-mono-latin-wght-normal.woff2`, and its copy in `kea-design.html` | JetBrains Mono | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
+| The file icons in `app.js` | Material Icon Theme | MIT: `docs/design/licences/MaterialIconTheme-LICENSE.txt` |
+| The Claude logo in `app.js` | Simple Icons | Not checked yet: the logo is a mark of Anthropic |
+| The Pi logo in `app.js` | pi.dev | Not checked yet |
+
+Check the terms of the two logos before the app ships them.
