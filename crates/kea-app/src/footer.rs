@@ -92,7 +92,8 @@ pub fn view(folder: Option<String>, says: Option<String>, theme: &Theme) -> El {
     let ink = rgb(theme.ink);
     let folder = folder.map(|folder| {
         let folder = text(folder).font(theme.font).color(ink);
-        folder.min_w(0.0).truncate()
+        // The end of a folder says the most.
+        folder.min_w(0.0).truncate_head()
     });
     row()
         .px(14.0)

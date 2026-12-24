@@ -278,7 +278,6 @@ impl Terminal {
             .children(composed)
     }
 
-    #[cfg(all(feature = "timing", target_os = "macos"))]
     pub fn contact(&self) -> &Contact {
         &self.contact
     }

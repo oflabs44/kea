@@ -13,7 +13,7 @@ use kea_client::{
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
-    ResizeSync, Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
+    ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::json;
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -49,6 +49,9 @@ static CROSS: Icon = Icon::svg(
     "cross",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
+
+/// The timer for the footer's next minute.
+const MINUTE: WakeKey = WakeKey::new(1);
 
 pub struct Window {
     link: Link,
@@ -223,7 +226,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some(since) = s.agent(s.focus()).and_then(footer::counts_from) {
         let (minutes, left) = footer::minutes(since, time);
         is_new |= minutes != footer::minutes(since, before).0;
-        tx.wake_at(now + left as f64);
+        // With a key: else each look adds a timer for the same minute.
+        tx.wake_at_key(MINUTE, now + left as f64);
     }
     let connects = s.server == Server::Connecting;
     if connects && now < SLOW {
@@ -437,6 +441,11 @@ impl Window {
         let Server::Known(work) = &self.server else {
             return None;
         };
+        // Without its screen, nobody knows what the agent does now: the state is of before.
+        let terminal = self.terminals.iter().find(|t| Some(t.id) == pane)?;
+        if *terminal.contact() != Contact::Showing {
+            return None;
+        }
         let agent = work.statuses.iter().find(|agent| Some(agent.pane) == pane);
         agent.map(|agent| &agent.reported)
     }
@@ -454,7 +463,8 @@ impl Window {
             let home = self.home.as_deref();
             footer::folder(reported, &started.to_string_lossy(), &self.machine, home)
         });
-        let cursor = terminal.and_then(Terminal::cursor);
+        let shows = |t: &&Terminal| *t.contact() == Contact::Showing;
+        let cursor = terminal.filter(shows).and_then(Terminal::cursor);
         let says = footer::says(self.agent(focus), cursor, self.time);
         footer::view(folder, says, &self.theme)
     }
