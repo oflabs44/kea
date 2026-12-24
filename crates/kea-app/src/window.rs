@@ -120,16 +120,18 @@ pub fn run(profile: Profile, pane: PaneId) -> Result<(), String> {
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
+    // Before the tab: the link gives the tab first and the answer after it. An answer that is taken
+    // with the tab of before would give the keys to the old pane for a frame.
+    let mut is_new = s.settle();
     let tab = {
         // `Receiver::has_changed` would miss the last words of a connection that ended.
         let tab = s.link.tab.borrow_and_update();
         tab.has_changed().then(|| tab.clone())
     };
-    let mut is_new = tab.is_some();
+    is_new |= tab.is_some();
     if let Some(tab) = tab {
         s.follow(tab, now);
     }
-    is_new |= s.settle();
     let ending = s.ending();
     for terminal in &mut s.terminals {
         is_new |= terminal.take();
@@ -319,7 +321,12 @@ impl Window {
 
     /// Takes what the server says about the tab.
     fn follow(&mut self, tab: Tab, now: f64) {
+        let before = self.focus();
         self.tab = tab;
+        // Unfinished text of an input method does not move to another pane.
+        if self.focus() != before {
+            self.composed.clear();
+        }
         let Tab::Showing { layout, .. } = &self.tab else {
             self.terminals.clear();
             return;

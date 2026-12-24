@@ -198,7 +198,8 @@ impl Terminal {
     /// What Kea says at the bottom of the pane.
     pub fn notice(&self) -> Option<&str> {
         match (&self.contact, self.waits) {
-            (_, Waits::End) if self.is_slow => Some("Ending what runs here…"),
+            // Nothing else: how its program ended would only flash before the pane goes.
+            (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
             (Contact::Over(why), _) => Some(why),
             _ => self.trouble.as_deref(),

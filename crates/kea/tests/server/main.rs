@@ -907,6 +907,31 @@ fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
     assert_eq!(home.serve().client().state().projects.len(), 2);
 }
 
+/// A state from before tabs had a focus.
+#[test]
+fn a_state_without_a_focus_keeps_its_panes() {
+    fn forget(value: &mut serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(map) => {
+                usize::from(map.remove("focus").is_some())
+                    + map.values_mut().map(forget).sum::<usize>()
+            }
+            serde_json::Value::Array(all) => all.iter_mut().map(forget).sum(),
+            _ => 0,
+        }
+    }
+    let home = Home::new();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    home.call(&["tab", "new", "shop"]);
+    server.kill();
+    let mut state = serde_json::from_slice(&fs::read(home.state_file()).unwrap()).unwrap();
+    assert_eq!(forget(&mut state), 1);
+    fs::write(home.state_file(), state.to_string()).unwrap();
+    let tabs = &home.serve().client().state().projects[0].tabs;
+    assert_eq!((tabs.len(), tabs[0].focus), (1, None));
+}
+
 #[test]
 fn a_disk_that_takes_nothing_is_told_and_tried_again() {
     let home = Home::new();
