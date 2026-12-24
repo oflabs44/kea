@@ -46,7 +46,7 @@ The window writes that file when it is not there. A change works when you save i
 
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1);
-    #[cfg(all(feature = "timing", target_os = "macos"))]
+    #[cfg(feature = "timing")]
     let args = timing::press::args(args);
     let (profile, machine, pane) = match parse(args) {
         Ok(Some(asked)) => asked,

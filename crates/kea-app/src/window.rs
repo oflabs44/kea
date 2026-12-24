@@ -275,6 +275,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         .on_ime(on_ime)
         // Else a key after the way back to the window would still be Kea's.
         .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
+            #[cfg(all(feature = "timing", target_os = "linux"))]
+            crate::timing::press::system::focus(has);
             // An open panel stays.
             if !has && matches!(s.hears, Hears::Leader(_)) {
                 s.hears = Hears::Leader(Leader::Off);
@@ -1609,7 +1611,7 @@ impl Window {
     }
 
     /// How the active pane is connected. `None`: the window has no pane yet.
-    #[cfg(all(feature = "timing", target_os = "macos"))]
+    #[cfg(feature = "timing")]
     pub fn contact(&self) -> Option<crate::pane::Contact> {
         let focus = self.focus()?;
         let terminal = self.terminals.iter().find(|t| t.id == focus)?;

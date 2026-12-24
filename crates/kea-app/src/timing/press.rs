@@ -1,69 +1,128 @@
-//! The app presses keys itself, on macOS: `--press delay`, `--press keys`, or `--press pairs`, which presses
-//! one for each line on the standard input, until that ends.
+//! The app presses keys itself, so a test needs nobody at the keyboard. The window must have the focus.
 //!
-//! A key is a place on the keyboard (a key code), and the system says which characters it gives on the
-//! present layout. The event goes to the app's own queue and takes the way of a person's key. This needs
-//! no permission, but the window must have the focus.
+//! `--press "ctrl+b v t echo space hello enter" [<pane>]` presses these keys, and the window stays open.
+//! The names are those of `kea pane press`, with `cmd+` too. A word that is no name is typed, letter by letter.
 //!
-//! Adapted from Kea v1 (`src/timing/keyboard.rs`) and a test of Rune, see `NOTICE.md`.
-#![allow(unsafe_code)] // To make and post events of AppKit.
+//! On a Mac, the events are the app's own (`press/mac.rs`), and there are three more runs, after which the
+//! app quits: `--press delay`, `--press keys`, and `--press pairs`, which presses one key for each line on the
+//! standard input, until that ends. On Linux, `wtype` makes the events.
 
-use std::ffi::{OsString, c_void};
+#[cfg_attr(target_os = "macos", path = "press/mac.rs")]
+#[cfg_attr(target_os = "linux", path = "press/linux.rs")]
+pub mod system;
+
+use std::ffi::OsString;
 use std::sync::{OnceLock, mpsc};
+use std::thread;
 use std::time::Duration;
-use std::{ptr, thread};
 
-use rune::AppHandle;
-use rune_objc::app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType};
-use rune_objc::foundation::NSProcessInfo;
-use rune_objc::{AnyObject, NSPoint, NSString, Retained, class, msg_send, objc_bool};
+use rune::{AppHandle, Mods};
 
 use crate::pane::Contact;
 use crate::window::Window;
 
-/// `delay`, `keys`, or `pairs`.
-static RUN: OnceLock<OsString> = OnceLock::new();
+static RUN: OnceLock<Run> = OnceLock::new();
 
-/// What a person presses, its key code, and what is held.
-type Press = (&'static str, u16, usize);
+enum Run {
+    /// `delay`, `keys`, or `pairs`.
+    Measure(String),
+    Steps(Vec<Step>),
+}
 
-const LETTERS: u32 = 200;
-const LETTER: Press = ("a", 0, 0);
-/// What a German keyboard has only with Option, and a dead accent.
-const KEYS: [Press; 11] = [
-    ("Option+5", 23, Held::Option.0),
-    ("Option+6", 22, Held::Option.0),
-    ("Option+7", 26, Held::Option.0),
-    ("Option+8", 28, Held::Option.0),
-    ("Option+9", 25, Held::Option.0),
-    ("Option+L", 37, Held::Option.0),
-    ("Option+N", 45, Held::Option.0),
-    ("Space", 49, 0),
-    ("Shift+Option+7", 26, Held::Shift.0 | Held::Option.0),
-    ("the dead accent", 24, 0),
-    ("e", 14, 0),
+/// One key of a sequence.
+#[derive(Debug, PartialEq)]
+pub struct Step {
+    name: String,
+    held: Mods,
+    is: Is,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Is {
+    /// The key code of a Mac, and the name on Linux.
+    Named(u16, &'static str),
+    Types(char),
+}
+
+const NAMED: [(&str, Is); 28] = [
+    ("enter", Is::Named(36, "Return")),
+    ("tab", Is::Named(48, "Tab")),
+    ("space", Is::Named(49, "space")),
+    ("backspace", Is::Named(51, "BackSpace")),
+    ("esc", Is::Named(53, "Escape")),
+    ("escape", Is::Named(53, "Escape")),
+    ("insert", Is::Named(114, "Insert")),
+    ("home", Is::Named(115, "Home")),
+    ("pageup", Is::Named(116, "Prior")),
+    ("delete", Is::Named(117, "Delete")),
+    ("end", Is::Named(119, "End")),
+    ("pagedown", Is::Named(121, "Next")),
+    ("left", Is::Named(123, "Left")),
+    ("right", Is::Named(124, "Right")),
+    ("down", Is::Named(125, "Down")),
+    ("up", Is::Named(126, "Up")),
+    ("f1", Is::Named(122, "F1")),
+    ("f2", Is::Named(120, "F2")),
+    ("f3", Is::Named(99, "F3")),
+    ("f4", Is::Named(118, "F4")),
+    ("f5", Is::Named(96, "F5")),
+    ("f6", Is::Named(97, "F6")),
+    ("f7", Is::Named(98, "F7")),
+    ("f8", Is::Named(100, "F8")),
+    ("f9", Is::Named(101, "F9")),
+    ("f10", Is::Named(109, "F10")),
+    ("f11", Is::Named(103, "F11")),
+    ("f12", Is::Named(111, "F12")),
 ];
 
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGEventCreateKeyboardEvent(source: *const c_void, code: u16, down: bool) -> *mut c_void;
-    fn CGEventSetFlags(event: *mut c_void, flags: u64);
-}
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(value: *const c_void);
-}
+/// Between two keys of a sequence, so that a program reads each one alone.
+const BETWEEN: Duration = Duration::from_millis(50);
 
 /// Takes `--press <run>` out of the arguments, if it is the first.
 pub fn args(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
     let mut args = args.peekable();
     if args.next_if(|arg| arg == "--press").is_some() {
-        match args.next_if(|run| run == "delay" || run == "keys" || run == "pairs") {
-            Some(run) => RUN.get_or_init(|| run),
-            None => fail("it needs 'delay', 'keys', or 'pairs'"),
+        let run = args.next().and_then(|run| run.into_string().ok());
+        let run = match run.unwrap_or_default() {
+            run if matches!(&run[..], "delay" | "keys" | "pairs") => Run::Measure(run),
+            run => Run::Steps(steps(&run).unwrap_or_else(|why| fail(&why))),
         };
+        RUN.get_or_init(|| run);
     }
     args
+}
+
+fn steps(sequence: &str) -> Result<Vec<Step>, String> {
+    let mut steps = Vec::new();
+    for word in sequence.split_whitespace() {
+        let (mut held, mut rest) = (Mods::NONE, word);
+        // A `+` at the end is the key itself, as in `ctrl++`.
+        while let Some((first, after)) = rest.split_once('+').filter(|(_, after)| !after.is_empty())
+        {
+            match first {
+                "ctrl" => held.ctrl = true,
+                "alt" => held.alt = true,
+                "shift" => held.shift = true,
+                "cmd" | "super" => held.logo = true,
+                _ => return Err(format!("Kea knows no key '{word}'")),
+            }
+            rest = after;
+        }
+        let step = |name: String, is| Step { name, held, is };
+        if let Some((_, is)) = NAMED.iter().find(|(name, _)| *name == rest) {
+            steps.push(step(word.to_owned(), *is));
+        } else if rest.chars().count() == 1 {
+            steps.extend(rest.chars().map(|c| step(word.to_owned(), Is::Types(c))));
+        } else if !word.contains('+') {
+            steps.extend(rest.chars().map(|c| step(c.to_string(), Is::Types(c))));
+        } else {
+            return Err(format!("Kea knows no key '{word}'"));
+        }
+    }
+    match steps.is_empty() {
+        true => Err("it needs keys, such as \"ctrl+b v t\"".to_owned()),
+        false => Ok(steps),
+    }
 }
 
 fn fail(why: &str) -> ! {
@@ -71,7 +130,7 @@ fn fail(why: &str) -> ! {
     std::process::exit(1)
 }
 
-/// Presses the keys if the command line asked for it. Then the app quits.
+/// Presses the keys if the command line asked for it.
 pub fn start(app: AppHandle<Window>) {
     let Some(run) = RUN.get() else { return };
     thread::spawn(move || {
@@ -81,7 +140,7 @@ pub fn start(app: AppHandle<Window>) {
             ask(&app, |s| match s.contact() {
                 Some(Contact::Over(why)) => fail(&why),
                 Some(Contact::Connecting | Contact::Lost(_)) | None => false,
-                Some(Contact::Showing) => focused().is_some(),
+                Some(Contact::Showing) => system::focused().is_some(),
             })
         });
         if !is_ready {
@@ -89,35 +148,26 @@ pub fn start(app: AppHandle<Window>) {
                 "no key pressed: the window has no focus (click on it), or the pane did not connect",
             );
         }
-        if run == "delay" {
-            for n in 0..LETTERS {
-                ask(&app, |_| press(LETTER)).unwrap_or_else(|why| fail(&why));
-                // Rune runs that just before its thread sleeps, and an event from the thread itself does
-                // not wake it: the key would wait for the next refresh. A person's key comes from outside.
-                ask(&app, |_| ());
-                // Each time from 20 to 45 ms, in a mixed order.
-                thread::sleep(Duration::from_millis(u64::from(20 + n * 7 % 26)));
+        match run {
+            Run::Measure(run) => {
+                system::measure(&app, run);
+                app.quit();
             }
-            thread::sleep(Duration::from_millis(500));
-            ask(&app, |_| super::summary(LETTERS)).unwrap_or_else(|why| fail(&why));
-        } else if run == "pairs" {
-            for line in std::io::stdin().lines() {
-                line.unwrap_or_else(|why| fail(&why.to_string()));
-                ask(&app, |_| press(LETTER)).unwrap_or_else(|why| fail(&why));
-                // As above.
-                ask(&app, |_| ());
-            }
-        } else {
-            for key in KEYS {
-                let before = ask(&app, |_| super::GOT.get());
-                let chars = ask(&app, move |_| press(key)).unwrap_or_else(|why| fail(&why));
-                // So the program reads each key alone.
-                thread::sleep(Duration::from_millis(200));
-                let got = ask(&app, |_| super::GOT.get()) - before;
-                println!("{key:?}: the system says {chars:?}, key events in the window: {got}");
+            Run::Steps(steps) => {
+                // All of them, before the first one is pressed.
+                let find = |_: &mut Window| steps.iter().map(system::find).collect();
+                let keys: Result<Vec<_>, _> = ask(&app, find);
+                let keys = keys.unwrap_or_else(|why| fail(&why));
+                let names: Vec<_> = steps.iter().map(|step| &step.name[..]).collect();
+                println!("presses {}", names.join(", "));
+                for key in keys {
+                    ask(&app, move |_| system::press(key)).unwrap_or_else(|why| fail(&why));
+                    // Rune runs that just before its thread sleeps, see `mac.rs`.
+                    ask(&app, |_| ());
+                    thread::sleep(BETWEEN);
+                }
             }
         }
-        app.quit();
     });
 }
 
@@ -135,56 +185,37 @@ fn ask<T: Send + 'static>(
         .unwrap_or_else(|_| fail("the thread of the window does not answer"))
 }
 
-/// The number of the window, if it has the focus.
-fn focused() -> Option<isize> {
-    // SAFETY: only `ask` calls this, on the main thread.
-    let app = unsafe { NSApplication::shared_application() };
-    app.key_window().map(|window| window.window_number())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Puts the key, down and up, into the app's queue. Gives its characters: with all that is held, and
-/// with Shift only. A dead key has none.
-fn press((name, code, held): Press) -> Result<(String, String), String> {
-    let window = focused().ok_or_else(|| format!("{name}: the window lost the focus"))?;
-    // SAFETY: the system makes the first event, which is ours to release, and from it the second, which
-    // is autoreleased and so retained here.
-    let typed: Option<Retained<NSEvent>> = unsafe {
-        let made = CGEventCreateKeyboardEvent(ptr::null(), code, true);
-        if made.is_null() {
-            return Err(format!("{name}: the system made no event of the key code"));
-        }
-        CGEventSetFlags(made, held as u64);
-        let raw: *mut NSEvent = msg_send![class!(NSEvent), eventWithCGEvent: made];
-        CFRelease(made);
-        Retained::retain_raw(raw)
-    };
-    let typed = typed.ok_or_else(|| format!("{name}: AppKit did not take the event"))?;
-    let none = || NSString::from_str("");
-    let chars = typed.characters().unwrap_or_else(none);
-    let base = typed.characters_ignoring_modifiers().unwrap_or_else(none);
-    // That event has no window, so these have its characters and ours.
-    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
-        // SAFETY: the arguments are those of `+[NSEvent keyEventWithType:…]`, which gives null or an
-        // autoreleased event.
-        let event: Option<Retained<NSEvent>> = unsafe {
-            let raw: *mut NSEvent = msg_send![
-                class!(NSEvent),
-                keyEventWithType: kind,
-                location: NSPoint::new(0.0, 0.0),
-                modifierFlags: held,
-                timestamp: NSProcessInfo::process_info().system_uptime(),
-                windowNumber: window,
-                context: ptr::null::<AnyObject>(),
-                characters: chars.as_objc_ptr(),
-                charactersIgnoringModifiers: base.as_objc_ptr(),
-                isARepeat: objc_bool(false),
-                keyCode: code
-            ];
-            Retained::retain_raw(raw)
+    #[test]
+    fn a_sequence_has_names_characters_and_words_and_a_wrong_name_is_said() {
+        let read = |sequence: &str| {
+            let steps = steps(sequence)?.into_iter();
+            Ok::<_, String>(steps.map(|step| (step.held, step.is)).collect::<Vec<_>>())
         };
-        let event = event.ok_or_else(|| format!("{name}: AppKit made no event for the window"))?;
-        // SAFETY: as in `focused`.
-        unsafe { NSApplication::shared_application() }.post_event(&event, false);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::NONE
+        };
+        let enter = Is::Named(36, "Return");
+        let plain = |is| (Mods::NONE, is);
+        assert_eq!(
+            read("ctrl+b v  ls ctrl++ + ctrl+enter enter"),
+            Ok(vec![
+                (ctrl, Is::Types('b')),
+                plain(Is::Types('v')),
+                plain(Is::Types('l')),
+                plain(Is::Types('s')),
+                (ctrl, Is::Types('+')),
+                plain(Is::Types('+')),
+                (ctrl, enter),
+                plain(enter),
+            ])
+        );
+        for wrong in ["v ctrl+entre", "strg+b", "a+b", "ctrl+", " "] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
     }
-    Ok((chars.to_string(), base.to_string()))
 }

@@ -13,7 +13,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-term/src/view.rs` | Kea v1: `src/vt.rs`, changed |
 | `crates/kea-app/src/draw.rs` | Kea v1: `src/term.rs` and the drawing of rows in `src/main.rs`, changed |
 | `crates/kea-app/src/keys.rs`, `crates/kea-app/src/timing.rs` | Kea v1: `src/keys.rs` and `src/timing.rs`, changed |
-| `crates/kea-app/src/timing/press.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
+| `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
 | `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
 ## Kea v1
