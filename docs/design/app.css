@@ -1,0 +1,108 @@
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--desk);overflow:hidden;font-size:13px;line-height:18px;color:var(--ink);-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left}
+button{cursor:default}
+:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;}
+input:focus-visible{outline:none}
+#stage{position:fixed;inset:0}
+.win{height:100%;display:flex;overflow:hidden;background:var(--chrome);position:relative;box-shadow:0 0 0 1px var(--edge),0 18px 50px oklch(0 0 0/.28);font-family:var(--ui)}
+.lights{display:flex;gap:8px;align-items:center}.lights i{width:12px;height:12px;border-radius:50%;background:var(--light)}
+.win:hover .lights i:nth-child(1){background:#ee6a5f}.win:hover .lights i:nth-child(2){background:#f5bd4f}.win:hover .lights i:nth-child(3){background:#61c454}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.grow{flex:1;min-width:0}.mut{color:var(--mut)}.num{font-variant-numeric:tabular-nums}
+
+/* colours: from the bird. olive back, grey beak, blue-green flight feathers. The orange under the wing means one thing only: an agent needs you */
+.v1{--ui:"Instrument Sans",sans-serif;--desk:oklch(.44 .035 125);--chrome:oklch(.265 .016 128);--pane:oklch(.225 .014 130);--pane2:oklch(.225 .014 130);--sel:oklch(.335 .024 126);--edge:oklch(.34 .018 128);--ink:oklch(.93 .012 110);--mut:oklch(.7 .02 122);--light:oklch(.4 .02 126);--focus:oklch(.74 .09 122);--wing:oklch(.76 .155 52);--wingbg:oklch(.315 .034 62);--ok:oklch(.78 .1 135);--bad:oklch(.72 .15 25);--c1:oklch(.8 .08 200);--c2:oklch(.82 .09 95);--c3:oklch(.76 .09 135)}
+.v1.lt{--desk:oklch(.7 .035 125);--chrome:oklch(.935 .014 118);--pane:oklch(.985 .005 115);--pane2:oklch(.985 .005 115);--sel:oklch(.87 .028 120);--edge:oklch(.85 .018 120);--ink:oklch(.27 .025 130);--mut:oklch(.49 .025 125);--light:oklch(.8 .02 120);--focus:oklch(.55 .09 125);--wing:oklch(.54 .16 45);--wingbg:oklch(.92 .05 65);--ok:oklch(.5 .1 140);--bad:oklch(.52 .18 25);--c1:oklch(.48 .09 220);--c2:oklch(.5 .1 75);--c3:oklch(.46 .1 140)}
+
+/* panes */
+.split{display:flex;flex:1;min-width:0;min-height:0}.split.col{flex-direction:column}
+.pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--pane2);position:relative;overflow:hidden}
+.pane.on{background:var(--pane)}
+.term{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:10px 14px 12px;font:13px/20px "JetBrains Mono","JetBrainsMono Nerd Font",monospace;white-space:pre-wrap;overflow-wrap:anywhere;font-variant-ligatures:none}
+.term.top{justify-content:flex-start}
+.term b{font-weight:600}.d{color:var(--mut)}.k1{color:var(--c1)}.k2{color:var(--c2)}.k3{color:var(--c3)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.term .you{color:var(--ink);background:var(--sel);display:block;padding:0 8px;margin:0 -8px}
+.pr{display:flex;gap:8px;margin-top:10px;border-top:1px solid var(--edge);padding-top:8px}.pr input{flex:1;min-width:0;caret-color:var(--ink);font:inherit}
+.sh .pr{border:0;padding:0;margin:0}
+.ask{margin-top:10px;border-top:1px solid var(--edge);padding-top:8px}
+.opt{display:block;font:inherit}.opt:hover{color:var(--c1)}
+.ed{flex:1;overflow:hidden;font:13px/21px "JetBrains Mono","JetBrainsMono Nerd Font",monospace;padding:10px 0;white-space:pre}.ed div{padding-right:14px;overflow:hidden;text-overflow:ellipsis}.ed i{display:inline-block;width:46px;padding-right:16px;text-align:right;font-style:normal;color:var(--mut);opacity:.7}.ed .cur{background:var(--sel)}
+.ed .cur em{background:var(--ink);color:var(--pane);font-style:normal}
+.edf{display:flex;gap:14px;padding:5px 14px 7px;color:var(--mut)}
+.plug{flex:1;overflow:auto;padding:6px 8px;font-family:var(--ui)}.plug button{display:flex;gap:12px;width:100%;padding:8px;align-items:baseline}.plug button:hover{background:var(--sel)}
+
+/* leader hints, panel, floating pane */
+.hints{position:absolute;z-index:6;right:16px;bottom:16px;width:460px;background:var(--chrome);padding:12px 14px;display:grid;grid-template-columns:1fr 1fr;gap:2px 20px;box-shadow:0 0 0 1px var(--edge),0 12px 32px oklch(0 0 0/.3)}
+.hints button{display:flex;gap:10px;padding:3px 4px;}.hints button:hover{background:var(--sel)}.hints kbd{font:600 13px/18px "JetBrains Mono","JetBrainsMono Nerd Font",monospace;width:16px;flex:none;color:var(--focus)}
+.panel{position:absolute;z-index:7;left:50%;top:12%;width:min(600px,80%);margin-left:max(-300px,-40%);background:var(--chrome);box-shadow:0 0 0 1px var(--edge),0 18px 48px oklch(0 0 0/.34);padding:6px}
+.panel input{width:100%;font-size:16px;line-height:24px;padding:10px 12px 12px}.panel input::placeholder{color:var(--mut)}
+.panel button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;}.panel button.on{background:var(--sel)}
+.float{position:absolute;z-index:5;right:5%;top:14%;width:52%;height:52%;display:flex;overflow:hidden;box-shadow:0 0 0 1px var(--edge),0 18px 48px oklch(0 0 0/.36)}.float .pane{background:var(--pane)}
+.head{display:flex;align-items:center;gap:8px;height:32px;padding:0 14px;flex:none;color:var(--mut)}.on>.head{color:var(--ink)}
+.asks{color:var(--wing);font-weight:600;white-space:nowrap}
+
+
+/* one surface. Lines separate, nothing floats and nothing is round */
+.v1{--chrome:oklch(.232 .014 130);--pane:var(--chrome);--pane2:var(--chrome);--edge:oklch(.355 .02 127)}.v1.lt{--chrome:oklch(.98 .006 116);--edge:oklch(.83 .02 120);--sel:oklch(.905 .022 120)}
+.win{display:flex;flex-direction:column;box-shadow:none}.mid{flex:1;display:flex;min-height:0}
+.gl{width:16px;height:16px;flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:butt;stroke-linejoin:miter}
+.top{height:38px;flex:none;display:flex;align-items:center;border-bottom:1px solid var(--edge)}.top .lights{padding:0 14px}
+.side{width:232px;flex:none;border-right:1px solid var(--edge);overflow:auto}
+.mach{border-bottom:1px solid var(--edge);padding-bottom:8px}.mach h3{display:flex;align-items:center;gap:9px;height:38px;padding:0 14px;font-size:13px;font-weight:500;color:var(--mut)}
+.row{display:flex;align-items:center;gap:7px;width:100%;height:32px;padding:0 14px 0 12px}.row:hover,.tab:hover,.tool:hover,button.it:hover{background:color-mix(in oklch,var(--sel) 50%,transparent)}.row.cur{background:var(--sel);font-weight:600}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.tab{display:flex;align-items:center;gap:7px;height:38px;padding:0 16px 0 12px;border-right:1px solid var(--edge);color:var(--mut);min-width:0;max-width:240px}.tab .cell+.cell{margin-left:-3px}.tab.cur{color:var(--ink);background:var(--sel)}
+.tool{width:38px;height:37px;display:grid;place-items:center;color:var(--mut)}.tool:hover{color:var(--ink)}
+.body{flex:1;display:flex;min-height:0;position:relative}
+.split>div+div{border-left:1px solid var(--edge)}.split.col>div+div{border-left:0;border-top:1px solid var(--edge)}
+.head{height:32px;padding:0 12px 0 10px;border-bottom:1px solid var(--edge)}.pane.on>.head{font-weight:600}
+/* the active pane: one thin line all the way round, drawn over the lines that separate */
+.body{margin-right:1px}.split .pane.on{overflow:visible;z-index:1}.split .pane.on::after{content:"";position:absolute;inset:-1px;border:1px solid var(--focus);pointer-events:none}.float{box-shadow:0 0 0 1px var(--focus),0 14px 40px oklch(0 0 0/.3)!important}
+.pane:not(.on) .term,.pane:not(.on) .ed,.pane:not(.on) .plug{opacity:.8}
+.plug{padding:0}.plug button{padding:10px 14px;border-bottom:1px solid var(--edge)}
+.foot{display:flex;height:30px;flex:none;border-top:1px solid var(--edge)}.it{display:flex;align-items:center;gap:8px;padding:0 13px;min-width:0;white-space:nowrap}.foot>.it{border-right:1px solid var(--edge)}.foot>.grow~.it{border-right:0;border-left:1px solid var(--edge)}.key .gl{color:var(--focus)}
+.hints{right:auto;left:0;bottom:30px}.hints,.panel,.float{box-shadow:0 0 0 1px var(--edge),0 14px 40px oklch(0 0 0/.3)}
+
+.themes{position:absolute;z-index:7;left:0;bottom:30px;width:340px;background:var(--chrome);box-shadow:0 0 0 1px var(--edge),0 14px 40px oklch(0 0 0/.3)}.themes button{display:flex;align-items:center;width:100%;height:32px;padding:0 14px}.themes button:hover{background:color-mix(in oklch,var(--sel) 50%,transparent)}.themes button.on{background:var(--sel);font-weight:600}.sw{display:flex;border:1px solid var(--edge)}.sw i{width:16px;height:14px}.tip{padding:9px 14px 10px;border-top:1px solid var(--edge)}
+/* a program and its state */
+.cell{width:20px;height:20px;flex:none;display:grid;place-items:center;position:relative;color:var(--mut)}.on>.head .cell,.cur .cell{color:var(--ink)}
+.cell.working{color:var(--ink)}.cell.working .gl{animation:beat 1.2s steps(1) infinite}@keyframes beat{0%{opacity:1}50%{opacity:.45}}
+/* the chip on top is always a dot: orange = needs you, green = done, red = failed */
+.cell::after{position:absolute;top:-1px;right:-2px;width:8px;height:8px;box-shadow:0 0 0 2px var(--under,var(--chrome))}.cur{--under:var(--sel)}
+.cell.blocked{color:var(--ink)}.cell.blocked::after{content:"";background:var(--wing)}
+.cell.done::after{content:"";background:var(--ok);clip-path:polygon(0 0,100% 0,100% 100%);box-shadow:none}
+.cell.error{color:var(--ink)}.cell.error::after{content:"";background:var(--under,var(--chrome));border:2px solid var(--bad)}
+.tab .cell+.cell{margin-left:0}
+/* the sidebar: a machine, its projects as labels, their tabs under them */
+.fi{width:16px;height:16px;flex:none;display:block}
+.top{height:38px;border:0}.side{width:240px;padding-bottom:16px}.side section+section{margin-top:18px}
+.mach{display:flex;align-items:center;gap:9px;width:100%;height:30px;padding:0 12px 0 14px;border:0;font-weight:600}
+.proj{position:relative;margin-top:6px}.lab{display:flex;align-items:center;gap:5px;width:100%;height:28px;padding:0 34px 0 14px;color:var(--mut)}.lab:hover,.mach:hover .chev{color:var(--ink)}.lab.cur{color:var(--ink);background:var(--sel)}
+.chev{width:16px;height:16px;color:var(--mut)}.chev path{transform-origin:8px 8px}.chev.open path{transform:rotate(90deg)}.mach .chev{opacity:0}.mach:hover .chev,.mach:focus-visible .chev,.mach[aria-expanded=false] .chev{opacity:1}
+.add{position:absolute;right:8px;top:2px;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);opacity:0}.proj:hover .add,.add:focus-visible{opacity:1}.add:hover{background:var(--sel);color:var(--ink)}
+.row{gap:8px;height:30px;padding:0 12px 0 33px;color:var(--ink)}.row.cur{font-weight:500}
+/* lines: under the window buttons, level with the line of the pane titles, then between machines and, quieter, between projects */
+.side .top{border-bottom:1px solid var(--edge)}.side section+section{margin-top:0}.side section{border-bottom:1px solid var(--edge);padding:6px 0 8px}
+.proj{margin-top:0}.side section .row+.proj,.side section .proj+.proj{border-top:1px solid color-mix(in oklch,var(--edge) 55%,transparent);margin-top:7px;padding-top:6px}.side section .proj+.proj{margin-top:5px;padding-top:5px}.add{top:auto;bottom:2px}
+/* a pane: a title bar, one line under it, and neighbours share the line between them */
+.body{margin:0}.split>div+div,.split.col>div+div{border:0}
+.pane,.split .pane.on{overflow:visible;z-index:auto}.split .pane.on::after{display:none}
+.frame{position:absolute;z-index:1;pointer-events:none;inset:0 0 -1px -1px;border:1px solid var(--edge);border-top-color:transparent}.split .on>.frame{z-index:2;border-color:var(--focus)}
+.head{height:38px;padding:0 8px 0 12px;gap:0;border-bottom:1px solid var(--edge)}.pane.on>.head{font-weight:400}
+.ttl{display:flex;align-items:center;gap:8px;min-width:0}.pane.on>.head .ttl{font-weight:600}.zoomed{font-weight:400;margin-left:6px;white-space:nowrap}
+.x{width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);flex:none;opacity:0}.pane:hover>.head .x,.pane.on>.head .x,.x:focus-visible{opacity:1}.x:hover{background:var(--sel);color:var(--ink)}.x .gl{width:14px;height:14px}
+.main.wide{position:relative}.main.wide>.lights{position:absolute;z-index:3;left:14px;top:13px}.wide .body>.pane>.head,.wide .body>.split>div:first-child>.pane>.head,.wide .body>.split>div:first-child>.split>div:first-child>.pane>.head{padding-left:82px}
+.plug{padding:0}.plug button:last-child{border:0}
+.mid{border-bottom:1px solid var(--edge)}
+.foot{align-items:center;gap:18px;padding:0 14px;border-top:0;height:32px}.foot .it{border:0!important;padding:0;gap:6px}
+.float{box-shadow:0 14px 40px oklch(0 0 0/.3)!important}.float .frame{inset:0;border-radius:10px;border-color:var(--edge)}.float .on>.frame{border-color:var(--focus)}.float .pane{border-radius:10px}
+/* rounding: the frame that holds everything is square. What floats above it, and what you press, is round */
+.hints{left:8px;bottom:40px;border-radius:10px;padding:10px}.themes{left:8px;bottom:40px;border-radius:10px;padding:5px;overflow:hidden}.panel{border-radius:12px}.float{border-radius:10px}
+.hints button,.themes button,.panel button{border-radius:6px}.themes button{padding:0 10px}.themes .tip{margin:5px -5px -5px;padding:9px 15px 10px}
+.sw{border-radius:4px;overflow:hidden}.tool{width:28px;height:28px;margin:0;border-radius:6px}
+.cell::after{border-radius:50%!important;clip-path:none!important;border:0!important;width:8px!important;height:8px!important;top:-1px!important;right:-2px!important;box-shadow:0 0 0 2px var(--under,var(--chrome))!important}.cell.error::after{background:var(--bad)!important}:focus-visible{border-radius:4px}
+.term .you{border-radius:5px}
+.pop{animation:pop .16s cubic-bezier(.32,.72,0,1)}@keyframes pop{from{opacity:0;transform:scale(.98)}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
