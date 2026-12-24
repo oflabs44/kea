@@ -343,12 +343,9 @@ impl Model {
             .cloned())
     }
 
-    /// The folder of the pane's project that a file is in: the deepest one.
-    pub fn root_of(&self, pane: PaneId, file: &Path) -> Result<Option<Text>, Refusal> {
-        let project = &self.projects[self.find(pane)?.0.project()];
-        let path = |folder: &Text| PathBuf::from(std::ffi::OsString::from(folder.clone()));
-        let around = project.folders.iter().filter(|f| file.starts_with(path(f)));
-        Ok(around.max_by_key(|f| path(f).components().count()).cloned())
+    /// The folders of the pane's project.
+    pub fn folders_of(&self, pane: PaneId) -> Result<Vec<Text>, Refusal> {
+        Ok(self.projects[self.find(pane)?.0.project()].folders.clone())
     }
 
     /// Makes an empty pane an editor. `like`: the Neovim that runs already, or `None` for a new one.

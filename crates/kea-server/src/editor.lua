@@ -5,6 +5,7 @@
 -- - `w:kea_pane`: the pane that a window belongs to.
 -- - `w:kea_turn`: when the window was entered last, as a number that grows.
 -- - `w:kea_swap`: the swap file that was there when its file opened.
+-- - `w:kea_file`: the name by which its file was opened, its buffer, and the name of that buffer.
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
 -- - `kea_kept.sizes`: the columns and rows of each pane, which Neovim's own layout does not change.
 --
@@ -60,15 +61,22 @@ local function enter(win, pane)
   end
 end
 
+-- The name of the file in a window, as somebody gave it. Neovim follows the links to a folder, and gives a
+-- file that it has already the name from before.
+local function name_of(win)
+  local buf = api.nvim_win_get_buf(win)
+  local name = vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) or ''
+  local given = vim.w[win].kea_file
+  return given and given.buf == buf and given.name == name and given.file or name
+end
+
 -- Tells the server which pane shows which window, always all of them: so a lost message does no harm.
 local function tell()
   local panes = {}
   for pane, win in pairs(shown()) do
-    local buf = api.nvim_win_get_buf(win)
-    local name = vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) or ''
     -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
-    table.insert(panes, { pane, win, name, size[1], size[2] })
+    table.insert(panes, { pane, win, name_of(win), size[1], size[2] })
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0)
@@ -150,6 +158,8 @@ function M.open(pane, file, line, own_folder)
     else
       plainly(vim.cmd.edit, vim.fn.fnameescape(file))
     end
+    buf = api.nvim_get_current_buf()
+    vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
     if line ~= vim.NIL then
       api.nvim_win_set_cursor(0, { math.min(line, api.nvim_buf_line_count(0)), 0 })
       vim.cmd('normal! zz')

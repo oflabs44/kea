@@ -295,9 +295,11 @@ fn a_neovim_that_was_killed_leaves_its_pane_and_a_swap_file() {
         let Life::Running { pid } = editor.state else {
             panic!("{editor:?}")
         };
+        let shop = fs::canonicalize(editors.home.path.join("shop")).unwrap();
         assert_eq!(
             editor.root,
-            Some(Text::from(editors.home.path.join("shop").into_os_string()))
+            // The command line made it whole with its working folder, and the system gives that as a real path.
+            Some(Text::from(shop.into_os_string()))
         );
         assert!(
             Command::new("kill")
@@ -680,5 +682,55 @@ fn a_question_of_the_setup_is_shown_and_can_be_answered() {
             let captured = editors.capture_waiting(pane);
             captured["waits"].is_null() && rows(&captured)[0] == "other"
         });
+    }
+}
+
+#[test]
+fn a_folder_with_two_names_has_one_neovim() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        // A project has the real folder, and `link` is another name of it.
+        let home = fs::canonicalize(&editors.home.path).unwrap();
+        std::os::unix::fs::symlink(home.join("shop"), home.join("link")).unwrap();
+        fs::create_dir(home.join("other")).unwrap();
+        std::os::unix::fs::symlink(home.join("shop/b.txt"), home.join("other/b.txt")).unwrap();
+        let editor = |pane: &str| {
+            let state = editors.home.client().state();
+            let panes = super::panes(&state.projects[0].tabs[0].layout, None);
+            let found = panes
+                .into_iter()
+                .find(|found| found.id.0.to_string() == pane);
+            match &found.unwrap().content {
+                Content::Editor(editor) => editor.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let path = |name: &str| home.join(name).into_os_string().into_string().unwrap();
+        let open = |name: &str| {
+            let out = editors.home.kea(&["edit", &editors.first, &path(name)]);
+            // A question about a swap file would be here.
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{name}");
+            let said = String::from_utf8(out.stdout).unwrap();
+            let pane = said.trim().strip_prefix("pane: ").unwrap().to_owned();
+            assert_eq!(editor(&pane).file, Text::Utf8(path(name)));
+            pane
+        };
+
+        let by_link = open("link/a.txt");
+        let by_name = open("shop/a.txt");
+        let first = editor(&by_link);
+        assert_eq!(first.root, Some(Text::Utf8(path("shop"))));
+        // One text: what somebody types by one name is there by the other.
+        editors.press(&by_link, &["i", "n", "e", "w", "escape"]);
+        let captured = editors.capture(&by_name);
+        assert!(rows(&captured)[0].ends_with("newline 1"), "{captured:#}");
+        // With text that is not saved too.
+        let again = open("link/a.txt");
+        // The first two do not exist yet, and of the third only the file is a link.
+        let others = ["link/new.txt", "shop/new.txt", "other/b.txt"].map(open);
+        for pane in [by_name, again].iter().chain(&others) {
+            assert_eq!(editor(pane).program, first.program);
+        }
+        assert_eq!(editor(&by_link).file, Text::Utf8(path("link/a.txt")));
     }
 }

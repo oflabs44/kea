@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -1262,10 +1262,11 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     if args.line == Some(0) {
         return refuse(Reason::InvalidParams, "`line` counts from 1");
     }
-    let (beside, root) = core.look(|model| {
+    let (beside, folders) = core.look(|model| {
         let beside = model.resolve(&args.pane)?;
-        Ok::<_, Refusal>((beside, model.root_of(beside, &file)?))
+        Ok::<_, Refusal>((beside, model.folders_of(beside)?))
     })?;
+    let root = root_of(folders, &file).await;
     let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
     let folder = root.clone().unwrap_or_else(|| around.into());
     let (login, _) = core.login.get().await;
@@ -1327,6 +1328,40 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
             Err(refusal)
         }
     }
+}
+
+/// The folder of a project that a file is in: the deepest one. A folder can have two names, by a link,
+/// and must have one Neovim. So the real paths choose, and nobody sees them: the names stay as given.
+async fn root_of(folders: Vec<Text>, file: &Path) -> Option<Text> {
+    let mut named = Vec::new();
+    let mut resolved = Vec::new();
+    for folder in folders {
+        let path = PathBuf::from(OsString::from(folder.clone()));
+        let real = real_path(&path).await;
+        resolved.push((real.unwrap_or_else(|| path.clone()), folder.clone()));
+        named.push((path, folder));
+    }
+    let deepest = |file: &Path, folders: &[(PathBuf, Text)]| {
+        let around = folders.iter().filter(|(path, _)| file.starts_with(path));
+        let deepest = around.max_by_key(|(path, _)| path.components().count());
+        deepest.map(|(_, folder)| folder.clone())
+    };
+    // The folder, because the file need not exist.
+    let Some(around) = real_path(file.parent().unwrap_or(file)).await else {
+        return deepest(file, &named);
+    };
+    match deepest(&around, &resolved) {
+        // Only the file itself can be a link into the project.
+        None => deepest(&real_path(file).await?, &resolved),
+        found => found,
+    }
+}
+
+/// `None`: the system cannot say it, or not soon, as for a network drive that is gone.
+async fn real_path(path: &Path) -> Option<PathBuf> {
+    let path = path.to_owned();
+    let asked = tokio::task::spawn_blocking(move || std::fs::canonicalize(path));
+    timeout(REAL_PATH, asked).await.ok()?.ok()?.ok()
 }
 
 async fn start_neovim(
@@ -1493,6 +1528,7 @@ async fn close_editor(core: &Core, pane: PaneId) -> Result<editor::Closing, Refu
 /// kill them.
 const END: Duration = Duration::from_secs(12);
 const START: Duration = Duration::from_secs(5);
+const REAL_PATH: Duration = Duration::from_secs(1);
 const SAVE: Duration = Duration::from_secs(5);
 
 async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, Refusal> {
