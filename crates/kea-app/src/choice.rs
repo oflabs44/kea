@@ -187,7 +187,11 @@ pub fn view(
         .is_empty()
         .then(|| "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].".to_owned());
     let says = empty.into_iter().chain(says).map(|says| {
-        let says = text(says).font(theme.font).color(rgb(theme.ink)).wrap();
+        let says = text(says)
+            .font(theme.font)
+            .color(rgb(theme.ink))
+            .wrap()
+            .w_full();
         el().w_full().px(INSIDE).pt(8.0).child(says)
     });
     let [top, right, _, left] = ROOM;

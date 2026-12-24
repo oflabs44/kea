@@ -17,4 +17,6 @@ Open: the kea sign is hard to recognise when small, and the default theme.
 
 Built as a proposal, for Oladayo to accept: a machine that is not connected is quiet in the sidebar, with two words at the right end of its row ("Connecting…", "No answer", "Not connected") and the reason under the mouse. The footer has the name of another machine before the folder, and the same words after it. After 2 seconds without a sign of life it says "No answer", and a line that is only slow says nothing.
 
+Built as a proposal too: the place of a new pane. It has the size of the pane that will be there, the title "New pane" or "New tab", and under it, where the text of a terminal begins, one line for each entry of `new_pane`: the letter, the sign, and the name. What went wrong is written under the list.
+
 The licences of the fonts and the icons are in `licences/` and in `NOTICE.md`. The app does not have the logos of Claude and Pi, because their terms do not allow this use: `NOTICE.md` says why.
