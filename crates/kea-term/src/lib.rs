@@ -99,10 +99,19 @@ pub enum Need {
     Auth,
 }
 
-impl Status {
+/// What a program reported last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    pub status: Status,
+    /// Which program says it, such as `claude-code`. The library takes only up to 32 letters, digits,
+    /// and `_.+-`. `None`: it did not say, or something else.
+    pub app: Option<String>,
+}
+
+impl Reported {
     /// The report that says this.
-    fn report(self) -> String {
-        let state = match self {
+    fn report(&self) -> String {
+        let state = match self.status {
             Status::Idle => "idle",
             Status::Working => "working",
             Status::Blocked(None) => "blocked",
@@ -112,7 +121,8 @@ impl Status {
             Status::Done => "done",
             Status::Error => "error",
         };
-        format!("\x1b]7501;state={state}\x1b\\")
+        let app = (self.app.as_ref()).map_or(String::new(), |app| format!(":app={app}"));
+        format!("\x1b]7501;state={state}{app}\x1b\\")
     }
 }
 
@@ -127,7 +137,7 @@ pub struct Screen {
 struct Heard {
     /// What the library answered in the call before.
     answers: Vec<u8>,
-    status: Option<Status>,
+    status: Option<Reported>,
 }
 
 // SAFETY: The library binds a terminal to no thread. It wants one call at a time, and this type is
@@ -293,7 +303,7 @@ impl Screen {
         }
         out.extend(
             self.status()
-                .map(Status::report)
+                .map(Reported::report)
                 .unwrap_or_default()
                 .bytes(),
         );
@@ -318,13 +328,13 @@ impl Screen {
 
     /// What the program said last that it does. Only of itself: what it says of its parts, such as
     /// the helpers of an agent, is left out.
-    pub fn status(&self) -> Option<Status> {
-        // SAFETY: It is valid until `Drop`, and no callback runs now.
-        unsafe { (*self.heard).status }
+    pub fn status(&self) -> Option<&Reported> {
+        // SAFETY: It is valid until `Drop`, and no callback runs while this is borrowed.
+        unsafe { (*self.heard).status.as_ref() }
     }
 
     /// For a new terminal in the place of another one, whose program goes on.
-    pub fn set_status(&mut self, status: Option<Status>) {
+    pub fn set_status(&mut self, status: Option<Reported>) {
         // SAFETY: It is valid until `Drop`, and no callback runs now.
         unsafe { (*self.heard).status = status };
     }
@@ -943,7 +953,7 @@ unsafe extern "C" fn on_status(
     if report.id.len != 0 {
         return;
     }
-    heard.status = match report.state {
+    let status = match report.state {
         State::IDLE => Some(Status::Idle),
         State::WORKING => Some(Status::Working),
         State::BLOCKED => Some(Status::Blocked(match report.kind {
@@ -958,6 +968,15 @@ unsafe extern "C" fn on_status(
         // Of a newer library.
         _ => return,
     };
+    let app = match report.app.len {
+        0 => None,
+        // SAFETY: It has `len` bytes during the call.
+        len => str::from_utf8(unsafe { std::slice::from_raw_parts(report.app.ptr, len) }).ok(),
+    };
+    heard.status = status.map(|status| Reported {
+        status,
+        app: app.map(str::to_owned),
+    });
 }
 
 /// A new prompt of a shell (OSC 133): the program that it ran is gone, also when it was killed and
@@ -970,7 +989,7 @@ unsafe extern "C" fn on_prompt(
     // SAFETY: `event` is valid during the call, and `heard` as in `on_answer`.
     let (event, heard) = unsafe { (&*event, &mut *heard.cast::<Heard>()) };
     if event.kind == ffi::SemanticPromptKind::PROMPT_START {
-        (heard.status).take_if(|status| !matches!(status, Status::Done | Status::Error));
+        (heard.status).take_if(|said| !matches!(said.status, Status::Done | Status::Error));
     }
 }
 
@@ -1261,7 +1280,7 @@ mod tests {
         let prompt = "\x1b]133;A\x1b\\";
         for (state, left) in [("working", None), ("done", Some(Status::Done))] {
             let screen = after(&format!("\x1b]7501;state={state}\x1b\\{prompt}"));
-            assert_eq!(screen.status(), left);
+            assert_eq!(screen.status().map(|said| said.status), left);
         }
     }
 

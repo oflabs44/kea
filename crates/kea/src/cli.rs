@@ -1116,7 +1116,7 @@ fn agents(agents: Vec<Agent>) -> String {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
-    let head = ["PROJECT", "TAB", "PANE", "STATUS", "SINCE"];
+    let head = ["PROJECT", "TAB", "PANE", "AGENT", "STATUS", "SINCE"];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
         let reported = agent.status.reported;
@@ -1126,13 +1126,14 @@ fn agents(agents: Vec<Agent>) -> String {
                 .tab
                 .map_or("hidden".to_owned(), |tab| tab.0.to_string()),
             agent.status.pane.0.to_string(),
+            (reported.app).map_or("-".to_owned(), |app| clean(&app)),
             status(reported.status),
             // The clock of another machine can be ahead of this one.
             (reported.since).map_or("-".to_owned(), |since| ago(now.saturating_sub(since))),
         ]);
     }
     use Side::{Left, Right};
-    columns(&rows, [Left, Right, Right, Left, Left])
+    columns(&rows, [Left, Right, Right, Left, Left, Left])
 }
 
 /// Such as `blocked, permission`.

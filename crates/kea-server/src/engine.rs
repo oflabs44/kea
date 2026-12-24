@@ -586,8 +586,8 @@ impl Screens {
         self.pictures.remove(terminal);
         let viewers = (old.as_mut()).map(|old| std::mem::take(&mut old.viewers));
         let known = (old.as_ref()).map(|old| (old.size, old.at, old.begin));
-        let reported = old.as_ref().and_then(|old| old.reported);
-        let status = old.as_ref().and_then(|old| old.screen.status());
+        let reported = old.as_ref().and_then(|old| old.reported.clone());
+        let status = old.as_ref().and_then(|old| old.screen.status().cloned());
         // The program goes on and is told nothing, so what it set must stay. One that hears new
         // sizes by a mode would never draw again without it.
         let modes = self.guard.with(terminal, |calls| {
@@ -804,10 +804,15 @@ impl State {
 
     /// `time`: when the output came that the screen has now.
     fn look_at_status(&mut self, time: Option<Time>) {
-        let status = self.screen.status().map(status_of);
-        if status != self.reported.map(|reported| reported.status) {
+        let said = (self.screen.status()).map(|said| (status_of(said.status), &said.app));
+        let known = (self.reported.as_ref()).map(|known| (known.status, &known.app));
+        if said != known {
             let since = time.map(sys::seconds_since_1970);
-            self.reported = status.map(|status| Reported { status, since });
+            self.reported = said.map(|(status, app)| Reported {
+                status,
+                app: app.clone(),
+                since,
+            });
         }
     }
 
@@ -844,10 +849,10 @@ impl State {
     /// Not while it catches up: that is what the program did before.
     fn tell_status(&mut self, terminal: &Terminal) {
         if let Phase::Live = self.phase
-            && self.told != Some(self.reported)
+            && self.told.as_ref() != Some(&self.reported)
         {
-            self.told = Some(self.reported);
-            self.link.reports(terminal.1, self.reported);
+            self.told = Some(self.reported.clone());
+            self.link.reports(terminal.1, self.reported.clone());
         }
     }
 

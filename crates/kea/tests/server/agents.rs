@@ -35,15 +35,15 @@ fn each_status_is_listed_until_the_program_ends() {
     assert_eq!(agents(&home), [] as [Value; 0]);
     let long = "x".repeat(100_000);
     let cases = [
-        ("state=idle:app=pi", json!({"state": "idle"})),
+        ("state=idle:app=pi", json!({"state": "idle", "app": "pi"})),
         // As the hooks of Claude Code send it.
         (
             "state=working:app=claude-code:title=a2VhQG1haW4=:msg=aGk=",
-            json!({"state": "working"}),
+            json!({"state": "working", "app": "claude-code"}),
         ),
         (
             "state=blocked:app=claude-code:kind=permission",
-            json!({"state": "blocked", "kind": "permission"}),
+            json!({"state": "blocked", "kind": "permission", "app": "claude-code"}),
         ),
         (
             "state=blocked:kind=question",
@@ -76,7 +76,9 @@ fn each_status_is_listed_until_the_program_ends() {
         for (field, value) in status.as_object().unwrap() {
             assert_eq!(&last[field], value, "{report}");
         }
-        assert_eq!(last.get("kind").is_some(), status.get("kind").is_some());
+        for optional in ["kind", "app"] {
+            assert_eq!(last.get(optional), status.get(optional), "{report}");
+        }
     }
     // A helper of the agent, and what is no report.
     for other in [
@@ -107,7 +109,7 @@ fn each_status_is_listed_until_the_program_ends() {
 #[test]
 fn a_status_in_two_writes_outlives_the_server_and_is_seen_from_another_machine() {
     let (home, server) = home();
-    let script = r#"printf '\033]7501;state=blo'; sleep 0.3; printf 'cked:kind=question\033\\'
+    let script = r#"printf '\033]7501;state=blo'; sleep 0.3; printf 'cked:kind=question:app=pi\033\\'
         echo said; until [ -e "$0go" ]; do sleep 0.02; done
         printf '\033]7501;state=done\033\\'; echo > "$0gone"; sleep 1000"#;
     let pane = tab(&home, script);
@@ -123,6 +125,7 @@ fn a_status_in_two_writes_outlives_the_server_and_is_seen_from_another_machine()
     let again = after["agents"][0]["since"].as_u64().unwrap();
     assert!(again.abs_diff(since) <= 1, "{since} {again}");
     assert_eq!(after["agents"][0]["kind"], json!("question"));
+    assert_eq!(after["agents"][0]["app"], json!("pi"));
     server.kill();
     fs::write(home.path.join("go"), "").unwrap();
     eventually("it wrote", || home.path.join("gone").exists());

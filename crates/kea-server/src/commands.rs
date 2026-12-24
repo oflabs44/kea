@@ -338,7 +338,7 @@ fields! {
     }
 
     struct Agents {
-        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane`, `state`, `kind` (what a blocked one waits for: permission, question, or auth), and `since` (seconds since 1970, not there when nobody knows)
+        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane`, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
         agents: Vec<Agent>,
     }
 
