@@ -12,7 +12,7 @@ use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use std::{ptr, thread};
 
-use rune::{AppHandle, Tx};
+use rune::AppHandle;
 use rune_objc::app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType};
 use rune_objc::foundation::NSProcessInfo;
 use rune_objc::{AnyObject, NSPoint, NSString, Retained, class, msg_send, objc_bool};
@@ -27,30 +27,20 @@ static RUN: OnceLock<OsString> = OnceLock::new();
 type Press = (&'static str, u16, usize);
 
 const LETTERS: u32 = 200;
-const PASTED: &str = "kea-paste";
-const PASTE: Press = ("Cmd+V", 9, Held::Command.0);
-/// Arrows have both on each Mac.
-const ARROW: usize = Held::Function.0 | Held::NumericPad.0;
-/// The names are those of a German keyboard.
-const KEYS: [Press; 18] = [
-    ("a", 0, 0),
-    ("Shift+a", 0, Held::Shift.0),
-    ("ö", 41, 0),
-    ("ß", 27, 0),
+const LETTER: Press = ("a", 0, 0);
+/// What a German keyboard has only with Option, and a dead accent.
+const KEYS: [Press; 11] = [
     ("Option+5", 23, Held::Option.0),
+    ("Option+6", 22, Held::Option.0),
     ("Option+7", 26, Held::Option.0),
     ("Option+8", 28, Held::Option.0),
+    ("Option+9", 25, Held::Option.0),
     ("Option+L", 37, Held::Option.0),
+    ("Option+N", 45, Held::Option.0),
+    ("Space", 49, 0),
+    ("Shift+Option+7", 26, Held::Shift.0 | Held::Option.0),
     ("the dead accent", 24, 0),
     ("e", 14, 0),
-    ("Ctrl+C", 8, Held::Control.0),
-    ("Ctrl+ü, on a US keyboard Ctrl+[", 33, Held::Control.0),
-    ("Escape", 53, 0),
-    ("Up", 126, ARROW),
-    ("Down", 125, ARROW),
-    ("Left", 123, ARROW),
-    ("Right", 124, ARROW),
-    PASTE,
 ];
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -87,7 +77,7 @@ pub fn start(app: AppHandle<Window>) {
         // The pane and the focus come some time after the window.
         let is_ready = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(100));
-            ask(&app, |s, _| match &s.contact {
+            ask(&app, |s| match &s.contact {
                 Contact::Over(why) => fail(why),
                 Contact::Connecting => false,
                 Contact::Showing => focused().is_some(),
@@ -100,24 +90,19 @@ pub fn start(app: AppHandle<Window>) {
         }
         if run == "delay" {
             for n in 0..LETTERS {
-                ask(&app, |_, _| press(KEYS[0])).unwrap_or_else(|why| fail(&why));
+                ask(&app, |_| press(LETTER)).unwrap_or_else(|why| fail(&why));
                 // Each time from 20 to 45 ms, in a mixed order.
                 thread::sleep(Duration::from_millis(u64::from(20 + n * 7 % 26)));
             }
             thread::sleep(Duration::from_millis(500));
-            ask(&app, |_, _| super::summary(LETTERS)).unwrap_or_else(|why| fail(&why));
+            ask(&app, |_| super::summary(LETTERS)).unwrap_or_else(|why| fail(&why));
         } else {
             for key in KEYS {
-                let before = ask(&app, move |_, tx| {
-                    if key == PASTE {
-                        tx.copy(PASTED);
-                    }
-                    super::GOT.get()
-                });
-                let chars = ask(&app, move |_, _| press(key)).unwrap_or_else(|why| fail(&why));
+                let before = ask(&app, |_| super::GOT.get());
+                let chars = ask(&app, move |_| press(key)).unwrap_or_else(|why| fail(&why));
                 // So the program reads each key alone.
                 thread::sleep(Duration::from_millis(200));
-                let got = ask(&app, |_, _| super::GOT.get()) - before;
+                let got = ask(&app, |_| super::GOT.get()) - before;
                 println!("{key:?}: the system says {chars:?}, key events in the window: {got}");
             }
         }
@@ -128,11 +113,11 @@ pub fn start(app: AppHandle<Window>) {
 /// Does it on the app's thread, as AppKit needs it, and draws no frame for it.
 fn ask<T: Send + 'static>(
     app: &AppHandle<Window>,
-    what: impl FnOnce(&mut Window, &mut Tx) -> T + Send + 'static,
+    what: impl FnOnce(&mut Window) -> T + Send + 'static,
 ) -> T {
     let (tell, told) = mpsc::channel();
-    app.update_if(move |s, tx| {
-        let _ = tell.send(what(s, tx));
+    app.update_if(move |s, _| {
+        let _ = tell.send(what(s));
         false
     });
     (told.recv_timeout(Duration::from_secs(20)))
