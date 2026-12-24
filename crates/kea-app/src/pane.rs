@@ -367,7 +367,11 @@ async fn read(
                     bytes => Draws::AfterPicture(bytes),
                 };
             }
-            Some(Ok(News::Output(bytes))) => shown.read(&bytes)?,
+            Some(Ok(News::Output(bytes))) => {
+                #[cfg(feature = "timing")]
+                crate::timing::came();
+                shown.read(&bytes)?;
+            }
             Some(Ok(News::Size(size))) => {
                 let cell = (size.cell_width, size.cell_height);
                 // The server answers here too.

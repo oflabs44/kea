@@ -12,8 +12,8 @@ use kea_client::{
 };
 use rune::text::{advance, measure};
 use rune::{
-    Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
-    ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
+    Phase, ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -374,6 +374,15 @@ fn beside_buttons(end: f32) -> f32 {
 
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
+    // On a Mac, the system draws it.
+    cx.help_look(
+        HelpLook::system(true)
+            .fill(rgb(theme.selected))
+            .ink(rgb(theme.ink))
+            .font(theme.font)
+            .radius(6.0)
+            .padding(10.0, 7.0),
+    );
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();

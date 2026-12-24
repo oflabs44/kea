@@ -405,7 +405,12 @@ fn end(error: &Error) -> End {
 
 /// `ssh` and the other machine can say anything.
 fn clean(why: &str) -> String {
-    why.replace(|c: char| c.is_control() && c != '\n', "\u{fffd}")
+    let why = why.replace(|c: char| c.is_control() && c != '\n', "\u{fffd}");
+    let mut letters = why.chars();
+    // It begins a sentence here.
+    (letters.next().into_iter().flat_map(char::to_uppercase))
+        .chain(letters)
+        .collect()
 }
 
 /// The arguments of a command about a pane.
