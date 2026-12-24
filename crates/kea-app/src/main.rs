@@ -1,6 +1,8 @@
 //! The window of Kea: a sidebar with the projects and their tabs, and the panes of one tab.
 
+mod agent;
 mod draw;
+mod footer;
 mod keys;
 mod layout;
 mod link;

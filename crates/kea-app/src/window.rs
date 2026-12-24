@@ -2,21 +2,25 @@
 //! focus.
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, Tab, TabId, Terminal as Program,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Reported, Tab, TabId,
+    Terminal as Program,
 };
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
-    ResizeSync, Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
+    ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::json;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
+use crate::agent::{self, Sign};
 use crate::draw::rgb;
+use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
 use crate::link::{Link, Server, Wake, Want, Work, about};
@@ -40,15 +44,14 @@ const SLOW: f64 = 0.3;
 /// of it, without the sidebar.
 const LEAST: (f32, f32) = (480.0, 320.0);
 
-/// The signs of the design (`docs/design/app.js`).
-pub static TERMINAL: Icon = Icon::svg(
-    "terminal",
-    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
-);
+/// Of the design (`docs/design/app.js`).
 static CROSS: Icon = Icon::svg(
     "cross",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
+
+/// The timer for the footer's next minute.
+const MINUTE: WakeKey = WakeKey::new(1);
 
 pub struct Window {
     link: Link,
@@ -59,6 +62,10 @@ pub struct Window {
     pub folded: Folded,
     /// The name of the machine.
     machine: String,
+    /// In seconds since 1970, as the footer counts.
+    time: u64,
+    /// The person's own folder, for the footer.
+    home: Option<PathBuf>,
     clicked: Clicked,
     moving: Moving,
     /// The panes of the tab that have a terminal.
@@ -214,6 +221,14 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(next);
     }
     let was_lit = std::mem::replace(&mut s.is_lit, is_lit || !blinks);
+    let time = footer::time();
+    let before = std::mem::replace(&mut s.time, time);
+    if let Some(since) = s.agent(s.focus()).and_then(footer::counts_from) {
+        let (minutes, left) = footer::minutes(since, time);
+        is_new |= minutes != footer::minutes(since, before).0;
+        // With a key: else each look adds a timer for the same minute.
+        tx.wake_at_key(MINUTE, now + left as f64);
+    }
     let connects = s.server == Server::Connecting;
     if connects && now < SLOW {
         tx.wake_at(SLOW);
@@ -242,14 +257,15 @@ fn at(place: Rect) -> El {
     el().absolute(place.x, place.y).size(place.w, place.h)
 }
 
-/// The place of the panes in a window of this size: beside the sidebar, where there is room for it.
+/// The place of the panes in a window of this size: above the footer, and beside the sidebar, where there
+/// is room for it.
 fn beside(w: f32, h: f32) -> Rect {
     let x = if w < LEAST.0 { 0.0 } else { sidebar::WIDTH };
     Rect {
         x,
         y: 0.0,
         w: w - x,
-        h,
+        h: (h - footer::HEIGHT).max(0.0),
     }
 }
 
@@ -261,6 +277,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let area = beside(w, h);
     // The buttons of the window, where the app has to leave room for them.
     let buttons = cx.chrome_insets();
+    let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
             machine: &s.machine,
@@ -270,11 +287,22 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             },
             folded: &s.folded,
             has_top: buttons.height > 0.0,
-            height: h,
-            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
+            height: area.h,
+            shimmer,
         };
-        sidebar.view(theme)
+        let place = Rect {
+            x: 0.0,
+            w: sidebar::WIDTH,
+            ..area
+        };
+        at(place).child(sidebar.view(theme))
     });
+    let footer = Rect {
+        x: 0.0,
+        y: area.h,
+        w,
+        h: footer::HEIGHT,
+    };
     let window = el()
         .w_full()
         .h_full()
@@ -285,7 +313,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .fill(rgb(theme.surface))
         .on_layout_tx(fit)
-        .children(sidebar);
+        .children(sidebar)
+        .child(at(footer).child(s.footer().w_full().h_full()));
     let Some(layout) = s.layout() else {
         let says = s
             .says()
@@ -299,17 +328,18 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         has_keys: cx.window_focused(),
         is_lit: s.is_lit,
         composed: &s.composed,
+        shimmer,
     };
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
         let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
-        let room = if is_under_buttons {
+        let taken = if is_under_buttons {
             buttons.trailing
         } else {
             0.0
         };
         at(*place)
-            .child(s.pane(pane, room, &shows))
+            .child(s.pane(pane, place.w, taken, &shows))
             .key(format!("pane-{}", pane.id.0))
     });
     let borders = places.borders.iter();
@@ -317,9 +347,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // An only pane is the active one without a sign.
     let active = (places.panes.iter())
         .find(|(pane, _)| Some(pane.id) == s.focus() && !places.borders.is_empty());
-    let active = active.map(|(_, place)| {
-        at(layout::frame(*place, (w, h))).border(layout::LINE, rgb(theme.active))
-    });
+    let active =
+        active.map(|(_, place)| at(layout::frame(*place)).border(layout::LINE, rgb(theme.active)));
     let grabs = places.borders.iter().map(|border| {
         let grabbed = border.clone();
         at(border.grab)
@@ -385,6 +414,8 @@ impl Window {
             shown,
             folded: Folded::default(),
             machine,
+            time: footer::time(),
+            home: std::env::home_dir(),
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
@@ -403,6 +434,39 @@ impl Window {
         };
         let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
         tabs.find(|tab| tab.id == shown)
+    }
+
+    /// What the program of this pane says that it does.
+    fn agent(&self, pane: Option<PaneId>) -> Option<&Reported> {
+        let Server::Known(work) = &self.server else {
+            return None;
+        };
+        // Without its screen, nobody knows what the agent does now: the state is of before.
+        let terminal = self.terminals.iter().find(|t| Some(t.id) == pane)?;
+        if *terminal.contact() != Contact::Showing {
+            return None;
+        }
+        let agent = work.statuses.iter().find(|agent| Some(agent.pane) == pane);
+        agent.map(|agent| &agent.reported)
+    }
+
+    /// Of the active pane.
+    fn footer(&self) -> El {
+        let focus = self.focus();
+        let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
+        let panes = panes.map_or(Vec::new(), |places| places.panes);
+        let pane = panes.iter().find(|(pane, _)| Some(pane.id) == focus);
+        let terminal = self.terminals.iter().find(|t| Some(t.id) == focus);
+        let folder = pane.map(|(pane, _)| {
+            let started = std::ffi::OsString::from(pane.folder.clone());
+            let reported = terminal.map_or("", Terminal::folder);
+            let home = self.home.as_deref();
+            footer::folder(reported, &started.to_string_lossy(), &self.machine, home)
+        });
+        let shows = |t: &&Terminal| *t.contact() == Contact::Showing;
+        let cursor = terminal.filter(shows).and_then(Terminal::cursor);
+        let says = footer::says(self.agent(focus), cursor, self.time);
+        footer::view(folder, says, &self.theme)
     }
 
     /// What the window says in the place of a tab.
@@ -634,13 +698,14 @@ impl Window {
         sent.then_some(Answer(answer))
     }
 
-    /// The title bar, and the terminal under it. `room`: what the buttons of the window take at the right
-    /// end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, room: f32, shows: &Shows) -> El {
+    /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
+    /// take of it, at the right end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: f32, shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
-        let ink = rgb(if is_active { theme.ink } else { theme.quiet });
-        let title = title(&pane.content);
+        let agent = self.agent(Some(id));
+        let app = agent.and_then(|agent| agent.app.as_deref());
+        let title = app.map_or_else(|| title(&pane.content), |app| agent::name(app).to_owned());
         let close = el()
             .key("close")
             .label(format!("Close {title}"))
@@ -659,27 +724,35 @@ impl Window {
             .on_press(move |s: &mut Window| {
                 s.call("pane.close", id, about(id));
             });
-        let sign = el()
-            .size(20.0, 20.0)
-            .center()
-            .child(icon(&TERMINAL, 16.0).color(ink));
+        let status = agent.map(|agent| agent.status);
+        let sign = Sign::of(agent).view(status, is_active, theme);
+        let sign = match status {
+            Some(status) => sign.role("img").label(agent::word(status)),
+            None => sign,
+        };
+        let (font, color) = match is_active {
+            true => (theme.strong, theme.ink),
+            false => (theme.font, theme.quiet),
+        };
+        let name = match status {
+            Some(ProgramStatus::Working) => {
+                // Between the sign and the button that closes it.
+                let room = width - (12.0 + 20.0 + 8.0) - (24.0 + 8.0 + buttons);
+                shows.shimmer.over(&title, font, theme.ink, room)
+            }
+            _ => text(title).font(font).color(rgb(color)).truncate(),
+        };
         let bar = row()
             .w_full()
             .h(TITLE)
             .pl(12.0)
-            .pr(8.0 + room)
+            .pr(8.0 + buttons)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
             .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
             .child(sign)
-            .child(
-                text(title)
-                    .font(if is_active { theme.strong } else { theme.font })
-                    .color(ink)
-                    .ml(8.0)
-                    .truncate(),
-            )
+            .child(name.ml(8.0))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
@@ -803,7 +876,7 @@ pub mod tests {
         }
     }
 
-    /// Without a screen and without a server. Beside the sidebar are 1000 by 660 points.
+    /// Without a screen and without a server. The panes have 1000 by 660 points.
     struct Fake {
         window: rune::Runtime<Window>,
         server: watch::Sender<Server>,
@@ -848,7 +921,12 @@ pub mod tests {
             let window = Window::new(link, Shown::First, "pc".to_owned());
             let env = rune::Env::new(true, 1.0);
             Fake {
-                window: rune::Runtime::new(window, view, (SIDE + 1000.0, 660.0), env),
+                window: rune::Runtime::new(
+                    window,
+                    view,
+                    (SIDE + 1000.0, 660.0 + footer::HEIGHT),
+                    env,
+                ),
                 server,
                 wants,
                 readers: Vec::new(),

@@ -1,0 +1,100 @@
+//! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
+//! panes and the sidebar both take it from here.
+
+use kea_client::{Need, ProgramStatus, Reported};
+use kea_term::Rgb;
+use rune::{El, Icon, el, icon};
+
+use crate::draw::rgb;
+use crate::theme::Theme;
+
+/// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
+/// own logo (see `NOTICE.md`).
+static AGENT: Icon = Icon::svg(
+    "agent",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m8 2 6 6-6 6-6-6zM6 8h4"/></svg>"#,
+);
+static TERMINAL: Icon = Icon::svg(
+    "terminal",
+    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
+);
+
+/// The file of Pi's press kit for a dark surface, unchanged. No light, dot, or other colour on it: its
+/// rules forbid that. A light theme needs the kit's file for a light one.
+static PI: Icon = Icon::svg(
+    "pi",
+    include_str!("../logos/pi-logo-monochrome-on-dark.svg"),
+);
+
+/// As a person knows it. `app`: as it calls itself.
+pub fn name(app: &str) -> &str {
+    match app {
+        "claude-code" => "Claude",
+        "pi" => "Pi",
+        other => other,
+    }
+}
+
+/// In the words of the design, for a screen reader.
+pub fn word(status: ProgramStatus) -> &'static str {
+    match status {
+        ProgramStatus::Blocked { kind } => match kind {
+            Some(Need::Permission) => "Asks permission",
+            Some(Need::Question) => "Has a question",
+            Some(Need::Auth) => "Needs a sign-in",
+            None => "Needs you",
+        },
+        ProgramStatus::Error => "Failed",
+        ProgramStatus::Working => "Working",
+        ProgramStatus::Done => "Done",
+        ProgramStatus::Idle => "Idle",
+    }
+}
+
+/// What a pane or a tab runs. `app`: the agent in it, as it calls itself.
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
+pub enum Sign {
+    Terminal,
+    Agent,
+    Pi,
+}
+
+impl Sign {
+    pub fn of(agent: Option<&Reported>) -> Self {
+        match agent.map(|agent| agent.app.as_deref()) {
+            None => Self::Terminal,
+            Some(Some("pi")) => Self::Pi,
+            Some(_) => Self::Agent,
+        }
+    }
+
+    /// What needs no person now is quiet, unless it is the active one. A logo keeps the colours of its
+    /// file.
+    pub fn view(self, status: Option<ProgramStatus>, is_active: bool, theme: &Theme) -> El {
+        let is_calm = matches!(
+            status,
+            None | Some(ProgramStatus::Done | ProgramStatus::Idle)
+        );
+        let color = match is_calm && !is_active {
+            true => theme.quiet,
+            false => theme.ink,
+        };
+        let sign = match self {
+            Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
+            Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
+            // With a quarter of its width free on each side, as its rules ask.
+            Self::Pi => icon(&PI, 12.0),
+        };
+        el().size(20.0, 20.0).center().child(sign)
+    }
+}
+
+/// The colour of the dot of an agent that needs a person, is done, or has failed.
+pub fn dot(status: ProgramStatus, theme: &Theme) -> Option<Rgb> {
+    match status {
+        ProgramStatus::Blocked { .. } => Some(theme.needs_you),
+        ProgramStatus::Error => Some(theme.failed),
+        ProgramStatus::Done => Some(theme.done),
+        ProgramStatus::Working | ProgramStatus::Idle => None,
+    }
+}

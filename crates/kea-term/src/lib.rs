@@ -328,6 +328,14 @@ impl Screen {
         std::mem::take(unsafe { &mut (*self.heard).answers })
     }
 
+    /// The folder that the program reported (OSC 7), as it wrote it, such as `file://host/path`. Empty:
+    /// it reported none.
+    pub fn folder(&self) -> Result<String, Error> {
+        // SAFETY: PWD is a string.
+        let folder = unsafe { self.terminal.string(ffi::TerminalData::PWD) }?;
+        Ok(String::from_utf8_lossy(&folder).into_owned())
+    }
+
     /// What the program said last that it does. Only of itself: what it says of its parts, such as
     /// the helpers of an agent, is left out.
     pub fn status(&self) -> Option<&Reported> {
@@ -502,12 +510,20 @@ impl Handle {
 
     fn raw_title(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: TITLE is a string.
-        let title: ffi::String = unsafe { self.get(ffi::TerminalData::TITLE) }?;
-        if title.len == 0 {
+        unsafe { self.string(ffi::TerminalData::TITLE) }
+    }
+
+    /// # Safety
+    ///
+    /// The library must document `data` as a string.
+    unsafe fn string(&self, data: ffi::TerminalData::Type) -> Result<Vec<u8>, Error> {
+        // SAFETY: The caller promises the type.
+        let string: ffi::String = unsafe { self.get(data) }?;
+        if string.len == 0 {
             return Ok(Vec::new());
         }
         // SAFETY: It is valid until the terminal changes, and copied before that.
-        Ok(unsafe { std::slice::from_raw_parts(title.ptr, title.len) }.to_vec())
+        Ok(unsafe { std::slice::from_raw_parts(string.ptr, string.len) }.to_vec())
     }
 
     /// The last rows before the screen in front.

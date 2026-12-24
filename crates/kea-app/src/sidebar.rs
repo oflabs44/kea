@@ -5,18 +5,20 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
-use kea_client::{Need, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
+use kea_client::{PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
+use rune::text::measure;
 use rune::{
     Current, Easing, El, Icon, LoopSpec, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row,
     spacer, text,
 };
 
+use crate::agent::{self, Sign, word};
 use crate::draw::rgb;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::Work;
 use crate::theme::Theme;
-use crate::window::{TERMINAL, Window, title};
+use crate::window::{Window, title};
 
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
@@ -46,17 +48,25 @@ static MACHINE: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3.25h10v5.5l-1.5 1.5H3zM1 12.75h14"/></svg>"#,
 );
 
-/// The size of the sign of a program.
-const SIGN: f32 = 16.0;
+/// Left of the name of a tab: the space, its sign, and the space after it.
+const TAB: f32 = 33.0;
+const SIGN: f32 = 20.0;
+const GAP: f32 = 8.0;
+/// Left of the name of a project: the space, its chevron, and the space after it.
+const PROJECT: f32 = 14.0 + 16.0 + 5.0;
+/// The dot at the right end of a row, and the space after it.
+const DOT: f32 = 8.0;
+const AFTER_DOT: f32 = 14.0;
+
 /// How wide the band of light is, with its soft sides.
-const BAND: f32 = 14.0;
-/// How long the band needs to cross a sign, and then the rest, in milliseconds.
+const BAND: f32 = 40.0;
+/// How long the band needs to cross a name, and then the rest, in milliseconds.
 const CROSS: u32 = 1800;
 const REST: u32 = 1400;
 /// Frames in a second. With one for each refresh of the screen, a key waits for the next refresh.
 const RATE: f32 = 30.0;
 
-/// How the sign of an agent that works looks: dimmed, and a soft band of light crosses it, then rests.
+/// How the name of an agent that works looks: dimmed, and a soft band of light crosses it, then rests.
 /// Oladayo chose it, because a sign that blinks is too much with many agents.
 #[derive(Clone, Copy)]
 pub enum Shimmer {
@@ -78,12 +88,19 @@ impl Shimmer {
         }
     }
 
-    pub fn over(self, sign: &'static Icon, color: Rgb) -> El {
-        let dim = icon(sign, SIGN).color(rgb(color).alpha(0.55));
+    /// `room`: how wide the name can be. A longer one is cut.
+    pub fn over(self, name: &str, font: TextStyle, color: Rgb, room: f32) -> El {
+        let (width, height) = measure(name, &[], font, None);
+        let width = width.ceil().min(room.max(0.0));
+        let written = |alpha| {
+            let name = text(name.to_owned()).font(font);
+            name.color(rgb(color).alpha(alpha)).w(width).truncate()
+        };
+        let dim = written(0.6);
         let Self::Moves { wait } = self else {
             return dim;
         };
-        // A window slides over the sign, and the bright sign in it slides back by as much, so it stays
+        // A window slides over the name, and the bright name in it slides back by as much, so it stays
         // in its place. Rune moves such a pair without drawing the rest of the window again, and draws
         // nothing while the curve is flat.
         const MOVE_THEN_REST: Easing = Easing::Piecewise(&[
@@ -99,14 +116,15 @@ impl Shimmer {
                 ..slide.easing(MOVE_THEN_REST).fps(RATE)
             }
         };
-        let part = || el().absolute(0.0, 0.0).size(BAND, SIGN);
-        let bright = icon(sign, SIGN).color(rgb(color)).absolute(0.0, 0.0);
-        let bright = part().looping(slide(BAND, -SIGN)).child(bright);
+        let part = || el().absolute(0.0, 0.0).size(BAND, height);
+        let bright = written(1.0).absolute(0.0, 0.0);
+        let bright = part().looping(slide(BAND, -width)).child(bright);
         let band = part()
             .clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0)
-            .looping(slide(-BAND, SIGN))
+            .looping(slide(-BAND, width))
+            .a11y_hidden()
             .child(bright);
-        el().size(SIGN, SIGN).child(dim).child(band)
+        el().size(width, height).child(dim).child(band)
     }
 }
 
@@ -134,6 +152,8 @@ impl Folded {
 pub struct Row<'a> {
     pub is: Is,
     pub name: Cow<'a, str>,
+    /// Of a tab only.
+    pub sign: Option<Sign>,
     /// The tab that the window shows, or the folded project that has it.
     pub is_current: bool,
     /// Of the agent in it that matters most. An open project has none, because its tabs say it.
@@ -159,6 +179,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
             rows.push(Row {
                 is: Is::Folded(project.id),
                 name,
+                sign: None,
                 is_current: project.tabs.iter().any(|tab| Some(tab.id) == shown),
                 status: most(work, &project.tabs).map(|agent| agent.reported.status),
             });
@@ -167,6 +188,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
         rows.push(Row {
             is: Is::Open(project.id),
             name,
+            sign: None,
             is_current: false,
             status: None,
         });
@@ -175,6 +197,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
             Row {
                 is: Is::Tab(tab.id),
                 name: self::name(tab, agent),
+                sign: Some(Sign::of(agent.map(|agent| &agent.reported))),
                 is_current: Some(tab.id) == shown,
                 status: agent.map(|agent| agent.reported.status),
             }
@@ -186,6 +209,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
 /// Its own name, or what runs in it.
 fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     let app = agent.and_then(|agent| agent.reported.app.as_deref());
+    let app = app.map(agent::name);
     if let Some(name) = tab.name.as_deref().or(app) {
         return name.into();
     }
@@ -208,22 +232,6 @@ fn most<'a>(work: &'a Work, tabs: &[Tab]) -> Option<&'a PaneStatus> {
     })
 }
 
-/// In the words of the design, for a screen reader.
-fn word(status: ProgramStatus) -> &'static str {
-    match status {
-        ProgramStatus::Blocked { kind } => match kind {
-            Some(Need::Permission) => "Asks permission",
-            Some(Need::Question) => "Has a question",
-            Some(Need::Auth) => "Needs a sign-in",
-            None => "Needs you",
-        },
-        ProgramStatus::Error => "Failed",
-        ProgramStatus::Working => "Working",
-        ProgramStatus::Done => "Done",
-        ProgramStatus::Idle => "Idle",
-    }
-}
-
 /// The name that the machine has in its network, without the network.
 pub fn machine() -> String {
     let name = Command::new("uname").arg("-n").output();
@@ -242,7 +250,7 @@ pub struct Sidebar<'a> {
     pub folded: &'a Folded,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
-    /// Of the window.
+    /// The room that it has.
     pub height: f32,
     pub shimmer: Shimmer,
 }
@@ -251,7 +259,10 @@ impl Sidebar<'_> {
     /// It is built again only when it changes, so that it costs a key nothing.
     pub fn view(&self, theme: &Theme) -> El {
         let rows = self.rows.iter();
-        let rows = rows.map(|row| (row.is, &row.name, row.is_current, row.status.map(word)));
+        let rows = rows.map(|row| {
+            let status = row.status.map(word);
+            (row.is, &row.name, row.sign, row.is_current, status)
+        });
         let rows: Vec<_> = rows.collect();
         let version = (
             self.machine,
@@ -393,74 +404,52 @@ impl Row<'_> {
             true => line.fill(rgb(theme.selected)),
             false => line,
         };
-        let project = |line: El, id: ProjectId, is_open| {
-            let color = match self.is_current {
-                true => theme.ink,
-                false => theme.quiet,
-            };
-            let name = named(&self.name, theme.font, color).group_color(rgb(theme.ink));
-            line.key(format!("project-{}", id.0))
-                .expanded(is_open)
-                .pl(14.0)
-                .pr(34.0)
-                .gap(5.0)
-                .on_press(move |s: &mut Window| s.folded.turn(id))
-                .child(chevron(is_open, theme))
-                .child(name)
-        };
-        match self.is {
-            Is::Open(id) => project(line, id, true),
-            Is::Folded(id) => project(line, id, false)
-                .child(spacer())
-                .children(self.status.map(|_| self.sign(theme, shimmer))),
+        let line = match self.is {
+            Is::Open(id) | Is::Folded(id) => {
+                let is_open = matches!(self.is, Is::Open(_));
+                line.key(format!("project-{}", id.0))
+                    .expanded(is_open)
+                    .pl(14.0)
+                    .gap(5.0)
+                    .on_press(move |s: &mut Window| s.folded.turn(id))
+                    .child(chevron(is_open, theme))
+            }
             Is::Tab(id) => {
-                let (font, line) = match self.is_current {
-                    true => (theme.medium, line.current(Current::Page)),
-                    false => (theme.font, line.hover_fill(rgb(theme.selected).alpha(0.5))),
+                let line = match self.is_current {
+                    true => line.current(Current::Page),
+                    false => line.hover_fill(rgb(theme.selected).alpha(0.5)),
                 };
                 line.key(format!("tab-{}", id.0))
-                    .pl(33.0)
-                    .pr(12.0)
-                    .gap(8.0)
+                    .pl(TAB)
+                    .gap(GAP)
                     .on_press(move |s: &mut Window, tx: &mut Tx| s.open(id, tx.clock()))
-                    .child(self.sign(theme, shimmer))
-                    .child(named(&self.name, font, theme.ink))
+                    .children(
+                        self.sign
+                            .map(|sign| sign.view(self.status, self.is_current, theme)),
+                    )
             }
-        }
+        };
+        let dot = self.status.and_then(|status| agent::dot(status, theme));
+        line.pr(AFTER_DOT)
+            .child(self.name(theme, shimmer).grow(1.0))
+            .children(dot.map(|color| {
+                let dot = el().size(DOT, DOT).radius(DOT / 2.0);
+                dot.fill(rgb(color))
+            }))
     }
 
-    /// A terminal, and what its agent does: a dot, or a shimmer while it works.
-    fn sign(&self, theme: &Theme, shimmer: Shimmer) -> El {
-        let calm = match self.is_current {
-            true => theme.ink,
-            false => theme.quiet,
+    fn name(&self, theme: &Theme, shimmer: Shimmer) -> El {
+        let (before, font, color) = match self.is {
+            Is::Tab(_) if self.is_current => (TAB + SIGN + GAP, theme.medium, theme.ink),
+            Is::Tab(_) => (TAB + SIGN + GAP, theme.font, theme.ink),
+            Is::Open(_) | Is::Folded(_) if self.is_current => (PROJECT, theme.font, theme.ink),
+            Is::Open(_) | Is::Folded(_) => (PROJECT, theme.font, theme.quiet),
         };
-        let still = |color| icon(&TERMINAL, SIGN).color(rgb(color));
-        let (dot, sign) = match self.status {
-            Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), still(theme.ink)),
-            Some(ProgramStatus::Error) => (Some(theme.failed), still(theme.ink)),
-            Some(ProgramStatus::Working) => (None, shimmer.over(&TERMINAL, theme.ink)),
-            Some(ProgramStatus::Done) => (Some(theme.done), still(calm)),
-            Some(ProgramStatus::Idle) | None => (None, still(calm)),
-        };
-        let behind = match self.is_current {
-            true => theme.selected,
-            false => theme.surface,
-        };
-        let round = |x, y, size: f32, color| {
-            let round = el().absolute(x, y).size(size, size).radius(size / 2.0);
-            round.fill(rgb(color))
-        };
-        el().size(20.0, 20.0)
-            .center()
-            .child(sign)
-            .children(dot.into_iter().flat_map(|color| {
-                // The outer one cuts the sign off around the dot.
-                [
-                    round(12.0, -3.0, 12.0, behind),
-                    round(14.0, -1.0, 8.0, color),
-                ]
-            }))
+        if self.status == Some(ProgramStatus::Working) {
+            let room = WIDTH - LINE - before - AFTER_DOT;
+            return shimmer.over(&self.name, font, theme.ink, room);
+        }
+        named(&self.name, font, color).group_color(rgb(theme.ink))
     }
 }
 
@@ -532,7 +521,7 @@ mod tests {
         let open = [
             "v shop",
             "- Checkout Asks permission",
-            "- pi* Working",
+            "- Pi* Working",
             "- sh",
         ];
         let others = ["v bar", "- sh", "v new"];

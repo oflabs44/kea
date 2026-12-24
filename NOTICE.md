@@ -115,7 +115,15 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | `f/instrument-sans-latin-wght-normal.woff2`, and its copy in `kea-design.html` | Instrument Sans | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
 | `f/jetbrains-mono-latin-wght-normal.woff2`, and its copy in `kea-design.html` | JetBrains Mono | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
 | The file icons in `app.js` | Material Icon Theme | MIT: `docs/design/licences/MaterialIconTheme-LICENSE.txt` |
-| The Claude logo in `app.js` | Simple Icons | Not checked yet: the logo is a mark of Anthropic |
-| The Pi logo in `app.js` | pi.dev | Not checked yet |
+| The Pi logo in `app.js` | [pi.dev](https://pi.dev/press-kit) | A mark of Earendil: see below |
 
-Check the terms of the two logos before the app ships them.
+# Logos of agents
+
+**Pi** has its own logo, in the app (`crates/kea-app/logos/pi-logo-monochrome-on-dark.svg`) and in the design. It is a mark of Earendil. The file is from Pi's [press kit](https://pi.dev/press-kit), unchanged. Its `BRAND-GUIDELINES.md` (read on 24 December 2026) says:
+
+- One may use the name and the unmodified supplied logos "to accurately identify or discuss Pi", and not suggest that Earendil sponsors or endorses Kea.
+- No other colour, effect, crop, or proportion. So Kea puts no dot and no light on it, and never dims it.
+- The file for a dark or a light background, to match it. The one-colour files are for "a layout where all logos are monochrome", as the signs of Kea are.
+- A quarter of its width stays free on each side.
+
+**Claude's** logo is not used. The [guidelines](https://www.anthropic.com/legal/trademark-guidelines) of Anthropic (read on 24 December 2026) allow it only in materials that they approved before. So Claude has Kea's own sign, as all other agents do.

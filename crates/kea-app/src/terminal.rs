@@ -10,6 +10,7 @@ use rune::{El, GridRow, el, grid, text};
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
 use crate::pane::{Contact, Pane, Tell};
+use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
@@ -24,6 +25,8 @@ pub struct Terminal {
     size: Option<Size>,
     contact: Contact,
     trouble: Option<String>,
+    /// As its program reported it, or empty.
+    folder: String,
     waits: Waits,
     /// Since when, on the clock of the window.
     since: f64,
@@ -70,6 +73,8 @@ pub struct Shows<'a> {
     pub is_lit: bool,
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
+    /// For the name of an agent that works.
+    pub shimmer: Shimmer,
 }
 
 impl Terminal {
@@ -80,6 +85,7 @@ impl Terminal {
             size: None,
             contact: Contact::Connecting,
             trouble: None,
+            folder: String::new(),
             waits: Waits::Screen,
             since: now,
             is_slow: false,
@@ -96,6 +102,7 @@ impl Terminal {
         }
         self.contact = shown.contact.clone();
         self.trouble.clone_from(&shown.trouble);
+        self.folder = shown.screen.folder().unwrap_or_default();
         let copied = (shown.picture()).and_then(|view| copy(view, self.drawn.get_mut()));
         drop(shown);
         if let Err(e) = copied {
@@ -119,6 +126,17 @@ impl Terminal {
         let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
         let next = (waits != Waits::Nothing && !is_slow).then_some(due);
         (is_slow != was_slow, next)
+    }
+
+    /// What [`Screen::folder`] says.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The row and the column of the cursor, from 1. `None`: it does not show.
+    pub fn cursor(&self) -> Option<(u16, u16)> {
+        let cursor = self.drawn.borrow().cursor?;
+        Some((cursor.row + 1, cursor.col + 1))
     }
 
     pub fn blinks(&mut self) -> bool {
@@ -260,7 +278,6 @@ impl Terminal {
             .children(composed)
     }
 
-    #[cfg(all(feature = "timing", target_os = "macos"))]
     pub fn contact(&self) -> &Contact {
         &self.contact
     }
