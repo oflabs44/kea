@@ -1,5 +1,6 @@
 """The program of the timing test: it answers each key with a new letter in the first cell.
-With 'flood', it also writes lines as fast as it can, below."""
+With 'flood', it also writes lines as fast as it can, below.
+With 'keys', it writes each key that it reads on a line of its own, and no key ends it."""
 
 import itertools, os, sys, threading, tty
 
@@ -20,6 +21,11 @@ def flood():
         rows = os.get_terminal_size().lines
         write(b"\x1b[3;%dr\x1b[%d;1H" % (rows, rows) + line * 16)
 
+
+if "keys" in sys.argv:
+    while data := os.read(0, 1024):
+        write((repr(data.decode(errors="replace")) + "\r\n").encode())
+    sys.exit()
 
 write(b"\x1b[2J\x1b[3;1H")
 if "flood" in sys.argv:

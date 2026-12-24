@@ -319,6 +319,7 @@ dependencies = [
  "kea-client",
  "kea-term",
  "rune",
+ "rune-objc",
  "tokio",
 ]
 
