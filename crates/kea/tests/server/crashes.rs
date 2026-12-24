@@ -509,13 +509,14 @@ fn a_terminal_gets_the_size_that_somebody_sets() {
 #[test]
 fn a_program_that_puts_the_old_size_back_gets_the_new_one_again() {
     let (home, _server) = home();
-    let script = r#"trap 'trap "" WINCH; stty cols 80 rows 24; stty size > "$0back"' WINCH
+    let script = r#"trap 'trap "" WINCH; stty cols 80 rows 24; echo done > "$0back"' WINCH
         echo ready; while :; do sleep 0.02; stty size > "$0new"; mv "$0new" "$0size"; done"#;
     let pane = tab(&home, script);
     shows(&home, pane, "ready");
     home.run(&["pane", "set-size", &pane.to_string(), "100", "30"]);
     let size = |name: &str| fs::read_to_string(home.path.join(name)).unwrap_or_default();
-    eventually("it puts it back", || size("back") == "24 80\n");
+    // Not the size that it then has: the server can be there first with the new one.
+    eventually("it puts it back", || size("back") == "done\n");
     eventually("the new size", || size("size") == "30 100\n");
 }
 
