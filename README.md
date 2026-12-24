@@ -30,7 +30,7 @@ mise exec -- cargo run -p kea -- project show shop
 mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 ```
 
-To see a pane in a window, give its number to the app. The server must run.
+To see a tab with all its panes in a window, give the app the number of one of them. The server must run.
 
 ```sh
 mise exec -- cargo run --release -p kea-app -- 3

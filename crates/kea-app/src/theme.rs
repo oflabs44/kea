@@ -4,49 +4,77 @@ use kea_term::{Colors, Rgb};
 use rune::{Family, TextStyle};
 
 pub struct Theme {
-    pub text: Rgb,
-    pub background: Rgb,
-    /// What Kea itself says, such as that the connection is gone.
-    pub notice_text: Rgb,
-    pub notice_background: Rgb,
+    /// Behind everything.
+    pub surface: Rgb,
+    /// Behind what one chose, or is about to press.
+    pub selected: Rgb,
+    /// The lines between the parts.
+    pub line: Rgb,
+    pub ink: Rgb,
+    /// Text that is not important now.
+    pub quiet: Rgb,
+    /// The line around the active pane.
+    pub active: Rgb,
     /// A cursor whose colour the program did not set.
     pub cursor: Rgb,
     /// The 16 colours that programs name: black, red, green, yellow, blue, magenta, cyan, white, and
     /// the same brighter.
     pub ansi: [Rgb; 16],
+    /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
-    /// The room around the terminal, in points.
-    pub margin: f32,
+    pub strong: TextStyle,
+    /// For terminals.
+    pub mono: TextStyle,
 }
 
-/// JetBrains Mono where it is installed, first the ones with the icons that prompts use. Else the
-/// one of the system: SF Mono or Menlo on a Mac.
-const MONO: &str = "JetBrainsMono NFM, JetBrainsMono Nerd Font Mono, JetBrainsMono NF, \
-    JetBrainsMono Nerd Font, JetBrains Mono, ui-monospace";
+/// The fonts of the design come with the app (see `NOTICE.md`).
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../fonts/InstrumentSans.ttf"),
+    include_bytes!("../fonts/JetBrainsMono.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-Italic.ttf"),
+];
+
+/// The first one comes with the app. The others have the icons that prompts use, where one is installed.
+const MONO: &str = "JetBrains Mono, JetBrainsMono Nerd Font Mono, JetBrainsMono NFM, \
+    JetBrainsMono Nerd Font, JetBrainsMono NF, Symbols Nerd Font Mono";
 
 const fn hex(color: u32) -> Rgb {
     let [_, r, g, b] = color.to_be_bytes();
     [r, g, b]
 }
 
+/// "Kea dark" of the design (`docs/design/app.css`). It has no blue and no magenta, and only one of
+/// each other colour, so the rest of the 16 is made to go with them.
 impl Default for Theme {
     fn default() -> Theme {
+        let font = TextStyle {
+            line_height: 18.0,
+            ..TextStyle::new(13.0, 400.0).family(Family::Named("Instrument Sans"))
+        };
         Theme {
-            text: hex(0xd6d9de),
-            background: hex(0x15171b),
-            notice_text: hex(0xf0d9a8),
-            notice_background: hex(0x2b2720),
-            cursor: hex(0xd6d9de),
+            surface: hex(0x1b1f18),
+            selected: hex(0x33392c),
+            line: hex(0x393e33),
+            ink: hex(0xe8e9e0),
+            quiet: hex(0x9ca193),
+            active: hex(0xa1b473),
+            cursor: hex(0xe8e9e0),
             ansi: [
-                0x2c3038, 0xe0707a, 0x8dbd7c, 0xdcb168, 0x78a5e4, 0xbd8ad2, 0x6cbaba, 0xc6cad1,
-                0x6b727e, 0xee929a, 0xa8d298, 0xeac888, 0x9bbff2, 0xd1a5e3, 0x8ed1d1, 0xf3f4f6,
+                0x33392c, 0xf47b74, 0x9cc685, 0xd6c480, 0x7fafe2, 0xcf9ed1, 0x7cced2, 0xd1d2c9,
+                0x72776a, 0xff9e96, 0xb5e09e, 0xead793, 0x9dc9f7, 0xe6b9e8, 0x9de3e6, 0xf5f6f0,
             ]
             .map(hex),
-            font: TextStyle {
-                line_height: 19.0,
-                ..TextStyle::new(14.0, 400.0).family(Family::Named(MONO))
+            font,
+            strong: TextStyle {
+                weight: 600.0,
+                ..font
             },
-            margin: 8.0,
+            // Without ligatures: a character stays in its cell.
+            mono: TextStyle {
+                line_height: 20.0,
+                ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
+            }
+            .features("'liga' 0, 'calt' 0"),
         }
     }
 }
@@ -62,8 +90,8 @@ impl Theme {
             _ => [8 + 10 * (n - 232) as u8; 3],
         });
         Colors {
-            text: self.text,
-            background: self.background,
+            text: self.ink,
+            background: self.surface,
             palette,
         }
     }
