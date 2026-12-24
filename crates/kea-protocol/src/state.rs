@@ -108,6 +108,10 @@ pub struct Was {
     pub direction: Direction,
     /// How much of the space of both was its own, in 1/10,000.
     pub share: u16,
+    /// A pane that hid before this one came back into the tab since. The space of that one can be
+    /// in `share`, so this one gets an equal part.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
