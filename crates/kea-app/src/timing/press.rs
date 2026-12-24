@@ -17,6 +17,7 @@ use rune_objc::app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, N
 use rune_objc::foundation::NSProcessInfo;
 use rune_objc::{AnyObject, NSPoint, NSString, Retained, class, msg_send, objc_bool};
 
+use crate::pane::Contact;
 use crate::window::Window;
 
 /// `delay` or `keys`.
@@ -86,10 +87,16 @@ pub fn start(app: AppHandle<Window>) {
         // The pane and the focus come some time after the window.
         let is_ready = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(100));
-            ask(&app, |s, _| s.first().is_some() && focused().is_some())
+            ask(&app, |s, _| match &s.contact {
+                Contact::Over(why) => fail(why),
+                Contact::Connecting => false,
+                Contact::Showing => focused().is_some(),
+            })
         });
         if !is_ready {
-            fail("no key pressed: the window has no focus (click on it), or it shows no pane");
+            fail(
+                "no key pressed: the window has no focus (click on it), or the pane did not connect",
+            );
         }
         if run == "delay" {
             for n in 0..LETTERS {

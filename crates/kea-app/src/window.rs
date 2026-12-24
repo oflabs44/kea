@@ -39,7 +39,7 @@ pub struct Window {
     theme: Theme,
     /// That fits in the window. `None` until the first layout.
     size: Option<Size>,
-    contact: Contact,
+    pub contact: Contact,
     /// Some of the last input did not reach the program.
     input_dropped: bool,
     terminal: RefCell<Terminal>,
