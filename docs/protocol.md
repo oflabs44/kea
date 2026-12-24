@@ -2,7 +2,7 @@
 
 What goes over a connection, for someone who writes one side of it in any language. There are two links, with the same frames and messages: between a server and a worker, and [between a client and a server](#the-link-to-a-client). What is said about a worker counts for the first link. The section on the second one says what differs there.
 
-**Compatibility promise:** it starts when Kea is first used for real work, at the end of milestone B. Until then, version 1 may change freely.
+**Compatibility promise:** it holds since the end of milestone B, 24 December 2026. Version 1 changes only as [a new version may](#what-a-new-version-may-do).
 
 Examples of every message, as they are on the wire: `crates/kea-protocol/tests/protocol/`.
 
