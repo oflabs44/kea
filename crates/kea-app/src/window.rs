@@ -106,6 +106,8 @@ enum Shown {
     With(On<PaneId>),
     /// The first one that there is, on the first machine that has one.
     First,
+    /// The first one of this machine, whose last tab went. Never one of another machine by itself.
+    FirstOf(At),
     Tab(On<TabId>),
 }
 
@@ -114,6 +116,7 @@ impl Shown {
         match self {
             Shown::With(pane) => pane.machine,
             Shown::First => HERE,
+            Shown::FirstOf(at) => at,
             Shown::Tab(tab) => tab.machine,
         }
     }
@@ -126,6 +129,7 @@ impl Shown {
         let found = match self {
             Shown::With(pane) => tabs.find(|tab| has(&tab.layout, pane.id)),
             Shown::First => return first(machines).map_or(self, Shown::Tab),
+            Shown::FirstOf(_) => tabs.next(),
             Shown::Tab(shown) => {
                 // While its machine is away, the tab stays as it was.
                 let Some(now) = now else { return self };
@@ -134,7 +138,7 @@ impl Shown {
                 }
                 return match before.and_then(|before| neighbour(shown.id, before, now)) {
                     Some(tab) => Shown::Tab(at.on(tab)),
-                    None => Shown::First.next(None, machines),
+                    None => Shown::FirstOf(at).next(None, machines),
                 };
             }
         };
@@ -548,12 +552,18 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     match typed(event) {
         None => return false,
         Some(Typed::Copy) => {}
-        Some(Typed::Paste) => tx.read_clipboard(|s: &mut Window, content, tx| {
-            let text = content.text();
-            if !text.is_empty() {
-                s.does(Did::Paste(text.to_owned()), tx);
-            }
-        }),
+        Some(Typed::Paste) => {
+            // The clipboard can be late, and the person elsewhere by then.
+            let (machine, to) = (s.shown.machine(), (!s.order.waits()).then(|| s.focus()));
+            tx.read_clipboard(move |s: &mut Window, content, tx| {
+                let text = content.text();
+                if s.shown.machine() != machine || to.is_some_and(|to| to != s.focus()) {
+                    s.complain(INPUT_DROPPED);
+                } else if !text.is_empty() {
+                    s.does(Did::Paste(text.to_owned()), tx);
+                }
+            });
+        }
         Some(Typed::Text(text)) => s.does(Did::Text(text), tx),
         Some(Typed::Key(key)) => s.does(Did::Key(key), tx),
     }
@@ -699,10 +709,10 @@ impl Window {
                 pane.id.0
             ),
             Shown::With(pane) => format!("There is no pane {}.", pane.id.0),
-            Shown::First | Shown::Tab(_) if work.projects.is_empty() => {
+            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) if work.projects.is_empty() => {
                 "There is no project. Make one with 'kea project new <name>'.".to_owned()
             }
-            Shown::First | Shown::Tab(_) => {
+            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) => {
                 "There is no tab. Open one with 'kea tab new <project>'.".to_owned()
             }
         })
@@ -759,7 +769,9 @@ impl Window {
     /// Somebody clicked this tab, or a pane in it.
     pub fn click(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         self.hears = Hears::Leader(Leader::Off);
-        self.order.click();
+        if self.order.click(tab.machine) {
+            self.complain(INPUT_DROPPED);
+        }
         self.does(Did::Chose(Choice::Show(tab, pane)), tx);
     }
 
@@ -793,11 +805,12 @@ impl Window {
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
         // Another pane never gets what was meant for this one.
         let is_there = match end {
-            End::Goes(tab, pane) => {
+            End::Goes(machine, tab, pane) => {
                 if let Some(tab) = tab.or(self.at()) {
                     self.go(tab, pane, tx);
                 }
-                tab.is_none_or(|id| self.at() == Some(id))
+                self.shown.machine() == machine
+                    && tab.is_none_or(|id| self.at() == Some(id))
                     && pane.is_none_or(|id| self.focus() == Some(id))
             }
             End::Refused | End::Late | End::Lost => false,
@@ -1072,7 +1085,8 @@ impl Window {
         }
     }
 
-    /// The project of the shown tab, and the place of the tab in it. Without a tab, the first project.
+    /// The project of the shown tab, and the place of the tab in it. Without a tab, the first project of the
+    /// machine that shows.
     fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
         let shown = self.tab().map(|tab| tab.id);
@@ -1081,7 +1095,9 @@ impl Window {
             let at = (project.tabs.iter()).position(|tab| Some(tab.id) == shown)?;
             Some((machine.on(project), at))
         });
-        let mut works = works(&self.machines);
+        let works = works(&self.machines);
+        // Never a project of another machine than the one that shows.
+        let mut works = works.filter(|(at, ..)| *at == machine);
         found.or_else(|| works.find_map(|(at, _, work)| Some((at.on(work.projects.first()?), 0))))
     }
 
@@ -2337,7 +2353,7 @@ pub mod tests {
         // The tab was closed while the machine was away.
         fake.other_away();
         fake.other_is(Server::Known(Arc::default()));
-        assert_eq!(fake.window.state.shown, Shown::First);
+        assert_eq!(fake.window.state.shown, Shown::FirstOf(At(1)));
     }
 
     #[test]
@@ -2366,5 +2382,93 @@ pub mod tests {
         assert!(!blink(10.0, 10.7).0);
         assert!(blink(10.0, 10.6 + 0.6).0);
         assert!(!blink(10.0, 10.6 + 1.1).0);
+    }
+
+    fn pc_work(projects: Vec<Project>) -> Server {
+        let statuses = Vec::new();
+        Server::Known(Arc::new(Work { projects, statuses }))
+    }
+
+    /// The other machine shows its only tab, with one pane.
+    fn on_pc(projects: Vec<Project>) -> Fake {
+        let mut fake = Fake::two();
+        fake.other_is(pc_work(projects));
+        fake.frame();
+        fake.called();
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(PC));
+        fake
+    }
+
+    fn typed_here(fake: &mut Fake) -> String {
+        let heard = fake.heard().into_iter();
+        heard.map(|(_, _, typed)| typed).collect()
+    }
+
+    #[test]
+    fn what_was_typed_for_a_pane_of_another_machine_never_comes_here() {
+        // Its last pane closes, with text and a second close typed after it.
+        let two = |tabs| {
+            let other = project(2, "other", vec![tab(20, &[5])]);
+            vec![project(1, "bar", tabs), other]
+        };
+        for projects in [
+            |tabs| vec![project(1, "bar", tabs)],
+            two as fn(Vec<Tab>) -> Vec<Project>,
+        ] {
+            let mut fake = on_pc(projects(vec![tab(10, &[1])]));
+            fake.presses("^x");
+            assert_eq!(fake.other_called().1, ["pane.close"]);
+            fake.presses("rm^x");
+            fake.other_is(pc_work(projects(vec![])));
+            fake.did(json!({ "closed": "ended" }));
+            assert_eq!(fake.window.state.shown.machine(), At(1));
+            assert_eq!(typed_here(&mut fake), "");
+            assert_eq!(fake.called(), []);
+        }
+        // Its last tab goes by itself while one types.
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.presses("ex");
+        fake.other_is(pc_work(vec![project(1, "bar", vec![])]));
+        fake.presses("it");
+        assert_eq!(fake.window.state.shown.machine(), At(1));
+        assert_eq!(typed_here(&mut fake), "");
+    }
+
+    #[test]
+    fn a_paste_whose_clipboard_is_late_goes_to_no_other_pane() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.window.update(|s, tx| {
+            let mods = match cfg!(target_os = "macos") {
+                true => rune::Mods::LOGO | rune::Mods::CMD,
+                false => rune::Mods::CTRL | rune::Mods::SHIFT,
+            };
+            let key = rune::Key::Command('v');
+            assert!(on_key(s, &KeyEvent { key, mods }, tx));
+        });
+        let asked = fake.window.take_clipboard_read_requests();
+        assert_eq!(asked.len(), 1);
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
+        fake.frame();
+        for one in asked {
+            fake.window.complete_clipboard_read(one.id, "secret".into());
+        }
+        fake.frame();
+        assert_eq!(typed_here(&mut fake), "");
+    }
+
+    #[test]
+    fn this_machine_does_not_wait_for_an_action_on_another_one() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.presses("^va");
+        fake.other_called();
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
+        fake.presses("local");
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        assert_eq!(typed_here(&mut fake), "local");
     }
 }

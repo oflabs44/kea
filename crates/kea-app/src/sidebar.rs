@@ -331,6 +331,8 @@ pub struct Section<'a> {
     trouble: Option<(&'static str, Option<String>)>,
     /// None while nobody knows what is there.
     rows: Vec<Row<'a>>,
+    /// The machine is not connected, and the rows are as they were last: so nothing jumps.
+    is_old: bool,
 }
 
 /// `shown`: the tab in the window. `is_slow`: one that still connects says so. `time`: as
@@ -344,7 +346,7 @@ pub fn sections<'a>(
 ) -> Vec<Section<'a>> {
     let machines = machines.iter().enumerate().map(|(at, machine)| {
         let (at, server) = (At(at), &machine.server);
-        let work = server.now();
+        let work = server.last();
         let trouble = server.trouble();
         Section {
             at,
@@ -354,6 +356,7 @@ pub fn sections<'a>(
                 .filter(|_| is_slow || *server != Server::Connecting)
                 .map(|trouble| (trouble, server.reason(time))),
             rows: work.map_or(Vec::new(), |work| rows(at, work, shown, folded)),
+            is_old: server.now().is_none(),
         }
     });
     machines.collect()
@@ -378,7 +381,14 @@ impl Sidebar<'_> {
                 (row.is, &row.name, row.sign, row.is_current, status)
             });
             let rows: Vec<_> = rows.collect();
-            (section.name, section.is_open, &section.trouble, rows)
+            let is_old = section.is_old;
+            (
+                section.name,
+                section.is_open,
+                &section.trouble,
+                rows,
+                is_old,
+            )
         });
         let sections: Vec<_> = sections.collect();
         let version = (
@@ -419,7 +429,12 @@ impl Sidebar<'_> {
                 .pb(BELOW)
                 .border_sides([0.0, 0.0, LINE, 0.0], line)
                 .children(machine)
-                .children(section.lines(theme, self.shimmer))
+                .child(
+                    col()
+                        .w_full()
+                        .opacity(if section.is_old { 0.5 } else { 1.0 })
+                        .children(section.lines(theme, self.shimmer)),
+                )
         });
         let rest = col().w_full().grow(1.0).min_h(0.0).key("projects");
         // With an area that scrolls, Rune draws the whole window again for each key.
@@ -748,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_machine_has_only_its_own_row_and_says_why() {
+    fn a_lost_machine_keeps_its_rows_as_they_were_and_says_why() {
         let work = |name| Work {
             projects: vec![project(1, name, vec![tab(10, &[1])])],
             statuses: Vec::new(),
@@ -762,7 +777,7 @@ mod tests {
             let sections = sections(machines, shown, &folded, false, 1130);
             let said = sections.into_iter().map(|section| {
                 let rows = section.rows.iter().map(|row| (row.is, row.is_current));
-                (rows.collect::<Vec<_>>(), section.trouble)
+                (rows.collect::<Vec<_>>(), section.trouble, section.is_old)
             });
             said.collect::<Vec<_>>()
         };
@@ -771,14 +786,16 @@ mod tests {
             (Is::Tab(HERE.on(TabId(10))), true),
         ];
         let there = vec![(Is::Folded(At(1).on(ProjectId(1))), false)];
-        assert_eq!(said(&machines), [(here.clone(), None), (there, None)]);
+        let before = [(here.clone(), None, false), (there.clone(), None, false)];
+        assert_eq!(said(&machines), before);
         machines[1].server = lost(&machines[1]);
         let said = said(&machines);
-        assert_eq!(said[0], (here, None));
-        let (rows, Some((trouble, Some(reason)))) = &said[1] else {
+        assert_eq!(said[0], (here, None, false));
+        let (rows, Some((trouble, Some(reason))), true) = &said[1] else {
             panic!("{said:?}")
         };
-        assert!(rows.is_empty());
+        // So that nothing jumps.
+        assert_eq!(*rows, there);
         assert_eq!(*trouble, "Not connected");
         assert!(
             reason.contains("2 min") && reason.contains("no route"),
