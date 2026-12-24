@@ -148,7 +148,6 @@ fn a_hidden_pane_goes_back_to_where_it_was() {
     assert_eq!(first(&mut client).replace("hidden ", "hidden 8"), edge);
 }
 
-/// A pane that hides must not come back somewhere else without a word.
 #[test]
 fn the_focus_goes_to_the_pane_that_was_beside() {
     let home = Home::new();

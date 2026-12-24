@@ -178,16 +178,18 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
+    // Before the state: the link gives the state first and the answer after it. An answer that is
+    // taken with the state of before would give the keys to the old pane for a frame.
+    let mut is_new = s.settle();
     let server = {
         // `Receiver::has_changed` would miss the last words of a connection that ended.
         let server = s.link.server.borrow_and_update();
         server.has_changed().then(|| server.clone())
     };
-    let mut is_new = server.is_some();
+    is_new |= server.is_some();
     if let Some(server) = server {
         s.follow(server, now);
     }
-    is_new |= s.settle();
     let ending = s.ending();
     for terminal in &mut s.terminals {
         is_new |= terminal.take();
@@ -429,6 +431,7 @@ impl Window {
 
     /// Takes what the server says.
     fn follow(&mut self, server: Server, now: f64) {
+        let focus = self.focus();
         let before = std::mem::replace(&mut self.server, server);
         if let Server::Known(work) = &self.server {
             let before = match &before {
@@ -437,6 +440,10 @@ impl Window {
             };
             let shown = self.shown.next(before, work);
             self.show(shown, now);
+        }
+        // Unfinished text of an input method does not move to another pane.
+        if self.focus() != focus {
+            self.composed.clear();
         }
     }
 
