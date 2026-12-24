@@ -10,6 +10,7 @@ use rune::{El, GridRow, el, grid, text};
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
 use crate::pane::{Contact, Pane, Tell};
+use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
@@ -72,6 +73,8 @@ pub struct Shows<'a> {
     pub is_lit: bool,
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
+    /// For the sign of an agent that works.
+    pub shimmer: Shimmer,
 }
 
 impl Terminal {

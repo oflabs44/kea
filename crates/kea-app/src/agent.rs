@@ -6,6 +6,7 @@ use kea_term::Rgb;
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
+use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). Every agent has the same one: the terms of the Claude
@@ -44,23 +45,28 @@ pub fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
-/// An agent and what it does: a dot, or bright while it works. It does not move: Oladayo found a sign that
-/// blinks too much with many agents. Without a status, it is a terminal. `behind`: the colour under the
-/// sign.
-pub fn sign(status: Option<ProgramStatus>, is_active: bool, behind: Rgb, theme: &Theme) -> El {
-    let (dot, is_bright) = match status {
-        Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), true),
-        Some(ProgramStatus::Error) => (Some(theme.failed), true),
-        Some(ProgramStatus::Working) => (None, true),
-        Some(ProgramStatus::Done) => (Some(theme.done), false),
-        Some(ProgramStatus::Idle) | None => (None, false),
-    };
-    let color = match is_bright || is_active {
+/// An agent and what it does: a dot, or a shimmer while it works. Without a status, it is a
+/// terminal. `behind`: the colour under the sign.
+pub fn sign(
+    status: Option<ProgramStatus>,
+    is_active: bool,
+    behind: Rgb,
+    theme: &Theme,
+    shimmer: Shimmer,
+) -> El {
+    let calm = match is_active {
         true => theme.ink,
         false => theme.quiet,
     };
     let shape = if status.is_some() { &AGENT } else { &TERMINAL };
-    let sign = icon(shape, 16.0).color(rgb(color));
+    let still = |color| icon(shape, 16.0).color(rgb(color));
+    let (dot, sign) = match status {
+        Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), still(theme.ink)),
+        Some(ProgramStatus::Error) => (Some(theme.failed), still(theme.ink)),
+        Some(ProgramStatus::Working) => (None, shimmer.over(shape, theme.ink)),
+        Some(ProgramStatus::Done) => (Some(theme.done), still(calm)),
+        Some(ProgramStatus::Idle) | None => (None, still(calm)),
+    };
     let round = |x, y, size: f32, color| {
         let round = el().absolute(x, y).size(size, size).radius(size / 2.0);
         round.fill(rgb(color))
