@@ -190,11 +190,11 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
     }
 }
 
-/// The thin line around the active pane. It is on the lines that separate the panes, and inside the
-/// window where there is none.
-pub fn frame(pane: Rect, area: Rect) -> Rect {
-    let x = (pane.x - LINE).max(area.x);
-    let bottom = (pane.y + pane.h + LINE).min(area.y + area.h);
+/// The thin line around the active pane. It is on the lines that separate the panes from each other and
+/// from the sidebar, and inside the window where there is none.
+pub fn frame(pane: Rect, window: (f32, f32)) -> Rect {
+    let x = (pane.x - LINE).max(0.0);
+    let bottom = (pane.y + pane.h + LINE).min(window.1);
     Rect {
         x,
         y: pane.y,
@@ -254,11 +254,12 @@ pub mod tests {
         })
     }
 
-    pub fn split<const N: usize>(axis: Axis, parts: [(u16, Layout); N]) -> Layout {
+    pub fn split(axis: Axis, parts: impl IntoIterator<Item = (u16, Layout)>) -> Layout {
+        let parts = parts.into_iter();
         let parts = parts.map(|(share, layout)| Part { share, layout });
         Layout::Split {
             axis,
-            parts: parts.into(),
+            parts: parts.collect(),
         }
     }
 
