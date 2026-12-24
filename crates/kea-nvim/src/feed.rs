@@ -76,7 +76,7 @@ impl Feed {
         self.queue.push_back(Item::Mouse(mouse));
     }
 
-    pub fn next(&mut self) -> Step {
+    pub fn step(&mut self) -> Step {
         match self.queue.front() {
             None => Step::Done,
             Some(Item::Keys { .. }) => Step::Keys(self.chunk()),
@@ -89,7 +89,7 @@ impl Feed {
         }
     }
 
-    /// Neovim took so many bytes of the keys that [`Feed::next`] gave.
+    /// Neovim took so many bytes of the keys that [`Feed::step`] gave.
     pub fn took(&mut self, sent: usize, taken: usize) -> Took {
         let taken = taken.min(sent);
         self.take(taken);
@@ -221,7 +221,7 @@ mod tests {
     fn give(feed: &mut Feed, room: usize) -> String {
         let mut got = String::new();
         loop {
-            match feed.next() {
+            match feed.step() {
                 Step::Done => return got,
                 Step::Mouse(mouse) => got += &format!("[{}]", mouse.button),
                 Step::Keys(keys) => {
@@ -269,6 +269,6 @@ mod tests {
             assert_eq!(feed.took(1, 0), Took::Full);
         }
         assert_eq!(feed.took(1, 0), Took::Nothing { dropped: 1 });
-        assert_eq!(feed.next(), Step::Done);
+        assert_eq!(feed.step(), Step::Done);
     }
 }

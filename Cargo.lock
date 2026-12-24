@@ -360,6 +360,7 @@ dependencies = [
 name = "kea-server"
 version = "0.1.0"
 dependencies = [
+ "kea-nvim",
  "kea-protocol",
  "kea-term",
  "libc",

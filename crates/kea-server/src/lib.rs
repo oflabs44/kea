@@ -3,6 +3,7 @@
 //! - One [`core::Core`] owns the state. Every change is a command, and goes through one function.
 //! - Each connection has a task of its own, which only waits for its own client.
 //! - Each worker has a task of its own too, which is the only one that waits for it.
+//! - Each Neovim has tasks of its own too ([`editor`]).
 //! - One thread writes the state to disk.
 //! - One thread has the screens of all terminals ([`engine`]).
 //! - The clients get the output of terminals by [`streams`], where nothing waits.
@@ -12,6 +13,7 @@ mod commands;
 mod connection;
 mod core;
 mod deaths;
+mod editor;
 mod ending;
 mod engine;
 mod environment;
@@ -22,6 +24,7 @@ mod link;
 mod login;
 mod mark;
 mod model;
+mod nvim;
 mod registry;
 mod shell;
 mod start;

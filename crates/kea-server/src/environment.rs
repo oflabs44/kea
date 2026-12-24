@@ -125,12 +125,19 @@ pub fn not_to_give(given: &Environment) -> Option<&str> {
 }
 
 pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &WorkerId) -> Environment {
+    let own = Text::Utf8(own_pane(pane, worker));
+    let mut all = for_editor(base, profile);
+    all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
+    all
+}
+
+/// Several panes can share one Neovim, so it has no pane of its own.
+pub fn for_editor(base: &Environment, profile: &str) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),
         ("TERM_PROGRAM", "kea".to_owned()),
         ("KEA_PROFILE", profile.to_owned()),
-        ("KEA_PANE", own_pane(pane, worker)),
     ];
     let ours = ours.map(|(name, value)| (Text::Utf8(name.to_owned()), Text::Utf8(value)));
     let kept = base.0.iter().filter(|(name, _)| !is_foreign(name)).cloned();

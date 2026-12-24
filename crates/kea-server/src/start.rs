@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use kea_protocol::hello::MachineId;
 use kea_protocol::state::{ProjectId, WorkerId};
+use kea_protocol::worker::ProgramId;
 
 use crate::is_locked;
 use crate::launch::{self, Launch, Started, What};
@@ -16,6 +17,8 @@ use crate::launch::{self, Launch, Started, What};
 /// Where the folders of the workers are, in the folder of the profile. Short, for the path of the
 /// socket.
 const WORKERS: &str = "w";
+/// The socket of a Neovim begins with it, and then comes its ID.
+const NEOVIM: &str = "n";
 /// What a worker says when it cannot start.
 const ERRORS: &str = "error";
 
@@ -33,6 +36,13 @@ pub struct Starter {
 impl Starter {
     pub fn worker_folder(&self, id: &WorkerId) -> PathBuf {
         self.folder.join(WORKERS).join(id.as_str())
+    }
+
+    /// Where a Neovim of a worker listens. The folder is only for this user, and that matters: another
+    /// client without `ext_multigrid` can end Neovim. The name is short, for the path of a socket.
+    pub fn neovim_socket(&self, id: &WorkerId, program: ProgramId) -> PathBuf {
+        self.worker_folder(id)
+            .join(format!("{NEOVIM}{}", program.0))
     }
 
     /// The workers that have a folder. Something else in there is left alone.
@@ -111,6 +121,14 @@ impl Starter {
         }
         for file in ["socket", ERRORS] {
             let _ = fs::remove_file(folder.join(file));
+        }
+        // A Neovim removes its own, unless it was killed.
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let id = name.to_str().and_then(|name| name.strip_prefix(NEOVIM));
+            if id.is_some_and(|id| id.parse::<u64>().is_ok()) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
         // Only when nothing else is in it.
         let _ = fs::remove_dir(folder);
