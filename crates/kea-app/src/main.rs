@@ -5,6 +5,7 @@ mod draw;
 mod footer;
 mod keys;
 mod layout;
+mod leader;
 mod link;
 mod pane;
 mod sidebar;
@@ -31,6 +32,8 @@ Usage: kea-app [--profile <name>] [<pane>]
 Options:
   --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
   -h, --help        Show this help
+
+Ctrl+B shows what the next key does. Twice sends it to the program.
 ";
 
 fn main() -> ExitCode {
