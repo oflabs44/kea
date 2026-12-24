@@ -10,7 +10,7 @@ use crate::panel::Choice;
 /// The window says that it waits only after this time, in seconds. Mostly it is over before.
 const SLOW: f64 = 0.3;
 /// After this time, the keys go to the pane that has the focus: a lost answer does not hold them for
-/// ever. The server gives a program 5 seconds to end, and a close waits for that.
+/// ever. The server gives a program 5 seconds to end, and a close waits for that. A close that needs longer loses the keys that came after it.
 const LONGEST: f64 = 8.0;
 /// So many things are kept. A key that is held for all of [`LONGEST`] is less.
 const MOST: usize = 1000;
@@ -66,6 +66,8 @@ pub enum Taken {
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
     Goes(Option<TabId>, Option<PaneId>),
+    /// The server did not do it, and the pane says why.
+    Refused,
     /// No answer came.
     Late,
     /// The connection ended.
@@ -113,7 +115,7 @@ impl Order {
         };
         let end = match wait.answer.take() {
             Some(Ended::Did(result)) => wait.to.goes(&result),
-            Some(Ended::Refused) => End::Goes(None, None),
+            Some(Ended::Refused) => End::Refused,
             Some(Ended::Lost) => End::Lost,
             None if now >= wait.since + LONGEST => End::Late,
             None => return None,

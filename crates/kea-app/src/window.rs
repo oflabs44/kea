@@ -670,22 +670,21 @@ impl Window {
     /// The keys wait no longer: they go to where `end` says, and what was kept goes there too. With an
     /// action in it that makes them wait again, the rest waits for that one.
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
-        if let End::Goes(tab, pane) = end {
-            // It can be gone again already.
-            if let Some(tab) = tab.or(self.tab().map(|tab| tab.id)) {
-                self.go(tab, pane, tx);
+        // Another pane never gets what was meant for this one.
+        let is_there = match end {
+            End::Goes(tab, pane) => {
+                if let Some(tab) = tab.or(self.tab().map(|tab| tab.id)) {
+                    self.go(tab, pane, tx);
+                }
+                tab.is_none_or(|id| self.tab().is_some_and(|tab| tab.id == id))
+                    && pane.is_none_or(|id| self.focus() == Some(id))
             }
-        }
-        let has_kept = !kept.is_empty();
-        if end != End::Lost {
+            End::Refused | End::Late | End::Lost => false,
+        };
+        if is_there {
             kept.into_iter().for_each(|did| self.does(did, tx));
-        }
-        match end {
-            End::Lost if has_kept => self.complain(INPUT_DROPPED),
-            End::Late if has_kept => {
-                self.complain("The server does not answer, so what you typed came here.");
-            }
-            End::Goes(..) | End::Late | End::Lost => {}
+        } else if !kept.is_empty() && end != End::Refused {
+            self.complain(INPUT_DROPPED);
         }
     }
 
@@ -700,7 +699,6 @@ impl Window {
         if self.shown != shown {
             // All of this belongs to the tab before.
             self.composed.clear();
-            self.clicked = Clicked::No;
             self.moving = Moving::No;
             self.shown = shown;
         }
@@ -1800,11 +1798,11 @@ pub mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(heard(&mut fake), [(pane, "abcd ".to_owned())], "{command}");
-            // The rest waits for the second one.
+            // The rest waits for the second one. That fails, so nothing gets it.
             let second = fake.waits.pop().unwrap();
             let _ = second.send(None);
             fake.frame();
-            assert_eq!(heard(&mut fake), [(pane, "e".to_owned())], "{command}");
+            assert_eq!(heard(&mut fake), [], "{command}");
         }
     }
 
@@ -1830,7 +1828,7 @@ pub mod tests {
     }
 
     #[test]
-    fn kept_keys_are_not_lost_when_the_action_fails_or_no_answer_comes() {
+    fn kept_keys_go_to_no_other_pane_when_the_action_fails_or_no_answer_comes() {
         let typed = |fake: &mut Fake| {
             let heard = fake.heard();
             heard
@@ -1847,13 +1845,16 @@ pub mod tests {
         let mut fake = fake_shop();
         fake.presses("^va");
         fake.refuses();
-        assert_eq!(typed(&mut fake), ["a", ""]);
+        assert_eq!(typed(&mut fake), ["", ""]);
+        // What the server said of it stays: this does not write over it.
+        assert_ne!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         // The new pane is gone again before the answer.
         fake.presses("^vb");
         fake.called();
         fake.did(json!({ "pane": 77 }));
-        assert_eq!(typed(&mut fake), ["b", ""]);
-        // No answer: the window says that it waits, and then the keys go on.
+        assert_eq!(typed(&mut fake), ["", ""]);
+        assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
+        // No answer: the window says that it waits, and then drops them.
         fake.presses("^vc");
         fake.frame();
         assert_eq!(fake.window.state.order.says(), None);
@@ -1862,8 +1863,8 @@ pub mod tests {
         fake.waits_for(5.0);
         assert_eq!(typed(&mut fake), ["", ""]);
         fake.waits_for(3.0);
-        assert_eq!(typed(&mut fake), ["c", ""]);
-        assert!(trouble(&mut fake).unwrap().contains("does not answer"));
+        assert_eq!(typed(&mut fake), ["", ""]);
+        assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         fake.presses("d");
         assert_eq!(typed(&mut fake), ["d", ""]);
         // The connection ends: nobody can get them, and the window says so.
@@ -1878,7 +1879,7 @@ pub mod tests {
         }
         assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
         fake.refuses();
-        assert_eq!(typed(&mut fake)[0].len(), 1000);
+        assert_eq!(typed(&mut fake), ["", ""]);
     }
 
     #[test]
