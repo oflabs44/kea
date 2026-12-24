@@ -1,9 +1,9 @@
-//! The panel that finds a tab, a hidden pane, or an action by a few letters of its name, and goes to it
+//! The panel that finds a pane, also a hidden one, or an action by a few letters of its name, and goes to it
 //! or does it. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::cmp::Reverse;
 
-use kea_client::{Direction, HiddenPane, PaneId, ProgramStatus, Project, ProjectId, TabId};
+use kea_client::{Direction, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId};
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
@@ -11,10 +11,9 @@ use rune::{
 use crate::agent::{self, Sign, word};
 use crate::draw::rgb;
 use crate::keys::{Typed, typed};
-use crate::layout::LINE;
+use crate::layout::{LINE, Rect, place};
 use crate::leader::{self, Action};
 use crate::link::Work;
-use crate::sidebar;
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -37,19 +36,22 @@ pub enum Lists {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Line {
-    /// Of a tab or a pane only.
+    /// Of a pane only.
     sign: Option<Sign>,
     name: String,
     status: Option<ProgramStatus>,
     /// Where it is, or the keys that do it too.
     place: String,
+    /// The letters are looked for here. Not in the keys, because many of them have the same letters,
+    /// and not in "tab 2", because "tab" has to find the actions.
+    finds: String,
     does: Choice,
 }
 
 /// What happens to a line that a person chose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Choice {
-    /// With the pane of the agent that the line names, which gets the keys.
+    /// The pane gets the keys. Without one, it is the pane that had them there.
     Show(TabId, Option<PaneId>),
     BringBack(PaneId),
     Act(Action),
@@ -59,7 +61,12 @@ fn lines(work: &Work, lists: Lists) -> Vec<Line> {
     if let Lists::Hidden(id) = lists {
         let project = work.projects.iter().find(|project| project.id == id);
         let hidden = project.into_iter().flat_map(|project| &project.hidden);
-        return hidden.map(|pane| hidden_pane(work, pane, "")).collect();
+        return hidden
+            .map(|hidden| {
+                let does = Choice::BringBack(hidden.pane.id);
+                line(work, &hidden.pane, String::new(), "", does)
+            })
+            .collect();
     }
     let mut lines: Vec<_> = work.projects.iter().flat_map(|p| places(work, p)).collect();
     // What waits for a person is first.
@@ -73,49 +80,64 @@ fn lines(work: &Work, lists: Lists) -> Vec<Line> {
     let (moves, others): (Vec<_>, Vec<_>) =
         actions.partition(|(.., action)| matches!(action, Action::Focus(_)));
     let actions = others.into_iter().chain(moves);
-    lines.extend(actions.map(|(says, key, action)| Line {
-        sign: None,
-        name: match action {
-            Action::Focus(Direction::Left) => "Go to the pane on the left".to_owned(),
-            Action::Focus(Direction::Right) => "Go to the pane on the right".to_owned(),
-            Action::Focus(Direction::Up) => "Go to the pane above".to_owned(),
-            Action::Focus(Direction::Down) => "Go to the pane below".to_owned(),
-            _ => says.to_owned(),
-        },
-        status: None,
-        place: leader::written(key),
-        does: Choice::Act(action),
+    lines.extend(actions.map(|(says, key, action)| {
+        let name = match action {
+            Action::Focus(Direction::Left) => "Go to the pane on the left",
+            Action::Focus(Direction::Right) => "Go to the pane on the right",
+            Action::Focus(Direction::Up) => "Go to the pane above",
+            Action::Focus(Direction::Down) => "Go to the pane below",
+            _ => says,
+        };
+        Line {
+            sign: None,
+            name: name.to_owned(),
+            status: None,
+            place: leader::written(key),
+            finds: name.to_owned(),
+            does: Choice::Act(action),
+        }
     }));
     lines
 }
 
-/// The tabs of a project and its hidden panes, as the sidebar has them.
+/// The panes of a project, in the order of the sidebar, and the hidden ones last.
 fn places<'a>(work: &'a Work, project: &'a Project) -> impl Iterator<Item = Line> + 'a {
-    let tabs = project.tabs.iter().map(move |tab| {
-        let agent = sidebar::most(work, [&tab.layout], &[]);
-        Line {
-            sign: Some(Sign::of(agent.map(|agent| &agent.reported))),
-            name: sidebar::name(tab, agent).into_owned(),
-            status: agent.map(|agent| agent.reported.status),
-            place: project.name.clone(),
-            does: Choice::Show(tab.id, agent.map(|agent| agent.pane)),
-        }
+    let tabs = project.tabs.iter().enumerate();
+    let shown = tabs.flat_map(move |(at, tab)| {
+        let panes = place(&tab.layout, Rect::default()).panes.into_iter();
+        panes.map(move |(pane, _)| {
+            // The sidebar names such a tab by what runs in it, which can be the same for many.
+            let (written, named) = match &tab.name {
+                Some(name) => (name.clone(), &name[..]),
+                None => (format!("tab {}", at + 1), ""),
+            };
+            let is_at = format!("{}, {written}", project.name);
+            let finds = format!("{} {named}", project.name);
+            let does = Choice::Show(tab.id, Some(pane.id));
+            line(work, pane, is_at, &finds, does)
+        })
     });
-    let hidden = project.hidden.iter();
-    tabs.chain(
-        hidden.map(move |pane| hidden_pane(work, pane, &format!("{}, hidden", project.name))),
-    )
+    let hidden = project.hidden.iter().map(move |hidden| {
+        let is_at = format!("{}, hidden", project.name);
+        let does = Choice::BringBack(hidden.pane.id);
+        line(work, &hidden.pane, is_at.clone(), &is_at, does)
+    });
+    shown.chain(hidden)
 }
 
-fn hidden_pane(work: &Work, hidden: &HiddenPane, place: &str) -> Line {
-    let agent = sidebar::most(work, [], std::slice::from_ref(hidden));
+/// `finds`: the words of the place that find it.
+fn line(work: &Work, pane: &Pane, place: String, finds: &str, does: Choice) -> Line {
+    let agent = work.statuses.iter().find(|agent| agent.pane == pane.id);
     let agent = agent.map(|agent| &agent.reported);
+    let name = agent::title(&pane.content, agent);
+    let status = agent.map(|agent| agent.status);
     Line {
         sign: Some(Sign::of(agent)),
-        name: agent::title(&hidden.pane.content, agent),
-        status: agent.map(|agent| agent.status),
-        place: place.to_owned(),
-        does: Choice::BringBack(hidden.pane.id),
+        finds: format!("{} {finds}", said(&name, status)),
+        name,
+        status,
+        place,
+        does,
     }
 }
 
@@ -124,9 +146,7 @@ fn found<'a>(lines: &'a [Line], typed: &str) -> Vec<&'a Line> {
     let lower = |text: &str| text.to_lowercase().chars().collect::<Vec<_>>();
     let words: Vec<_> = typed.split_whitespace().map(lower).collect();
     let scored = lines.iter().filter_map(|line| {
-        // Not the keys: many of them have the same letters.
-        let place = line.sign.map_or("", |_| &line.place);
-        let text = lower(&format!("{} {place}", line.said()));
+        let text = lower(&line.finds);
         let scores = words.iter().map(|word| score(word, &text));
         Some((scores.sum::<Option<u32>>()?, line))
     });
@@ -157,12 +177,10 @@ fn score(letters: &[char], text: &[char]) -> Option<u32> {
     ends.into_iter().max()?
 }
 
-impl Line {
-    fn said(&self) -> String {
-        match self.status {
-            Some(status) => format!("{}, {}", self.name, word(status)),
-            None => self.name.clone(),
-        }
+fn said(name: &str, status: Option<ProgramStatus>) -> String {
+    match status {
+        Some(status) => format!("{name}, {}", word(status)),
+        None => name.to_owned(),
     }
 }
 
@@ -338,7 +356,7 @@ impl Line {
         let line = row()
             .key(format!("found-{at}"))
             .role("option")
-            .label(format!("{}, {}", self.said(), self.place))
+            .label(format!("{}, {}", said(&self.name, self.status), self.place))
             .w_full()
             .h(LINE_HEIGHT)
             .px(12.0)
@@ -355,7 +373,9 @@ impl Line {
             Some(sign) => sign.view(self.status, false, theme),
             None => el().size(20.0, 20.0),
         };
-        let name = text(self.said()).font(theme.font).color(rgb(theme.ink));
+        let name = text(said(&self.name, self.status))
+            .font(theme.font)
+            .color(rgb(theme.ink));
         let place = text(self.place.clone()).font(theme.font);
         let place = place.color(rgb(theme.quiet)).max_w(width * 0.45);
         let dot = self.status.and_then(|status| agent::dot(status, theme));
@@ -382,31 +402,44 @@ mod tests {
         };
         Work {
             projects: vec![shop, project(2, "bar", vec![tab(20, &[6])])],
-            statuses: vec![status(5, "blocked"), status(3, "working")],
+            statuses: vec![
+                status(5, "blocked"),
+                status(3, "working"),
+                status(2, "done"),
+            ],
         }
     }
 
-    fn said(lines: &[&Line]) -> Vec<String> {
-        let said = lines.iter();
-        said.map(|line| format!("{} | {}", line.said(), line.place))
+    fn written(lines: &[&Line]) -> Vec<String> {
+        let lines = lines.iter();
+        lines
+            .map(|line| format!("{} | {}", said(&line.name, line.status), line.place))
             .collect()
     }
 
     #[test]
-    fn it_lists_the_tabs_the_hidden_panes_and_every_other_action() {
+    fn it_lists_each_pane_and_every_other_action() {
         let all = lines(&work(), Lists::Everything);
         let (places, actions): (Vec<_>, Vec<_>) = all.iter().partition(|line| line.sign.is_some());
         let expected = [
             // It waits for the person.
             "Pi, Needs you | shop, hidden",
-            "Split view | shop",
-            "Pi, Working | shop",
+            "sh | shop, Split view",
+            "Pi, Done | shop, Split view",
+            "Pi, Working | shop, tab 2",
             "sh | shop, hidden",
-            "sh | bar",
+            "sh | bar, tab 1",
         ];
-        assert_eq!(said(&places), expected);
+        assert_eq!(written(&places), expected);
         assert_eq!(places[0].does, Choice::BringBack(PaneId(5)));
-        assert_eq!(places[2].does, Choice::Show(TabId(11), Some(PaneId(3))));
+        assert_eq!(places[2].does, Choice::Show(TabId(10), Some(PaneId(2))));
+        // Each Pi, by its name and by its place.
+        assert_eq!(
+            written(&found(&all, "pi")[..3]),
+            [expected[0], expected[2], expected[3]]
+        );
+        assert_eq!(found(&all, "pi split")[0].does, places[2].does);
+        assert!(found(&all, "tab").iter().all(|line| line.sign.is_none()));
         let keys = leader::KEYS.iter().flat_map(|hint| hint.keys);
         // All but the one that opens the panel, and no two with one name.
         assert_eq!(actions.len(), keys.count() - 1);
@@ -422,18 +455,19 @@ mod tests {
     #[test]
     fn the_best_match_is_first() {
         let line = |name: &str, place: &str| Line {
-            sign: (!place.contains('+')).then_some(Sign::Terminal),
+            sign: None,
             name: name.to_owned(),
             status: None,
-            place: place.to_owned(),
+            place: String::new(),
+            finds: format!("{name} {place}"),
             does: Choice::Act(Action::Close),
         };
         let lines = [
             line("Tab size, Asks permission", "kea"),
             line("Grün", "website"),
-            line("Split to the right", "ctrl+b v"),
-            line("Split down", "ctrl+b s"),
-            line("New tab", "ctrl+b c"),
+            line("Split to the right", ""),
+            line("Split down", ""),
+            line("New tab", ""),
         ];
         for (typed, expected) in [
             // Side by side is better than two starts of words, and equal ones stay in their order.
