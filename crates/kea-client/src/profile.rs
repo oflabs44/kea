@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The name of a Kea that shares nothing with another one of the same user.
+#[derive(Clone)]
 pub struct Profile(String);
 
 /// Until Kea is ready for daily work, at the end of milestone G.
@@ -15,14 +16,15 @@ impl Profile {
     pub fn choose(asked: Option<OsString>) -> Result<Profile, String> {
         let set = || env::var_os("KEA_PROFILE").filter(|name| !name.is_empty());
         let name = asked.or_else(set).unwrap_or_else(|| DEFAULT.into());
+        Profile::named(&name.to_string_lossy())
+    }
+
+    pub(crate) fn named(name: &str) -> Result<Profile, String> {
         // It becomes a part of a path.
-        let is_fine = |name: &&str| {
-            let fine = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-');
-            !name.is_empty() && name.bytes().all(fine)
-        };
-        match name.to_str().filter(is_fine) {
-            Some(name) => Ok(Profile(name.to_owned())),
-            None => Err("a profile has only the letters a to z, digits, and '-'".to_owned()),
+        let fine = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-');
+        match !name.is_empty() && name.bytes().all(fine) {
+            true => Ok(Profile(name.to_owned())),
+            false => Err("a profile has only the letters a to z, digits, and '-'".to_owned()),
         }
     }
 
@@ -37,12 +39,22 @@ impl Profile {
     ///
     /// Not in `XDG_RUNTIME_DIR`: macOS has none, and a command that comes over SSH may not.
     pub fn folder(&self) -> Result<PathBuf, String> {
-        let state = env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-        let state = match state.filter(|path| path.is_absolute()) {
-            Some(state) => state,
-            None => home()?.join(".local/state"),
+        self.in_folder("XDG_STATE_HOME", ".local/state")
+    }
+
+    /// The settings that the person writes. The file need not be there.
+    pub fn settings(&self) -> Result<PathBuf, String> {
+        let folder = self.in_folder("XDG_CONFIG_HOME", ".config")?;
+        Ok(folder.join("settings.toml"))
+    }
+
+    fn in_folder(&self, variable: &str, or: &str) -> Result<PathBuf, String> {
+        let set = env::var_os(variable).map(PathBuf::from);
+        let around = match set.filter(|path| path.is_absolute()) {
+            Some(folder) => folder,
+            None => home()?.join(or),
         };
-        Ok(state.join(format!("kea-{}", self.0)))
+        Ok(around.join(format!("kea-{}", self.0)))
     }
 
     pub fn socket(&self) -> Result<PathBuf, String> {

@@ -46,6 +46,7 @@ use kea_protocol::client::Command;
 
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
+pub use registry::time;
 
 use crate::core::{Core, Phase};
 use crate::start::Starter;

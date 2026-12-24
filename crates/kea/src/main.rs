@@ -2,14 +2,16 @@
 
 mod attach;
 mod cli;
+mod connect;
 mod events;
+mod machines;
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kea_client::Profile;
+use kea_client::{Profile, Start};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
@@ -19,6 +21,7 @@ Kea, an agentic developer environment.
 Usage: kea <command> [arguments]
        kea attach <pane>
        kea events
+       kea machine list
        kea serve
        kea server start
        kea worker <options>
@@ -31,8 +34,13 @@ not for 'kea server show' and 'kea server stop'.
 
 Built in:
   attach         Shows the terminal of a pane here: see 'kea attach --help'
+  connect        Joins its input and output to the server, for the Kea of another
+                 machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see
                  'kea events --help'
+  machine list   Shows the other machines of your settings. With 'forget <name>'
+                 in the place of 'list', the next connection remembers anew which
+                 Kea is there: see 'kea machine --help'
   serve          Runs the server of a profile, in the foreground
   server start   Makes sure that a server runs, in the background. Its output is
                  in 'server.log' in the folder that 'kea server show' names
@@ -40,6 +48,10 @@ Built in:
                  'kea worker --help'
 
 Options:
+  --on <machine>    Do it on another machine of your settings, over SSH. The
+                    number of a pane is then one of that machine, also inside a
+                    pane of Kea, and must be given. A path must be a whole one
+                    of that machine. See 'kea machine --help'
   --profile <name>  Which Kea: each has its own server and state. Without it:
                     KEA_PROFILE, or else 'dev'
   --json            Print the result, or the error, as JSON
@@ -47,7 +59,7 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
-start. 'kea attach' and 'kea wait' end as the program of the pane does: see
+start, or the other machine cannot be reached. 'kea attach' and 'kea wait' end as the program of the pane does: see
 their help.
 ";
 
@@ -67,6 +79,7 @@ Options:
                     that is new or different, whole), and 'workers' (all). The
                     first line has every project. See 'events.changed' in
                     docs/protocol.md
+  --on <machine>    Those of another machine: see 'kea --help'
   --profile <name>  Which Kea: see 'kea --help'
   -h, --help        Show this help
 
@@ -107,6 +120,7 @@ enum Invocation {
     /// Only launchd runs this, for Kea itself.
     StartJob(Vec<OsString>),
     Command(cli::Invocation),
+    Connect(Profile, Start),
 }
 
 fn main() -> ExitCode {
@@ -127,6 +141,7 @@ fn main() -> ExitCode {
             return done(kea_server::START_JOB, kea_server::start_job(&args));
         }
         Ok(Invocation::Command(command)) => return cli::run(command),
+        Ok(Invocation::Connect(profile, start)) => return connect::run(&profile, start),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
             return ExitCode::from(2);
@@ -158,8 +173,36 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         Some(extra) => Err(unknown(extra)),
     };
     let wants_help = words.get(1).is_some_and(cli::is_help);
+    if options.on.is_some()
+        && ["serve", "connect", "machine"]
+            .iter()
+            .any(|own| first == own)
+    {
+        let first = first.display();
+        return Err(format!(
+            "'kea {first}' works only on this machine, so not with '--on'"
+        ));
+    }
     match first.to_str() {
         Some("serve") if wants_help => Ok(Invocation::Say(HELP.to_owned())),
+        Some("connect") if wants_help => Ok(Invocation::Say(connect::HELP.to_owned())),
+        Some("connect") => {
+            let start = match &words[1..] {
+                [option] if option == "--no-start" => Start::Never,
+                _ => alone.map(|()| Start::IfNone)?,
+            };
+            Ok(Invocation::Connect(
+                Profile::choose(options.profile)?,
+                start,
+            ))
+        }
+        Some("machine") if words[1..].iter().any(cli::is_help) => {
+            Ok(Invocation::Say(machines::HELP.to_owned()))
+        }
+        Some("machine") => Ok(Invocation::Command(cli::Invocation::machines(
+            options,
+            machines::Wanted::read(&words[1..])?,
+        )?)),
         Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
         Some("attach") if words[1..].iter().any(cli::is_help) => {
             Ok(Invocation::Say(attach::HELP.to_owned()))

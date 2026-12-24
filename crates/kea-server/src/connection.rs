@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    self, Ask, Called, Commands, Event, FromClient, PaneName, Piece, RequestId, StreamId, Tell,
-    encode_answer,
+    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Event, FromClient, PaneName, Piece,
+    RequestId, StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
@@ -23,7 +23,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
 use crate::commands;
 use crate::core::{Core, Phase, Takes};
@@ -80,6 +80,46 @@ struct Connection {
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
     streams: Shows,
+    alive: Alive,
+}
+
+/// Whether the client is still there. Only one that says so itself is asked for it: one on this
+/// machine closes its socket when it ends.
+#[derive(Default)]
+struct Alive {
+    /// From its first word about it.
+    every: Option<Interval>,
+    /// Some bytes came since the last time.
+    heard: bool,
+    /// So many times nothing came. Not a time: this counts only while the server reads.
+    missed: u32,
+}
+
+impl Alive {
+    fn begin(&mut self) {
+        self.every.get_or_insert_with(|| {
+            let mut every = interval(ALIVE_EVERY);
+            every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            every
+        });
+    }
+
+    /// Whether it is gone. `reads`: whether it could be heard.
+    fn missed(&mut self, reads: bool) -> bool {
+        self.missed = match std::mem::take(&mut self.heard) || !reads {
+            true => 0,
+            false => self.missed + 1,
+        };
+        self.missed >= ALIVE_MISSED
+    }
+}
+
+/// The next time to look. It can be dropped at any moment.
+async fn tick(every: &mut Option<Interval>) {
+    match every {
+        Some(every) => drop(every.tick().await),
+        None => std::future::pending().await,
+    }
 }
 
 /// What goes to the client next.
@@ -173,6 +213,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         stage: Stage::Talks,
         subscription: Subscription::None,
         streams: Shows::default(),
+        alive: Alive::default(),
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
     if matches!(greeted, Ok(Ok(()))) {
@@ -197,7 +238,7 @@ pub fn turn_away(stream: UnixStream) {
 
 impl Connection {
     async fn greet(&mut self) -> io::Result<()> {
-        let hello = next(&mut self.reader, &mut self.buffer).await?;
+        let hello = next(&mut self.reader, &mut self.buffer, &mut self.alive.heard).await?;
         let FromClient::Hello(hello) = hello.map_err(refused_hello)? else {
             return Err(io::ErrorKind::InvalidData.into());
         };
@@ -239,6 +280,7 @@ impl Connection {
                 slow,
                 waits: waiting,
                 streams,
+                alive,
                 ..
             } = self;
             let reads = !is_last && open < SLOW && waits < MOST_WAITS;
@@ -251,7 +293,7 @@ impl Connection {
                     }
                     continue;
                 }
-                message = next(reader, buffer), if reads => message,
+                message = next(reader, buffer, &mut alive.heard), if reads => message,
                 Some(finished) = slow.done.recv(), if open > 0 => {
                     slow.open -= 1;
                     self.finish(finished)?;
@@ -269,6 +311,15 @@ impl Connection {
                     continue;
                 }
                 () = streams.wake.notified() => continue,
+                () = tick(&mut alive.every) => {
+                    if self.alive.missed(reads) {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    if waits == 0 {
+                        self.write(Event::Alive {}.encode())?;
+                    }
+                    continue;
+                }
                 () = sleep_until(pause.unwrap_or_else(Instant::now)), if pause.is_some() => continue,
                 () = core.reaches(Phase::Closed), if self.stage != Stage::Closes => {
                     self.stage = Stage::Closes;
@@ -372,6 +423,7 @@ impl Connection {
                 }
             }
             Tell::Detach { stream } => self.detach(stream),
+            Tell::Alive {} => self.alive.begin(),
             Tell::Unknown => {}
         }
     }
@@ -574,10 +626,12 @@ impl Connection {
     }
 }
 
-/// The next frame, or the refusal of one that makes no sense. An error ends the connection.
+/// The next frame, or the refusal of one that makes no sense. An error ends the connection. `heard`
+/// becomes true with any bytes, also those of a part of a frame: a slow line is not a dead one.
 async fn next(
     reader: &mut OwnedReadHalf,
     buffer: &mut Vec<u8>,
+    heard: &mut bool,
 ) -> io::Result<Result<FromClient, Refused<RequestId>>> {
     loop {
         if let Some((frame, len)) = frame::split(buffer).map_err(io::Error::other)? {
@@ -589,6 +643,7 @@ async fn next(
         if reader.read_buf(buffer).await? == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+        *heard = true;
     }
 }
 

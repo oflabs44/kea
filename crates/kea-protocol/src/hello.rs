@@ -107,6 +107,14 @@ impl Versions {
         Versions { version, oldest }
     }
 
+    pub const fn version(self) -> u32 {
+        self.version
+    }
+
+    pub const fn oldest(self) -> u32 {
+        self.oldest
+    }
+
     pub fn agree(self, theirs: Versions) -> Agreement {
         if theirs.version < self.oldest {
             Agreement::TooOld

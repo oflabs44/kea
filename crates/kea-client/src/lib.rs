@@ -2,10 +2,14 @@
 //! app will.
 //!
 //! A [`Connection`] is a handle: one task reads and writes ([`task`]), and every copy of the handle
-//! can ask, follow the changes, and show terminals ([`Stream`]), all at the same time.
+//! can ask, follow the changes, and show terminals ([`Stream`]), all at the same time. It goes to a
+//! server of this machine, or over SSH to one of another [`Machine`].
 
 mod copy;
+mod machine;
 mod profile;
+mod settings;
+mod ssh;
 mod stream;
 mod task;
 
@@ -20,7 +24,9 @@ pub use kea_protocol::client::{
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
-use kea_protocol::hello::Agreement;
+pub use kea_protocol::hello::MachineId;
+use kea_protocol::hello::{self, Agreement};
+use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Reason, Refused};
 pub use kea_protocol::state::{
     Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, ScreenState, TabId,
@@ -34,9 +40,10 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
+pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use stream::{Input, News, Output, Stream};
-use task::{Job, Listener, Shared, Task};
+use task::{Carrier, Job, Listener, Shared, Task};
 
 /// How long the server has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -47,6 +54,8 @@ const HELLO: Duration = Duration::from_secs(5);
 pub struct Connection {
     jobs: mpsc::UnboundedSender<Job>,
     shared: Arc<Shared>,
+    /// Which Kea it is.
+    machine: MachineId,
 }
 
 /// The changes of the state, for the one who subscribed.
@@ -57,10 +66,14 @@ pub enum Error {
     /// Nothing listens there, or what did is just ending: it closed the connection before its hello,
     /// or before it read what was asked. Nothing was done, so it can be asked again.
     NoServer,
+    /// No address of a machine led to its server. Nothing was done.
+    Unreachable(String),
+    /// Another Kea answers in the place of the one that was there before. Nothing was done.
+    WrongMachine(String),
     /// The server must be updated.
-    ServerTooOld,
+    ServerTooOld(Theirs),
     /// This program must be updated.
-    ServerTooNew,
+    ServerTooNew(Theirs),
     /// The connection ended. Nobody knows if the last request was done.
     Ended(io::Error),
     /// The server says what makes no sense, or nothing.
@@ -69,12 +82,56 @@ pub enum Error {
     Refused(Refused<RequestId>),
 }
 
+/// What the server says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Theirs {
+    versions: hello::Versions,
+    build: String,
+}
+
+impl fmt::Display for Theirs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Theirs { versions, build } = self;
+        write!(
+            f,
+            "it is {build} and speaks the versions {} to {} of the protocol, and this program is {} \
+             and speaks {} to {}",
+            versions.oldest(),
+            versions.version(),
+            env!("CARGO_PKG_VERSION"),
+            VERSIONS.oldest(),
+            VERSIONS.version(),
+        )
+    }
+}
+
+impl Error {
+    /// The connection or the server is gone, and a new one can go on.
+    pub fn is_lost(&self) -> bool {
+        match self {
+            Error::NoServer | Error::Ended(_) => true,
+            Error::Refused(refused) => refused.reason == Reason::Stopped,
+            _ => false,
+        }
+    }
+
+    /// Only an update of one side helps.
+    fn needs_update(&self) -> bool {
+        matches!(self, Error::ServerTooOld(_) | Error::ServerTooNew(_))
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NoServer => write!(f, "no Kea server runs"),
-            Error::ServerTooOld => write!(f, "the Kea server is too old for this program"),
-            Error::ServerTooNew => write!(f, "this program is too old for the Kea server"),
+            Error::Unreachable(why) | Error::WrongMachine(why) => write!(f, "{why}"),
+            Error::ServerTooOld(theirs) => {
+                write!(f, "the Kea server is too old for this program: {theirs}")
+            }
+            Error::ServerTooNew(theirs) => {
+                write!(f, "this program is too old for the Kea server: {theirs}")
+            }
             Error::Ended(why) => write!(f, "lost the Kea server: {why}"),
             Error::Lost(why) => write!(f, "lost the Kea server: {why}"),
             Error::Refused(refused) => write!(f, "{}", refused.why),
@@ -110,35 +167,47 @@ impl Connection {
                 | io::ErrorKind::NotConnected => Error::NoServer,
                 _ => e.into(),
             })?;
-        let build = env!("CARGO_PKG_VERSION").to_owned();
-        let hello = Hello {
-            versions: VERSIONS,
-            role,
-            build,
-        };
-        let hello = hello.encode().map_err(|e| Error::Lost(e.to_string()))?;
-        // A server without a place for us says so and closes, maybe before this is written. So
-        // what it said counts first.
-        let said = stream.write_all(&hello).await;
         let mut buffer = Vec::new();
-        let theirs = match tokio::time::timeout(HELLO, first(&mut stream, &mut buffer)).await {
-            Ok(Ok(FromServer::Hello(hello))) => hello.versions,
-            Ok(Ok(FromServer::Refused(refused))) => return Err(Error::Refused(refused)),
-            Ok(Ok(_)) => return Err(Error::Lost("it did not say hello".to_owned())),
-            Ok(Err(Error::Ended(_))) => return Err(Error::NoServer),
-            Ok(Err(e)) => return Err(said.err().map_or(e, Error::Ended)),
-            Err(_) => return Err(Error::Lost("it does not answer".to_owned())),
-        };
-        match VERSIONS.agree(theirs) {
-            Agreement::Agreed { .. } => {}
-            Agreement::TooOld => return Err(Error::ServerTooOld),
-            Agreement::TooNew => return Err(Error::ServerTooNew),
+        let greeted = greet(&mut stream, &mut buffer, role, Expects::Hello);
+        match tokio::time::timeout(HELLO, greeted).await {
+            Ok(Ok(hello)) => {
+                let machine = hello.machine;
+                Ok(Connection::begin(stream, buffer, Carrier::Socket, machine))
+            }
+            Ok(Err(Error::Ended(_))) => Err(Error::NoServer),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(Error::Lost("it does not answer".to_owned())),
         }
+    }
+
+    /// After the hellos. `buffer`: what came after that of the server.
+    fn begin(
+        stream: UnixStream,
+        buffer: Vec<u8>,
+        carrier: Carrier,
+        machine: MachineId,
+    ) -> Connection {
         let (jobs, todo) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
-        let task = Task::new(stream, buffer, todo, jobs.downgrade(), shared.clone());
+        let task = Task::new(
+            stream,
+            carrier,
+            buffer,
+            todo,
+            jobs.downgrade(),
+            shared.clone(),
+        );
         tokio::spawn(task.run());
-        Ok(Connection { jobs, shared })
+        Connection {
+            jobs,
+            shared,
+            machine,
+        }
+    }
+
+    /// Which Kea it is.
+    pub fn identity(&self) -> &MachineId {
+        &self.machine
     }
 
     /// Every command of the server.
@@ -204,7 +273,7 @@ impl Changes {
     /// Waits for the next change. Several that came since the last one are one. It can be dropped
     /// at any moment without losing one.
     pub async fn next(&mut self) -> Result<Changed, Error> {
-        let Changes(Connection { jobs, shared }) = self;
+        let Changes(Connection { jobs, shared, .. }) = self;
         loop {
             if let Some(changed) = shared.changes.take() {
                 return Ok(changed);
@@ -217,18 +286,84 @@ impl Changes {
     }
 }
 
+/// What can come before the hello of the server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expects {
+    Hello,
+    /// First what the startup files of a far shell print.
+    Noise,
+}
+
+/// The two hellos. When the connection ended before that of the server, it is [`Error::Ended`], and
+/// `buffer` has what came in its place.
+async fn greet(
+    stream: &mut UnixStream,
+    buffer: &mut Vec<u8>,
+    role: Role,
+    expects: Expects,
+) -> Result<hello::Hello, Error> {
+    let hello = Hello {
+        versions: VERSIONS,
+        role,
+        build: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    let hello = hello.encode().map_err(|e| Error::Lost(e.to_string()))?;
+    // A server without a place for us says so and closes, maybe before this is written. So what it
+    // said counts first.
+    let said = stream.write_all(&hello).await;
+    let theirs = match first(stream, buffer, expects).await {
+        Ok(FromServer::Hello(hello)) => hello,
+        Ok(FromServer::Refused(refused)) => return Err(Error::Refused(refused)),
+        Ok(_) => return Err(Error::Lost("it did not say hello".to_owned())),
+        Err(Error::Ended(e)) => return Err(Error::Ended(e)),
+        Err(e) => return Err(said.err().map_or(e, Error::Ended)),
+    };
+    let (versions, build) = (theirs.versions, theirs.build.clone());
+    match VERSIONS.agree(versions) {
+        Agreement::Agreed { .. } => Ok(theirs),
+        Agreement::TooOld => Err(Error::ServerTooOld(Theirs { versions, build })),
+        Agreement::TooNew => Err(Error::ServerTooNew(Theirs { versions, build })),
+    }
+}
+
+/// The most noise that is skipped.
+const MOST_NOISE: usize = 64 << 10;
+
 /// The first message, before there is a task.
-async fn first(stream: &mut UnixStream, buffer: &mut Vec<u8>) -> Result<FromServer, Error> {
+async fn first(
+    stream: &mut UnixStream,
+    buffer: &mut Vec<u8>,
+    expects: Expects,
+) -> Result<FromServer, Error> {
     loop {
-        let split = frame::split(buffer).map_err(|e| Error::Lost(e.to_string()))?;
-        if let Some((frame, len)) = split {
-            let message = FromServer::decode(frame);
-            buffer.drain(..len);
-            return Ok(message?);
+        if expects == Expects::Hello || skip_noise(buffer) {
+            let split = frame::split(buffer).map_err(|e| Error::Lost(e.to_string()))?;
+            if let Some((frame, len)) = split {
+                let message = FromServer::decode(frame);
+                buffer.drain(..len);
+                return Ok(message?);
+            }
+        } else if buffer.len() > MOST_NOISE {
+            let why = "something else than Kea answers there: the startup files of the shell print too \
+                       much, or without an end";
+            return Err(Error::Unreachable(why.to_owned()));
         }
         if stream.read_buf(buffer).await? == 0 {
             let why = "it closed the connection";
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
         }
+    }
+}
+
+/// Whether the first frame begins in the buffer, which then begins with it. A first frame is a hello or a
+/// refusal: JSON of less than 64 KiB. Its length has zero bytes in front, and text has none.
+fn skip_noise(buffer: &mut Vec<u8>) -> bool {
+    let begins = |at: &[u8]| matches!(at, [0, 0, _, _, hello::KIND | rpc::KIND, b'{']);
+    match buffer.windows(6).position(begins) {
+        Some(at) => {
+            buffer.drain(..at);
+            true
+        }
+        None => false,
     }
 }

@@ -9,16 +9,20 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Pane, Profile,
-    Project, Reason, Role, ScreenState, Terminal, Text, Worker, WorkerState,
+    Axis, Called, Command, Connection, Contact, Content, Error, Exit, Field, Kind, Layout, Life,
+    Link, Machine, Pane, Profile, Project, Reason, Refused, Role, ScreenState, Start, Status,
+    Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
+use tokio::time::{Instant, timeout_at};
 
 /// The options that every command has. No argument of a command can have one of these names.
 #[derive(Default)]
 pub struct Options {
     pub profile: Option<OsString>,
+    /// The name of another machine.
+    pub on: Option<OsString>,
     json: bool,
 }
 
@@ -42,6 +46,10 @@ pub fn split(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Stri
             options.profile = Some(args.next().ok_or("'--profile' needs a value")?);
         } else if let Some(name) = arg.to_str().and_then(|a| a.strip_prefix("--profile=")) {
             options.profile = Some(name.into());
+        } else if arg == "--on" {
+            options.on = Some(args.next().ok_or("'--on' needs the name of a machine")?);
+        } else if let Some(name) = arg.to_str().and_then(|a| a.strip_prefix("--on=")) {
+            options.on = Some(name.into());
         } else {
             words.push(arg);
         }
@@ -56,10 +64,12 @@ enum Wanted {
     Events,
     /// With the words after it.
     Attach(Vec<OsString>),
+    Machines(crate::machines::Wanted),
 }
 
 pub struct Invocation {
     profile: Profile,
+    on: Option<OsString>,
     json: bool,
     wanted: Wanted,
 }
@@ -81,9 +91,17 @@ impl Invocation {
         Invocation::new(options, Wanted::Attach(words))
     }
 
+    pub fn machines(
+        options: Options,
+        wanted: crate::machines::Wanted,
+    ) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Machines(wanted))
+    }
+
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
         Ok(Invocation {
             profile: Profile::choose(options.profile)?,
+            on: options.on,
             json: options.json,
             wanted,
         })
@@ -125,13 +143,86 @@ pub enum Failure {
     Usage(String),
     NoServer(String),
     Refused(Reason, String),
+    /// Nothing was done on the other machine.
+    NoWay(NoWay, String),
+    /// Its answer never came. Nobody knows if it was done.
+    Lost(String),
     /// The connection, the versions, or this system.
     Other(String),
+}
+
+pub enum NoWay {
+    Unreachable,
+    WrongMachine,
+}
+
+/// Where the server is.
+enum Place {
+    Here(PathBuf),
+    There(Machine),
+}
+
+impl Place {
+    async fn connect(&self, start: Start) -> Result<Line, Error> {
+        let role = Role::CommandLine;
+        let machine = match self {
+            Place::Here(socket) => return Ok(Line::Here(Connection::open(socket, role).await?)),
+            Place::There(machine) => machine,
+        };
+        let (connection, contact) = machine.connect(role.clone(), start).await?;
+        if contact == Contact::First {
+            let id = String::from(connection.identity().clone());
+            say(&format!("{} is the Kea {id} from now on", machine.name()));
+        }
+        let link = Link::new(machine.clone(), role, connection);
+        Ok(Line::There(link))
+    }
+
+    fn is_far(&self) -> bool {
+        matches!(self, Place::There(_))
+    }
+}
+
+/// A connection to the server. Only one to another machine can come back.
+pub enum Line {
+    Here(Connection),
+    There(Link),
+}
+
+impl Line {
+    pub fn connection(&self) -> &Connection {
+        match self {
+            Line::Here(connection) => connection,
+            Line::There(link) => link.connection(),
+        }
+    }
+}
+
+/// Connects again to a machine, for a command that only looks, and says so to the person.
+pub async fn again(link: Link, lost: Error) -> Result<Link, Error> {
+    let name = link.machine().name().to_owned();
+    say(&format!("not connected to {name}: {lost}. Trying again"));
+    let link = link.again(lost, |status| {
+        // The next ones say the same most of the time.
+        if let Status::Waiting { tried: 1, why, .. } = status {
+            say(&format!("{why}\nTrying again until it works"));
+        }
+    });
+    let link = link.await?;
+    say(&format!("connected to {name} again"));
+    Ok(link)
+}
+
+/// Tells a person what becomes of the connection to another machine.
+fn say(text: &str) {
+    let _ = writeln!(io::stderr(), "kea: {}", clean_lines(text));
 }
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Failure {
         match error {
+            Error::Unreachable(why) => Failure::NoWay(NoWay::Unreachable, why),
+            Error::WrongMachine(why) => Failure::NoWay(NoWay::WrongMachine, why),
             Error::Refused(refused) => Failure::Refused(refused.reason, refused.why),
             error => Failure::Other(error.to_string()),
         }
@@ -140,6 +231,7 @@ impl From<Error> for Failure {
 
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
+    let until = limit(&invocation);
     let ends_as_program = match &invocation.wanted {
         Wanted::Attach(_) => true,
         Wanted::Call(words) => {
@@ -147,13 +239,13 @@ pub fn run(invocation: Invocation) -> ExitCode {
             let found = find(&commands, words);
             matches!(found, Ok(Found::Command(command, _)) if tells_exit(command).is_some())
         }
-        Wanted::Help(_) | Wanted::Events => false,
+        Wanted::Help(_) | Wanted::Events | Wanted::Machines(_) => false,
     };
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| Failure::Other(e.to_string()))
-        .and_then(|runtime| runtime.block_on(go(invocation)));
+        .and_then(|runtime| runtime.block_on(go(invocation, until)));
     let failure = match done {
         // Not `print!`: it panics when the reader is gone.
         Ok(Done { text, code }) => match io::stdout().write_all(text.as_bytes()) {
@@ -169,12 +261,16 @@ pub fn run(invocation: Invocation) -> ExitCode {
     let (code, reason, why) = match failure {
         Failure::Refused(reason, why) => (1, json!(reason), why),
         Failure::Other(why) => (1, json!("failed"), why),
+        // Not 3, which says that nothing was done.
+        Failure::Lost(why) => (1, json!("lost"), why),
         Failure::Usage(why) => (2, json!("usage"), why),
         Failure::NoServer(why) => (3, json!("no_server"), why),
+        Failure::NoWay(NoWay::Unreachable, why) => (3, json!("unreachable"), why),
+        Failure::NoWay(NoWay::WrongMachine, why) => (3, json!("wrong_machine"), why),
     };
     let text = match json {
         true => json!({ "error": { "reason": reason, "message": why } }).to_string(),
-        false => format!("kea: {why}"),
+        false => format!("kea: {}", clean_lines(&why)),
     };
     let _ = writeln!(io::stderr(), "{text}");
     ExitCode::from(if ends_as_program { instead } else { code })
@@ -186,32 +282,82 @@ fn tells_exit(command: &Command) -> Option<&Field> {
     (command.result.iter()).find(|field| field.kind == Kind::Exit)
 }
 
-/// What to print.
-async fn go(invocation: Invocation) -> Result<Done, Failure> {
+/// The moment when a command that waits has to give up. It counts from now on, so also what it takes to
+/// connect, and to start a server.
+fn limit(invocation: &Invocation) -> Option<Instant> {
+    let now = Instant::now();
+    let Wanted::Call(words) = &invocation.wanted else {
+        return None;
+    };
+    let commands = kea_server::commands();
+    let Ok(Found::Command(command, words)) = find(&commands, words) else {
+        return None;
+    };
+    tells_exit(command)?;
+    // What is wrong here is an error later.
+    match arguments(command, words, invocation.on.is_some()) {
+        Ok(Parsed::Args(args)) => Some(now + kea_server::time(args.get(LIMIT)?)?),
+        _ => None,
+    }
+}
+
+/// The argument of `pane.wait` with its limit.
+const LIMIT: &str = "timeout";
+
+/// Does it, or gives up when the time is over.
+async fn in_time<T>(
+    until: Option<Instant>,
+    does: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let Some(until) = until else {
+        return does.await;
+    };
+    timeout_at(until, does).await.unwrap_or_else(|_| {
+        Err(Error::Refused(Refused {
+            id: None,
+            reason: Reason::TimeLimit,
+            why: "the time was over while there was no connection to the other machine".to_owned(),
+        }))
+    })
+}
+
+/// What to print. `until`: see [`limit`].
+async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Failure> {
     let Invocation {
         profile,
+        on,
         json,
         wanted,
     } = invocation;
     match &wanted {
         Wanted::Call(words) => check_server(words)?,
-        Wanted::Attach(words) => crate::attach::check(words)?,
+        Wanted::Attach(words) => crate::attach::check(words, on.is_some())?,
+        Wanted::Machines(wanted) => {
+            return crate::machines::run(&profile, wanted, json).map(Done::said);
+        }
         Wanted::Help(_) | Wanted::Events => {}
     }
-    let socket = profile.socket().map_err(Failure::Other)?;
+    let place = match on {
+        Some(name) => Place::There(crate::machines::find(&profile, &name.to_string_lossy())?),
+        None => Place::Here(profile.socket().map_err(Failure::Other)?),
+    };
     let mut started = false;
     // Somebody can stop also the one that was just started.
     for _ in 0..STARTS {
-        match once(&profile, &socket, json, &wanted, started).await {
-            Err(Failure::NoServer(why)) => match without_server(&wanted, json, why)? {
+        match once(&profile, &place, json, &wanted, until, started).await {
+            Err(Failure::NoServer(why)) => match without_server(&wanted, json, why, &place)? {
                 Alone::Says(text) => return Ok(Done::said(text)),
                 Alone::NeedsServer => {}
             },
             done => return done,
         }
-        started |= start_server(&profile).await? == Outcome::Started;
+        started |= match &place {
+            Place::Here(_) => start_server(&profile).await? == Outcome::Started,
+            // The next connection starts it.
+            Place::There(_) => true,
+        };
     }
-    let done = once(&profile, &socket, json, &wanted, started).await;
+    let done = once(&profile, &place, json, &wanted, until, started).await;
     done.map_err(|failure| match failure {
         Failure::NoServer(_) => Failure::NoServer(format!(
             "the server ended each time, and said nothing. It was started {STARTS} times"
@@ -230,10 +376,15 @@ enum Alone {
 
 /// `why`: that no server runs. Those that only look at the server or end it say that. And `events`: a
 /// script that runs it again and again would undo each `server stop`.
-fn without_server(wanted: &Wanted, json: bool, why: String) -> Result<Alone, Failure> {
+fn without_server(
+    wanted: &Wanted,
+    json: bool,
+    why: String,
+    place: &Place,
+) -> Result<Alone, Failure> {
     let words = match wanted {
         Wanted::Help(text) => return Ok(Alone::Says(help(text, json, &kea_server::commands()))),
-        Wanted::Events => return Err(Failure::NoServer(why)),
+        Wanted::Events | Wanted::Machines(_) => return Err(Failure::NoServer(why)),
         // Its program can go on without a server, and the next server finds it.
         Wanted::Attach(_) => return Ok(Alone::NeedsServer),
         Wanted::Call(words) => words,
@@ -241,7 +392,7 @@ fn without_server(wanted: &Wanted, json: bool, why: String) -> Result<Alone, Fai
     if is_server(words, "start") {
         return Ok(Alone::NeedsServer);
     }
-    match read(&kea_server::commands(), words, json)? {
+    match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _) if ["server.show", "server.stop"].contains(&&*command.name) => {
             Err(Failure::NoServer(why))
@@ -254,19 +405,37 @@ fn without_server(wanted: &Wanted, json: bool, why: String) -> Result<Alone, Fai
 /// whether this command started that server.
 async fn once(
     profile: &Profile,
-    socket: &Path,
+    place: &Place,
     json: bool,
     wanted: &Wanted,
+    until: Option<Instant>,
     started: bool,
 ) -> Result<Done, Failure> {
     let failure = |error| match error {
-        Error::NoServer => Failure::NoServer(format!(
-            "no server runs for the profile '{0}'. Start one with: kea server start --profile {0}",
-            profile.name()
-        )),
+        Error::NoServer => Failure::NoServer(match place {
+            Place::Here(_) => format!(
+                "no server runs for the profile '{0}'. Start one with: \
+                 kea server start --profile {0}",
+                profile.name()
+            ),
+            Place::There(machine) => format!(
+                "no Kea server runs on {0}. Start one with: kea server start --on {0}",
+                machine.name()
+            ),
+        }),
         error => error.into(),
     };
-    let met = meet(socket, wanted).await.map_err(failure);
+    let start = match started {
+        true => Start::IfNone,
+        false => Start::Never,
+    };
+    let meets = meet(place, start, wanted);
+    let met = match place {
+        // The server looks at what is left, and a program that ended already is worth more than the limit.
+        Place::Here(_) => meets.await,
+        Place::There(_) => in_time(until, meets).await,
+    };
+    let met = met.map_err(failure);
     let words = match wanted {
         Wanted::Call(words) => words,
         Wanted::Help(text) => {
@@ -282,16 +451,18 @@ async fn once(
             crate::events::follow(met?.0, json).await?;
             return Ok(Done::said(""));
         }
+        // It was done before there was a place.
+        Wanted::Machines(_) => return Ok(Done::said("")),
         Wanted::Attach(words) => {
-            let pane = crate::attach::read(words).map_err(Failure::Usage)?;
-            let attached = crate::attach::run(&met?.0, pane).await;
+            let pane = crate::attach::read(words, place.is_far()).map_err(Failure::Usage)?;
+            let attached = crate::attach::run(met?.0, pane).await;
             return attached.map_err(|error| match error {
                 Error::NoServer => failure(error),
                 error => crate::attach::failed(error),
             });
         }
     };
-    let (connection, commands) = met?;
+    let (line, commands) = met?;
     if is_server(words, "start") {
         return Ok(Done::said(match (json, started) {
             (true, _) => format!("{}\n", json!({ "started": started })),
@@ -299,12 +470,22 @@ async fn once(
             (false, false) => "The server runs already.\n".to_owned(),
         }));
     }
-    let (command, args) = match read(&commands, words, json)? {
+    let (command, args) = match read(&commands, words, json, place.is_far())? {
         Asked::Call(command, args) => (command, args),
         Asked::Help(text) => return Ok(Done::said(text)),
     };
-    let called = connection.call(command.name.clone(), args).await;
-    let called = called.map_err(failure)?;
+    let called = match tells_exit(command) {
+        Some(_) => wait(line, until, command, args).await,
+        None => line.connection().call(command.name.clone(), args).await,
+    };
+    let called = called.map_err(|error| match error {
+        // One that only waits did nothing.
+        Error::Ended(_) | Error::Lost(_) if tells_exit(command).is_none() => {
+            let what = "Nobody knows if this was done. Look before you do it again";
+            Failure::Lost(format!("{error}. {what}"))
+        }
+        error => failure(error),
+    })?;
     if !called.saved {
         let warning = "kea: done, but the server cannot write its state to disk now";
         let _ = writeln!(io::stderr(), "{warning}");
@@ -325,21 +506,50 @@ async fn once(
     Ok(Done { text, code })
 }
 
+/// Waits for the end of a program, on another machine also over a lost connection. It changes nothing, so
+/// it can be asked again, with the time that is left.
+async fn wait(
+    mut line: Line,
+    until: Option<Instant>,
+    command: &Command,
+    mut args: Map<String, Value>,
+) -> Result<Called, Error> {
+    loop {
+        if let Some(until) = until {
+            let left = until.saturating_duration_since(Instant::now());
+            args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
+        }
+        let call = line.connection().call(command.name.clone(), args.clone());
+        let called = call.await;
+        let (link, lost) = match (called, line) {
+            (Err(error), Line::There(link)) if error.is_lost() => (link, error),
+            (called, _) => return called,
+        };
+        line = Line::There(in_time(until, again(link, lost)).await?);
+    }
+}
+
 /// How often a command starts a server, when others stop it again.
-const STARTS: usize = 5;
+pub const STARTS: usize = 5;
 
 /// A connection, and the commands of the server when somebody needs them. Until here nothing is
 /// asked for, so a server that ends in the meantime is as good as none.
-async fn meet(socket: &Path, wanted: &Wanted) -> Result<(Connection, Vec<Command>), Error> {
-    let connection = Connection::open(socket, Role::CommandLine).await?;
+async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec<Command>), Error> {
+    let line = place.connect(start).await?;
     let commands = match wanted {
-        Wanted::Events | Wanted::Attach(_) => Vec::new(),
-        Wanted::Help(_) | Wanted::Call(_) => match connection.commands().await {
-            Err(Error::Ended(_)) => return Err(Error::NoServer),
-            commands => commands?,
+        Wanted::Events | Wanted::Attach(_) | Wanted::Machines(_) => Vec::new(),
+        Wanted::Help(_) | Wanted::Call(_) => match (line.connection().commands().await, place) {
+            (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
+            // The way there can be what ended, and the server runs.
+            (Err(Error::Ended(why)), Place::There(machine)) => {
+                let name = machine.name();
+                let why = format!("lost {name} before anything was asked there: {why}");
+                return Err(Error::Unreachable(why));
+            }
+            (commands, _) => commands?,
         },
     };
-    Ok((connection, commands))
+    Ok((line, commands))
 }
 
 /// What comes after `server` is known here, so that a wrong word starts no server.
@@ -377,7 +587,7 @@ fn is_server(words: &[OsString], verb: &str) -> bool {
     }
 }
 
-async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
+pub async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
     let config = crate::server(profile, Begun::ByHand).map_err(Failure::Other)?;
     (kea_server::start(&config).await)
         .map_err(|why| Failure::NoServer(format!("the server did not start: {why}")))
@@ -390,7 +600,13 @@ enum Asked<'a> {
     Help(String),
 }
 
-fn read<'a>(commands: &'a [Command], words: &[OsString], json: bool) -> Result<Asked<'a>, Failure> {
+/// `is_far`: the server is on another machine.
+fn read<'a>(
+    commands: &'a [Command],
+    words: &[OsString],
+    json: bool,
+    is_far: bool,
+) -> Result<Asked<'a>, Failure> {
     let (command, words) = match find(commands, words)? {
         Found::Command(command, words) => (command, words),
         Found::Group(commands) if json => {
@@ -401,7 +617,7 @@ fn read<'a>(commands: &'a [Command], words: &[OsString], json: bool) -> Result<A
             return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
         }
     };
-    match arguments(command, words) {
+    match arguments(command, words, is_far) {
         Ok(Parsed::Args(args)) => Ok(Asked::Call(command, args)),
         Ok(Parsed::Help) if json => Ok(Asked::Help(format!("{}\n", json!(command)))),
         Ok(Parsed::Help) => Ok(Asked::Help(command_help(command))),
@@ -461,8 +677,9 @@ enum Parsed {
 /// Arguments that must be there can come by position, and each can come as `--name value`. A choice
 /// that need not be there can also come by position, after them.
 ///
-/// One thing comes from the command line itself: the pane that it runs in, when none is given.
-fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
+/// One thing comes from the command line itself: the pane that it runs in, when none is given. Not for
+/// another machine, which does not have that pane.
+fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<Parsed, String> {
     let mut args = Map::new();
     let mut positions = Vec::new();
     let program = command
@@ -513,7 +730,7 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
         }
         let value = joined.as_ref().or_else(|| words.next());
         let value = value.ok_or_else(|| format!("'--{name}' needs a value"))?;
-        set(&mut args, field, value)?;
+        set(&mut args, field, value, is_far)?;
     }
     let mut positions = positions.into_iter().peekable();
     let needed = |args: &Map<String, Value>| {
@@ -527,8 +744,14 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             continue;
         }
         let is_own = field.kind == Kind::Pane && !positions.peek().is_some_and(|w| is_pane(w));
-        if is_own && let Some(own) = std::env::var_os("KEA_PANE") {
-            set(&mut args, field, &own)?;
+        if is_own && is_far && positions.len() < needed(&args) {
+            return Err("<pane> is missing: with '--on' it is one of the other machine".to_owned());
+        }
+        if is_own
+            && !is_far
+            && let Some(own) = std::env::var_os("KEA_PANE")
+        {
+            set(&mut args, field, &own, is_far)?;
             continue;
         }
         // A wrong pane is not a missing one: then there are words enough.
@@ -542,7 +765,7 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             continue;
         }
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
-        set(&mut args, field, word)?;
+        set(&mut args, field, word, is_far)?;
     }
     // The system limits the length of an argument, on Linux to 128 KiB.
     if command.name == "pane.send"
@@ -557,7 +780,7 @@ fn arguments(command: &Command, words: &[OsString]) -> Result<Parsed, String> {
             field.optional && matches!(&field.kind, Kind::Choice(values) if has(values))
         });
         match choice {
-            Some(field) => set(&mut args, field, word)?,
+            Some(field) => set(&mut args, field, word, is_far)?,
             None => return Err(unknown_word(command, program, word)),
         }
     }
@@ -618,7 +841,12 @@ fn variable(word: &OsStr) -> Result<(Text, Text), String> {
     }
 }
 
-fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<(), String> {
+fn set(
+    args: &mut Map<String, Value>,
+    field: &Field,
+    word: &OsString,
+    is_far: bool,
+) -> Result<(), String> {
     if field.kind == Kind::Environment {
         let pair = variable(word).map_err(|why| format!("'{}' {why}", field.name))?;
         let all = args.entry(&field.name).or_insert_with(|| json!([]));
@@ -626,6 +854,10 @@ fn set(args: &mut Map<String, Value>, field: &Field, word: &OsString) -> Result<
             .expect("only this fills it")
             .push(json!(pair));
         return Ok(());
+    }
+    if field.kind == Kind::Path && is_far && !is_whole(Path::new(word)) {
+        let why = "must be a whole path of the other machine, such as '/srv/shop', without '..'";
+        return Err(format!("'{}' {why}", field.name));
     }
     let value = value(&field.kind, word).map_err(|why| format!("'{}' {why}", field.name))?;
     match args.insert(field.name.clone(), value) {
@@ -666,6 +898,11 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
         }
         _ => Ok(json!(text)),
     }
+}
+
+/// Nobody here knows what a part of a path means on another machine.
+fn is_whole(path: &Path) -> bool {
+    path.is_absolute() && path.components().all(|part| part != Component::ParentDir)
 }
 
 /// Only the command line knows the folder that a relative path starts from.
@@ -749,7 +986,7 @@ fn command_help(command: &Command) -> String {
             help += &format!("  {name:<10} {about}{own}\n");
         }
     }
-    help
+    clean_lines(&help)
 }
 
 fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
@@ -762,7 +999,7 @@ fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
 
 fn list(commands: &[&Command]) -> String {
     let line = |c: &&Command| format!("  {}\n      {}\n", usage(c), c.about);
-    commands.iter().map(line).collect()
+    clean_lines(&commands.iter().map(line).collect::<String>())
 }
 
 /// The types that have a form of their own, and everything else by its shape.
@@ -867,13 +1104,13 @@ fn workers(workers: Vec<Worker>) -> String {
 
 /// Where a text is in its column.
 #[derive(Clone, Copy)]
-enum Side {
+pub enum Side {
     Left,
     Right,
 }
 
 /// Each column is as wide as its widest text.
-fn columns<const N: usize>(rows: &[[String; N]], sides: [Side; N]) -> String {
+pub fn columns<const N: usize>(rows: &[[String; N]], sides: [Side; N]) -> String {
     let width = |at: usize| rows.iter().map(|row| row[at].chars().count()).max();
     let widths: [usize; N] = std::array::from_fn(|at| width(at).unwrap_or(0));
     let line = |row: &[String; N]| {
@@ -989,6 +1226,11 @@ pub fn clean(text: &str) -> String {
     clean
 }
 
+/// The same for a text of several lines, such as a help or an error. Another machine can have written it.
+pub fn clean_lines(text: &str) -> String {
+    text.split('\n').map(clean).collect::<Vec<_>>().join("\n")
+}
+
 /// The Unicode characters for the direction of text, those without a width, and the two that end a
 /// line. They also join some emoji and some letters, which then come apart. That is better than
 /// a name that looks like another one.
@@ -1006,7 +1248,7 @@ fn show_fields(text: &mut String, indent: usize, fields: &Map<String, Value>) {
         if is_nothing(value) {
             continue;
         }
-        *text += &format!("{:indent$}{name}:", "");
+        *text += &format!("{:indent$}{}:", "", clean(name));
         show(text, indent, value);
     }
 }

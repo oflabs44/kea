@@ -4,6 +4,7 @@
 //! each one means and why it is so.
 
 use std::fmt;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,12 @@ const INPUT: u8 = 7;
 pub const WINDOW: u64 = 64 << 10;
 /// Whoever takes bytes says so at the latest after so many.
 pub const TELL_AFTER: u64 = 16 << 10;
+
+/// A side that says [`Tell::Alive`] or [`Event::Alive`] does so after this time in which it had nothing
+/// else to send.
+pub const ALIVE_EVERY: Duration = Duration::from_secs(1);
+/// After so many of these times without a single byte, the other side is gone.
+pub const ALIVE_MISSED: u32 = 5;
 
 /// The number of a stream, chosen by the client. It counts for one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -174,6 +181,9 @@ pub enum Tell {
     },
     #[serde(rename = "stream.detach")]
     Detach { stream: StreamId },
+    /// The client is still there. From the first one on, the server says the same, and expects more.
+    #[serde(rename = "connection.alive")]
+    Alive {},
     /// From a newer client, or it makes no sense. Skip it.
     #[serde(other)]
     Unknown,
@@ -257,6 +267,9 @@ pub enum Event {
         /// For a person.
         why: String,
     },
+    /// The server is still there.
+    #[serde(rename = "connection.alive")]
+    Alive {},
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,

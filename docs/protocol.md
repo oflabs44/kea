@@ -485,6 +485,37 @@ A server that does not know the `role` says hello all the same, so that the clie
 
 The server closes the connection when the first frame is no good hello, when none came in 5 seconds, or when a second one comes. When the versions do not fit, it still says its hello, and then refuses every request with `version`.
 
+### From another machine
+
+`ssh <address> kea connect` joins its input and output to the socket. After that, the link is the same: the same frames, hellos, and limits. `kea connect` passes bytes on, and nothing else goes to its output.
+
+- **Text can come before the hello of the server**, from the startup files of the far shell. The client skips it, up to 64 KiB. The first frame is easy to find: two zero bytes, two more of its length, the kind 1 or 2, and `{`.
+- **When no hello comes**, the exit code says why: 3 no server runs (`--no-start`), or none could start; 127 no `kea` was found; 2 it is too old to know `connect`; 255 `ssh` itself failed. Errors are on the error output.
+- **The client compares `machine` with the one that it remembers**, before it sends anything after its hello. Another one gets nothing.
+- **A request whose answer did not come can have been done.** On this machine, a socket that closed with something unread in it says that nothing was done. `ssh` can have read it and passed it on, so there it says nothing.
+
+#### Is the other side still there?
+
+Neither SSH nor TCP notices soon that the network is gone. So a client from another machine sends the notification `connection.alive` when it had nothing else to send for 1 second. From the first one on, the server does the same.
+
+- **Whoever gets no byte in 5 such seconds closes the connection.** Every byte counts, also a part of a frame: a slow line is not a dead one. The server does not count while it does not read, because [the client does not take its answers](#the-link-to-a-client).
+- The two directions do not wait for each other, and nobody answers one. So a long upload does not make the server look dead.
+- **Not the `ServerAlive` of SSH**: that asks `sshd`, which still answers when the Kea server hangs, and its answer waits behind a long upload. Kea sets it (15 seconds) only for an `ssh` that is left over after its `kea` ended.
+- A client on the same machine does not need it: a process that ends closes its socket.
+
+#### Coming back
+
+`kea-client` connects again by itself (`Link::again`): at once, and then with pauses of 0.5, 1, 2, 4, 8, and 10 seconds, without an end. The pauses go on growing when the new connection is lost too, and begin anew after one that lived for 10 seconds. So a far side that is sick does not get one sign-in after the other. Only another Kea at every address, or a version that does not fit, ends it. The right one is that of the lost connection, also when somebody forgot the machine meanwhile. A refused key does not, because a program that keeps keys can be locked after a sleep. **It never starts a server**, or it would undo a `server.stop`.
+
+| | While it is away | After it |
+| --- | --- | --- |
+| `kea attach` | Says so, with the reason. A key makes a bell, and is **dropped**: nobody would see what it does later. `Ctrl+Q` twice leaves | A new picture. Input that was on its way is not sent again: [nobody knows if it arrived](#input) |
+| `kea events` | A line on the error output | `events.subscribe` with the last `run` and `revision`. So nothing is missing, but several changes come as one. After a new start of the server, `--json` prints everything again, with a new `run` |
+| `kea wait` | A line on the error output. The time of `--timeout` goes on. It counts from the start of the command, so also what it takes to connect | Asks again with the time that is left. If the pane is gone meanwhile, nobody knows how it ended: 125 |
+| Every other command | It ends with exit code 1, and `--json` has the reason `lost`. Nobody knows if it was done, so look before you do it again | |
+
+A connection to a server of the same machine does not come back: there, a lost server is one that somebody ended.
+
 ### Methods
 
 | `method` | `params` | `result` |
@@ -510,7 +541,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 ### The server itself
 
-- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
+- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
 - **`server.show`** says how the server was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`.
@@ -560,7 +591,7 @@ These need no stream, so that a script or an agent can do them with one command 
 | --- | --- |
 | 0 to 255 | The code of the program |
 | 128 and the number | A signal ended it, such as 137 for `kill` |
-| 124 | The time was over, and the program still runs |
+| 124 | The time was over: the program still runs, or its machine was not reached |
 | 125 | Kea could not wait, or nobody saw how it ended |
 
 A program can also end with 124, 125, or more than 128 by itself. Where that counts, take `--json`: the result `{"exit":{"code":124}}` goes to stdout, and an error goes to stderr. `env`, `timeout`, and shells have the same numbers.

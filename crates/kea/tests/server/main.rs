@@ -9,6 +9,7 @@ mod crashes;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+mod remote;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;
