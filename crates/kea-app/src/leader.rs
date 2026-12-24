@@ -42,6 +42,11 @@ const fn hint(says: &'static str, keys: &'static [(char, Does)]) -> Hint {
     Hint { says, keys }
 }
 
+/// The leader with Ctrl, which works everywhere.
+const ANYWHERE: char = ' ';
+/// The leader alone, where nothing takes text.
+const PLAIN: char = ' ';
+
 /// All keys after the leader. Each letter is in the same place on a German and on a US keyboard.
 pub const KEYS: Menu = &[
     hint(
@@ -150,7 +155,8 @@ pub fn pressed(event: &KeyEvent, is_repeat: bool, takes_text: bool) -> Press {
     };
     match letter {
         _ if held.alt || held.logo => Press::Other,
-        Some(' ') if !held.shift && (held.ctrl || !takes_text) => Press::Leader,
+        Some(ANYWHERE) if held.ctrl && !held.shift => Press::Leader,
+        Some(PLAIN) if !held.ctrl && !held.shift && !takes_text => Press::Leader,
         // With Caps Lock, too.
         Some(c) => Press::Letter(c.to_ascii_lowercase()),
         None => Press::Other,
