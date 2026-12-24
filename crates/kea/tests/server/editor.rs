@@ -19,8 +19,16 @@ use crate::client::{Home, Server, Way, eventually};
 const SETUP: &str = "set number relativenumber cursorline signcolumn=yes\n\
                      let g:clients = len(nvim_list_uis())\n";
 
-/// The folder of each Neovim that is new enough, one for each version.
+/// The folder of each Neovim that is new enough, one for each version. A machine without one fails,
+/// unless somebody says so, so that nobody thinks that it was tested.
 fn neovims() -> Vec<PathBuf> {
+    const SKIP: &str = "KEA_TEST_NO_NEOVIM";
+    if std::env::var_os(SKIP).is_some_and(|no| no == "1") {
+        // Not `eprintln!`, which the test harness keeps to itself.
+        let said = format!("NOT TESTED with Neovim, because of {SKIP}\n");
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+        return Vec::new();
+    }
     let path = std::env::var_os("PATH").unwrap();
     let mut versions = Vec::new();
     let mut found = Vec::new();
@@ -42,11 +50,10 @@ fn neovims() -> Vec<PathBuf> {
             found.push(folder);
         }
     }
-    if found.is_empty() {
-        // Not `eprintln!`, which the test harness keeps to itself.
-        let said = b"NOT TESTED with Neovim: there is none of version 0.12 or newer\n";
-        std::io::stderr().write_all(said).unwrap();
-    }
+    assert!(
+        !found.is_empty(),
+        "there is no Neovim 0.12 or newer on the PATH. Set {SKIP}=1 to test without it"
+    );
     found
 }
 
