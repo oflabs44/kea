@@ -17,6 +17,7 @@
 2 {"jsonrpc":"2.0","id":7,"error":{"code":7,"message":"for a person","data":{"reason":"no_such_place"}}}
 2 {"jsonrpc":"2.0","id":8,"error":{"code":8,"message":"for a person","data":{"reason":"folder"}}}
 2 {"jsonrpc":"2.0","id":9,"error":{"code":9,"message":"for a person","data":{"reason":"command"}}}
+2 {"jsonrpc":"2.0","id":9,"error":{"code":9,"message":"for a person","data":{"reason":"command","cause":"not_found"}}}
 2 {"jsonrpc":"2.0","id":10,"error":{"code":10,"message":"for a person","data":{"reason":"input_full"}}}
 2 {"jsonrpc":"2.0","id":11,"error":{"code":11,"message":"for a person","data":{"reason":"rehearsal"}}}
 2 {"jsonrpc":"2.0","id":12,"error":{"code":12,"message":"for a person","data":{"reason":"way_back"}}}

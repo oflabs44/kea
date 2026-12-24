@@ -52,7 +52,7 @@ notification   {"jsonrpc":"2.0","method":"cut","params":{"program":7,"from":10,"
 - **`id`** is a whole number from 0 on. Any other one (a string, null, a fraction, a negative number) is an invalid request, and nothing is done. The standard also allows strings. On this link only Kea's own server asks, and it counts. The link to a client takes strings too, because many libraries send them.
 - **`params`** is an object with the fields by name. An array is refused, because a field by its position cannot be skipped or added.
 - **A response has `result` or `error`**, never both. A `result` is always an object, `{}` when there is nothing to say, so that it can get fields. Only the request says what is in it.
-- **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along. `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
+- **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along, and sometimes a [`cause`](#reasons). `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
 - **A notification** has no `id`, and never gets an answer, also not an error. So a request that lost its `id` is not done, and nobody says so.
 - **No batches.** A frame already holds one message, and several can go out in one write. An array of any length is an invalid request: a worker answers it with one error with `id` null, and does nothing that is in it.
 - **Names of methods** are lower case with `_`. Here they have no prefix, because a connection is one link and this link has one subject: programs. A link with several groups puts the group in front, such as `commands.list`. No name starts with `rpc.`, which the standard keeps for itself.
@@ -260,6 +260,8 @@ A refusal has one of these. The numbers below zero are from the standard, which 
 | 14 | `system` | The system said no, for another reason |
 
 A code that you do not know is a refusal like any other.
+
+**`data` can also have a `cause`:** one word more about the reason, so that nobody has to read the `message` to know it. There is one so far, with `command`: `"cause":"not_found"`, when the machine does not have the program. The server gives it to its client as it came from the worker. An older worker or server does not say it, and an older client skips it. Skip one that you do not know.
 
 ## Decisions
 

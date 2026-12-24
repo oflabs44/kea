@@ -165,8 +165,12 @@ pub async fn run(mut line: Line, pane: PaneName) -> Result<Done, Error> {
 }
 
 fn refused(reason: Reason, why: String) -> Error {
-    let id = None;
-    Error::Refused(Refused { id, reason, why })
+    Error::Refused(Refused {
+        id: None,
+        reason,
+        cause: None,
+        why,
+    })
 }
 
 struct Signals {

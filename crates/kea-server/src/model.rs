@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_protocol::frame::MAX_JSON;
-use kea_protocol::rpc::Reason;
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus, Part,
     Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Worker, WorkerId,
@@ -52,12 +52,22 @@ const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 #[derive(Debug, Clone)]
 pub struct Refusal {
     pub reason: Reason,
+    pub cause: Option<Cause>,
     pub why: String,
 }
 
+impl Refusal {
+    pub fn new(reason: Reason, why: impl Into<String>) -> Refusal {
+        Refusal {
+            reason,
+            cause: None,
+            why: why.into(),
+        }
+    }
+}
+
 pub fn refuse<T>(reason: Reason, why: impl Into<String>) -> Result<T, Refusal> {
-    let why = why.into();
-    Err(Refusal { reason, why })
+    Err(Refusal::new(reason, why))
 }
 
 /// What a new pane will run.

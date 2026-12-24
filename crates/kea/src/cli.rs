@@ -317,6 +317,7 @@ async fn in_time<T>(
         Err(Error::Refused(Refused {
             id: None,
             reason: Reason::TimeLimit,
+            cause: None,
             why: "the time was over while there was no connection to the other machine".to_owned(),
         }))
     })

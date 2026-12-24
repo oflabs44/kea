@@ -2,11 +2,12 @@
 //! programs. Each test runs with systemd or launchd, and without it.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kea_protocol::rpc::Reason;
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{Content, Layout, Life, Pane, PaneId, State, Worker, WorkerState};
 use kea_protocol::worker::Exit;
 use serde_json::json;
@@ -966,8 +967,24 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
     let server = home.serve();
     home.run(&["project", "new", "shop"]);
     let mut client = server.client();
-    let call = json!({"project": "shop", "app": "terminal", "program": ["/nope/x"]});
-    assert_eq!(client.call("tab.new", call).unwrap_err(), Reason::Command);
+    // It is there, and the program in its first line is not.
+    let script = home.path.join("script");
+    fs::write(&script, "#!/nope/sh\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    for (program, cause) in [
+        ("/nope/x", Some(Cause::NotFound)),
+        ("kea-has-no-such-program", Some(Cause::NotFound)),
+        ("/", None),
+        (script.to_str().unwrap(), None),
+    ] {
+        let call = json!({"project": "shop", "app": "terminal", "program": [program]});
+        let refused = client.call("tab.new", call).unwrap_err();
+        assert_eq!(
+            (refused, client.cause),
+            (Reason::Command, cause),
+            "{program}"
+        );
+    }
     assert!(client.state().projects[0].tabs.is_empty());
     let args = json!({"project": "shop", "app": "empty", "program": ["sh"]});
     let refusal = client.call("tab.new", args).unwrap_err();

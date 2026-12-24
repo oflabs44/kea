@@ -223,6 +223,7 @@ fn old_worker(home: &Home, output: Vec<u8>) -> mpsc::Receiver<String> {
                     let refused = Refused {
                         id: Some(request.id),
                         reason: Reason::System,
+                        cause: None,
                         why: "it cannot look".to_owned(),
                     };
                     if answer.send(refused.encode().unwrap()).is_err() {
