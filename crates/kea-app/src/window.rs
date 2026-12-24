@@ -294,7 +294,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     // taken with the state of before would give the keys to the old pane for a frame.
     let shown = s.shown;
     let ended = s.order.settle(now);
-    let mut is_new = s.settle(now) || ended.is_some();
+    let mut is_new = s.settle() || ended.is_some();
     while let Ok(read) = s.reads.try_recv() {
         s.take_keys(read);
         is_new = true;
@@ -309,6 +309,11 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         if let Some(server) = server {
             s.follow(at, server, now);
         }
+    }
+    // Only now: between an answer and its state, the keys seem to be in the pane from before.
+    if is_new {
+        s.keep_zoom();
+        s.keep_empty(now);
     }
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
@@ -1131,14 +1136,12 @@ impl Window {
     }
 
     /// Goes back to what the server says, where its answer is there.
-    fn settle(&mut self, now: f64) -> bool {
+    fn settle(&mut self) -> bool {
         let mut is_new = false;
         if let Clicked::Sent(_, answer) = &mut self.clicked
             && answer.is_in()
         {
             self.clicked = Clicked::No;
-            self.keep_zoom();
-            self.keep_empty(now);
             is_new = true;
         }
         if let Moving::Sent(_, answer) = &mut self.moving
@@ -2979,6 +2982,22 @@ pub mod tests {
         fake.has_empty(left, &[3]);
         fake.did(json!({ "closed": "ended" }));
         assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn the_answer_that_a_pane_has_the_keys_changes_nothing_in_it() {
+        let mut fake = fake_shop();
+        fake.presses("^v");
+        fake.has_empty(shop(&[3], &[]), &[3]);
+        fake.did(json!({ "pane": 3 }));
+        assert_eq!(fake.called().len(), 1);
+        // The state and the answer come in the same frame.
+        let mut now = fake.server.borrow().last().unwrap().projects.clone();
+        now[0].tabs[0].focus = Some(PaneId(3));
+        let _ = fake.waits.pop().unwrap().send(Ok(Map::new()));
+        fake.has(now);
+        fake.presses("t");
+        assert_eq!(fake.called(), [starts(None)]);
     }
 
     #[test]
