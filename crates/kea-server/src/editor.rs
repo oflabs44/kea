@@ -52,7 +52,9 @@ const QUIT: Duration = Duration::from_secs(5);
 /// The pause when its input buffer is full. Each try interrupts it as it runs the keys it has, and
 /// tries every 10 ms made it much slower.
 const RETRY: Duration = Duration::from_millis(100);
-const CONNECT: Duration = Duration::from_millis(20);
+/// The first pause before it connects again. Each later one is twice as long, up to the second.
+const CONNECT: Duration = Duration::from_millis(5);
+const MOST_PAUSE: Duration = Duration::from_millis(500);
 
 // ---- Which Neovim ----
 
@@ -227,13 +229,16 @@ impl Editor {
     }
 
     async fn stay_connected(self) {
+        let mut pause = CONNECT;
         loop {
             if let Ok(stream) = UnixStream::connect(self.socket()).await {
+                pause = CONNECT;
                 // Its end is news from the worker, which then ends this task.
                 let _ = self.talk(Nvim::over(stream)).await;
                 self.stage.send_replace(Stage::Connecting);
             }
-            sleep(CONNECT).await;
+            sleep(pause).await;
+            pause = (pause * 2).min(MOST_PAUSE);
         }
     }
 

@@ -582,6 +582,22 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **`pane.set-size`** sets the size of a terminal: at most 1000 columns and 500 rows, or it is refused with `invalid_params`. The program is told, and the screen follows when the output for the old size is read. After the program ended, it is refused with `ended`.
 - **The server sends each new size to the worker twice**, the second time 200 ms after the first was done, if nobody asked for another one meanwhile. A shell that draws its prompt at that moment can put the old size back (bash 3.2, the one of macOS, in about 1 of 100 resizes). The worker cannot see that, so the server always does it. When the size held, the system does nothing. The price: when a program sets another size itself in these 200 ms (`stty cols 100`), it is lost.
 
+### Editors in panes
+
+An editor pane shows one window of a Neovim. The worker starts that Neovim with `start_plain`, and it listens on `n<program>` in the folder of the worker. The server is its only client, always with `ext_multigrid`.
+
+- **`pane.edit`** opens `file` in a new pane beside `pane`, with the cursor at `line`. It uses the Neovim of the project's folder that the file is in (the deepest one), and starts it when none runs. Files outside of all folders share one Neovim, where each window has the folder of its file. It answers when Neovim shows the file. When that fails there is no pane.
+- **The Neovim is the first `nvim` on the `PATH` of the login environment**, version 0.12 or newer. An older one, or none, is refused with `command`, and the text says what was found and what is needed.
+- **Its setup waits for the server**, for at most 10 seconds, so that it runs with a window attached. A setup that asks a question leaves the pane there and is refused with `no_answer`: `pane.capture` shows the question in `waits`, and `pane.press` answers it.
+- **When the file has a swap file**, `notices` says so. Neovim does not ask.
+- **`pane.press` and `pane.send`** go into Neovim in one order, and answer when it took them. `pane.send` is a paste. Before the input goes to another pane of the same Neovim, the mode in the pane before it ends (Escape). While Neovim waits for a key, `pane.send` is refused with `no_answer`, because the text would land in the middle of a command.
+- **`pane.capture`** gives the window at its own size, 80 by 24 until `pane.set-size`, and its cursor. `mode` is Neovim's name for the mode. The optional `waits` is there while Neovim waits for a key: then `screen` can be an old picture, and `waits` has the rows that Neovim shows meanwhile. The command line, messages, menus, and floating windows are not in `screen`. `lines` and `unwrap` are refused.
+- **`pane.close` and `tab.close`** never end text that is not saved. They hide the pane when its file has such text, when a program runs in a terminal of that Neovim's own, or when Neovim does not answer. Closing the last pane of a Neovim ends it by its own `:qall`, and looks at all its files first. In every other case the window closes.
+- **`pane.end`** does the same, but where the others hide the pane, it is refused, with `unsaved` or `no_answer`.
+- **A window that Neovim opens itself** (`:split`, `:help`) covers its pane for now, and when it closes, the one before is there again. A pane goes with its last window, and all of them go when somebody leaves Neovim.
+- **When Neovim ends in another way**, such as by a signal, its panes stay and say so (`ended`). It keeps its swap files then.
+- **A server that ends changes nothing in Neovim.** The next one connects to the same socket and makes it send every row again.
+
 ### Typing and waiting
 
 These need no stream, so that a script or an agent can do them with one command each.
@@ -682,12 +698,13 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | Tab | `id`, `name` or null, `layout` |
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
-| Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, and [others later](#choices-that-can-grow) |
+| Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, `{"editor":…}`, and [others later](#choices-that-can-grow) |
 | Terminal | `program`: its ID on the link to the worker, `command`, `state`, `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out, and `screen`: [what is wrong with its screen](#when-the-terminal-engine-crashes), left out when nothing is |
+| Editor | `program`: the ID of its Neovim, which other panes can have too, `command`: its path, `root`, optional: the folder of the project that it is for, `state`: of the Neovim, as for a terminal, `file`, and `window`: `{"opening":{"line":…}}` or `"open"` |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share`, and `stale`, optional |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
-- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). When a project has the worker, each program in a terminal gets a hidden pane instead, so these are only those without a terminal, those that cannot be read, and those for which the state has no room. `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
+- **A worker** has `id` (8 hexadecimal digits), `project` or null, `state`, and `others`: its programs that no pane has, as in [the list of programs](#the-list-of-programs). When a project has the worker, each program in a terminal gets a hidden pane instead, so these are only those without a terminal, such as a Neovim whose pane was lost with the state, those that cannot be read, and those for which the state has no room. `left_out`, optional, says how many more of them there are: `others` has at most 256 KiB as JSON for one worker, and 1 MiB for all, so that the state always fits in a message. Its `state`:
 
 | `state` | What |
 | --- | --- |
@@ -844,6 +861,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 115 | `no_screen` | The server switched the screen of the terminal off |
 | 116 | `own_pane` | A pane cannot be shown inside itself |
 | 117 | `time_limit` | What the client waited for did not come in the time that it gave |
+| 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
 
 ### Choices that can grow
 
@@ -857,6 +875,8 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | The `content` of a pane | It shows the pane in its place, and says that it does not know what is in it |
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
+
+**An editor was the first new `content`.** A client from before it shows "This needs a newer Kea" in its place. A server from before it does not start with a saved state that has one, because it would lose the pane. So close every editor pane before you go back to such a Kea.
 
 **The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, the `state` and `kind` of a status, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 

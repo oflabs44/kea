@@ -932,7 +932,7 @@ impl Handle {
 /// Without the characters that a terminal obeys: a row can have DEL, and a title also U+009B, which
 /// begins a sequence. And without those that turn the direction of text or end a line, because the
 /// library shows all text from left to right, in one row. Those that join emoji and letters stay.
-fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     let harms = |c: char| {
         let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}');
         c.is_control() || turns

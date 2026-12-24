@@ -810,6 +810,12 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
 }
 
 fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
+    let clean = |rows: Vec<String>| rows.iter().map(|row| kea_term::harmless(row)).collect();
+    let picture = editor::Picture {
+        rows: clean(picture.rows),
+        waits: picture.waits.map(clean),
+        ..picture
+    };
     let waiting = picture.waits.iter().flatten();
     // What it says while it waits is there twice, also as a notice.
     let room =
