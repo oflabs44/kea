@@ -124,6 +124,10 @@ pub struct Tab {
     pub id: TabId,
     pub name: Option<String>,
     pub layout: Layout,
+    /// The pane that gets the keys, in every window that shows the tab. `None`: from an older Kea. Then
+    /// it is the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<PaneId>,
 }
 
 /// How the panes of a tab share its space.

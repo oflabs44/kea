@@ -552,6 +552,11 @@ The words and arguments are in `commands.list`. This is what the commands promis
 
 - **`pane.resize` is one saved change, so it is not for each step of a drag.** While a person drags a border, the app only draws it. At the end, it sends one `pane.resize` with the whole distance. Other clients see the border move once.
 - **A resize makes a pane larger.** The nearest border on that side of the pane moves away from it, and `by` is in percent of the split that has the border. So each border can move both ways: enlarge the pane before it, or the one behind it. Only the two parts at the border change. It stops when the part behind the border has 1 percent, and `moved` in the result says how far it got. When it cannot move at all, also at the edge of the tab, it is refused with `no_room`.
+- **The focus of a tab is one of its panes: the one that gets what a person types.** It is the field `focus` of the tab, with the ID of the pane. A tab from a state of an older Kea can be without it: then it is the first pane.
+  - `pane.focus` sets it. When the pane already has it, nothing changes and nothing is saved.
+  - Every window that shows the tab has the same focus. This is on purpose for now.
+  - A new pane does not take it, so that an agent cannot take the keys of a person.
+  - When the pane ends or is hidden, the focus goes to the pane next to it, in the part that gets its space: the last one of the part before it, or, when it was the first, the first one of the part after it. A pane that comes back does not take it back.
 - **A tab goes with its last pane**, also when that pane is hidden. Its name goes too.
 - **`tab.close` closes the whole tab or nothing.** Each pane ends or is hidden, by the rule for [closing a pane](architecture.md#rules), and the result has both lists.
 - **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.

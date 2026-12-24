@@ -84,6 +84,11 @@ pub fn all() -> Registry {
         pane_end,
     );
     all.add(
+        "pane.focus",
+        "Give a pane the keys that a person types into its tab, in every window that shows it",
+        pane_focus,
+    );
+    all.add(
         "pane.resize",
         "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
         pane_resize,
@@ -309,6 +314,11 @@ fields! {
     }
 
     struct PaneHide {
+        /// The pane
+        pane: PaneRef,
+    }
+
+    struct PaneFocus {
         /// The pane
         pane: PaneRef,
     }
@@ -1398,6 +1408,12 @@ async fn server_stop(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Ref
 fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
     let pane = draft.model.resolve(&args.pane)?;
     draft.model.hide(pane)?;
+    Ok(Nothing {})
+}
+
+fn pane_focus(draft: &mut Draft, args: PaneFocus) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.focus(pane)?;
     Ok(Nothing {})
 }
 
