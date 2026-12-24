@@ -11,7 +11,7 @@ use kea_client::{
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, Icon, Ime, KeyEvent, KeyboardDispatch, Phase,
-    Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
+    ResizeSync, Titlebar, Tx, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::json;
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -152,6 +152,9 @@ pub fn run(profile: Profile, pane: Option<PaneId>) -> Result<(), String> {
     spec.min_size = Some(LEAST);
     // A key goes to the program when it comes, and not with the next frame.
     let app = App::new(spec).keyboard_dispatch(KeyboardDispatch::Immediate);
+    // On a Mac, Rune else draws inside the resize that a window manager makes, and the system shows that
+    // frame only after the event. A second resize before that can wait a second for a free drawable.
+    let app = app.resize_sync(ResizeSync::Off);
     // On a Mac, the window has no bar of the system, and its buttons are at the top of the sidebar. A
     // desktop that draws the frame itself, such as Hyprland, keeps its own.
     let app = app.titlebar(Titlebar::new(TITLE).traffic_lights(14.0, 12.0));
