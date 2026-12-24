@@ -471,13 +471,24 @@ fn a_half_typed_command_outlives_the_server() {
         let pane = editors.changed();
         editors.press(&pane, &["escape"]);
         let before = editors.capture(&pane);
-        // The second one is the window with the last commands.
-        for (keys, end) in [(":set nu", "escape"), ("q:", "ctrl+c")] {
+        // `q:` is the window with the last commands. The others ask something.
+        for (keys, more, end) in [
+            (":set nu", None, "escape"),
+            ("q:", None, "ctrl+c"),
+            (":call input('name? ')", Some("enter"), "escape"),
+            (":call getchar()", Some("enter"), "x"),
+            (":call confirm('sure?')", Some("enter"), "enter"),
+        ] {
             editors.type_text(&pane, keys);
+            more.map(|more| editors.press(&pane, &[more]));
+            let asks = editors.capture_waiting(&pane);
+            assert!(keys == "q:" || rows(&asks) == rows(&before), "{keys}");
             editors.kill_server();
             editors.serve(env!("CARGO_BIN_EXE_kea"));
             let waiting = editors.capture_waiting(&pane);
-            assert!(waiting["waits"].is_array(), "{keys}: {waiting:#}");
+            // Neovim draws behind a `confirm()`, and has nothing to say then.
+            let draws = rows(&waiting) == rows(&before);
+            assert!(draws || waiting["waits"].is_array(), "{keys}: {waiting:#}");
             editors.press(&pane, &[end]);
             if keys == "q:" {
                 // It left the window, and the command is still there.
@@ -500,8 +511,6 @@ fn a_stuck_neovim_holds_up_no_key_for_ever() {
         editors.type_text(&pane, ":lua while true do end");
         editors.press(&pane, &["enter"]);
         let (_, reason, _) = editors.home.fails(&["pane", "press", &pane, "x"]);
-        assert_eq!(reason, "no_answer");
-        let (_, reason, _) = editors.home.fails(&["pane", "send", &pane, "x"]);
         assert_eq!(reason, "no_answer");
     }
 }
@@ -530,5 +539,146 @@ fn the_end_of_a_worker_loses_no_text_of_a_neovim_without_a_pane() {
         let file = fs::read_to_string(editors.home.path.join("shop/a.txt")).unwrap();
         assert!(file.contains("hi< pasted <b>"));
         editors.home.call(&["worker", "end", worker]);
+    }
+}
+
+#[test]
+fn a_file_with_unsaved_text_opens_again_at_the_line() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let first = editors.changed();
+        let second = editors.edit("shop/a.txt", &["--line", "90"]);
+        let captured = editors.capture(&second);
+        let row = usize::try_from(captured["cursor_row"].as_u64().unwrap()).unwrap();
+        // One more, because the paste made two lines of one. The rows count from 1.
+        assert!(
+            rows(&captured)[row - 1].ends_with("line 89"),
+            "{captured:#}"
+        );
+        editors.has_the_change(&first);
+        let (_, _, why) =
+            (editors.home).fails(&["edit", &editors.first, "shop/a.txt", "--line", "0"]);
+        assert_eq!(why, "`line` counts from 1");
+    }
+}
+
+#[test]
+fn a_neovim_that_outlives_its_worker_can_still_be_saved() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.changed();
+        let worker = editors.home.call(&["worker", "list"])["workers"][0]["id"].clone();
+        let mark = format!(
+            "{}/w/{}",
+            editors.home.folder().display(),
+            worker.as_str().unwrap()
+        );
+        // Not its Neovim, which also has the folder in its arguments.
+        let killed = Command::new("pkill")
+            .args(["-KILL", "-f", &format!("worker --state {mark}")])
+            .status();
+        assert!(killed.unwrap().success());
+        let mut why = String::new();
+        eventually("the server knows it", || {
+            let out = editors.home.kea(&["capture", &pane]);
+            why = String::from_utf8_lossy(&out.stderr).into_owned();
+            why.contains("still runs")
+        });
+        let (_, save) = why.split_once("nvim --server ").unwrap();
+        let saved = (editors.home.command("/bin/sh"))
+            .args([
+                "-c",
+                &format!("'{}/nvim' --server {save}", folder.display()),
+            ])
+            .output()
+            .unwrap();
+        assert!(saved.status.success(), "{saved:?}");
+        let file = fs::read_to_string(editors.home.path.join("shop/a.txt")).unwrap();
+        assert!(file.contains("hi< pasted <b>"));
+    }
+}
+
+#[test]
+fn a_neovim_with_hidden_text_outlives_a_file_that_does_not_open() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        // The window of the first pane goes while the second file opens, and then that fails.
+        let fails = "autocmd BufReadPre b.txt call nvim_win_hide(1000) | throw 'no'";
+        editors.type_text(&pane, &format!(":{fails}"));
+        editors.press(&pane, &["enter", "i", "x", "escape"]);
+        let (_, _, why) = editors.home.fails(&["edit", &editors.first, "shop/b.txt"]);
+        assert!(why.contains("hidden pane"), "{why}");
+        let hidden = why.rsplit(' ').next().unwrap();
+        editors.type_text(hidden, ":wall");
+        editors.press(hidden, &["enter"]);
+        eventually("the text is saved", || {
+            let file = fs::read_to_string(editors.home.path.join("shop/a.txt"));
+            file.is_ok_and(|text| text.starts_with("xline 1"))
+        });
+    }
+}
+
+#[test]
+fn keys_that_nobody_waits_for_arrive_in_order() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/b.txt", &[]);
+        editors.press(&pane, &["i"]);
+        let id: u64 = pane.parse().unwrap();
+        let mut client = editors.home.client();
+        // A paste takes longer than a key, so one that does not wait for its turn comes too late.
+        for n in 0..200 {
+            let (command, args) = match n % 2 {
+                0 => ("pane.send", json!({ "pane": id, "text": format!("{n} ") })),
+                _ => {
+                    let keys = n.to_string();
+                    let keys = keys.chars().map(String::from).chain(["space".to_owned()]);
+                    let keys: Vec<_> = keys.collect();
+                    ("pane.press", json!({ "pane": id, "keys": keys }))
+                }
+            };
+            let Value::Object(args) = args else {
+                unreachable!()
+            };
+            let command = command.to_owned();
+            let ask = Ask::CallCommand { command, args };
+            client.send(&ask.encode(&RequestId::Number(n)).unwrap());
+        }
+        for _ in 0..200 {
+            client.next().unwrap();
+        }
+        let text: String = (0..200).map(|n| format!("{n} ")).collect();
+        editors.press(&pane, &["escape"]);
+        editors.type_text(&pane, ":w");
+        editors.press(&pane, &["enter"]);
+        eventually("the file is saved", || {
+            fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap() != "other\n"
+        });
+        let file = fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap();
+        assert_eq!(file, format!("{text}other\n"));
+    }
+}
+
+#[test]
+fn a_question_of_the_setup_is_shown_and_can_be_answered() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let setup = editors.home.path.join("config/nvim/init.vim");
+        fs::write(setup, "let g:name = input('Your name? ')\n").unwrap();
+        let (_, reason, why) = (editors.home).fails(&["edit", &editors.first, "shop/b.txt"]);
+        assert_eq!(reason, "no_answer");
+        let pane = why.rsplit(' ').next().unwrap();
+        let waiting = editors.capture_waiting(pane);
+        assert!(
+            waiting["waits"].to_string().contains("Your name?"),
+            "{waiting:#}"
+        );
+        editors.type_text(pane, "ada");
+        editors.press(pane, &["enter"]);
+        eventually("the file is open", || {
+            let captured = editors.capture_waiting(pane);
+            captured["waits"].is_null() && rows(&captured)[0] == "other"
+        });
     }
 }

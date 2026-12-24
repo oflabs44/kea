@@ -4,8 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::SocketAddr;
-use std::path::PathBuf;
+use std::os::unix::net::{SocketAddr, UnixStream};
+use std::path::{Path, PathBuf};
 
 use kea_protocol::hello::MachineId;
 use kea_protocol::state::{ProjectId, WorkerId};
@@ -103,6 +103,13 @@ impl Starter {
         }
     }
 
+    /// The socket of a Neovim that outlived its worker.
+    pub fn left_neovim(&self, program: ProgramId) -> Option<PathBuf> {
+        let workers = self.folders().unwrap_or_default();
+        let mut sockets = workers.iter().map(|id| self.neovim_socket(id, program));
+        sockets.find(|socket| listens(socket))
+    }
+
     /// Whether a worker lives there: it holds a lock on its folder until its end. Do not ask about
     /// one that starts, because it could find the folder locked by us.
     pub fn lives(&self, id: &WorkerId) -> bool {
@@ -122,15 +129,19 @@ impl Starter {
         for file in ["socket", ERRORS] {
             let _ = fs::remove_file(folder.join(file));
         }
-        // A Neovim removes its own, unless it was killed.
+        // A Neovim removes its own, unless it was killed. One that still runs has no other way to it.
         for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let id = name.to_str().and_then(|name| name.strip_prefix(NEOVIM));
-            if id.is_some_and(|id| id.parse::<u64>().is_ok()) {
+            if id.is_some_and(|id| id.parse::<u64>().is_ok()) && !listens(&entry.path()) {
                 let _ = fs::remove_file(entry.path());
             }
         }
         // Only when nothing else is in it.
         let _ = fs::remove_dir(folder);
     }
+}
+
+fn listens(socket: &Path) -> bool {
+    UnixStream::connect(socket).is_ok()
 }

@@ -4,6 +4,10 @@ use std::io;
 
 use rmpv::Value;
 
+/// The longest message, in bytes. Neovim cuts what it draws into much smaller ones. A long one is read
+/// from its start again with each piece of it, so a limit is also one for that work.
+const MOST: usize = 4 << 20;
+
 /// What Neovim sends. It also could send requests, and nothing in Kea makes it do so.
 #[derive(Debug, PartialEq)]
 pub enum Message {
@@ -63,6 +67,9 @@ impl Reader {
                 Err(e) => return Err(io::Error::other(e)),
             }
             rest = ahead;
+        }
+        if rest.len() > MOST {
+            return Err(io::Error::other("a message is too long"));
         }
         let read = self.bytes.len() - rest.len();
         self.bytes.drain(..read);
@@ -125,5 +132,17 @@ mod tests {
         let result = Err("no".to_owned());
         assert!(matches!(&read[0], Message::Notice { name, .. } if name == "redraw"));
         assert_eq!(read[1..], [Message::Answer { id: 7, result }]);
+    }
+
+    #[test]
+    fn a_message_without_an_end_is_an_error() {
+        let bytes = notice("big", vec![Value::from("x".repeat(2 * MOST))]);
+        let mut reader = Reader::default();
+        let mut pieces = bytes.chunks(MOST / 4);
+        assert!(pieces.any(|piece| {
+            reader.push(piece);
+            reader.read().is_err()
+        }));
+        assert!(pieces.len() > 0, "before all of it came");
     }
 }

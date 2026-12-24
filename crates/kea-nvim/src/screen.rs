@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use rmpv::Value;
 
-/// More than any screen. A size from Neovim beyond it is not believed.
-const MOST: usize = 10_000;
+/// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
+/// and what is beyond this has no cells: they would take all the memory of the server.
+const MOST: (usize, usize) = (1000, 500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
@@ -68,10 +69,15 @@ impl Screen {
         &self.mode
     }
 
-    /// The grid of a window.
-    pub fn grid_of(&self, window: u64) -> Option<(u64, &Grid)> {
+    /// The grid of a window. Neovim can say it before it draws there.
+    pub fn id_of(&self, window: u64) -> Option<u64> {
         let (id, _) = self.windows.iter().find(|(_, win)| **win == window)?;
-        self.grids.get(id).map(|grid| (*id, grid))
+        Some(*id)
+    }
+
+    pub fn grid_of(&self, window: u64) -> Option<(u64, &Grid)> {
+        let id = self.id_of(window)?;
+        self.grids.get(&id).map(|grid| (id, grid))
     }
 
     /// What the messages say, such as a question. Without the empty rows.
@@ -127,7 +133,7 @@ impl Screen {
             }
             "grid_resize" => {
                 let grid = self.grids.entry(id).or_default();
-                grid.resize(index(1).min(MOST), index(2).min(MOST));
+                grid.resize(index(1).min(MOST.0), index(2).min(MOST.1));
             }
             "grid_line" => {
                 let cells = args.get(3).and_then(Value::as_array).map(Vec::as_slice);

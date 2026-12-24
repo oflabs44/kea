@@ -143,7 +143,13 @@ function M.open(pane, file, line, own_folder)
     if own_folder then
       vim.cmd.lcd(vim.fn.fnameescape(vim.fs.dirname(file)))
     end
-    plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+    -- To read it again would lose that text, so Neovim refuses it.
+    local buf = vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
+    if buf and is_unsaved(buf) then
+      api.nvim_win_set_buf(0, buf)
+    else
+      plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+    end
     if line ~= vim.NIL then
       api.nvim_win_set_cursor(0, { math.min(line, api.nvim_buf_line_count(0)), 0 })
       vim.cmd('normal! zz')
@@ -165,6 +171,12 @@ function M.focus(pane)
     error('the pane has no window', 0)
   end
   api.nvim_set_current_win(win)
+  -- It can have been the current one already, when the window of another pane closed. Then nothing
+  -- else tells the server, and it would end the mode before each key.
+  if kept.pane ~= pane then
+    kept.pane = pane
+    tell()
+  end
 end
 
 -- Draws the window of `pane`, also in a tab page that is not the current one. Neovim sends the lines
@@ -231,18 +243,25 @@ function M.keep_size(win, cols, rows)
   kept.sizes[pane_of(win) or 0] = { cols, rows }
 end
 
--- In a half-typed command, Neovim does not draw its windows. From the window with the last commands
--- (`q:`) it goes to no other one. The server knows this error (`nvim.rs`).
-function M.can_draw()
-  if vim.fn.mode():sub(1, 1) == 'c' or vim.fn.getcmdwintype() ~= '' then
+-- The server knows this error (`nvim.rs`).
+local function waits_unless(free)
+  if not free then
     error('kea_waits', 0)
   end
+end
+
+-- Neovim does not draw its windows in a half-typed command, or while a script waits for a key
+-- (`getchar()`, the `S` of `state()`).
+function M.can_draw()
+  waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and vim.fn.state('S') == '')
 end
 
 -- Makes the tab page of `win` current for a moment, with no autocommand, and goes back. The server
 -- also leaves when something between the two failed.
 local back, before
 function M.visit(win)
+  -- From the window with the last commands (`q:`), Neovim goes to no other one.
+  waits_unless(vim.fn.getcmdwintype() == '')
   local page = api.nvim_win_get_tabpage(win)
   back = { ignored = vim.o.eventignore, page = api.nvim_get_current_tabpage() }
   vim.o.eventignore = 'all'
@@ -270,6 +289,7 @@ end
 -- tab page are, and then each window is made as small as one cell, and large again (`shrink`, `grow`).
 function M.place_again()
   M.can_draw()
+  waits_unless(vim.fn.getcmdwintype() == '')
   local ignored, here = vim.o.eventignore, api.nvim_get_current_tabpage()
   vim.o.eventignore = 'all'
   local ok, err = pcall(function()

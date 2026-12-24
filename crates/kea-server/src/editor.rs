@@ -831,7 +831,7 @@ async fn resize(nvim: &Nvim, window: u64, size: (u16, u16)) -> Result<(), Troubl
 }
 
 fn grid_of(nvim: &Nvim, window: u64) -> Result<u64, Trouble> {
-    let grid = nvim.screen(|screen| screen.grid_of(window).map(|(grid, _)| grid));
+    let grid = nvim.screen(|screen| screen.id_of(window));
     grid.ok_or_else(|| Trouble::Refused("it did not draw this window yet".to_owned()))
 }
 

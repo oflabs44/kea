@@ -879,6 +879,14 @@ async fn editor_of(
     let editor = worker.and_then(|worker| core.editor(&worker, shown.program));
     match (editor, shown.state) {
         (Some(editor), _) => Ok(Some((id, editor))),
+        (None, Life::Lost) if let Some(socket) = core.starter.left_neovim(shown.program) => {
+            let why = format!(
+                "the worker of this pane was ended, so Kea does not reach its Neovim any more. The \
+                 Neovim still runs, with all text that is not saved. {}",
+                editor::how_to_save(&socket)
+            );
+            refuse(Reason::Ended, why)
+        }
         (None, Life::Ended(_) | Life::Lost) => refuse(
             Reason::Ended,
             "the Neovim of this pane has ended. Text that was not saved is in its swap file: open \
@@ -1250,6 +1258,9 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     let file = PathBuf::from(OsString::from(args.file.clone()));
     if !file.is_absolute() {
         return refuse(Reason::InvalidParams, "`file` must be a whole path");
+    }
+    if args.line == Some(0) {
+        return refuse(Reason::InvalidParams, "`line` counts from 1");
     }
     let (beside, root) = core.look(|model| {
         let beside = model.resolve(&args.pane)?;
