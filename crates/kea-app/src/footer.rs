@@ -50,18 +50,28 @@ pub fn says(agent: Option<&Reported>, cursor: Option<(u16, u16)>, time: u64) -> 
     let Some(since) = counts_from(agent) else {
         return Some(does.to_owned());
     };
-    Some(match minutes(since, time).0 {
-        0 => format!("{does} for less than a minute"),
-        min @ 1..60 => format!("{does} for {min} min"),
-        min => format!("{does} for {} h {} min", min / 60, min % 60),
-    })
+    Some(format!("{does} for {}", passed(since, time)))
+}
+
+/// How long that is, in words.
+pub fn passed(since: u64, time: u64) -> String {
+    match minutes(since, time).0 {
+        0 => "less than a minute".to_owned(),
+        min @ 1..60 => format!("{min} min"),
+        min => format!("{} h {} min", min / 60, min % 60),
+    }
 }
 
 /// The folder that the program last reported (OSC 7), or else the one that the pane started in.
-/// `machine`: a shell on another one, over SSH, reports a folder that is not here. Then nobody knows
-/// the folder, and the footer has none.
-pub fn folder(reported: &str, started: &str, machine: &str, home: Option<&Path>) -> Option<String> {
-    let folder = match here(reported, machine) {
+/// `hosts`: the names of the machine of the pane. A shell that went on to another one, over SSH, reports a
+/// folder that is not there. Then nobody knows the folder, and the footer has none.
+pub fn folder(
+    reported: &str,
+    started: &str,
+    hosts: &[String],
+    home: Option<&Path>,
+) -> Option<String> {
+    let folder = match here(reported, hosts) {
         Reports::Here(folder) => folder,
         Reports::Nothing => started.to_owned(),
         Reports::Elsewhere => return None,
@@ -84,21 +94,27 @@ enum Reports {
 }
 
 /// The path in `file://<host>/<path>`, where some bytes are written as `%20`.
-fn here(reported: &str, machine: &str) -> Reports {
+fn here(reported: &str, hosts: &[String]) -> Reports {
     let Some((host, path)) = reported
         .strip_prefix("file://")
         .and_then(|rest| Some(rest.split_at(rest.find('/')?)))
     else {
         return Reports::Nothing;
     };
-    let name = host.split('.').next().unwrap_or_default();
-    if !(host.is_empty() || host == "localhost" || name.eq_ignore_ascii_case(machine)) {
+    let name = short(host);
+    let is_one = hosts.iter().any(|host| name.eq_ignore_ascii_case(host));
+    if !(host.is_empty() || host == "localhost" || is_one) {
         return Reports::Elsewhere;
     }
     match decoded(path) {
         Some(path) => Reports::Here(path),
         None => Reports::Nothing,
     }
+}
+
+/// The name of a machine without that of its network.
+pub fn short(host: &str) -> &str {
+    host.split('.').next().unwrap_or_default()
 }
 
 fn decoded(path: &str) -> Option<String> {
@@ -114,7 +130,13 @@ fn decoded(path: &str) -> Option<String> {
     Some(path.replace(char::is_control, "\u{fffd}"))
 }
 
-pub fn view(folder: Option<String>, says: Option<String>, theme: &Theme) -> El {
+/// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
+pub fn view(
+    machine: Option<(&str, Option<&'static str>)>,
+    folder: Option<String>,
+    says: Option<String>,
+    theme: &Theme,
+) -> El {
     // Each digit has the same width, so that nothing moves while they change.
     let numbers = theme.font.features("'tnum' 1");
     let ink = rgb(theme.ink);
@@ -123,12 +145,20 @@ pub fn view(folder: Option<String>, says: Option<String>, theme: &Theme) -> El {
         // The end of a folder says the most.
         folder.min_w(0.0).truncate_head()
     });
+    let machine = machine.map(|(name, trouble)| {
+        let name = match trouble {
+            Some(trouble) => format!("{name}: {trouble}"),
+            None => name.to_owned(),
+        };
+        text(name).font(theme.font).color(rgb(theme.quiet))
+    });
     row()
         .px(14.0)
         .gap(18.0)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
         .pt(LINE)
+        .children(machine)
         .children(folder)
         .child(spacer())
         .children(says.map(|says| text(says).font(numbers).color(ink)))
@@ -164,7 +194,9 @@ mod tests {
     #[test]
     fn the_folder_is_the_reported_one_when_it_is_on_this_machine() {
         let home = Some(Path::new("/home/me"));
-        let folder = |reported| folder(reported, "/home/me/code", "pc", home).unwrap_or_default();
+        let folder = |reported| {
+            folder(reported, "/home/me/code", &["pc".to_owned()], home).unwrap_or_default()
+        };
         assert_eq!(folder(""), "~/code");
         assert_eq!(folder("file:///srv/a%20b/%C3%A9"), "/srv/a b/é");
         assert_eq!(folder("file://pc.lan/home/me"), "~");

@@ -10,6 +10,7 @@ use rune::{El, GridRow, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
+use crate::machine::On;
 use crate::pane::{Contact, Encode, Pane, Tell};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
@@ -20,7 +21,7 @@ const MOST_ARROWS: usize = 10;
 const SLOW: f64 = 0.3;
 
 pub struct Terminal {
-    pub id: PaneId,
+    pub id: On<PaneId>,
     pane: Pane,
     /// That fits in its place.
     size: Option<Size>,
@@ -79,7 +80,7 @@ pub struct Shows<'a> {
 }
 
 impl Terminal {
-    pub fn new(id: PaneId, pane: Pane, now: f64) -> Terminal {
+    pub fn new(id: On<PaneId>, pane: Pane, now: f64) -> Terminal {
         Terminal {
             id,
             pane,
@@ -117,7 +118,7 @@ impl Terminal {
         let waits = match self.contact {
             _ if is_ending => Waits::End,
             Contact::Connecting => Waits::Screen,
-            Contact::Showing | Contact::Over(_) => Waits::Nothing,
+            Contact::Showing | Contact::Lost(_) | Contact::Over(_) => Waits::Nothing,
         };
         if waits != self.waits {
             (self.waits, self.since) = (waits, now);
@@ -219,7 +220,7 @@ impl Terminal {
             // Nothing else: how its program ended would only flash before the pane goes.
             (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
-            (Contact::Over(why), _) => {
+            (Contact::Lost(why) | Contact::Over(why), _) => {
                 return Some(match &self.trouble {
                     Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
                     None => why.into(),

@@ -14,6 +14,7 @@ use crate::keys::{Typed, typed};
 use crate::layout::{LINE, Rect, place};
 use crate::leader::{self, Action};
 use crate::link::Work;
+use crate::machine::{At, Machine, On, works};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -31,7 +32,7 @@ pub struct Panel {
 pub enum Lists {
     Everything,
     /// The hidden panes of a project.
-    Hidden(ProjectId),
+    Hidden(On<ProjectId>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,23 +53,33 @@ struct Line {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Choice {
     /// The pane gets the keys. Without one, it is the pane that had them there.
-    Show(TabId, Option<PaneId>),
-    BringBack(PaneId),
+    Show(On<TabId>, Option<On<PaneId>>),
+    BringBack(On<PaneId>),
     Act(Action),
 }
 
-fn lines(work: &Work, lists: Lists) -> Vec<Line> {
-    if let Lists::Hidden(id) = lists {
+fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
+    if let Lists::Hidden(On { machine, id }) = lists {
+        let mut works = works(machines);
+        let Some((.., work)) = works.find(|(at, ..)| *at == machine) else {
+            return Vec::new();
+        };
         let project = work.projects.iter().find(|project| project.id == id);
         let hidden = project.into_iter().flat_map(|project| &project.hidden);
         return hidden
             .map(|hidden| {
-                let does = Choice::BringBack(hidden.pane.id);
+                let does = Choice::BringBack(machine.on(hidden.pane.id));
                 line(work, &hidden.pane, String::new(), "", does)
             })
             .collect();
     }
-    let mut lines: Vec<_> = work.projects.iter().flat_map(|p| places(work, p)).collect();
+    let mut lines = Vec::new();
+    for (at, machine, work) in works(machines) {
+        // With only one, there is nothing to tell apart.
+        let name = (machines.len() > 1).then_some(&machine.name[..]);
+        let projects = work.projects.iter();
+        lines.extend(projects.flat_map(|project| places(at, name, work, project)));
+    }
     // What waits for a person is first.
     lines.sort_by_key(|line| !matches!(line.status, Some(ProgramStatus::Blocked { .. })));
     let actions = leader::KEYS.iter().flat_map(|hint| {
@@ -101,26 +112,40 @@ fn lines(work: &Work, lists: Lists) -> Vec<Line> {
 }
 
 /// The panes of a project, in the order of the sidebar, and the hidden ones last.
-fn places<'a>(work: &'a Work, project: &'a Project) -> impl Iterator<Item = Line> + 'a {
+fn places<'a>(
+    machine: At,
+    name: Option<&str>,
+    work: &'a Work,
+    project: &'a Project,
+) -> impl Iterator<Item = Line> + 'a {
+    let (before, finds) = match name {
+        Some(name) => (
+            format!("{name}, {}", project.name),
+            format!("{name} {}", project.name),
+        ),
+        None => (project.name.clone(), project.name.clone()),
+    };
+    let hidden_at = format!("{before}, hidden");
+    let hidden_finds = format!("{finds} hidden");
     let tabs = project.tabs.iter().enumerate();
     let shown = tabs.flat_map(move |(at, tab)| {
         let panes = place(&tab.layout, Rect::default()).panes.into_iter();
+        let (before, finds) = (before.clone(), finds.clone());
         panes.map(move |(pane, _)| {
             // The sidebar names such a tab by what runs in it, which can be the same for many.
             let (written, named) = match &tab.name {
                 Some(name) => (name.clone(), &name[..]),
                 None => (format!("tab {}", at + 1), ""),
             };
-            let is_at = format!("{}, {written}", project.name);
-            let finds = format!("{} {named}", project.name);
-            let does = Choice::Show(tab.id, Some(pane.id));
+            let is_at = format!("{before}, {written}");
+            let finds = format!("{finds} {named}");
+            let does = Choice::Show(machine.on(tab.id), Some(machine.on(pane.id)));
             line(work, pane, is_at, &finds, does)
         })
     });
     let hidden = project.hidden.iter().map(move |hidden| {
-        let is_at = format!("{}, hidden", project.name);
-        let does = Choice::BringBack(hidden.pane.id);
-        line(work, &hidden.pane, is_at.clone(), &is_at, does)
+        let does = Choice::BringBack(machine.on(hidden.pane.id));
+        line(work, &hidden.pane, hidden_at.clone(), &hidden_finds, does)
     });
     shown.chain(hidden)
 }
@@ -199,12 +224,12 @@ impl Panel {
         self.typed.text.is_empty()
     }
 
-    pub fn new(work: &Work, lists: Lists) -> Panel {
+    pub fn new(machines: &[Machine], lists: Lists) -> Panel {
         let mut typed = TextEdit::new("");
         typed.focused = true;
         Panel {
             lists,
-            lines: lines(work, lists),
+            lines: lines(machines, lists),
             typed,
             at: 0,
         }
@@ -389,7 +414,8 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::{hidden, project, tab};
+    use crate::machine::HERE;
+    use crate::window::tests::{hidden, machine, project, tab};
     use serde_json::json;
 
     fn work() -> Work {
@@ -419,7 +445,7 @@ mod tests {
 
     #[test]
     fn it_lists_each_pane_and_every_other_action() {
-        let all = lines(&work(), Lists::Everything);
+        let all = lines(&[machine("mac", work())], Lists::Everything);
         let (places, actions): (Vec<_>, Vec<_>) = all.iter().partition(|line| line.sign.is_some());
         let expected = [
             // It waits for the person.
@@ -431,8 +457,11 @@ mod tests {
             "sh | bar, tab 1",
         ];
         assert_eq!(written(&places), expected);
-        assert_eq!(places[0].does, Choice::BringBack(PaneId(5)));
-        assert_eq!(places[2].does, Choice::Show(TabId(10), Some(PaneId(2))));
+        assert_eq!(places[0].does, Choice::BringBack(HERE.on(PaneId(5))));
+        assert_eq!(
+            places[2].does,
+            Choice::Show(HERE.on(TabId(10)), Some(HERE.on(PaneId(2))))
+        );
         // Each Pi, by its name and by its place.
         assert_eq!(
             written(&found(&all, "pi")[..3]),
@@ -446,10 +475,36 @@ mod tests {
         let names: std::collections::HashSet<_> = actions.iter().map(|line| &line.name).collect();
         assert_eq!(names.len(), actions.len());
 
-        let hidden = lines(&work(), Lists::Hidden(ProjectId(1)));
+        let hidden = lines(
+            &[machine("mac", work())],
+            Lists::Hidden(HERE.on(ProjectId(1))),
+        );
         let hidden: Vec<_> = hidden.iter().map(|line| line.does).collect();
-        assert_eq!(hidden, [4, 5].map(|id| Choice::BringBack(PaneId(id))));
-        assert_eq!(lines(&work(), Lists::Hidden(ProjectId(2))), []);
+        assert_eq!(
+            hidden,
+            [4, 5].map(|id| Choice::BringBack(HERE.on(PaneId(id))))
+        );
+        assert_eq!(
+            lines(
+                &[machine("mac", work())],
+                Lists::Hidden(HERE.on(ProjectId(2)))
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn with_two_machines_each_place_says_which_one_it_is() {
+        let machines = [machine("mac", work()), machine("pc", work())];
+        let all = lines(&machines, Lists::Everything);
+        let found = found(&all, "pc split view pi");
+        assert_eq!(written(&found[..1]), ["Pi, Done | pc, shop, Split view"]);
+        // Both machines have a tab 10 and a pane 2.
+        let pc = At(1);
+        let does = Choice::Show(pc.on(TabId(10)), Some(pc.on(PaneId(2))));
+        assert_eq!(found[0].does, does);
+        let hidden = lines(&machines, Lists::Hidden(pc.on(ProjectId(1))));
+        assert_eq!(hidden[0].does, Choice::BringBack(pc.on(PaneId(4))));
     }
 
     #[test]

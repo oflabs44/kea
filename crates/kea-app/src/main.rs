@@ -1,4 +1,4 @@
-//! The window of Kea: a sidebar with the projects and their tabs, and the panes of one tab.
+//! The window of Kea: a sidebar with the machines, their projects and their tabs, and the panes of one tab.
 
 mod agent;
 mod draw;
@@ -7,6 +7,7 @@ mod keys;
 mod layout;
 mod leader;
 mod link;
+mod machine;
 mod order;
 mod pane;
 mod panel;
@@ -24,15 +25,16 @@ use std::process::ExitCode;
 use kea_client::{PaneId, Profile};
 
 const HELP: &str = "\
-The window of Kea. The server must run.
+The window of Kea, with this machine and those of the settings. The servers must run.
 
-Usage: kea-app [--profile <name>] [<pane>]
+Usage: kea-app [--profile <name>] [--on <machine>] [<pane>]
 
   <pane>            Shows the tab with this pane first. 'kea project show' says its number
                     (default: the first tab)
 
 Options:
   --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
+  --on <machine>    <pane> is on this machine of the settings
   -h, --help        Show this help
 
 Ctrl+B shows what the next key does. Twice sends it to the program.
@@ -42,7 +44,7 @@ fn main() -> ExitCode {
     let args = std::env::args_os().skip(1);
     #[cfg(all(feature = "timing", target_os = "macos"))]
     let args = timing::press::args(args);
-    let (profile, pane) = match parse(args) {
+    let (profile, machine, pane) = match parse(args) {
         Ok(Some(asked)) => asked,
         // Not `print!`: it panics when the reader is gone.
         Ok(None) => {
@@ -53,7 +55,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match window::run(profile, pane) {
+    match window::run(profile, machine.as_deref(), pane) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("kea-app: {why}");
@@ -62,16 +64,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// The profile, the machine of the pane, and the pane.
+type Asked = (Profile, Option<String>, Option<PaneId>);
+
 /// `None`: show the help.
-fn parse(
-    mut args: impl Iterator<Item = OsString>,
-) -> Result<Option<(Profile, Option<PaneId>)>, String> {
-    let (mut profile, mut pane) = (None, None);
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Asked>, String> {
+    let (mut profile, mut machine, mut pane) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--profile") => {
                 profile = Some(args.next().ok_or("'--profile' needs a name")?);
+            }
+            Some("--on") => {
+                let name = args.next().ok_or("'--on' needs the name of a machine")?;
+                machine = Some(name.to_string_lossy().into_owned());
             }
             Some(number) if pane.is_none() && number.parse::<u64>().is_ok() => {
                 pane = number.parse().ok().map(PaneId);
@@ -79,5 +86,8 @@ fn parse(
             _ => return Err(format!("'{}' is not the number of a pane", arg.display())),
         }
     }
-    Ok(Some((Profile::choose(profile)?, pane)))
+    if machine.is_some() && pane.is_none() {
+        return Err("'--on' needs the number of a pane".to_owned());
+    }
+    Ok(Some((Profile::choose(profile)?, machine, pane)))
 }

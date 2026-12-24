@@ -79,7 +79,7 @@ pub fn start(app: AppHandle<Window>) {
             thread::sleep(Duration::from_millis(100));
             ask(&app, |s| match s.contact() {
                 Some(Contact::Over(why)) => fail(&why),
-                Some(Contact::Connecting) | None => false,
+                Some(Contact::Connecting | Contact::Lost(_)) | None => false,
                 Some(Contact::Showing) => focused().is_some(),
             })
         });

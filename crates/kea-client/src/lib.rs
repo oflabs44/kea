@@ -211,6 +211,12 @@ impl Connection {
         &self.machine
     }
 
+    /// Whether nothing came from another machine for 2 seconds, although it says something each second.
+    /// After 5, the connection ends. Always false on this machine.
+    pub fn silent(&self) -> watch::Receiver<bool> {
+        self.shared.silent.subscribe()
+    }
+
     /// Every command of the server.
     pub async fn commands(&self) -> Result<Vec<Command>, Error> {
         let commands: Commands = self.ask(Ask::ListCommands {}).await?;

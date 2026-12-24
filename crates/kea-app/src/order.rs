@@ -5,6 +5,7 @@ use kea_client::{PaneId, TabId};
 use serde_json::{Map, Value};
 
 use crate::link::{Answer, Ended};
+use crate::machine::{At, On};
 use crate::panel::Choice;
 
 /// The window says that it waits only after this time, in seconds. Mostly it is over before.
@@ -25,6 +26,8 @@ pub enum Order {
 
 pub struct Wait {
     to: To,
+    /// The one that does the action.
+    machine: At,
     answer: Answer,
     /// On the clock of the window.
     since: f64,
@@ -65,7 +68,7 @@ pub enum Taken {
 #[derive(Debug, PartialEq)]
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
-    Goes(Option<TabId>, Option<PaneId>),
+    Goes(Option<On<TabId>>, Option<On<PaneId>>),
     /// No answer came.
     Late,
     /// The connection ended.
@@ -74,10 +77,11 @@ pub enum End {
 
 impl Order {
     /// The keys wait for this answer. An action before it that still waits counts more.
-    pub fn wait(&mut self, to: To, answer: Answer, now: f64) {
+    pub fn wait(&mut self, to: To, machine: At, answer: Answer, now: f64) {
         if let Order::Direct = self {
             *self = Order::Waits(Wait {
                 to,
+                machine,
                 answer,
                 since: now,
                 is_slow: false,
@@ -112,7 +116,7 @@ impl Order {
             return None;
         };
         let end = match wait.answer.take() {
-            Some(Ended::Did(result)) => wait.to.goes(&result),
+            Some(Ended::Did(result)) => wait.to.goes(wait.machine, &result),
             Some(Ended::Refused) => End::Goes(None, None),
             Some(Ended::Lost) => End::Lost,
             None if now >= wait.since + LONGEST => End::Late,
@@ -155,12 +159,13 @@ impl Order {
 
 impl To {
     /// `result`: of the command.
-    fn goes(self, result: &Map<String, Value>) -> End {
+    fn goes(self, machine: At, result: &Map<String, Value>) -> End {
         let id = |name| result.get(name).and_then(Value::as_u64);
+        let tab = id("tab").map(|tab| machine.on(TabId(tab)));
         match self {
-            To::NewPane => End::Goes(None, id("pane").map(PaneId)),
-            To::NewTab => End::Goes(id("tab").map(TabId), None),
-            To::Back(pane) => End::Goes(id("tab").map(TabId), Some(pane)),
+            To::NewPane => End::Goes(None, id("pane").map(|pane| machine.on(PaneId(pane)))),
+            To::NewTab => End::Goes(tab, None),
+            To::Back(pane) => End::Goes(tab, Some(machine.on(pane))),
             To::Next => End::Goes(None, None),
         }
     }
