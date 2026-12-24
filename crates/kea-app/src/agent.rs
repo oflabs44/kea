@@ -1,8 +1,7 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
-use kea_client::{Need, ProgramStatus, Reported};
-use kea_term::Rgb;
+use kea_client::{Content, Need, ProgramStatus, Reported, Terminal};
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
@@ -35,7 +34,23 @@ pub fn name(app: &str) -> &str {
     }
 }
 
-/// In the words of the design, for a screen reader.
+/// The name of what is in a pane: of its agent, or else of its program.
+pub fn title(content: &Content, agent: Option<&Reported>) -> String {
+    if let Some(app) = agent.and_then(|agent| agent.app.as_deref()) {
+        return name(app).to_owned();
+    }
+    match content {
+        Content::Terminal(Terminal { command, .. }) => {
+            let path = std::ffi::OsString::from(command.clone());
+            let name = std::path::Path::new(&path).file_name().unwrap_or(&path);
+            name.to_string_lossy().into_owned()
+        }
+        Content::Empty => "Empty".to_owned(),
+        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+    }
+}
+
+/// In the words of the design.
 pub fn word(status: ProgramStatus) -> &'static str {
     match status {
         ProgramStatus::Blocked { kind } => match kind {
@@ -89,12 +104,15 @@ impl Sign {
     }
 }
 
-/// The colour of the dot of an agent that needs a person, is done, or has failed.
-pub fn dot(status: ProgramStatus, theme: &Theme) -> Option<Rgb> {
-    match status {
-        ProgramStatus::Blocked { .. } => Some(theme.needs_you),
-        ProgramStatus::Error => Some(theme.failed),
-        ProgramStatus::Done => Some(theme.done),
-        ProgramStatus::Working | ProgramStatus::Idle => None,
-    }
+pub const DOT: f32 = 8.0;
+
+/// At the right end of the row of an agent that needs a person, is done, or has failed.
+pub fn dot(status: ProgramStatus, theme: &Theme) -> Option<El> {
+    let color = match status {
+        ProgramStatus::Blocked { .. } => theme.needs_you,
+        ProgramStatus::Error => theme.failed,
+        ProgramStatus::Done => theme.done,
+        ProgramStatus::Working | ProgramStatus::Idle => return None,
+    };
+    Some(el().size(DOT, DOT).radius(DOT / 2.0).fill(rgb(color)))
 }

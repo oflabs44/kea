@@ -1,11 +1,11 @@
-//! The sidebar: the machine, its projects, and their tabs. What it shows comes from the state of the
+//! The sidebar: the machine, its projects, their tabs, and how many panes are hidden. What it shows comes from the state of the
 //! server. What is folded belongs to the window. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
-use kea_client::{PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
+use kea_client::{HiddenPane, Layout, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
@@ -18,7 +18,7 @@ use crate::draw::rgb;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::Work;
 use crate::theme::Theme;
-use crate::window::{Window, title};
+use crate::window::Window;
 
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
@@ -54,9 +54,8 @@ const SIGN: f32 = 20.0;
 const GAP: f32 = 8.0;
 /// Left of the name of a project: the space, its chevron, and the space after it.
 const PROJECT: f32 = 14.0 + 16.0 + 5.0;
-/// The dot at the right end of a row, and the space after it.
-const DOT: f32 = 8.0;
-const AFTER_DOT: f32 = 14.0;
+/// The space at the right end of a row.
+const AFTER: f32 = 14.0;
 
 /// How wide the band of light is, with its soft sides.
 const BAND: f32 = 40.0;
@@ -165,6 +164,8 @@ pub enum Is {
     Open(ProjectId),
     Folded(ProjectId),
     Tab(TabId),
+    /// How many panes of the project no tab shows. What runs in them goes on.
+    Hidden(ProjectId),
 }
 
 /// `shown`: the tab in the window.
@@ -181,7 +182,12 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
                 name,
                 sign: None,
                 is_current: project.tabs.iter().any(|tab| Some(tab.id) == shown),
-                status: most(work, &project.tabs).map(|agent| agent.reported.status),
+                status: most(
+                    work,
+                    project.tabs.iter().map(|tab| &tab.layout),
+                    &project.hidden,
+                )
+                .map(|agent| agent.reported.status),
             });
             continue;
         }
@@ -193,7 +199,7 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
             status: None,
         });
         rows.extend(project.tabs.iter().map(|tab| {
-            let agent = most(work, std::slice::from_ref(tab));
+            let agent = most(work, [&tab.layout], &[]);
             Row {
                 is: Is::Tab(tab.id),
                 name: self::name(tab, agent),
@@ -202,12 +208,22 @@ pub fn rows<'a>(work: &'a Work, shown: Option<TabId>, folded: &Folded) -> Vec<Ro
                 status: agent.map(|agent| agent.reported.status),
             }
         }));
+        if !project.hidden.is_empty() {
+            let agent = most(work, [], &project.hidden);
+            rows.push(Row {
+                is: Is::Hidden(project.id),
+                name: format!("{} hidden", project.hidden.len()).into(),
+                sign: None,
+                is_current: false,
+                status: agent.map(|agent| agent.reported.status),
+            });
+        }
     }
     rows
 }
 
 /// Its own name, or what runs in it.
-fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
+pub fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     let app = agent.and_then(|agent| agent.reported.app.as_deref());
     let app = app.map(agent::name);
     if let Some(name) = tab.name.as_deref().or(app) {
@@ -216,13 +232,21 @@ fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     let focus = tab.focus.unwrap_or_else(|| layout::first(&tab.layout));
     let panes = place(&tab.layout, Rect::default()).panes;
     let pane = panes.iter().find(|(pane, _)| pane.id == focus);
-    pane.map_or(Cow::default(), |(pane, _)| title(&pane.content).into())
+    pane.map_or(Cow::default(), |(pane, _)| {
+        agent::title(&pane.content, None).into()
+    })
 }
 
-/// The agent in these tabs that matters most to a person.
-fn most<'a>(work: &'a Work, tabs: &[Tab]) -> Option<&'a PaneStatus> {
-    let agents = work.statuses.iter();
-    let agents = agents.filter(|agent| tabs.iter().any(|tab| has(&tab.layout, agent.pane)));
+/// The agent in these tabs and hidden panes that matters most to a person.
+pub fn most<'a, 'b>(
+    work: &'a Work,
+    tabs: impl IntoIterator<Item = &'b Layout> + Clone,
+    hidden: &[HiddenPane],
+) -> Option<&'a PaneStatus> {
+    let agents = work.statuses.iter().filter(|agent| {
+        let mut tabs = tabs.clone().into_iter();
+        tabs.any(|tab| has(tab, agent.pane)) || hidden.iter().any(|h| h.pane.id == agent.pane)
+    });
     agents.min_by_key(|agent| match agent.reported.status {
         ProgramStatus::Blocked { .. } => 0,
         ProgramStatus::Error => 1,
@@ -357,8 +381,8 @@ impl Sidebar<'_> {
         let before = std::iter::once(None).chain(before);
         self.rows.iter().zip(before).map(|(row, before)| {
             let space = match (before, row.is) {
-                (None, _) | (_, Is::Tab(_)) => None,
-                (Some(Is::Tab(_)), _) => Some((7.0, 6.0)),
+                (None, _) | (_, Is::Tab(_) | Is::Hidden(_)) => None,
+                (Some(Is::Tab(_) | Is::Hidden(_)), _) => Some((7.0, 6.0)),
                 (Some(Is::Open(_) | Is::Folded(_)), _) => Some((5.0, 5.0)),
             };
             (space, row)
@@ -382,7 +406,7 @@ impl Is {
     fn height(self) -> f32 {
         match self {
             Is::Open(_) | Is::Folded(_) => 28.0,
-            Is::Tab(_) => 30.0,
+            Is::Tab(_) | Is::Hidden(_) => 30.0,
         }
     }
 }
@@ -428,25 +452,24 @@ impl Row<'_> {
                             .map(|sign| sign.view(self.status, self.is_current, theme)),
                     )
             }
+            Is::Hidden(id) => line.key(format!("hidden-{}", id.0)).pl(TAB + SIGN + GAP),
         };
         let dot = self.status.and_then(|status| agent::dot(status, theme));
-        line.pr(AFTER_DOT)
+        line.pr(AFTER)
             .child(self.name(theme, shimmer).grow(1.0))
-            .children(dot.map(|color| {
-                let dot = el().size(DOT, DOT).radius(DOT / 2.0);
-                dot.fill(rgb(color))
-            }))
+            .children(dot)
     }
 
     fn name(&self, theme: &Theme, shimmer: Shimmer) -> El {
         let (before, font, color) = match self.is {
             Is::Tab(_) if self.is_current => (TAB + SIGN + GAP, theme.medium, theme.ink),
             Is::Tab(_) => (TAB + SIGN + GAP, theme.font, theme.ink),
+            Is::Hidden(_) => (TAB + SIGN + GAP, theme.font, theme.quiet),
             Is::Open(_) | Is::Folded(_) if self.is_current => (PROJECT, theme.font, theme.ink),
             Is::Open(_) | Is::Folded(_) => (PROJECT, theme.font, theme.quiet),
         };
         if self.status == Some(ProgramStatus::Working) {
-            let room = WIDTH - LINE - before - AFTER_DOT;
+            let room = WIDTH - LINE - before - AFTER;
             return shimmer.over(&self.name, font, theme.ink, room);
         }
         named(&self.name, font, color).group_color(rgb(theme.ink))
@@ -466,7 +489,7 @@ fn chevron(is_open: bool, theme: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::{project, tab};
+    use crate::window::tests::{hidden, project, tab};
     use kea_client::PaneId;
     use serde_json::json;
 
@@ -484,6 +507,7 @@ mod tests {
                 Is::Open(_) => "v",
                 Is::Folded(_) => ">",
                 Is::Tab(_) => "-",
+                Is::Hidden(_) => "+",
             };
             let current = if row.is_current { "*" } else { "" };
             let state = row.status.map_or("", word);
@@ -502,6 +526,7 @@ mod tests {
             vec![tab(10, &[1, 2, 3]), tab(11, &[4]), tab(12, &[5])],
         );
         shop.tabs[0].name = Some("Checkout".to_owned());
+        shop.hidden = hidden(&[8, 9]);
         let mut work = Work {
             projects: vec![
                 shop,
@@ -513,8 +538,7 @@ mod tests {
                 status(2, json!({ "state": "blocked", "kind": "permission" })),
                 status(3, json!({ "state": "error" })),
                 status(4, json!({ "state": "working", "app": "pi" })),
-                // Of a hidden pane.
-                status(9, json!({ "state": "blocked" })),
+                status(9, json!({ "state": "done" })),
             ],
         };
         let mut folded = Folded::default();
@@ -523,6 +547,7 @@ mod tests {
             "- Checkout Asks permission",
             "- Pi* Working",
             "- sh",
+            "+ 2 hidden Done",
         ];
         let others = ["v bar", "- sh", "v new"];
         assert_eq!(said(&work, 11, &folded), [&open[..], &others].concat());
@@ -532,8 +557,12 @@ mod tests {
         // The person answered.
         work.statuses.remove(1);
         assert_eq!(said(&work, 20, &folded)[0], "> shop Failed");
+        // It needs the person, and no tab shows it.
+        work.statuses.push(status(8, json!({ "state": "blocked" })));
+        assert_eq!(said(&work, 20, &folded)[0], "> shop Needs you");
         folded.turn(ProjectId(1));
         assert_eq!(said(&work, 20, &folded)[1], "- Checkout Failed");
+        assert_eq!(said(&work, 20, &folded)[4], "+ 2 hidden Needs you");
         folded.turn_machine();
         assert_eq!(said(&work, 20, &folded), [""; 0]);
     }

@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab,
-    TabId, Terminal as Program,
+    Content, Direction, Layout, Life, PaneId, Profile, ProgramStatus, Project, Reported, Tab, TabId,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -845,8 +844,7 @@ impl Window {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
         let agent = self.agent(Some(id));
-        let app = agent.and_then(|agent| agent.app.as_deref());
-        let title = app.map_or_else(|| title(&pane.content), |app| agent::name(app).to_owned());
+        let title = agent::title(&pane.content, agent);
         let close = el()
             .key("close")
             .label(format!("Close {title}"))
@@ -973,25 +971,12 @@ impl Window {
     }
 }
 
-/// The name of what is in a pane.
-pub fn title(content: &Content) -> String {
-    match content {
-        Content::Terminal(Program { command, .. }) => {
-            let path = std::ffi::OsString::from(command.clone());
-            let name = std::path::Path::new(&path).file_name().unwrap_or(&path);
-            name.to_string_lossy().into_owned()
-        }
-        Content::Empty => "Empty".to_owned(),
-        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
     use crate::pane::Reader;
-    use kea_client::{Axis, ProjectId};
+    use kea_client::{Axis, HiddenPane, ProjectId};
     use tokio::sync::{mpsc, watch};
 
     pub fn tab(id: u64, panes: &[u64]) -> Tab {
@@ -1016,6 +1001,14 @@ pub mod tests {
             hidden: Vec::new(),
             worker: None,
         }
+    }
+
+    pub fn hidden(panes: &[u64]) -> Vec<HiddenPane> {
+        let hidden = panes.iter().map(|id| match with_programs(pane(*id)) {
+            Layout::Pane(pane) => HiddenPane { pane, was: None },
+            Layout::Split { .. } => unreachable!(),
+        });
+        hidden.collect()
     }
 
     /// Without a screen and without a server. The panes have 1000 by 660 points.
