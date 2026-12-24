@@ -1,0 +1,419 @@
+//! Editor panes, with each real Neovim that this machine has. Text that is not saved is the one thing
+//! that must never be lost, so most of these type some and then take something away.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kea_protocol::client::{Ask, RequestId};
+use kea_protocol::state::{Content, Life};
+use kea_protocol::text::Text;
+use serde_json::{Value, json};
+
+use crate::client::{Home, Server, Way, eventually};
+
+/// What makes a row hard to draw again: numbers that change with the cursor, signs, and a line of
+/// the cursor with a background of its own.
+const SETUP: &str = "set number relativenumber cursorline signcolumn=yes\n\
+                     let g:clients = len(nvim_list_uis())\n";
+
+/// The folder of each Neovim that is new enough, one for each version.
+fn neovims() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap();
+    let mut versions = Vec::new();
+    let mut found = Vec::new();
+    for folder in std::env::split_paths(&path) {
+        // A shim of mise starts another one of these.
+        if folder.ends_with("mise/shims") {
+            continue;
+        }
+        let Ok(out) = Command::new(folder.join("nvim")).arg("--version").output() else {
+            continue;
+        };
+        let version = String::from_utf8_lossy(&out.stdout);
+        let version = version.lines().next().unwrap_or_default().to_owned();
+        let minor = version
+            .strip_prefix("NVIM v0.")
+            .and_then(|v| v.split('.').next()?.parse().ok());
+        if minor.is_some_and(|minor: u32| minor >= 12) && !versions.contains(&version) {
+            versions.push(version);
+            found.push(folder);
+        }
+    }
+    if found.is_empty() {
+        // Not `eprintln!`, which the test harness keeps to itself.
+        let said = b"NOT TESTED with Neovim: there is none of version 0.12 or newer\n";
+        std::io::stderr().write_all(said).unwrap();
+    }
+    found
+}
+
+/// A server whose login shell finds the Neovim in `folder`, and only the setup of this test.
+struct Editors {
+    home: Home,
+    server: Option<Server>,
+    /// The empty pane beside which files open.
+    first: String,
+}
+
+impl Editors {
+    fn new(folder: &Path) -> Editors {
+        let home = Home::with_workers(Way::Session);
+        let at = home.path.display();
+        let shell = home.path.join("login");
+        let script = format!(
+            "#!/bin/sh\nexport PATH='{}:/usr/bin:/bin' XDG_CONFIG_HOME='{at}/config' \
+             XDG_DATA_HOME='{at}/data' XDG_CACHE_HOME='{at}/cache'\n\
+             for last; do :; done\nexec /bin/sh -c \"$last\"\n",
+            folder.display()
+        );
+        fs::write(&shell, script).unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(home.path.join("config/nvim")).unwrap();
+        fs::write(home.path.join("config/nvim/init.vim"), SETUP).unwrap();
+        fs::create_dir(home.path.join("shop")).unwrap();
+        let lines: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        fs::write(home.path.join("shop/a.txt"), &lines).unwrap();
+        fs::write(home.path.join("shop/b.txt"), "other\n").unwrap();
+        let mut editors = Editors {
+            home,
+            server: None,
+            first: String::new(),
+        };
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        editors
+            .home
+            .call(&["project", "new", "shop", "--folder", "shop"]);
+        let tab = editors.home.call(&["tab", "new", "shop"]);
+        editors.first = tab["pane"].to_string();
+        editors
+    }
+
+    fn serve(&mut self, binary: impl AsRef<std::ffi::OsStr>) {
+        let mut kea = self.home.command(binary);
+        kea.arg("serve").env("SHELL", self.home.path.join("login"));
+        self.server = Some(Server::start(kea, self.home.socket()));
+    }
+
+    fn kill_server(&mut self) {
+        self.server.take().unwrap().kill();
+    }
+
+    fn edit(&self, file: &str, more: &[&str]) -> String {
+        let args = [&["edit", &self.first, file], more].concat();
+        self.home.call(&args)["pane"].to_string()
+    }
+
+    fn press(&self, pane: &str, keys: &[&str]) {
+        self.home.call(&[&["pane", "press", pane], keys].concat());
+    }
+
+    fn capture(&self, pane: &str) -> Value {
+        self.home.call(&["capture", pane])
+    }
+
+    /// Opens the long file, and changes it in the middle, still in Insert mode.
+    fn changed(&self) -> String {
+        let pane = self.edit("shop/a.txt", &["--line", "50"]);
+        self.press(&pane, &["i", "h", "i", "<", "space"]);
+        self.home
+            .call(&["pane", "send", &pane, "pasted <b>\nzwei ü 漢字 "]);
+        pane
+    }
+
+    /// All of the buffer. It is written to another file, so the first one stays unsaved.
+    fn buffer(&self, pane: &str) -> String {
+        let copy = self.home.path.join("copy.txt");
+        let _ = fs::remove_file(&copy);
+        self.press(pane, &["escape"]);
+        let write = format!(":write {}", copy.display());
+        for key in write.chars() {
+            let key = key.to_string();
+            self.press(pane, &[if key == " " { "space" } else { &key }]);
+        }
+        self.press(pane, &["enter"]);
+        eventually("the copy is there", || {
+            fs::read_to_string(&copy).is_ok_and(|text| text.ends_with("line 100\n"))
+        });
+        fs::read_to_string(copy).unwrap()
+    }
+
+    /// What [`Editors::changed`] typed is in the buffer, and only there.
+    fn has_the_change(&self, pane: &str) {
+        let buffer = self.buffer(pane);
+        let lines: Vec<_> = buffer.lines().collect();
+        assert_eq!(lines.len(), 101);
+        assert_eq!(
+            lines[48..52],
+            [
+                "line 49",
+                "hi< pasted <b>",
+                "zwei ü 漢字 line 50",
+                "line 51"
+            ]
+        );
+        let file = fs::read_to_string(self.home.path.join("shop/a.txt")).unwrap();
+        assert!(!file.contains("pasted"));
+    }
+}
+
+fn rows(captured: &Value) -> Vec<&str> {
+    let rows = captured["screen"].as_array().unwrap();
+    rows.iter().map(|row| row.as_str().unwrap()).collect()
+}
+
+#[test]
+fn unsaved_text_outlives_the_server_and_its_update() {
+    for folder in neovims() {
+        let mut editors = Editors::new(&folder);
+        let pane = editors.changed();
+        let before = editors.capture(&pane);
+        assert_eq!(
+            (before["mode"].as_str(), rows(&before).len()),
+            (Some("insert"), 24)
+        );
+        assert!(
+            rows(&before)
+                .iter()
+                .any(|row| row.ends_with("zwei ü 漢字 line 50")),
+            "{before:#}"
+        );
+
+        editors.kill_server();
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        assert_eq!(
+            editors.capture(&pane),
+            before,
+            "after a crash of the server"
+        );
+
+        // An update puts another file in the place of the old one.
+        let newer = editors.home.path.join("newer/kea");
+        fs::create_dir(newer.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_kea"), &newer).unwrap();
+        editors.home.call(&["server", "stop"]);
+        editors.server.take().unwrap().process.wait().unwrap();
+        editors.serve(&newer);
+        assert_eq!(editors.capture(&pane), before, "after an update");
+        editors.has_the_change(&pane);
+    }
+}
+
+#[test]
+fn unsaved_text_outlives_a_lost_client() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.changed();
+        let before = editors.capture(&pane);
+        // It is gone before the answer, as with a lost line.
+        let mut client = editors.home.client();
+        let id: u64 = pane.parse().unwrap();
+        let Value::Object(args) = json!({ "pane": id, "keys": ["left", "right"] }) else {
+            unreachable!()
+        };
+        let command = "pane.press".to_owned();
+        let ask = Ask::CallCommand { command, args };
+        client.send(&ask.encode(&RequestId::Number(1)).unwrap());
+        drop(client);
+        assert_eq!(rows(&editors.capture(&pane)), rows(&before));
+        editors.has_the_change(&pane);
+    }
+}
+
+#[test]
+fn a_pane_with_unsaved_text_is_hidden_and_never_ended() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.changed();
+        let before = editors.capture(&pane);
+        let closed = editors.home.call(&["pane", "close", &pane]);
+        assert_eq!(closed["closed"], "hidden");
+        assert_eq!(editors.capture(&pane), before);
+        let (_, reason, _) = editors.home.fails(&["pane", "end", &pane]);
+        assert_eq!(reason, "unsaved");
+        editors.home.call(&["pane", "show", &pane]);
+        assert_eq!(editors.capture(&pane), before);
+        editors.has_the_change(&pane);
+
+        // Another pane of the same Neovim closes, and this one is still not the last.
+        let other = editors.edit("shop/b.txt", &[]);
+        let closed = editors.home.call(&["pane", "close", &other]);
+        assert_eq!(closed["closed"], "ended");
+        assert!(
+            rows(&editors.capture(&pane))
+                .iter()
+                .any(|row| row.contains("pasted"))
+        );
+
+        // Nothing is unsaved any more, so it ends, and Neovim and the worker with it.
+        editors.press(&pane, &["escape", ":", "w", "enter"]);
+        let closed = editors.home.call(&["pane", "close", &pane]);
+        assert_eq!(closed["closed"], "ended");
+        eventually("the worker is gone", || {
+            let workers = editors.home.call(&["worker", "list"]);
+            workers["workers"].as_array().unwrap().is_empty()
+        });
+    }
+}
+
+#[test]
+fn a_neovim_that_was_killed_leaves_its_pane_and_a_swap_file() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.changed();
+        let state = editors.home.client().state();
+        let running = state.projects[0].tabs[0].layout.clone();
+        let editor = (super::panes(&running, None).into_iter())
+            .find_map(|pane| match &pane.content {
+                Content::Editor(editor) => Some(editor.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let Life::Running { pid } = editor.state else {
+            panic!("{editor:?}")
+        };
+        assert_eq!(
+            editor.root,
+            Some(Text::from(editors.home.path.join("shop").into_os_string()))
+        );
+        assert!(
+            Command::new("kill")
+                .arg(pid.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+        eventually("the server knows it", || {
+            let out = editors.home.kea(&["capture", &pane, "--json"]);
+            String::from_utf8_lossy(&out.stderr).contains("swap file")
+        });
+        let out = editors.home.kea(&["edit", &editors.first, "shop/a.txt"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("swap file"), "{said}");
+        let again = String::from_utf8(out.stdout).unwrap();
+        let again = again.trim().strip_prefix("pane: ").unwrap();
+        for key in [
+            ":", "r", "e", "c", "o", "v", "e", "r", "!", "enter", "enter",
+        ] {
+            editors.press(again, &[key]);
+        }
+        eventually("the text is there again", || {
+            editors.press(again, &["enter"]);
+            let captured = editors.capture(again);
+            rows(&captured).iter().any(|row| row.contains("pasted <b>"))
+        });
+    }
+}
+
+#[test]
+fn a_window_that_neovim_opens_covers_its_pane() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let (a, b) = (
+            editors.edit("shop/a.txt", &[]),
+            editors.edit("shop/b.txt", &[]),
+        );
+        editors.home.call(&["pane", "set-size", &b, "300", "90"]);
+        let size = |captured: &Value| (captured["cols"].as_u64(), captured["rows"].as_u64());
+        assert_eq!(size(&editors.capture(&b)), (Some(300), Some(90)));
+        let type_all = |keys: &str| {
+            for key in keys.chars() {
+                editors.press(&b, &[&key.to_string()]);
+            }
+            editors.press(&b, &["enter"]);
+        };
+        let has = |pane: &str, text: &str| {
+            let captured = editors.capture(pane);
+            rows(&captured).iter().any(|row| row.contains(text))
+        };
+        type_all(":help");
+        eventually("the help is in the pane", || has(&b, "help.txt"));
+        assert_eq!(size(&editors.capture(&b)), (Some(300), Some(90)));
+        assert!(has(&a, "line 1"));
+        type_all(":q");
+        eventually("the file is there again", || has(&b, "other"));
+
+        // The rest of a command, which stops everything else.
+        editors.press(&b, &["g"]);
+        let waiting = editors.home.kea(&["capture", &b, "--json"]);
+        assert!(String::from_utf8_lossy(&waiting.stderr).contains("waits for a key"));
+        let (_, reason, _) = editors.home.fails(&["pane", "send", &b, "lost?"]);
+        assert_eq!(reason, "no_answer");
+        editors.press(&b, &["escape"]);
+        assert!(!has(&b, "lost?"));
+
+        // A key in a paste is none, also for a program in a terminal of Neovim's own.
+        type_all(":terminal cat -v");
+        editors.press(&b, &["i"]);
+        editors
+            .home
+            .call(&["pane", "send", &b, "a\u{3}b\u{1b}c", "--enter"]);
+        eventually("the text is there, without its keys", || has(&b, "a b c"));
+        let closed = editors.home.call(&["pane", "close", &b]);
+        assert_eq!(closed["closed"], "hidden", "its program runs");
+        editors.home.call(&["pane", "show", &b]);
+        editors.press(&b, &["ctrl+c"]);
+        eventually("the program has ended", || has(&b, "Process exited"));
+        // Neovim closes the window of such a terminal at the next key.
+        editors.press(&b, &["enter"]);
+        let shown = || {
+            editors.home.client().state().projects[0].tabs[0]
+                .layout
+                .clone()
+        };
+        eventually("the pane goes with its last window", || {
+            super::panes(&shown(), None).len() == 2
+        });
+        assert!(has(&a, "line 1"));
+    }
+}
+
+#[test]
+fn the_setup_sees_a_client_when_it_runs() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/b.txt", &[]);
+        editors.press(
+            &pane,
+            &[
+                "i", "ctrl+r", "=", "g", ":", "c", "l", "i", "e", "n", "t", "s",
+            ],
+        );
+        editors.press(&pane, &["enter"]);
+        let captured = editors.capture(&pane);
+        assert!(rows(&captured)[0].ends_with("1other"), "{captured:#}");
+    }
+}
+
+#[test]
+fn an_old_neovim_or_none_is_refused_in_a_sentence() {
+    let folder = std::env::temp_dir().join(format!("kea-old-nvim-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let program = folder.join("nvim");
+    fs::write(&program, "#!/bin/sh\necho NVIM v0.11.4\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let editors = Editors::new(&folder);
+    let (_, reason, why) = editors.home.fails(&["edit", &editors.first, "shop/a.txt"]);
+    assert_eq!(reason, "command");
+    assert!(
+        why.contains("NVIM v0.11.4") && why.contains("0.12 or newer"),
+        "{why}"
+    );
+    fs::remove_file(&program).unwrap();
+    fs::remove_dir(&folder).unwrap();
+    // `/usr/bin` can have one, and then there is nothing to refuse.
+    if !Path::new("/usr/bin/nvim").exists() && !Path::new("/bin/nvim").exists() {
+        let (_, reason, why) = editors.home.fails(&["edit", &editors.first, "shop/a.txt"]);
+        assert!(
+            reason == "command" && why.contains("there is no 'nvim'"),
+            "{why}"
+        );
+    }
+    let project = editors.home.call(&["project", "show", "shop"]);
+    assert_eq!(
+        project["project"]["tabs"][0]["layout"]["pane"]["content"],
+        "empty"
+    );
+}

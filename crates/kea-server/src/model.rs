@@ -293,10 +293,9 @@ impl Model {
         let state = match &pane.content {
             Content::Empty => None,
             Content::Terminal(terminal) => Some(terminal.state),
-            // Neovim closed the window before, or others still need what is left of the program.
+            // Neovim closed the window before, or the worker forgot the program already.
             Content::Editor(editor) => match editor.state {
-                Life::Running { .. } => None,
-                Life::Ended(_) if self.sharing(at, editor.program) > 1 => None,
+                Life::Running { .. } | Life::Ended(_) => None,
                 state => Some(state),
             },
             Content::Unknown(_) => return unknown_content(),
@@ -405,6 +404,11 @@ impl Model {
             }
             _ => self.remove(id).map(|()| None),
         }
+    }
+
+    fn is_editor(&self, id: PaneId) -> bool {
+        self.find(id)
+            .is_ok_and(|(_, pane)| matches!(pane.content, Content::Editor(_)))
     }
 
     /// Refuses a hidden pane.
@@ -642,7 +646,7 @@ impl Model {
                 (Some(Listed::Program(found)), _) => {
                     self.set(pane, life_of(&found));
                     if let Life::Ended(exit) = life_of(&found)
-                        && self.left_by_itself(pane, exit)
+                        && self.neovim_ended(pane, exit)
                     {
                         ending.push(program);
                     }
@@ -756,7 +760,7 @@ impl Model {
             Some((_, Life::Ending)) => {}
             Some((pane, _)) => {
                 self.set(pane, Life::Ended(exit));
-                return self.left_by_itself(pane, exit);
+                return self.neovim_ended(pane, exit);
             }
             None => {
                 let worker = self.workers.iter_mut().find(|known| known.id == *worker);
@@ -772,15 +776,17 @@ impl Model {
         false
     }
 
-    /// A Neovim that somebody left, as with `:q` in its last window, takes its panes along. After any
-    /// other end they stay, because then there can be unsaved text in swap files.
-    fn left_by_itself(&mut self, pane: PaneId, exit: Exit) -> bool {
-        let is_editor = |(_, pane): (_, &Pane)| matches!(pane.content, Content::Editor(_));
-        let left = exit == Exit::Code(0) && self.find(pane).is_ok_and(is_editor);
-        if left {
+    /// `true`: it is a Neovim, and then the worker forgets it at once. Until then the system still has
+    /// its process ID, and another Neovim believes that it runs and says nothing about its swap file.
+    ///
+    /// One that somebody left, as with `:q` in its last window, takes its panes along. After any other
+    /// end they stay, because then there can be unsaved text in swap files.
+    fn neovim_ended(&mut self, pane: PaneId, exit: Exit) -> bool {
+        let is_neovim = self.is_editor(pane);
+        if is_neovim && exit == Exit::Code(0) {
             self.set(pane, Life::Ending);
         }
-        left
+        is_neovim
     }
 
     /// A program says what it does, or that it has no status any more.
@@ -872,8 +878,12 @@ impl Model {
 
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
-        if let Some((pane, _)) = self.terminal(worker, program) {
-            return self.remove_all(pane);
+        if let Some((pane, state)) = self.terminal(worker, program) {
+            // The pane of a Neovim that did not end by itself says so until somebody closes it.
+            if !(matches!(state, Life::Ended(_)) && self.is_editor(pane)) {
+                self.remove_all(pane);
+            }
+            return;
         }
         if let Some(worker) = self.workers.iter_mut().find(|known| known.id == *worker) {
             let before = worker.others.len();

@@ -755,7 +755,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
             let why = "an editor has no `lines` and no `unwrap`: scroll in it, or read the file";
             return refuse(Reason::InvalidParams, why);
         }
-        return Ok(captured(editor.capture(pane).await?));
+        return captured(editor.capture(pane).await?);
     }
     let how = engine::How {
         before: args.lines.map_or(0, |lines| lines as usize),
@@ -809,7 +809,14 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
     Ok(Answer { result, notices })
 }
 
-fn captured(picture: editor::Picture) -> Answer<Captured> {
+fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
+    let waiting = picture.waits.iter().flatten();
+    // What it says while it waits is there twice, also as a notice.
+    let room =
+        |rows: &mut dyn Iterator<Item = &String>| rows.map(|row| room_of(row)).sum::<usize>();
+    if room(&mut picture.rows.iter()) + 2 * room(&mut waiting.into_iter()) > MOST_TEXT {
+        return refuse(Reason::NoRoom, "the text of the screen is too long");
+    }
     let waits = "Neovim waits for a key, so the screen can be an old one";
     let notices = picture.waits.iter().map(|said| match said.is_empty() {
         true => waits.to_owned(),
@@ -835,7 +842,7 @@ fn captured(picture: editor::Picture) -> Answer<Captured> {
         mode: Some(picture.mode),
         waits: picture.waits.map(Rows),
     };
-    Answer { result, notices }
+    Ok(Answer { result, notices })
 }
 
 /// The editor in a pane, when it has one that can be asked.

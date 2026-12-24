@@ -372,8 +372,9 @@ impl Editor {
         Ok(swap
             .map(|swap| {
                 format!(
-                    "a swap file has text of this file that was never saved, from a Neovim that \
-                     ended: {swap}. To look at it: press ':recover' and Enter in the pane"
+                    "another Neovim has this file open, or ended before it saved it: there is the \
+                     swap file {swap}. To see what was not saved, press ':recover' and Enter in \
+                     the pane"
                 )
             })
             .into_iter()
@@ -558,6 +559,8 @@ impl Editor {
             }
             Typed::Text { text, enter } => {
                 // No program and no mapping reads a paste as keys. `-1`: all of it at once.
+                // A terminal of Neovim's own would pass control characters on to its program.
+                let text = kea_term::without_keys(&text);
                 let paste = vec![text.into(), true.into(), Value::from(-1)];
                 nvim.ask("nvim_paste", paste).await.or_else(refused)?;
                 if enter {

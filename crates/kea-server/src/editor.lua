@@ -4,6 +4,7 @@
 -- What must outlive that is in `kea_kept` and in the windows, and keeps its meaning in every version:
 -- - `w:kea_pane`: the pane that a window belongs to.
 -- - `w:kea_turn`: when the window was entered last, as a number that grows.
+-- - `w:kea_swap`: the swap file that was there when its file opened.
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
 --
 -- A pane shows one window: of those that belong to it, the one that was entered last. A window that
@@ -104,11 +105,12 @@ api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost' },
   callback = tell_soon,
 })
 
--- Shows `file` in a new window for `pane`. Gives the swap file that has unsaved text of an earlier
--- Neovim, when there is one. Neovim would ask what to do at a prompt, which holds up everything.
+-- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
+-- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
 function M.open(pane, file, line, own_folder)
-  if shown()[pane] then
-    return vim.NIL
+  local there = shown()[pane]
+  if there then
+    return vim.w[there].kea_swap or vim.NIL
   end
   local win = api.nvim_get_current_win()
   if kept.pane or not is_real(win) then
@@ -117,15 +119,11 @@ function M.open(pane, file, line, own_folder)
     kept.pane = pane
   end
   enter(win, pane)
-  local swap = vim.NIL
   local asks = api.nvim_create_autocmd('SwapExists', {
     group = group,
     callback = function()
-      -- Neovim's own handler already chose when the other Neovim still runs.
-      if vim.v.swapchoice == '' then
-        vim.v.swapchoice = 'e'
-        swap = vim.v.swapname
-      end
+      vim.v.swapchoice = 'e'
+      vim.w[win].kea_swap = vim.v.swapname
     end,
   })
   local ok, err = pcall(api.nvim_win_call, win, function()
@@ -145,7 +143,7 @@ function M.open(pane, file, line, own_folder)
     error(err, 0)
   end
   tell()
-  return swap
+  return vim.w[win].kea_swap or vim.NIL
 end
 
 function M.focus(pane)

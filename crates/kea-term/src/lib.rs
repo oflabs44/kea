@@ -16,7 +16,7 @@ use std::ptr;
 
 use libghostty_vt_sys as ffi;
 
-pub use keys::Key;
+pub use keys::{Key, without_keys};
 pub use view::{Cell, Colors, Cursor, CursorShape, Rgb, Underline, View, WheelTo, Width};
 
 /// The most rows that are kept from before the screen. The library drops a whole page at once, so
