@@ -33,7 +33,7 @@ Options:
   --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
   -h, --help        Show this help
 
-Ctrl+Space shows what the next key does. Twice sends it to the program.
+Ctrl+B shows what the next key does. Twice sends it to the program.
 ";
 
 fn main() -> ExitCode {

@@ -28,22 +28,15 @@ pub type Menu = &'static [Hint];
 #[derive(Debug)]
 pub struct Hint {
     says: &'static str,
-    keys: &'static [(char, Does)],
+    keys: &'static [(char, Action)],
 }
 
-#[derive(Debug)]
-enum Does {
-    Act(Action),
-    /// More keys follow.
-    Open(Menu),
-}
-
-const fn hint(says: &'static str, keys: &'static [(char, Does)]) -> Hint {
+const fn hint(says: &'static str, keys: &'static [(char, Action)]) -> Hint {
     Hint { says, keys }
 }
 
 /// The leader with Ctrl, which works everywhere.
-const ANYWHERE: char = ' ';
+const ANYWHERE: char = 'b';
 /// The leader alone, where nothing takes text.
 const PLAIN: char = ' ';
 
@@ -52,28 +45,21 @@ pub const KEYS: Menu = &[
     hint(
         "Move between panes",
         &[
-            ('h', Does::Act(Action::Focus(Direction::Left))),
-            ('j', Does::Act(Action::Focus(Direction::Down))),
-            ('k', Does::Act(Action::Focus(Direction::Up))),
-            ('l', Does::Act(Action::Focus(Direction::Right))),
+            ('h', Action::Focus(Direction::Left)),
+            ('j', Action::Focus(Direction::Down)),
+            ('k', Action::Focus(Direction::Up)),
+            ('l', Action::Focus(Direction::Right)),
         ],
     ),
-    hint("Split this pane…", &[('s', Does::Open(SPLIT))]),
-    hint("Close this pane", &[('x', Does::Act(Action::Close))]),
-    hint("Next tab", &[('n', Does::Act(Action::NextTab))]),
-    hint("Previous tab", &[('p', Does::Act(Action::PreviousTab))]),
-    hint("New tab", &[('c', Does::Act(Action::NewTab))]),
-];
-
-const SPLIT: Menu = &[
     hint(
         "Split to the right",
-        &[('r', Does::Act(Action::Split(Direction::Right)))],
+        &[('v', Action::Split(Direction::Right))],
     ),
-    hint(
-        "Split down",
-        &[('d', Does::Act(Action::Split(Direction::Down)))],
-    ),
+    hint("Split down", &[('s', Action::Split(Direction::Down))]),
+    hint("Close this pane", &[('x', Action::Close)]),
+    hint("Next tab", &[('n', Action::NextTab)]),
+    hint("Previous tab", &[('p', Action::PreviousTab)]),
+    hint("New tab", &[('c', Action::NewTab)]),
 ];
 
 /// Where the leader is.
@@ -120,8 +106,7 @@ impl Leader {
             (Leader::Waits(menu), Press::Letter(letter)) => {
                 let mut keys = menu.iter().flat_map(|hint| hint.keys);
                 match keys.find(|(key, _)| *key == letter) {
-                    Some((_, Does::Open(menu))) => (Leader::Waits(menu), Then::Nothing),
-                    Some((_, Does::Act(action))) => (Leader::Ended, Then::Act(*action)),
+                    Some((_, action)) => (Leader::Ended, Then::Act(*action)),
                     None => (Leader::Ended, Then::Nothing),
                 }
             }
@@ -232,15 +217,10 @@ mod tests {
     use super::*;
     use rune::Mods;
 
-    /// Each way through the menus.
-    fn ways(menu: Menu, before: &str, to: &mut Vec<(String, Action)>) {
-        for (key, does) in menu.iter().flat_map(|hint| hint.keys) {
-            let way = format!("{before}{key}");
-            match does {
-                Does::Act(action) => to.push((way, *action)),
-                Does::Open(menu) => ways(menu, &way, to),
-            }
-        }
+    fn ways(menu: Menu) -> Vec<(String, Action)> {
+        let keys = menu.iter().flat_map(|hint| hint.keys);
+        keys.map(|(key, action)| (key.to_string(), *action))
+            .collect()
     }
 
     fn types(leader: Leader, keys: &str) -> (Leader, Then) {
@@ -252,8 +232,7 @@ mod tests {
 
     #[test]
     fn no_two_keys_clash_and_each_action_has_one() {
-        let mut all = Vec::new();
-        ways(KEYS, "", &mut all);
+        let all = ways(KEYS);
         for (way, action) in &all {
             // With a clash, the first one would win.
             let (_, then) = types(Leader::Waits(KEYS), way);
@@ -293,17 +272,12 @@ mod tests {
         assert_eq!(then, Then::Nothing);
         // Still held.
         assert!(waits.press(Press::Repeat).0.waits().is_some());
-        // Each of them ends it, also in the second menu. A held key does not run into the program, and
-        // the next one does.
-        let (deeper, _) = types(waits, "s");
-        assert!(deeper.waits().is_some());
+        // Each of them ends it. A held key does not run into the program, and the next one does.
         for (leader, press, expected) in [
             (waits, Press::Letter('x'), Then::Act(Action::Close)),
             (waits, Press::Letter('q'), Then::Nothing),
             (waits, Press::Other, Then::Nothing),
             (waits, Press::Leader, Then::Program),
-            (deeper, Press::Letter('x'), Then::Nothing),
-            (deeper, Press::Other, Then::Nothing),
         ] {
             let (after, then) = leader.press(press);
             assert_eq!(then, expected, "{press:?}");
@@ -330,7 +304,8 @@ mod tests {
         assert_eq!(press(&space, Mods::NONE, true), Press::Letter(' '));
         assert_eq!(press(&space, Mods::NONE, false), Press::Leader);
         assert_eq!(press(&space, Mods::SHIFT, false), Press::Letter(' '));
-        for key in [space, Key::Command(' ')] {
+        assert_eq!(press(&space, ctrl, true), Press::Letter(' '));
+        for key in [text("b"), Key::Command('b')] {
             assert_eq!(press(&key, ctrl, true), Press::Leader);
         }
         // Ctrl is still down, or Caps Lock is on.

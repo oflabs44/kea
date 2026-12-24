@@ -385,11 +385,11 @@ theme = "paper"
 
 [keys]
 leader = "space"
-leader_anywhere = "ctrl+space"
+leader_anywhere = "ctrl+b"
 
 [keys.leader_map]
 "p r" = "pr.open"
-"s r" = "pane.split direction=right"
+"v" = "pane.split direction=right"
 
 [keys.shortcuts]
 "cmd+t" = "tab.new"
@@ -399,7 +399,7 @@ check_every = "2m"
 ```
 
 - Any key can run any command. A plugin can suggest keys. The person's keys win.
-- `ctrl+space` is only a first idea for the default. It can clash with macOS input switching and with completion in Neovim. Check it in milestone C.
+- The default leader is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.
 

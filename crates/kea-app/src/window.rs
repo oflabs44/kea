@@ -1127,7 +1127,7 @@ pub mod tests {
             called
         }
 
-        /// As the system gives them: `^` is the leader, Ctrl and Space.
+        /// As the system gives them: `^` is the leader, Ctrl and B.
         fn presses(&mut self, keys: &str) {
             for key in keys.chars() {
                 let mods = match key {
@@ -1137,7 +1137,7 @@ pub mod tests {
                     },
                     _ => rune::Mods::NONE,
                 };
-                let key = rune::Key::Text(key.to_string().replace('^', " "));
+                let key = rune::Key::Text(key.to_string().replace('^', "b"));
                 self.window.update(|s, tx| {
                     on_key(s, &KeyEvent { key, mods }, tx);
                 });
@@ -1319,7 +1319,7 @@ pub mod tests {
             .into_iter()
             .map(|(_, _, typed)| typed)
             .collect();
-        assert_eq!(typed, ["a ", "", "bc\0", ""]);
+        assert_eq!(typed, ["a ", "", "bc\u{2}", ""]);
         // A click chooses, so the next key is text. On the hints, it does nothing.
         fake.presses("^");
         fake.frame();
@@ -1338,7 +1338,7 @@ pub mod tests {
         let mut fake = Fake::new(1, nested());
         let with = |id| split(Axis::Row, [(5000, nested()), (5000, pane(id))]);
         fake.called();
-        fake.presses("^sd");
+        fake.presses("^s");
         let below = json!({ "pane": 1, "direction": "down" });
         assert_eq!(fake.called(), [("pane.split", below)]);
         fake.shows(1, with(5));
