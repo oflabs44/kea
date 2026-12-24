@@ -1039,9 +1039,9 @@ impl Talk<'_> {
                         .read::<Started>()
                         .map_or(0, |started| started.result.pid);
                     self.programs.insert(program, false);
-                    core.learn(|model| model.program_started(worker, program, pid));
-                    // Before whoever asked knows of it, so that its screen can be read at once.
+                    // Before anybody knows that it runs, so that its screen can be read at once.
                     let from = self.task.open_screen(program, None, Takes::Everything);
+                    core.learn(|model| model.program_started(worker, program, pid));
                     self.watch.push((program, from));
                 });
                 let _ = reply.send(started);

@@ -725,7 +725,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 | `stream.input_dropped` | `stream`, `bytes`, `reason` | So many bytes did not reach the program |
 | `stream.over` | `stream`, `reason`, `why` | Nothing more comes: `no_such_pane`, `no_worker` when the worker is gone, `no_screen`, `stopped`, or `invalid_request` when the client broke a limit |
 
-**The first `stream.screen` can take a moment**, when the server still reads what the worker kept.
+**The first `stream.screen` can take a moment**, when the server still reads what the worker kept. The answer to `stream.attach` can too: for a pane whose program still starts, it comes when the program runs. So a client can attach as soon as an event names a pane.
 
 #### Flow control
 
