@@ -49,7 +49,8 @@ struct Line {
 /// What happens to a line that a person chose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Choice {
-    Show(TabId),
+    /// With the pane of the agent that the line names, which gets the keys.
+    Show(TabId, Option<PaneId>),
     BringBack(PaneId),
     Act(Action),
 }
@@ -97,7 +98,7 @@ fn places<'a>(work: &'a Work, project: &'a Project) -> impl Iterator<Item = Line
             name: sidebar::name(tab, agent).into_owned(),
             status: agent.map(|agent| agent.reported.status),
             place: project.name.clone(),
-            does: Choice::Show(tab.id),
+            does: Choice::Show(tab.id, agent.map(|agent| agent.pane)),
         }
     });
     let hidden = project.hidden.iter();
@@ -175,6 +176,11 @@ const LINE_HEIGHT: f32 = 36.0;
 const MOST: usize = 9;
 
 impl Panel {
+    /// Nothing is typed.
+    pub fn is_empty(&self) -> bool {
+        self.typed.text.is_empty()
+    }
+
     pub fn new(work: &Work, lists: Lists) -> Panel {
         let mut typed = TextEdit::new("");
         typed.focused = true;
@@ -400,7 +406,7 @@ mod tests {
         ];
         assert_eq!(said(&places), expected);
         assert_eq!(places[0].does, Choice::BringBack(PaneId(5)));
-        assert_eq!(places[2].does, Choice::Show(TabId(11)));
+        assert_eq!(places[2].does, Choice::Show(TabId(11), Some(PaneId(3))));
         let keys = leader::KEYS.iter().flat_map(|hint| hint.keys);
         // All but the one that opens the panel, and no two with one name.
         assert_eq!(actions.len(), keys.count() - 1);

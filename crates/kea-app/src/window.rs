@@ -469,6 +469,14 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     let leader = match &s.hears {
         Hears::Leader(leader) => *leader,
         Hears::Panel(_) if press == Press::Leader => Leader::Off,
+        // The `f` that opened it is still held.
+        Hears::Panel(panel)
+            if press == Press::Repeat
+                && panel.is_empty()
+                && matches!(event.key, rune::Key::Text(_)) =>
+        {
+            return true;
+        }
         // For its text field.
         Hears::Panel(_) => return false,
     };
@@ -806,7 +814,14 @@ impl Window {
     pub fn pick(&mut self, choice: Choice, tx: &mut Tx) {
         self.close_panel();
         match choice {
-            Choice::Show(tab) => self.go(tab, tx),
+            Choice::Show(tab, agent) => {
+                self.go(tab, tx);
+                let is_there =
+                    |pane: &PaneId| self.tab().is_some_and(|tab| has(&tab.layout, *pane));
+                if let Some(pane) = agent.filter(is_there) {
+                    self.choose(pane);
+                }
+            }
             Choice::BringBack(pane) => self.bring_back(pane),
             Choice::Act(action) => self.act(action, tx),
         }
@@ -1638,7 +1653,7 @@ pub mod tests {
         assert!(fake.window.state.panel().is_none());
         fake.presses("f");
         fake.window
-            .update(|s, tx| s.pick(Choice::Show(TabId(99)), tx));
+            .update(|s, tx| s.pick(Choice::Show(TabId(99), None), tx));
         assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
     }
 
