@@ -29,8 +29,9 @@ use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Reason, Refused};
 pub use kea_protocol::state::{
-    Axis, Content, Layout, Life, Pane, PaneId, Position, Project, ProjectId, ScreenState, TabId,
-    Terminal, Worker, WorkerState,
+    Agent, Axis, Content, Layout, Life, Need, Pane, PaneId, PaneStatus, Position, Project,
+    ProjectId, Reported, ScreenState, Status as ProgramStatus, TabId, Terminal, Worker,
+    WorkerState,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

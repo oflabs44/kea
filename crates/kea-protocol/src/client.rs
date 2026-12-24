@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
-use crate::state::{PaneId, Position, Project, ProjectId, Worker};
+use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Worker};
 use crate::worker::{Exit, Size};
 
 /// The versions of this build, for the link between a client and a server. Other links count
@@ -287,6 +287,9 @@ pub struct Changed {
     /// Every worker, always all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
+    /// Every status, always all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<PaneStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +360,8 @@ pub enum Kind {
     WholeProject,
     /// A worker of the state.
     WholeWorker,
+    /// A pane whose program says what it does: [`crate::state::Agent`].
+    WholeAgent,
     /// A command and its arguments: a list of texts that need not be UTF-8.
     Program,
     /// The environment of a program: pairs of name and value. A command line gives its own.

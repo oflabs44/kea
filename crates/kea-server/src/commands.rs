@@ -11,8 +11,8 @@ use kea_protocol::client::PaneName;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Content, Direction, Life, PaneId, Project, ProjectId, ScreenState, TabId, Worker, WorkerId,
-    WorkerState,
+    Agent, Content, Direction, Life, PaneId, Project, ProjectId, ScreenState, TabId, Worker,
+    WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
@@ -125,6 +125,13 @@ pub fn all() -> Registry {
         "Set the size of a terminal, in columns and rows. Its program is told",
         pane_set_size,
     );
+    all.add_work(
+        "agent.list",
+        "Show each pane whose program says what it does (OSC 7501), such as Claude Code: idle, \
+         working, blocked, done, or error",
+        agent_list,
+    );
+    all.short("agent.list", "agents");
     all.add(
         "worker.list",
         "Show the processes that hold the programs of the projects",
@@ -328,6 +335,11 @@ fields! {
     struct EndedPane {
         /// Processes of its program that the system could not end
         left: Vec<Process>,
+    }
+
+    struct Agents {
+        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane`, `state`, `kind` (what a blocked one waits for: permission, question, or auth), and `since` (seconds since 1970, not there when nobody knows)
+        agents: Vec<Agent>,
     }
 
     struct Workers {
@@ -1222,6 +1234,39 @@ fn end(
         let ended = timeout_at(until, ended).await;
         ended.unwrap_or_else(|_| Err(Trouble::NoAnswer.into()))
     }
+}
+
+/// A server that just started reads the statuses from what the workers kept, so this waits for that.
+async fn agent_list(core: Arc<Core>, _: Nothing) -> Result<Answer<Agents>, Refusal> {
+    let all_read = async {
+        let connecting = |worker: &Worker| worker.state == WorkerState::Connecting;
+        core.until(|model| !model.workers.iter().any(connecting))
+            .await;
+        for terminal in core.look(Model::running) {
+            let Some(link) = core.link(&terminal.0) else {
+                continue;
+            };
+            let how = engine::How {
+                before: 0,
+                wrapped: Wrapped::Rows,
+            };
+            // The screen tells the link its status before it can be read, and the link answers after
+            // it told the state. What fails here has no status to wait for.
+            let _ = core.engine.read(terminal, how).await;
+            let _ = link.programs().await;
+        }
+    };
+    let notices = match timeout(PATIENCE, all_read).await {
+        Ok(()) => Vec::new(),
+        Err(_) => vec![
+            "the server does not have all output of every terminal yet, so a status can be missing \
+             or old"
+                .to_owned(),
+        ],
+    };
+    let agents = core.look(Model::agents);
+    let result = Agents { agents };
+    Ok(Answer { result, notices })
 }
 
 fn worker_list(draft: &mut Draft, _: Nothing) -> Result<Workers, Refusal> {

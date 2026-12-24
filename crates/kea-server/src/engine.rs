@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kea_protocol::frame::MAX_FRAME;
-use kea_protocol::state::WorkerId;
+use kea_protocol::state::{Need, Reported, Status, WorkerId};
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
 use kea_term::{Error, Has, Key, Screen, Shown, Wrapped};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
@@ -333,6 +333,10 @@ enum Past {
 
 struct State {
     screen: Screen,
+    /// The status of the screen, and since when the program has it.
+    reported: Option<Reported>,
+    /// What the state of the server has of that. `None`: nobody knows, after a new connection.
+    told: Option<Option<Reported>>,
     size: Size,
     past: Past,
     /// The place of the last picture. Before the first one, the start.
@@ -539,6 +543,8 @@ impl Screens {
             return;
         };
         state.link = link;
+        // The connection before can have ended with it.
+        state.told = None;
         state.begin = known.end;
         state.phase = match std::mem::replace(&mut state.phase, Phase::Live) {
             Phase::CatchesUp(_, readers) => Phase::CatchesUp(known.end, readers),
@@ -555,6 +561,8 @@ impl Screens {
         let until = sys::now();
         let state = State {
             screen,
+            reported: None,
+            told: None,
             size,
             past: match takes {
                 Takes::Everything => Past::Has,
@@ -578,6 +586,8 @@ impl Screens {
         self.pictures.remove(terminal);
         let viewers = (old.as_mut()).map(|old| std::mem::take(&mut old.viewers));
         let known = (old.as_ref()).map(|old| (old.size, old.at, old.begin));
+        let reported = old.as_ref().and_then(|old| old.reported);
+        let status = old.as_ref().and_then(|old| old.screen.status());
         // The program goes on and is told nothing, so what it set must stay. One that hears new
         // sizes by a mode would never draw again without it.
         let modes = self.guard.with(terminal, |calls| {
@@ -592,6 +602,8 @@ impl Screens {
         if let Some(state) = self.states.get_mut(terminal) {
             (state.at, state.kept, state.begin) = (at, at, begin);
             state.viewers = viewers.unwrap_or_default();
+            state.reported = reported;
+            state.screen.set_status(status);
             if let Some(Ok(modes)) = modes {
                 // The answer is the size, which the program knows.
                 self.guard.with(terminal, |_| state.screen.write(&modes));
@@ -622,6 +634,7 @@ impl Screens {
                 // Without one, the old screen goes on, and what was between is missing in it.
                 state.lost = made.is_err();
                 state.kept = after;
+                state.look_at_status(None);
             }
             // It comes again with each connection.
             News::Size(size) if size == state.size => {}
@@ -770,6 +783,7 @@ impl State {
         let (old, new) = bytes.split_at(old as usize);
         self.screen.write(old);
         let answers = self.screen.write(new);
+        self.look_at_status(Some(time));
         self.at = Place(at.0 + bytes.len() as u64);
         self.say(terminal, answers, time);
     }
@@ -788,6 +802,15 @@ impl State {
         });
     }
 
+    /// `time`: when the output came that the screen has now.
+    fn look_at_status(&mut self, time: Option<Time>) {
+        let status = self.screen.status().map(status_of);
+        if status != self.reported.map(|reported| reported.status) {
+            let since = time.map(sys::seconds_since_1970);
+            self.reported = status.map(|status| Reported { status, since });
+        }
+    }
+
     /// Lets the readers read when it has caught up, and gives the clients their pictures.
     fn go_on(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) {
         if let Phase::CatchesUp(until, _) = self.phase
@@ -795,10 +818,12 @@ impl State {
             && let Phase::CatchesUp(_, readers) = std::mem::replace(&mut self.phase, Phase::Live)
         {
             self.leave_behind(guard, terminal, buffer);
+            self.tell_status(terminal);
             for reader in readers {
                 self.show(guard, terminal, reader);
             }
         }
+        self.tell_status(terminal);
         if let Phase::Live = self.phase
             && self.viewers.iter().any(|(from, _)| self.at >= *from)
         {
@@ -813,6 +838,16 @@ impl State {
                 }
             }
             buffer.put(bytes);
+        }
+    }
+
+    /// Not while it catches up: that is what the program did before.
+    fn tell_status(&mut self, terminal: &Terminal) {
+        if let Phase::Live = self.phase
+            && self.told != Some(self.reported)
+        {
+            self.told = Some(self.reported);
+            self.link.reports(terminal.1, self.reported);
         }
     }
 
@@ -842,6 +877,23 @@ impl State {
                 let _ = tell.send(encoded.map_err(|e| e.to_string()));
             }
         }
+    }
+}
+
+fn status_of(status: kea_term::Status) -> Status {
+    use kea_term::{Need as Needs, Status as Says};
+    match status {
+        Says::Idle => Status::Idle,
+        Says::Working => Status::Working,
+        Says::Blocked(kind) => Status::Blocked {
+            kind: kind.map(|kind| match kind {
+                Needs::Permission => Need::Permission,
+                Needs::Question => Need::Question,
+                Needs::Auth => Need::Auth,
+            }),
+        },
+        Says::Done => Status::Done,
+        Says::Error => Status::Error,
     }
 }
 

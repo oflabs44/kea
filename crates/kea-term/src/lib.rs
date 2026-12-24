@@ -3,7 +3,7 @@
 //!
 //! The library ends the process when one of its own checks fails, and no Rust code can catch that.
 //!
-//! Adapted from Kea v1 (branch `kea-serve`, `crates/serve/src/screen.rs`, and `src/vt.rs`, see
+//! Adapted from Kea v1 (branch `kea-serve`, `crates/serve/src/screen.rs` and `status.rs`, and `src/vt.rs`, see
 //! `NOTICE.md`).
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
@@ -79,15 +79,59 @@ pub enum Wrapped {
     Joined,
 }
 
+/// What a program says that it does, by the Program Status Protocol (OSC 7501).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    Working,
+    /// It waits for the person. `None`: it did not say for what.
+    Blocked(Option<Need>),
+    Done,
+    Error,
+}
+
+/// What a blocked program needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Permission,
+    Question,
+    /// A sign-in.
+    Auth,
+}
+
+impl Status {
+    /// The report that says this.
+    fn report(self) -> String {
+        let state = match self {
+            Status::Idle => "idle",
+            Status::Working => "working",
+            Status::Blocked(None) => "blocked",
+            Status::Blocked(Some(Need::Permission)) => "blocked:kind=permission",
+            Status::Blocked(Some(Need::Question)) => "blocked:kind=question",
+            Status::Blocked(Some(Need::Auth)) => "blocked:kind=auth",
+            Status::Done => "done",
+            Status::Error => "error",
+        };
+        format!("\x1b]7501;state={state}\x1b\\")
+    }
+}
+
 pub struct Screen {
     terminal: Handle,
-    /// What the library answered in the call before. From `Box::into_raw`, so that the callback and
-    /// this type reach it the same way.
-    answers: *mut Vec<u8>,
+    /// What the callbacks got. From `Box::into_raw`, so that they and this type reach it the same
+    /// way.
+    heard: *mut Heard,
+}
+
+#[derive(Default)]
+struct Heard {
+    /// What the library answered in the call before.
+    answers: Vec<u8>,
+    status: Option<Status>,
 }
 
 // SAFETY: The library binds a terminal to no thread. It wants one call at a time, and this type is
-// not `Sync`. Only those calls reach the answers.
+// not `Sync`. Only those calls reach what the callbacks got.
 unsafe impl Send for Screen {}
 
 /// A terminal of the library.
@@ -104,7 +148,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         // SAFETY: It came from `Box::into_raw` and is freed once. The callback runs only inside a
         // call that writes or resizes, and none comes after this.
-        drop(unsafe { Box::from_raw(self.answers) });
+        drop(unsafe { Box::from_raw(self.heard) });
     }
 }
 
@@ -125,14 +169,29 @@ impl Screen {
         })?;
         let screen = Screen {
             terminal: Handle(raw),
-            answers: Box::into_raw(Box::default()),
+            heard: Box::into_raw(Box::default()),
         };
         let answer: unsafe extern "C" fn(ffi::Terminal, *mut c_void, *const u8, usize) = on_answer;
+        let status: unsafe extern "C" fn(
+            ffi::Terminal,
+            *mut c_void,
+            *const ffi::TerminalProgramStatus,
+        ) = on_status;
+        let prompt: unsafe extern "C" fn(
+            ffi::Terminal,
+            *mut c_void,
+            *const ffi::TerminalSemanticPrompt,
+        ) = on_prompt;
         let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, IMAGES);
         let most_unfinished = MOST_UNFINISHED;
-        let options: [(ffi::TerminalOption::Type, *const c_void); 6] = [
-            (ffi::TerminalOption::USERDATA, screen.answers.cast()),
+        let options: [(ffi::TerminalOption::Type, *const c_void); 8] = [
+            (ffi::TerminalOption::USERDATA, screen.heard.cast()),
             (ffi::TerminalOption::WRITE_PTY, answer as *const c_void),
+            (ffi::TerminalOption::PROGRAM_STATUS, status as *const c_void),
+            (
+                ffi::TerminalOption::SEMANTIC_PROMPT,
+                prompt as *const c_void,
+            ),
             (
                 ffi::TerminalOption::SCROLLBACK_MAX_LINES,
                 (&raw const most_lines).cast(),
@@ -151,7 +210,7 @@ impl Screen {
             ),
         ];
         for (option, value) in options {
-            // SAFETY: The callback and its data go as they are, and the limits as pointers to the
+            // SAFETY: The callbacks and their data go as they are, and the limits as pointers to the
             // type that the library documents, which it copies. The data lives until `Drop`.
             check("ghostty_terminal_set", unsafe {
                 ffi::ghostty_terminal_set(raw, option, value)
@@ -184,8 +243,8 @@ impl Screen {
 
     /// Writes the whole terminal to `out`, in place of what it has: output that makes the same one again from a new one of the same size:
     /// the rows before the screen, the screen (below it the normal one, when the program uses the
-    /// alternate one), the cursor, the modes, the title, and the start of a sequence that is not
-    /// finished. `false`: the library no longer has that start, so there is none until its end.
+    /// alternate one), the cursor, the modes, the title, the status, and the start of a sequence that
+    /// is not finished. `false`: the library no longer has that start, so there is none until its end.
     ///
     /// `out` is of the caller, because a picture can have many MB, and the next one can use the same
     /// memory. An error too: the text alone has more than `most` bytes. The rest is not counted.
@@ -232,6 +291,12 @@ impl Screen {
             out.extend(title);
             out.extend(b"\x1b\\");
         }
+        out.extend(
+            self.status()
+                .map(Status::report)
+                .unwrap_or_default()
+                .bytes(),
+        );
         // Last: the output after this finishes it.
         out.extend(unfinished);
         Ok(true)
@@ -248,7 +313,20 @@ impl Screen {
 
     fn answers(&mut self) -> Vec<u8> {
         // SAFETY: It is valid until `Drop`, and no callback runs now.
-        std::mem::take(unsafe { &mut *self.answers })
+        std::mem::take(unsafe { &mut (*self.heard).answers })
+    }
+
+    /// What the program said last that it does. Only of itself: what it says of its parts, such as
+    /// the helpers of an agent, is left out.
+    pub fn status(&self) -> Option<Status> {
+        // SAFETY: It is valid until `Drop`, and no callback runs now.
+        unsafe { (*self.heard).status }
+    }
+
+    /// For a new terminal in the place of another one, whose program goes on.
+    pub fn set_status(&mut self, status: Option<Status>) {
+        // SAFETY: It is valid until `Drop`, and no callback runs now.
+        unsafe { (*self.heard).status = status };
     }
 
     /// What it shows, with at most `before` rows from before the screen.
@@ -836,18 +914,63 @@ fn harmless(text: &str) -> String {
 
 unsafe extern "C" fn on_answer(
     _terminal: ffi::Terminal,
-    answers: *mut c_void,
+    heard: *mut c_void,
     data: *const u8,
     len: usize,
 ) {
     if len == 0 {
         return;
     }
-    // SAFETY: `answers` is the pointer set in `new`, which lives as long as the terminal, and
+    // SAFETY: `heard` is the pointer set in `new`, which lives as long as the terminal, and
     // nothing else uses it during the call. `data` has `len` bytes during the call.
     unsafe {
-        let answers = &mut *answers.cast::<Vec<u8>>();
-        answers.extend_from_slice(std::slice::from_raw_parts(data, len));
+        let heard = &mut *heard.cast::<Heard>();
+        (heard.answers).extend_from_slice(std::slice::from_raw_parts(data, len));
+    }
+}
+
+/// The library calls it only for a report that follows the protocol, and at a full reset, as if the
+/// program had cleared its status.
+unsafe extern "C" fn on_status(
+    _terminal: ffi::Terminal,
+    heard: *mut c_void,
+    report: *const ffi::TerminalProgramStatus,
+) {
+    use ffi::{ProgramStatusKind as Kind, ProgramStatusState as State};
+    // SAFETY: `report` is valid during the call, and `heard` as in `on_answer`.
+    let (report, heard) = unsafe { (&*report, &mut *heard.cast::<Heard>()) };
+    // With an ID, it is about a part of the program.
+    if report.id.len != 0 {
+        return;
+    }
+    heard.status = match report.state {
+        State::IDLE => Some(Status::Idle),
+        State::WORKING => Some(Status::Working),
+        State::BLOCKED => Some(Status::Blocked(match report.kind {
+            Kind::PERMISSION => Some(Need::Permission),
+            Kind::QUESTION => Some(Need::Question),
+            Kind::AUTH => Some(Need::Auth),
+            _ => None,
+        })),
+        State::DONE => Some(Status::Done),
+        State::ERROR => Some(Status::Error),
+        State::CLEAR => None,
+        // Of a newer library.
+        _ => return,
+    };
+}
+
+/// A new prompt of a shell (OSC 133): the program that it ran is gone, also when it was killed and
+/// cleared nothing. By the protocol, a result stays.
+unsafe extern "C" fn on_prompt(
+    _terminal: ffi::Terminal,
+    heard: *mut c_void,
+    event: *const ffi::TerminalSemanticPrompt,
+) {
+    // SAFETY: `event` is valid during the call, and `heard` as in `on_answer`.
+    let (event, heard) = unsafe { (&*event, &mut *heard.cast::<Heard>()) };
+    if event.kind == ffi::SemanticPromptKind::PROMPT_START {
+        (heard.status).take_if(|status| !matches!(status, Status::Done | Status::Error));
     }
 }
 
@@ -895,6 +1018,7 @@ mod tests {
         if terminal.alternate().unwrap().is_some() {
             all.push(dump(&terminal.normal().unwrap().unwrap()));
         }
+        all.push(format!("{:?}", screen.status()));
         all
     }
 
@@ -989,6 +1113,7 @@ mod tests {
             "\x1b]10;rgb:0a/0b/0c\x1b\\\x1b]12;rgb:04/05/06\x1b\\x".into(),
             "\x1b[>1sx".into(),
             "\x1b]2;a title\x1b\\\x1b]7;file:///tmp\x1b\\x".into(),
+            "\x1b]7501;state=blocked:kind=question:app=x:msg=aGk=\x1b\\x".into(),
             // The alternate screen, in its three ways.
             format!("{lines}\x1b[32mprompt\x1b[?1049h\x1b[2J\x1b[H\x1b[31mvim\x1b[?1000h\x1b[3;4H"),
             "$ vi\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[2J\x1b[Hx\x1b[2;4r\x1b[3;1H".into(),
@@ -1128,6 +1253,16 @@ mod tests {
             ("t1mred", "mXY")
         );
         assert_eq!(shown.screen[1], "👩\u{200d}🚀");
+    }
+
+    /// An agent that was killed clears nothing.
+    #[test]
+    fn a_new_prompt_ends_a_status_and_keeps_a_result() {
+        let prompt = "\x1b]133;A\x1b\\";
+        for (state, left) in [("working", None), ("done", Some(Status::Done))] {
+            let screen = after(&format!("\x1b]7501;state={state}\x1b\\{prompt}"));
+            assert_eq!(screen.status(), left);
+        }
     }
 
     #[test]

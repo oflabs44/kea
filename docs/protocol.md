@@ -527,7 +527,7 @@ A connection to a server of the same machine does not come back: there, a lost s
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -598,6 +598,15 @@ A program can also end with 124, 125, or more than 128 by itself. Where that cou
 
 **Why two commands, and words such as `ctrl+c`:** `tmux send-keys` takes text and names in one list, so a text that is also a name (`Enter`) needs an option, and a wrong name is typed as text. Here a text is always text, and a wrong name is an error. `kea send` stays free: it is the name for a message to a pane.
 
+### The status of a program
+
+- **A program says what it does with the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)** (OSC 7501), on its own terminal: `ESC ] 7501 ; state=blocked:kind=permission ESC \`. The states are `idle`, `working`, `blocked` (`kind`: `permission`, `question`, or `auth`, optional), `done`, and `error`. `state=clear` takes the status away. A program that asks (`ESC ] 7501 ; ? ESC \`) hears which ones there are.
+- **The terminal library reads and checks a report.** One that breaks a rule of the protocol, or is too long, changes nothing.
+- **A pane has one status: what the program says of itself.** A report with an `id` is about a part of it, such as a helper of Claude Code, and is skipped. `app`, `title`, `msg`, and `progress` are not kept.
+- **It goes away when the program ends**, at a full reset of the terminal (`ESC c`), and, unless it is `done` or `error`, when a shell in the pane begins a new prompt (OSC 133): then the agent is gone, also when it was killed. A shell that does not mark its prompts leaves the status of a killed agent there.
+- **`agent.list`** (`kea agents`) has each pane with a status: `project` and its `name`, `tab` (left out for a hidden pane), `pane`, `state`, `kind`, and `since`. A pane that never reported is not in it. It has all that programs reported before. When the server cannot read all output within 5 seconds, a notice says so.
+- **It is not saved.** After a restart, the server reads it again from what the worker kept: from the output, with its time, or from the [picture](#pictures-for-the-next-server), without. `since` is then left out. A report in output that the server had to skip is lost until the next one.
+
 ### Screens of terminals
 
 - **The server has the screen of each terminal in a pane**, also of a hidden one and of a program that has ended. It makes them from the output that the workers keep, so they are there again after a restart. Each has up to 10,000 rows from before the screen, or fewer when they are wide and full of colours.
@@ -615,7 +624,7 @@ A program can also end with 124, 125, or more than 128 by itself. Where that cou
 A worker keeps the last 8 MiB of output. So the server gives it a picture of the screen (the frame [State](#from-the-server-to-the-worker)) after each 4 MiB of new output, and the worker drops what is before it. A new server begins with the picture, and reads the output after it.
 
 - **At most one each second for a terminal,** and it rests 20 times as long as the last picture took. In a flood of more than 8 MiB between two pictures, a server that is killed leaves a gap, and `lost` is true. A flood that ended has its picture after about a second.
-- **A picture is plain terminal output.** It has both screens, up to 10,000 rows before them, colours, the cursor, modes, the scroll region, the title, and the start of a sequence that is not finished. **Lost on purpose:** images, the marks of shell prompts, a cursor that a program saved with `ESC 7`, what the alternate screen had before the program left it, and the stack of Kitty keyboard flags: only those that count now are kept, so a program that puts its own on top of others and takes them away leaves none. `lost` is not in it either: the next server says nothing of output that was missing before the picture.
+- **A picture is plain terminal output.** It has both screens, up to 10,000 rows before them, colours, the cursor, modes, the scroll region, the title, the status, and the start of a sequence that is not finished. **Lost on purpose:** images, the marks of shell prompts, a cursor that a program saved with `ESC 7`, what the alternate screen had before the program left it, and the stack of Kitty keyboard flags: only those that count now are kept, so a program that puts its own on top of others and takes them away leaves none. `lost` is not in it either: the next server says nothing of output that was missing before the picture.
 - **Small differences, all rare:** a repeat (`ESC [ b`) right after a picture when the last character was erased; saved modes (`ESC [ ? … s`); a single shift (`ESC N`, `ESC O`) that waits for its character; mode 2027 changed after emoji were written; protected cells; 132 columns; modes 47, 1047, and 1049 mixed; origin mode set before the alternate screen; a cursor that went back from the full end of a row by a tab; whether two parts of a link belong together; and whether two rows are one line when the text at their border was erased, which counts only at a new size.
 - **One that does not fit in a frame** (16 MiB) is made again without the rows before the screen, so they are gone after a restart. If that is too large too, the worker keeps the picture before. That takes about 390,000 cells that all have other 24-bit colours for text and background. A screen of 500 columns and 150 rows has 75,000 cells, and one of the largest size, 1000 and 500, needs 21.5 MB when it is full of them. In the middle of a sequence that is longer than 1 MiB there is none.
 - **No question is answered from a picture**, or from the output that a new server catches up with.
@@ -658,7 +667,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, and `workers`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, and `statuses`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -682,6 +691,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | `"foreign"` | It lives, and belongs to another server. This one leaves it alone. |
 | `{"too_old":{"pid":…}}`, `{"too_new":{"pid":…}}` | Its [version](#do-two-versions-fit) does not fit |
 
+- **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, and `since`, optional, in seconds since 1970.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -791,8 +801,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `projects` | The ID of every project, in order |
 | `changed` | Each project that is new or different, whole |
 | `workers` | Every worker, whole. Left out when there is none. |
+| `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers` as they are, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers` and `statuses` as they are, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
@@ -800,7 +811,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 - `kea-client` has this rule as `StateCopy`, and `kea events` prints the events. While nobody takes them, the client keeps one event, and joins each new one into it.
 - An event can come before the change is on disk. Only the answer to `commands.call` says that it is.
 - A second `events.subscribe` takes the place of the first.
-- **Do not put something into the project only to get it sent.** What changes often, or is a moment (the status of a program, a title, a bell), gets an event of its own. A client skips an event that it does not know.
+- **Do not put something into the project only to get it sent.** What changes often stays beside it, as `statuses` do, and is not saved. What is a moment (a bell) gets an event of its own. A client skips an event that it does not know.
 
 ### Reasons on this link
 
@@ -840,7 +851,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
 | The `role` of a client, for an old server | It says hello |
 
-**The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, the `state` and `kind` of a status, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 

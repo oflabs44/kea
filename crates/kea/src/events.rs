@@ -6,13 +6,13 @@ use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
 use kea_client::{
-    Changed, Connection, Content, Error, Layout, Pane, PaneId, Position, Project, StateCopy, TabId,
-    Text, Worker, WorkerState,
+    Changed, Connection, Content, Error, Layout, Pane, PaneId, PaneStatus, Position, Project,
+    StateCopy, TabId, Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
-use crate::cli::{Failure, Line, clean, folder, program};
+use crate::cli::{Failure, Line, clean, folder, program, status};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
@@ -109,6 +109,7 @@ impl Follower {
         let is_first = copy.position().is_none();
         let before = copy.projects().to_vec();
         let workers = copy.workers().to_vec();
+        let statuses = copy.statuses().to_vec();
         copy.apply(changed)?;
         let mut text = match is_first {
             true => format!("{revision}  projects now: {}\n", copy.projects().len()),
@@ -117,6 +118,7 @@ impl Follower {
         for worker in copy.workers().iter().filter(|now| !workers.contains(now)) {
             text += &trouble(revision, worker);
         }
+        text += &new_statuses(revision, &statuses, copy.statuses());
         Ok(text)
     }
 }
@@ -213,6 +215,21 @@ fn trouble(revision: u64, worker: &Worker) -> String {
     };
     let of = (worker.project).map_or_else(String::new, |id| format!(" of project {}", id.0));
     format!("{revision}  worker {}{of}: {what}\n", worker.id.as_str())
+}
+
+/// A line for each program that has another status, or none any more.
+fn new_statuses(revision: u64, before: &[PaneStatus], now: &[PaneStatus]) -> String {
+    let mut text = String::new();
+    for new in now.iter().filter(|new| !before.contains(new)) {
+        let status = status(new.reported.status);
+        text += &format!("{revision}  pane {} says: {status}\n", new.pane.0);
+    }
+    for old in before {
+        if now.iter().all(|new| new.pane != old.pane) {
+            text += &format!("{revision}  pane {} has no status any more\n", old.pane.0);
+        }
+    }
+    text
 }
 
 /// A line for each project that is different.

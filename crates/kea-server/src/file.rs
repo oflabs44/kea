@@ -117,6 +117,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     next_id: 1,
                     projects: Vec::new(),
                     workers: Vec::new(),
+                    statuses: Vec::new(),
                 },
             };
             // Now, so that a disk that takes nothing is told at once.
@@ -163,6 +164,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         next_id: file.next_id,
         projects: file.projects.into_iter().map(Arc::new).collect(),
         workers: Vec::new(),
+        statuses: Vec::new(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {

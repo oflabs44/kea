@@ -7,11 +7,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
-    Axis, Called, Command, Connection, Contact, Content, Error, Exit, Field, Kind, Layout, Life,
-    Link, Machine, Pane, Profile, Project, Reason, Refused, Role, ScreenState, Start, Status,
-    Terminal, Text, Worker, WorkerState,
+    Agent, Axis, Called, Command, Connection, Contact, Content, Error, Exit, Field, Kind, Layout,
+    Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project, Reason, Refused, Role,
+    ScreenState, Start, Status, Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -893,9 +894,11 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
             Err("is not one of the choices")
         }
         Kind::Keys => Ok(json!([text])),
-        Kind::WholeProject | Kind::WholeWorker | Kind::Process | Kind::List(_) => {
-            serde_json::from_str(text).map_err(|_| "is not JSON")
-        }
+        Kind::WholeProject
+        | Kind::WholeWorker
+        | Kind::WholeAgent
+        | Kind::Process
+        | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
         _ => Ok(json!(text)),
     }
 }
@@ -958,6 +961,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
+        Kind::WholeAgent => "agent".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
@@ -1021,6 +1025,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             }
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeWorker => {
                 serde_json::from_value(value.clone()).ok().map(workers)
+            }
+            (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
+                serde_json::from_value(value.clone()).ok().map(agents)
             }
             _ => None,
         };
@@ -1100,6 +1107,59 @@ fn workers(workers: Vec<Worker>) -> String {
     }
     use Side::{Left, Right};
     columns(&rows, [Left, Right, Left, Right, Right])
+}
+
+/// One line for each pane whose program has a status.
+fn agents(agents: Vec<Agent>) -> String {
+    if agents.is_empty() {
+        return "No agents.\n".to_owned();
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_secs());
+    let head = ["PROJECT", "TAB", "PANE", "STATUS", "SINCE"];
+    let mut rows = vec![head.map(str::to_owned)];
+    for agent in agents {
+        let reported = agent.status.reported;
+        rows.push([
+            clean(&agent.name),
+            agent
+                .tab
+                .map_or("hidden".to_owned(), |tab| tab.0.to_string()),
+            agent.status.pane.0.to_string(),
+            status(reported.status),
+            // The clock of another machine can be ahead of this one.
+            (reported.since).map_or("-".to_owned(), |since| ago(now.saturating_sub(since))),
+        ]);
+    }
+    use Side::{Left, Right};
+    columns(&rows, [Left, Right, Right, Left, Left])
+}
+
+/// Such as `blocked, permission`.
+pub fn status(status: ProgramStatus) -> String {
+    let text = match status {
+        ProgramStatus::Idle => "idle",
+        ProgramStatus::Working => "working",
+        ProgramStatus::Blocked { kind: None } => "blocked",
+        ProgramStatus::Blocked { kind: Some(need) } => match need {
+            Need::Permission => "blocked, permission",
+            Need::Question => "blocked, question",
+            Need::Auth => "blocked, sign-in",
+        },
+        ProgramStatus::Done => "done",
+        ProgramStatus::Error => "error",
+    };
+    text.to_owned()
+}
+
+fn ago(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..60 => (seconds, "s"),
+        60..3600 => (seconds / 60, "m"),
+        3600..86400 => (seconds / 3600, "h"),
+        _ => (seconds / 86400, "d"),
+    };
+    format!("{count}{unit} ago")
 }
 
 /// Where a text is in its column.
