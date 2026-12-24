@@ -175,7 +175,16 @@ impl Model {
 
     fn new_pane(&mut self, folder: Text, runs: Option<Runs>) -> Pane {
         let id = PaneId(self.id());
-        let content = match runs {
+        let content = self.content(runs);
+        Pane {
+            id,
+            folder,
+            content,
+        }
+    }
+
+    fn content(&mut self, runs: Option<Runs>) -> Content {
+        match runs {
             None => Content::Empty,
             Some(Runs {
                 command,
@@ -187,11 +196,36 @@ impl Model {
                 state: Life::Starting,
                 screen: ScreenState::On,
             }),
-        };
-        Pane {
-            id,
-            folder,
-            content,
+        }
+    }
+
+    /// Puts a program into an empty pane that a tab shows.
+    pub fn fill(&mut self, id: PaneId, runs: Option<Runs>) -> Result<(), Refusal> {
+        let (at, tab_at, pane) = self.find_shown(id)?;
+        if !matches!(pane.content, Content::Empty) {
+            let why = format!("pane {} is not empty", id.0);
+            return refuse(Reason::NotEmpty, why);
+        }
+        let content = self.content(runs);
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        if let Some(pane) = pane_mut(layout, id) {
+            pane.content = content;
+        }
+        Ok(())
+    }
+
+    /// The program of this pane did not start, so the pane is empty again. One that somebody closed
+    /// meanwhile is hidden, and goes: nobody wants it back with nothing in it.
+    pub fn empty(&mut self, id: PaneId) -> Result<(), Refusal> {
+        match self.find(id)?.0 {
+            Place::Hidden(..) => self.remove(id),
+            Place::Tab(at, tab_at) => {
+                let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+                if let Some(pane) = pane_mut(layout, id) {
+                    pane.content = Content::Empty;
+                }
+                Ok(())
+            }
         }
     }
 

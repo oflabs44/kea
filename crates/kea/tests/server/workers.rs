@@ -64,6 +64,7 @@ both_ways! {
     a_server_that_is_killed_while_it_starts_a_program_loses_none
     a_program_knows_its_pane
     a_program_that_cannot_start_leaves_no_pane
+    an_empty_pane_waits_for_one_program
     a_worker_that_dies_at_once_is_told_at_once
 }
 
@@ -999,6 +1000,55 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
     // A person sees it as any other program.
     let shown = String::from_utf8(home.kea(&["project", "show", "shop"]).stdout).unwrap();
     assert!(shown.contains("  sh, running  "), "{shown}");
+}
+
+fn an_empty_pane_waits_for_one_program(way: Way) {
+    let home = Home::with_workers(way);
+    let server = home.serve();
+    home.run(&["project", "new", "shop"]);
+    let made = ["tab", "new", "shop", "--folder", "/"];
+    let pane = home.call(&made)["pane"].as_u64().unwrap();
+    drop(server);
+    let server = home.serve();
+    let mut client = server.client();
+    let split = json!({"pane": pane});
+    let hidden = client.get("pane.split", split, "pane");
+    client.call("pane.hide", json!({"pane": hidden})).unwrap();
+    let before = client.state();
+    // The pane stays as it was, with the reason in the answer.
+    let missing = json!({"pane": pane, "program": ["/nope/x"]});
+    let refused = client.call("pane.start", missing).unwrap_err();
+    assert_eq!(
+        (refused, client.cause),
+        (Reason::Command, Some(Cause::NotFound))
+    );
+    let now = client.state();
+    assert_eq!(now.projects[0].tabs, before.projects[0].tabs);
+    let start = |pane| json!({"pane": pane, "program": ["sleep", "1000"]});
+    let refused = client.call("pane.start", start(hidden)).unwrap_err();
+    assert_eq!(refused, Reason::Hidden);
+    // Two want it at the same moment: one of them has it, and the other one hears so.
+    let results: Vec<_> = thread::scope(|scope| {
+        let calls = [(); 2].map(|()| {
+            let mut client = server.client();
+            scope.spawn(move || client.call("pane.start", start(pane)).map(|_| ()))
+        });
+        calls.map(|call| call.join().unwrap()).into()
+    });
+    assert!(results.contains(&Ok(())), "{results:?}");
+    assert!(results.contains(&Err(Reason::NotEmpty)), "{results:?}");
+    assert!(is_running(life(&mut client, pane)));
+    assert_eq!(
+        client.state().projects[0].tabs[0].id,
+        before.projects[0].tabs[0].id
+    );
+    // By the command line, and the shell of the user. Then an empty one closes at once.
+    let more = client.get("pane.split", json!({"pane": pane}), "pane");
+    home.run(&["pane", "start", &more.to_string(), "--env", "SHELL=/bin/sh"]);
+    assert!(is_running(life(&mut client, more)));
+    client.call("pane.show", json!({"pane": hidden})).unwrap();
+    let closed = home.run(&["pane", "close", &hidden.to_string()]);
+    assert_eq!(closed, json!({"closed": "ended"}));
 }
 
 fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {

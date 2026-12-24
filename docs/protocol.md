@@ -574,6 +574,8 @@ The words and arguments are in `commands.list`. This is what the commands promis
 ### Programs in panes
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
+- **`pane.start` starts a program in an empty pane** (`program` and `env` as for `pane.split`). The pane keeps its number, its place, and its folder. When the program does not start, the pane stays, empty again, and the refusal says why. A pane that is not empty refuses with `not_empty`, so when two clients want the same one, exactly one has it. While the program starts, the state already shows a terminal that is `starting`. A server from before 25 December 2026 does not know this command.
+- **An empty pane** (`content` = `empty`) is a pane as any other: it can be split, hidden, shown, resized, and given the focus, and it stays over a restart. `pane.close` ends it at once, because nothing runs in it. When somebody closes or hides it while its program starts, and that program then does not start, it is gone.
 - **`program` is separate words.** No shell reads them.
 - **`env` has variables on top of the [login environment](#the-environment)**, which every program gets. The command line fills it only from `--env`. The server never saves or logs it, or repeats a value in an error. An empty pane has none.
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
@@ -832,7 +834,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 101 | `no_such_project` | About the ID or the name |
 | 102 | `no_such_pane` | About the ID |
 | 103 | `name_taken` | Another project has this name |
-| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has |
+| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has. Or a program was to start in a pane that is not empty |
 | 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
 | 106 | `no_such_tab` | About the ID |
 | 107 | `hidden` | The pane is hidden, and the command needs one in a tab |

@@ -62,6 +62,11 @@ pub fn all() -> Registry {
     all.add_work("pane.split", "Open a pane beside another one", pane_split);
     all.short("pane.split", "split");
     all.add_work(
+        "pane.start",
+        "Start a program in an empty pane. When it does not start, the pane stays empty",
+        pane_start,
+    );
+    all.add_work(
         "pane.close",
         "Close a pane. It ends when nothing runs in it, or else it is hidden and goes on. \
          A tab goes with its last pane",
@@ -301,6 +306,15 @@ fields! {
     struct NewPane {
         /// The new pane
         pane: PaneId,
+    }
+
+    struct PaneStart {
+        /// The empty pane
+        pane: PaneRef,
+        /// The program and its arguments, after `--`. Without it: the shell of the user
+        program: Option<Vec<Text>>,
+        /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
+        env: Option<Environment>,
     }
 
     struct PaneClose {
@@ -931,11 +945,12 @@ struct Opening {
     env: Option<Environment>,
 }
 
-/// Opens a pane where `place` puts it, and starts its program. The pane is on disk before the
-/// program starts, so a crash loses none. When it does not start, there is no pane.
+/// Starts a program in the pane that `place` gives. The pane is on disk before the program starts, so a
+/// crash loses none. When it does not start, `undo` takes back what `place` did.
 async fn open<R>(
     core: Arc<Core>,
     opening: Opening,
+    undo: fn(&mut Model, PaneId) -> Result<(), Refusal>,
     place: impl FnOnce(&mut Draft, Option<Runs>) -> Result<(PaneId, R), Refusal>,
 ) -> Result<Answer<R>, Refusal> {
     let Opening { app, program, env } = opening;
@@ -999,7 +1014,7 @@ async fn open<R>(
         }
     };
     // Somebody else can have ended it.
-    let _ = core.act(|draft| draft.model.remove(pane));
+    let _ = core.act(|draft| undo(&mut draft.model, pane));
     Err(refusal)
 }
 
@@ -1066,7 +1081,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         program: args.program,
         env: args.env,
     };
-    open(core, opening, |draft, runs| {
+    open(core, opening, Model::remove, |draft, runs| {
         let folder = match args.folder {
             Some(folder) => folder,
             None => {
@@ -1104,11 +1119,25 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         program: args.program,
         env: args.env,
     };
-    open(core, opening, |draft, runs| {
+    open(core, opening, Model::remove, |draft, runs| {
         let old = draft.model.resolve(&args.pane)?;
         let direction = args.direction.unwrap_or(Direction::Right);
         let pane = (draft.model).split(old, direction, args.folder, runs)?;
         Ok((pane, NewPane { pane }))
+    })
+    .await
+}
+
+async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
+    let opening = Opening {
+        app: Some(App::Terminal),
+        program: args.program,
+        env: args.env,
+    };
+    open(core, opening, Model::empty, |draft, runs| {
+        let pane = draft.model.resolve(&args.pane)?;
+        draft.model.fill(pane, runs)?;
+        Ok((pane, Nothing {}))
     })
     .await
 }
