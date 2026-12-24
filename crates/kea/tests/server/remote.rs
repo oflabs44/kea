@@ -47,7 +47,17 @@ impl Near<'_> {
             fs::create_dir_all(near.path.join(folder)).unwrap();
         }
         let ssh = near.path.join("bin/ssh");
-        fs::write(&ssh, SSH).unwrap();
+        // By a process of its own. Another test can fork while this one has the file open to write, and then
+        // nobody can run it for a moment: "Text file busy".
+        let text = near.path.join("ssh.sh");
+        fs::write(&text, SSH).unwrap();
+        assert!(
+            Command::new("cp")
+                .args([&text, &ssh])
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
         // One of the places where it is looked for.
         let places = far.path.join(".local/bin");
