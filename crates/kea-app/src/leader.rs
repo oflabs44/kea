@@ -2,102 +2,28 @@
 //! See "The leader, without modes" in `docs/architecture.md`. Sizes and spaces are those of
 //! `docs/design/app.css`.
 
-use kea_client::Direction;
-use rune::{El, Key, KeyEvent, TextStyle, col, el, row, text};
+use kea_term::Key;
+use rune::text::advance;
+use rune::{El, KeyEvent, Mods, ScrollSpec, TextStyle, col, el, row, text};
 
+use crate::command::Action;
 use crate::draw::rgb;
+use crate::keys::key;
 use crate::layout::LINE;
+use crate::shortcuts::{Keys, Next};
 use crate::theme::Theme;
 use crate::window::Window;
 
-/// What a person can do with the leader.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Action {
-    Split(Direction),
-    Focus(Direction),
-    Close,
-    NewTab,
-    NextTab,
-    PreviousTab,
-    /// Opens the panel.
-    Find,
-    /// Goes to the next agent that waits for the person.
-    NextWaiting,
-    /// One pane fills the tab, or all have their places again.
-    Zoom,
-    /// Shows the sidebar, or takes it away.
-    Sidebar,
-    /// Folds the project, or opens it.
-    Fold,
-}
-
-/// What can come next, as the hints list it.
-pub type Menu = &'static [Hint];
-
-/// One line of the hints: keys, and what they do.
-#[derive(Debug)]
-pub struct Hint {
-    pub says: &'static str,
-    pub keys: &'static [(char, Action)],
-}
-
-const fn hint(says: &'static str, keys: &'static [(char, Action)]) -> Hint {
-    Hint { says, keys }
-}
-
-/// The leader with Ctrl, which works everywhere.
-const ANYWHERE: char = 'b';
-/// The leader alone, where nothing takes text.
-const PLAIN: char = ' ';
-
-/// All keys after the leader, in the order of the design. They go by the letter, not by its place: `z`
-/// has another one on a German keyboard.
-pub const KEYS: Menu = &[
-    hint(
-        "Move between panes",
-        &[
-            ('h', Action::Focus(Direction::Left)),
-            ('j', Action::Focus(Direction::Down)),
-            ('k', Action::Focus(Direction::Up)),
-            ('l', Action::Focus(Direction::Right)),
-        ],
-    ),
-    hint("Next waiting agent", &[('a', Action::NextWaiting)]),
-    hint(
-        "Split to the right",
-        &[('v', Action::Split(Direction::Right))],
-    ),
-    hint("Split down", &[('s', Action::Split(Direction::Down))]),
-    hint("Zoom this pane", &[('z', Action::Zoom)]),
-    hint("Close this pane", &[('x', Action::Close)]),
-    hint("New tab", &[('c', Action::NewTab)]),
-    hint("Next tab", &[('n', Action::NextTab)]),
-    hint("Previous tab", &[('p', Action::PreviousTab)]),
-    hint("Find anything", &[('f', Action::Find)]),
-    hint("Sidebar on or off", &[('b', Action::Sidebar)]),
-    hint("Fold this project", &[('o', Action::Fold)]),
-];
-
 /// Where the leader is.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum Leader {
     /// Keys go to the program.
     #[default]
     Off,
-    /// The hints show, and the next key is for Kea.
-    Waits(Menu),
+    /// The hints show, and the next key is for Kea. These came after the leader.
+    Waits(Vec<Key>),
     /// A key ended it and may still be held. The program does not get its repeats.
     Ended,
-}
-
-/// A key, as the leader sees it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Press {
-    Leader,
-    Letter(char),
-    Other,
-    /// The system says again that the last key is held.
-    Repeat,
 }
 
 /// What becomes of a key.
@@ -109,65 +35,65 @@ pub enum Then {
     Act(Action),
 }
 
+/// A key as it came, and what it depends on.
+#[derive(Clone, Copy)]
+pub struct Press<'a> {
+    pub event: &'a KeyEvent,
+    /// The system says again that the last key is held.
+    pub is_repeat: bool,
+    /// Whether what has the focus does, so that a plain Space is text.
+    pub takes_text: bool,
+}
+
 impl Leader {
     /// Every change that a key makes.
-    pub fn press(self, press: Press) -> (Leader, Then) {
-        match (self, press) {
-            (Leader::Off, Press::Leader) => (Leader::Waits(KEYS), Then::Nothing),
-            (Leader::Off, _) => (Leader::Off, Then::Program),
-            (Leader::Waits(_) | Leader::Ended, Press::Repeat) => (self, Then::Nothing),
-            (Leader::Ended, _) => Leader::Off.press(press),
-            // Twice: a program that uses this key itself gets it.
-            (Leader::Waits(_), Press::Leader) => (Leader::Ended, Then::Program),
-            (Leader::Waits(menu), Press::Letter(letter)) => {
-                let mut keys = menu.iter().flat_map(|hint| hint.keys);
-                match keys.find(|(key, _)| *key == letter) {
-                    Some((_, action)) => (Leader::Ended, Then::Act(*action)),
-                    None => (Leader::Ended, Then::Nothing),
+    pub fn press(self, press: Press, keys: &Keys) -> (Leader, Then) {
+        let event = press.event;
+        match self {
+            Leader::Off if press.is_repeat => (Leader::Off, Then::Program),
+            Leader::Waits(_) | Leader::Ended if press.is_repeat => (self, Then::Nothing),
+            Leader::Off | Leader::Ended => {
+                let Some(key) = key(event) else {
+                    return (Leader::Off, Then::Program);
+                };
+                if keys.is_leader(&key, press.takes_text) {
+                    return (Leader::Waits(Vec::new()), Then::Nothing);
+                }
+                match keys.direct(&key) {
+                    Some(action) => (Leader::Ended, Then::Act(action)),
+                    None => (Leader::Off, Then::Program),
                 }
             }
-            // Also Esc.
-            (Leader::Waits(_), Press::Other) => (Leader::Ended, Then::Nothing),
+            Leader::Waits(before) => {
+                let Some(pressed) = key(event) else {
+                    return (Leader::Ended, Then::Nothing);
+                };
+                // Twice: a program that uses this key itself gets it.
+                if before.is_empty() && keys.is_leader(&pressed, press.takes_text) {
+                    return (Leader::Ended, Then::Program);
+                }
+                // Ctrl can still be down from the leader. With Shift too, it is a key for copy or paste.
+                let held = event.mods;
+                let is_ctrl = held.ctrl && !held.shift && !held.alt && !held.logo;
+                let alone = is_ctrl.then(|| {
+                    let mods = Mods::NONE;
+                    let key = event.key.clone();
+                    self::key(&KeyEvent { key, mods })
+                });
+                for key in [Some(pressed), alone.flatten()].into_iter().flatten() {
+                    let mut all = before.clone();
+                    all.push(key);
+                    match keys.after(&all) {
+                        Next::Does(action) => return (Leader::Ended, Then::Act(action)),
+                        Next::Waits => return (Leader::Waits(all), Then::Nothing),
+                        Next::Nothing => {}
+                    }
+                }
+                // Also Esc.
+                (Leader::Ended, Then::Nothing)
+            }
         }
     }
-
-    pub fn waits(self) -> Option<Menu> {
-        match self {
-            Leader::Waits(menu) => Some(menu),
-            Leader::Off | Leader::Ended => None,
-        }
-    }
-}
-
-/// `takes_text`: whether what has the focus does, so that a plain Space is text.
-pub fn pressed(event: &KeyEvent, is_repeat: bool, takes_text: bool) -> Press {
-    if is_repeat {
-        return Press::Repeat;
-    }
-    let held = event.mods;
-    let letter = match &event.key {
-        Key::Text(text) => {
-            let mut chars = text.chars();
-            chars.next().filter(|_| chars.next().is_none())
-        }
-        // Ctrl can still be down from the leader.
-        Key::Command(c) => Some(*c),
-        _ => None,
-    };
-    match letter {
-        // Also the keys for copy and paste: they must not run an action.
-        _ if held.alt || held.logo || (held.ctrl && held.shift) => Press::Other,
-        Some(ANYWHERE) if held.ctrl && !held.shift => Press::Leader,
-        Some(PLAIN) if !held.ctrl && !held.shift && !takes_text => Press::Leader,
-        // With Caps Lock, too.
-        Some(c) => Press::Letter(c.to_ascii_lowercase()),
-        None => Press::Other,
-    }
-}
-
-/// How the panel names the way to do something by keys.
-pub fn written(key: char) -> String {
-    format!("ctrl+{ANYWHERE} {key}")
 }
 
 /// The room of the hints from the edges of the window, and their width.
@@ -178,14 +104,34 @@ const ROOM: f32 = 10.0;
 const ROW: f32 = 24.0;
 const BETWEEN: (f32, f32) = (20.0, 2.0);
 
-/// Over the window, which has this size.
-pub fn hints(menu: Menu, (w, h): (f32, f32), theme: &Theme) -> El {
+/// Whether it has several keys, the keys, and what they do.
+type Hint = (bool, String, &'static str);
+
+/// What can follow the keys that came after the leader. Over the window, which has this size.
+pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> El {
+    let font = TextStyle {
+        weight: 600.0,
+        line_height: 18.0,
+        ..theme.mono
+    };
+    let hints = keys.hints(before).into_iter();
     // Several keys that do the same kind of thing take a whole row.
-    let (wide, narrow): (Vec<_>, Vec<_>) = menu.iter().partition(|hint| hint.keys.len() > 1);
-    let wide = wide.into_iter().map(|hint| line(hint, 64.0, theme));
+    let (wide, narrow): (Vec<Hint>, Vec<Hint>) = hints
+        .map(|(keys, says)| {
+            // "p r, s" is two ways, and "h j k l" is four.
+            let has_sequence = keys.iter().any(|keys| keys.contains(' '));
+            let between = if has_sequence { ", " } else { " " };
+            (keys.len() > 1, keys.join(between), says)
+        })
+        .partition(|(is_wide, ..)| *is_wide);
+    // All words of a column start at the same place, also beside a long key.
+    let line = |(_, keys, says): &Hint, hints: &[Hint], least| {
+        let widths = hints.iter().map(|(_, keys, _)| advance(keys, font).ceil());
+        line(keys, says, widths.fold(least, f32::max), font, theme)
+    };
     let pairs = narrow.chunks(2).map(|pair| {
         let half = |at: usize| match pair.get(at) {
-            Some(hint) => line(hint, 16.0, theme),
+            Some(hint) => line(hint, &narrow, 16.0),
             None => el(),
         };
         row()
@@ -194,9 +140,27 @@ pub fn hints(menu: Menu, (w, h): (f32, f32), theme: &Theme) -> El {
             .child(half(0).grow(1.0).flex_basis(0.0))
             .child(half(1).grow(1.0).flex_basis(0.0))
     });
-    let lines: Vec<_> = wide.chain(pairs).collect();
+    let wide = wide.iter().map(|hint| line(hint, &wide, 64.0));
+    let mut lines: Vec<_> = wide.chain(pairs).collect();
+    if lines.is_empty() {
+        let says = text("Your keys file has nothing after the leader.").font(theme.font);
+        lines.push(
+            row()
+                .h(ROW)
+                .items_center()
+                .child(says.color(rgb(theme.ink))),
+        );
+    }
     let count = lines.len() as f32;
-    let height = 2.0 * ROOM + count * ROW + (count - 1.0) * BETWEEN.1;
+    let all = count * ROW + (count - 1.0) * BETWEEN.1;
+    let height = all.min(h - BOTTOM - 2.0 * ROOM - LEFT);
+    let list = col().key("keys").w_full().h(height).gap(BETWEEN.1);
+    let list = list.children(lines);
+    let list = match height < all {
+        true => list.scroll(ScrollSpec::default()),
+        false => list,
+    };
+    let height = 2.0 * ROOM + height;
     let width = WIDTH.min(w - 2.0 * LEFT);
     col()
         .key("hints")
@@ -207,147 +171,156 @@ pub fn hints(menu: Menu, (w, h): (f32, f32), theme: &Theme) -> El {
         .size(width + 2.0 * LINE, height + 2.0 * LINE)
         .px(ROOM + LINE)
         .py(ROOM + LINE)
-        .gap(BETWEEN.1)
         .radius(10.0 + LINE)
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
         .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
         // A click here is not for the pane below.
         .on_press(|_: &mut Window| {})
-        .children(lines)
+        .child(list)
 }
 
-fn line(hint: &Hint, width: f32, theme: &Theme) -> El {
-    let keys: Vec<_> = hint.keys.iter().map(|(key, _)| key.to_string()).collect();
-    let font = TextStyle {
-        weight: 600.0,
-        line_height: 18.0,
-        ..theme.mono
-    };
-    let keys = text(keys.join(" ")).font(font).color(rgb(theme.active));
+/// `width`: of the keys.
+fn line(keys: &str, says: &'static str, width: f32, font: TextStyle, theme: &Theme) -> El {
+    let keys = text(keys.to_owned()).font(font).color(rgb(theme.active));
     row()
         .h(ROW)
         .px(4.0)
         .gap(10.0)
         .items_center()
         .child(el().w(width).child(keys))
-        .child(text(hint.says).font(theme.font).color(rgb(theme.ink)))
+        .child(text(says).font(theme.font).color(rgb(theme.ink)).truncate())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::Mods;
+    use crate::shortcuts::START;
 
-    fn ways(menu: Menu) -> Vec<(String, Action)> {
-        let keys = menu.iter().flat_map(|hint| hint.keys);
-        keys.map(|(key, action)| (key.to_string(), *action))
-            .collect()
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        cmd: !cfg!(target_os = "macos"),
+        ..Mods::NONE
+    };
+
+    fn text(text: &str) -> rune::Key {
+        rune::Key::Text(text.to_owned())
     }
 
-    fn types(leader: Leader, keys: &str) -> (Leader, Then) {
-        keys.chars()
-            .fold((leader, Then::Nothing), |(leader, _), key| {
-                leader.press(Press::Letter(key))
-            })
+    fn press(leader: &Leader, keys: &Keys, key: rune::Key, mods: Mods) -> (Leader, Then) {
+        let event = &KeyEvent { key, mods };
+        let press = Press {
+            event,
+            is_repeat: false,
+            takes_text: true,
+        };
+        leader.clone().press(press, keys)
     }
 
-    #[test]
-    fn no_two_keys_clash_and_each_action_has_one() {
-        let all = ways(KEYS);
-        for (way, action) in &all {
-            // With a clash, the first one would win.
-            let (_, then) = types(Leader::Waits(KEYS), way);
-            assert_eq!(then, Then::Act(*action), "{way}");
-            // Others need a second key on a German keyboard.
-            assert!(way.chars().all(|c| c.is_ascii_lowercase()));
-        }
-        let sides = [
-            Direction::Left,
-            Direction::Down,
-            Direction::Up,
-            Direction::Right,
-        ];
-        let focus = sides.map(Action::Focus);
-        let splits = [Direction::Right, Direction::Down].map(Action::Split);
-        let others = [
-            Action::Close,
-            Action::NewTab,
-            Action::NextTab,
-            Action::PreviousTab,
-            Action::Find,
-            Action::NextWaiting,
-            Action::Zoom,
-            Action::Sidebar,
-            Action::Fold,
-        ];
-        for action in focus.iter().chain(&splits).chain(&others) {
-            assert!(all.iter().any(|(_, has)| has == action), "{action:?}");
-        }
+    fn repeat(leader: &Leader, keys: &Keys) -> Then {
+        let mods = Mods::NONE;
+        let event = &KeyEvent {
+            key: text("x"),
+            mods,
+        };
+        let press = Press {
+            event,
+            is_repeat: true,
+            takes_text: true,
+        };
+        leader.clone().press(press, keys).1
     }
 
     #[test]
     fn a_key_goes_to_kea_or_to_the_program_and_never_to_both() {
-        let off = Leader::Off;
-        assert_eq!(off.press(Press::Letter('x')).1, Then::Program);
-        assert_eq!(off.press(Press::Repeat).1, Then::Program);
-        let (waits, then) = off.press(Press::Leader);
-        assert!(waits.waits().is_some());
+        let keys = &Keys::read(START).unwrap();
+        let off = &Leader::Off;
+        assert_eq!(press(off, keys, text("x"), Mods::NONE).1, Then::Program);
+        assert_eq!(repeat(off, keys), Then::Program);
+        let (waits, then) = press(off, keys, text("b"), CTRL);
+        assert!(matches!(waits, Leader::Waits(_)));
         assert_eq!(then, Then::Nothing);
         // Still held.
-        assert!(waits.press(Press::Repeat).0.waits().is_some());
+        assert_eq!(repeat(&waits, keys), Then::Nothing);
+        let paste = Mods {
+            shift: true,
+            ..CTRL
+        };
+        let command = rune::Key::Command;
         // Each of them ends it. A held key does not run into the program, and the next one does.
-        for (leader, press, expected) in [
-            (waits, Press::Letter('x'), Then::Act(Action::Close)),
-            (waits, Press::Letter('q'), Then::Nothing),
-            (waits, Press::Other, Then::Nothing),
-            (waits, Press::Leader, Then::Program),
+        for (key, mods, expected) in [
+            (text("x"), Mods::NONE, Then::Act(Action::Close)),
+            // Ctrl is still down, or Caps Lock is on.
+            (command('x'), CTRL, Then::Act(Action::Close)),
+            (text("X"), Mods::NONE, Then::Act(Action::Close)),
+            (text("q"), Mods::NONE, Then::Nothing),
+            (rune::Key::Escape, Mods::NONE, Then::Nothing),
+            (rune::Key::CapsLock, Mods::NONE, Then::Nothing),
+            // The keys for paste and copy do nothing here.
+            (text("V"), paste, Then::Nothing),
+            (command('v'), paste, Then::Nothing),
+            (command('b'), CTRL, Then::Program),
         ] {
-            let (after, then) = leader.press(press);
-            assert_eq!(then, expected, "{press:?}");
-            assert!(after.waits().is_none());
-            assert_eq!(after.press(Press::Repeat).1, Then::Nothing);
-            assert_eq!(after.press(Press::Letter('x')).1, Then::Program);
-            assert!(after.press(Press::Leader).0.waits().is_some());
+            let (after, then) = press(&waits, keys, key.clone(), mods);
+            assert_eq!(then, expected, "{key:?}");
+            assert!(matches!(after, Leader::Ended));
+            assert_eq!(repeat(&after, keys), Then::Nothing);
+            assert_eq!(press(&after, keys, text("x"), Mods::NONE).1, Then::Program);
+            let (again, _) = press(&after, keys, text("b"), CTRL);
+            assert!(matches!(again, Leader::Waits(_)));
         }
     }
 
     #[test]
-    fn a_space_is_text_where_something_takes_text() {
-        let ctrl = Mods {
-            ctrl: true,
-            cmd: !cfg!(target_os = "macos"),
-            ..Mods::NONE
+    fn a_sequence_and_a_direct_shortcut_do_what_the_file_says() {
+        let keys = &Keys::read(
+            "leader_anywhere = 'ctrl+a'
+            [leader_map]
+            'g x' = 'pane.close'
+            'g shift+x' = 'pane.zoom'
+            '?' = 'panel.open'
+            [shortcuts]
+            'ctrl+shift+right' = 'tab.next'
+            'cmd+t' = 'tab.new'",
+        )
+        .unwrap();
+        let types = |typed: &[(&str, Mods)]| {
+            let (waits, _) = press(&Leader::Off, keys, text("a"), CTRL);
+            typed.iter().fold((waits, Then::Nothing), |(leader, _), t| {
+                press(&leader, keys, text(t.0), t.1)
+            })
         };
-        let press = |key: &Key, mods, takes_text| {
-            let key = key.clone();
-            pressed(&KeyEvent { key, mods }, false, takes_text)
+        let none = Mods::NONE;
+        let (between, then) = types(&[("g", none)]);
+        assert!(matches!(between, Leader::Waits(_)));
+        assert_eq!(then, Then::Nothing);
+        assert_eq!(keys.hints(&[]).len(), 3);
+        let Leader::Waits(before) = &between else {
+            unreachable!()
         };
-        let text = |text: &str| Key::Text(text.to_owned());
-        let space = text(" ");
-        assert_eq!(press(&space, Mods::NONE, true), Press::Letter(' '));
-        assert_eq!(press(&space, Mods::NONE, false), Press::Leader);
-        assert_eq!(press(&space, Mods::SHIFT, false), Press::Letter(' '));
-        assert_eq!(press(&space, ctrl, true), Press::Letter(' '));
-        for key in [text("b"), Key::Command('b')] {
-            assert_eq!(press(&key, ctrl, true), Press::Leader);
-        }
-        // Ctrl is still down, or Caps Lock is on.
-        for (key, mods) in [(Key::Command('x'), ctrl), (text("X"), Mods::NONE)] {
-            assert_eq!(press(&key, mods, true), Press::Letter('x'));
-        }
-        // The keys for paste and copy do nothing after the leader.
-        let paste = Mods {
-            shift: true,
-            ..ctrl
+        let left: Vec<_> = keys
+            .hints(before)
+            .into_iter()
+            .map(|(keys, _)| keys)
+            .collect();
+        assert_eq!(left, [["x"], ["shift+x"]]);
+        let does = |typed: &[_]| types(typed).1;
+        assert_eq!(does(&[("g", none), ("x", none)]), Then::Act(Action::Close));
+        let shifted = [("g", none), ("X", Mods::SHIFT)];
+        assert_eq!(does(&shifted), Then::Act(Action::Zoom));
+        assert_eq!(does(&[("?", Mods::SHIFT)]), Then::Act(Action::Find));
+        assert_eq!(does(&[("g", none), ("?", none)]), Then::Nothing);
+
+        let ctrl_shift = CTRL | Mods::SHIFT;
+        let (after, then) = press(&Leader::Off, keys, rune::Key::Right, ctrl_shift);
+        assert_eq!(then, Then::Act(Action::NextTab));
+        assert_eq!(repeat(&after, keys), Then::Nothing);
+        let cmd = Mods {
+            logo: true,
+            cmd: cfg!(target_os = "macos"),
+            ..none
         };
-        for (key, mods) in [
-            (text("x"), Mods::ALT),
-            (Key::Escape, Mods::NONE),
-            (text("V"), paste),
-            (Key::Command('v'), paste),
-        ] {
-            assert_eq!(press(&key, mods, true), Press::Other);
-        }
+        let (_, then) = press(&Leader::Off, keys, rune::Key::Command('t'), cmd);
+        assert_eq!(then, Then::Act(Action::NewTab));
     }
 }

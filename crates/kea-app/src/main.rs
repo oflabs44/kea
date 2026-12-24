@@ -1,6 +1,7 @@
 //! The window of Kea: a sidebar with the machines, their projects and their tabs, and the panes of one tab.
 
 mod agent;
+mod command;
 mod draw;
 mod footer;
 mod keys;
@@ -11,6 +12,7 @@ mod machine;
 mod order;
 mod pane;
 mod panel;
+mod shortcuts;
 mod sidebar;
 mod terminal;
 mod theme;
@@ -37,7 +39,8 @@ Options:
   --on <machine>    <pane> is on this machine of the settings
   -h, --help        Show this help
 
-Ctrl+B shows what the next key does. Twice sends it to the program.
+The keys are yours: 'keys.toml' in the folder of the profile's settings, such as ~/.config/kea-dev.
+The window writes that file when it is not there. A change works when you save it.
 ";
 
 fn main() -> ExitCode {
