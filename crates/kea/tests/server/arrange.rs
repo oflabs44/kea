@@ -188,6 +188,87 @@ fn the_focus_goes_to_the_pane_that_was_beside() {
     assert_eq!(client.state(), before);
 }
 
+/// Asserts that no part of a split has less than half of an equal part.
+fn assert_fair(layout: &Layout, how: &str) {
+    if let Layout::Split { parts, .. } = layout {
+        for part in parts {
+            let share = usize::from(part.share);
+            assert!(share * parts.len() * 2 >= 9_900, "{how}: {}", short(layout));
+            assert_fair(&part.layout, how);
+        }
+    }
+}
+
+/// All orders of these panes.
+fn orders(panes: &[usize]) -> Vec<Vec<usize>> {
+    if panes.is_empty() {
+        return vec![Vec::new()];
+    }
+    let with_first = |first: &usize| {
+        let rest: Vec<usize> = panes.iter().copied().filter(|pane| pane != first).collect();
+        let rest = orders(&rest).into_iter();
+        rest.map(|rest| [vec![*first], rest].concat())
+            .collect::<Vec<_>>()
+    };
+    panes.iter().flat_map(with_first).collect()
+}
+
+#[test]
+fn panes_that_come_back_in_another_order_get_a_fair_share() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    run(&mut client, "project.new", json!({"name": "shop"}));
+    // Four equal panes in a row, and splits inside each other.
+    let row: &[_] = &[(0, "right"), (0, "right"), (1, "right")];
+    let nested: &[_] = &[(0, "right"), (1, "down"), (2, "right"), (0, "down")];
+    for splits in [row, nested] {
+        // All but the first one hide.
+        let orders = orders(&(1..=splits.len()).collect::<Vec<_>>());
+        for hides in &orders {
+            let args = json!({"project": 1});
+            let mut ids = vec![client.get("tab.new", args, "pane")];
+            for (at, direction) in splits {
+                let args = json!({"pane": ids[*at], "direction": direction});
+                ids.push(client.get("pane.split", args, "pane"));
+            }
+            // The same tab for all orders: what one round leaves is the start of the next.
+            for shows in &orders {
+                for at in hides {
+                    run(&mut client, "pane.hide", json!({"pane": ids[*at]}));
+                }
+                for at in shows {
+                    run(&mut client, "pane.show", json!({"pane": ids[*at]}));
+                }
+                let project = &client.state().projects[0];
+                assert!(project.hidden.is_empty());
+                let how = format!("{ids:?} hidden {hides:?}, shown {shows:?}");
+                assert_fair(&project.tabs.last().unwrap().layout, &how);
+            }
+        }
+    }
+}
+
+/// An older Kea could save such shares.
+#[test]
+fn a_state_with_a_tiny_pane_loads_and_the_pane_comes_back_larger() {
+    let home = Home::new();
+    let server = home.serve();
+    two_panes(&mut server.client());
+    server.kill();
+    home.change_state(|state| {
+        let parts = &mut state["projects"][0]["tabs"][0]["layout"]["split"]["parts"];
+        parts[0]["share"] = json!(9_999);
+        parts[1]["share"] = json!(1);
+    });
+    let server = home.serve();
+    let mut client = server.client();
+    assert_eq!(first(&mut client), "2=Row(9999:3 1:4), hidden ");
+    run(&mut client, "pane.hide", json!({"pane": 4}));
+    run(&mut client, "pane.show", json!({"pane": 4}));
+    assert_eq!(first(&mut client), "2=Row(5000:3 5000:4), hidden ");
+}
+
 #[test]
 fn a_hidden_pane_whose_tab_is_full_stays_hidden() {
     let home = Home::new();

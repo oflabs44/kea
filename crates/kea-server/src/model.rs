@@ -812,6 +812,7 @@ impl Model {
                 let tab = project.tabs.remove(tab_at);
                 let layout = put_back(tab.layout, pane, &was);
                 project.tabs.insert(tab_at, Tab { layout, ..tab });
+                came_back(&mut project.hidden[hidden_at..], was.tab);
                 return Ok(was.tab);
             }
             let id = TabId(self.id());
@@ -834,6 +835,7 @@ impl Model {
         let shown = project.hidden.remove(hidden_at).pane;
         let tab = &mut project.tabs[tab_at];
         split(&mut tab.layout, beside, direction, shown)?;
+        came_back(&mut project.hidden[hidden_at..], tab.id);
         Ok(tab.id)
     }
 
@@ -1049,9 +1051,13 @@ fn has(layout: &Layout, id: PaneId) -> bool {
     panes(layout).iter().any(|pane| pane.id == id)
 }
 
+fn is_pane(layout: &Layout, id: PaneId) -> bool {
+    matches!(layout, Layout::Pane(pane) if pane.id == id)
+}
+
 /// Puts `new` beside the pane `old`, which gives it half of its space.
 fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> Result<(), Refusal> {
-    let is_old = |layout: &Layout| matches!(layout, Layout::Pane(pane) if pane.id == old);
+    let is_old = |layout: &Layout| is_pane(layout, old);
     if is_old(layout) {
         let part = |layout| Part {
             share: WHOLE / 2,
@@ -1174,6 +1180,14 @@ fn nearest(was: &Was) -> PaneId {
     }
 }
 
+/// A pane came back into this tab, and these hid after it.
+fn came_back(later: &mut [HiddenPane], tab: TabId) {
+    let places = later.iter_mut().filter_map(|hidden| hidden.was.as_mut());
+    for was in places.filter(|was| was.tab == tab) {
+        was.stale = true;
+    }
+}
+
 /// Where a pane is in its tab. `None`: it is alone, and the tab goes with it.
 fn place(tab: &Tab, pane: PaneId) -> Option<Was> {
     let mut layout = &tab.layout;
@@ -1202,15 +1216,58 @@ fn place(tab: &Tab, pane: PaneId) -> Option<Was> {
             beside: [panes.first()?.id, panes.last()?.id],
             direction,
             share: ((own * u32::from(WHOLE) + both / 2) / both) as u16,
+            stale: false,
         });
     }
 }
 
 /// The layout with a pane back where it was. When nothing is left of what was beside it, it goes
 /// to the edge of the tab on the same side.
+///
+/// It gets its old share when that still means the same, and leaves no part too small. Or else it
+/// gets an equal part of the split, from the parts that are larger than that.
 fn put_back(layout: Layout, pane: Pane, was: &Was) -> Layout {
-    // It can come from a file that somebody changed.
-    let share = was.share.clamp(1, WHOLE - 1);
+    let id = pane.id;
+    if !was.stale && was.beside.iter().all(|beside| has(&layout, *beside)) {
+        // It can come from a file that somebody changed.
+        let share = was.share.clamp(1, WHOLE - 1);
+        let mut back = put_beside(layout.clone(), pane.clone(), was, share);
+        let parts = parts_with(&mut back, id);
+        if parts.is_some_and(|parts| parts.iter().all(|part| part.share >= SMALLEST)) {
+            return back;
+        }
+    }
+    // First nearly nothing, so that the one beside it does not give more than the others.
+    let mut back = put_beside(layout, pane, was, 1);
+    if let Some(parts) = parts_with(&mut back, id) {
+        give_equal(parts, id);
+    }
+    back
+}
+
+/// Gives a pane an equal part of its split. Each larger part gives by how much larger it is, so
+/// none gets smaller than an equal part, and a small one stays as it is.
+fn give_equal(parts: &mut [Part], pane: PaneId) {
+    let whole: u32 = parts.iter().map(|part| u32::from(part.share)).sum();
+    let equal = (whole / parts.len() as u32) as u16;
+    let mut missing = 0;
+    for part in parts.iter_mut().filter(|part| is_pane(&part.layout, pane)) {
+        missing = u32::from(equal.saturating_sub(part.share));
+        part.share += missing as u16;
+    }
+    let more = |part: &Part| u32::from(part.share.saturating_sub(equal));
+    let mut rest: u32 = parts.iter().map(more).sum();
+    for part in parts.iter_mut().filter(|part| part.share > equal) {
+        let has = more(part);
+        let gives = has * missing / rest;
+        part.share -= gives as u16;
+        missing -= gives;
+        rest -= has;
+    }
+}
+
+/// The layout with a pane on its old side of what was beside it, with this share of both.
+fn put_beside(layout: Layout, pane: Pane, was: &Was, share: u16) -> Layout {
     let layout_of = |beside: Layout| {
         let beside = Part {
             share: WHOLE - share,
@@ -1221,6 +1278,18 @@ fn put_back(layout: Layout, pane: Pane, was: &Was) -> Layout {
         flat(axis_of(was.direction), parts.into())
     };
     change_around(layout, &was.beside, layout_of)
+}
+
+/// The parts of the split that has this pane as one of them.
+fn parts_with(layout: &mut Layout, pane: PaneId) -> Option<&mut Vec<Part>> {
+    let Layout::Split { parts, .. } = layout else {
+        return None;
+    };
+    let at = parts.iter().position(|part| has(&part.layout, pane))?;
+    match is_pane(&parts[at].layout, pane) {
+        true => Some(parts),
+        false => parts_with(&mut parts[at].layout, pane),
+    }
 }
 
 /// Changes the smallest part of a layout that has all of these panes that are still there. That
