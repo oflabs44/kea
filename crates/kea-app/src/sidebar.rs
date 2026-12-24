@@ -8,7 +8,8 @@ use std::process::Command;
 use kea_client::{Need, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
 use rune::{
-    Current, Cycle, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text,
+    Current, Easing, El, Icon, LoopSpec, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row,
+    spacer, text,
 };
 
 use crate::draw::rgb;
@@ -25,16 +26,6 @@ const ABOVE: f32 = 6.0;
 const BELOW: f32 = 8.0 + LINE;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
-
-/// The sign of an agent that works is bright for half of this time, and then dim. It looks twice in
-/// each round, in the middle of both, so it costs two small frames.
-const BEAT: Cycle = Cycle {
-    period: 1.2,
-    phase: 0.25,
-    stops: &[(0.0, 1.0), (0.5, 1.0), (0.5, 0.45), (1.0, 0.45)],
-    still: 1.0,
-    fps: 1.0 / 0.6,
-};
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -54,6 +45,70 @@ static MACHINE: Icon = Icon::svg(
     "machine",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3.25h10v5.5l-1.5 1.5H3zM1 12.75h14"/></svg>"#,
 );
+
+/// The size of the sign of a program.
+const SIGN: f32 = 16.0;
+/// How wide the band of light is, with its soft sides.
+const BAND: f32 = 14.0;
+/// How long the band needs to cross a sign, and then the rest, in milliseconds.
+const CROSS: u32 = 1800;
+const REST: u32 = 1400;
+/// Frames in a second. With one for each refresh of the screen, a key waits for the next refresh.
+const RATE: f32 = 30.0;
+
+/// How the sign of an agent that works looks: dimmed, and a soft band of light crosses it, then rests.
+/// Oladayo chose it, because a sign that blinks is too much with many agents.
+#[derive(Clone, Copy)]
+pub enum Shimmer {
+    /// The person wants less motion.
+    Still,
+    /// A band that starts now waits so many seconds, to be in step with the others.
+    Moves { wait: f64 },
+}
+
+impl Shimmer {
+    /// `now`: the time of the clock, in milliseconds.
+    pub fn new(is_still: bool, now: i64) -> Self {
+        let period = i64::from(CROSS + REST);
+        match is_still {
+            true => Self::Still,
+            false => Self::Moves {
+                wait: (-now).rem_euclid(period) as f64 / 1000.0,
+            },
+        }
+    }
+
+    pub fn over(self, sign: &'static Icon, color: Rgb) -> El {
+        let dim = icon(sign, SIGN).color(rgb(color).alpha(0.55));
+        let Self::Moves { wait } = self else {
+            return dim;
+        };
+        // A window slides over the sign, and the bright sign in it slides back by as much, so it stays
+        // in its place. Rune moves such a pair without drawing the rest of the window again, and draws
+        // nothing while the curve is flat.
+        const MOVE_THEN_REST: Easing = Easing::Piecewise(&[
+            [0.0, 0.0],
+            [CROSS as f32 / (CROSS + REST) as f32, 1.0],
+            [1.0, 1.0],
+        ]);
+        let slide = |from: f32, to: f32| {
+            let period = f64::from(CROSS + REST) / 1000.0;
+            let slide = LoopSpec::slide(period, [from / BAND, 0.0], [to / BAND, 0.0]);
+            LoopSpec {
+                delay: wait,
+                ..slide.easing(MOVE_THEN_REST).fps(RATE)
+            }
+        };
+        let part = || el().absolute(0.0, 0.0).size(BAND, SIGN);
+        let bright = icon(sign, SIGN).color(rgb(color)).absolute(0.0, 0.0);
+        let bright = part().looping(slide(BAND, -SIGN)).child(bright);
+        let band = part()
+            .clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0)
+            .looping(slide(-BAND, SIGN))
+            .child(bright);
+        el().size(SIGN, SIGN).child(dim).child(band)
+    }
+}
 
 /// The parts that a person folded. They last as long as the window.
 #[derive(Default)]
@@ -189,6 +244,7 @@ pub struct Sidebar<'a> {
     pub has_top: bool,
     /// Of the window.
     pub height: f32,
+    pub shimmer: Shimmer,
 }
 
 impl Sidebar<'_> {
@@ -203,6 +259,8 @@ impl Sidebar<'_> {
             self.folded.machine,
             self.has_top,
             self.fits(),
+            // Not the time in it: a band that moves goes on by itself.
+            std::mem::discriminant(&self.shimmer),
         );
         memo("sidebar", version, || self.build(theme))
     }
@@ -265,7 +323,11 @@ impl Sidebar<'_> {
             .child(named(self.machine, theme.strong, theme.ink))
             .child(spacer())
             // Under the mouse, or when there is more to see.
-            .child(chevron(is_open, theme).group_opacity(if is_open { 0.0 } else { 1.0 }, 1.0))
+            .child(
+                chevron(is_open, theme)
+                    .group_color(rgb(theme.ink))
+                    .group_opacity(if is_open { 0.0 } else { 1.0 }, 1.0),
+            )
     }
 
     /// Whether all rows have a place in the window.
@@ -299,7 +361,7 @@ impl Sidebar<'_> {
                 let line = el().w_full().h(LINE).fill(rgb(theme.line).alpha(0.55));
                 line.mt(above).mb(below)
             }));
-            lines.push(row.view(theme));
+            lines.push(row.view(theme, self.shimmer));
         }
         lines
     }
@@ -315,7 +377,7 @@ impl Is {
 }
 
 impl Row<'_> {
-    fn view(&self, theme: &Theme) -> El {
+    fn view(&self, theme: &Theme, shimmer: Shimmer) -> El {
         let label = match self.status {
             Some(status) => format!("{}, {}", self.name, word(status)),
             None => self.name.to_string(),
@@ -350,7 +412,7 @@ impl Row<'_> {
             Is::Open(id) => project(line, id, true),
             Is::Folded(id) => project(line, id, false)
                 .child(spacer())
-                .children(self.status.map(|_| self.sign(theme))),
+                .children(self.status.map(|_| self.sign(theme, shimmer))),
             Is::Tab(id) => {
                 let (font, line) = match self.is_current {
                     true => (theme.medium, line.current(Current::Page)),
@@ -361,29 +423,25 @@ impl Row<'_> {
                     .pr(12.0)
                     .gap(8.0)
                     .on_press(move |s: &mut Window, tx: &mut Tx| s.open(id, tx.clock()))
-                    .child(self.sign(theme))
+                    .child(self.sign(theme, shimmer))
                     .child(named(&self.name, font, theme.ink))
             }
         }
     }
 
-    /// A terminal, and what its agent does: a dot, or it blinks.
-    fn sign(&self, theme: &Theme) -> El {
-        let (dot, is_bright) = match self.status {
-            Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), true),
-            Some(ProgramStatus::Error) => (Some(theme.failed), true),
-            Some(ProgramStatus::Working) => (None, true),
-            Some(ProgramStatus::Done) => (Some(theme.done), false),
-            Some(ProgramStatus::Idle) | None => (None, false),
-        };
-        let color = match is_bright || self.is_current {
+    /// A terminal, and what its agent does: a dot, or a shimmer while it works.
+    fn sign(&self, theme: &Theme, shimmer: Shimmer) -> El {
+        let calm = match self.is_current {
             true => theme.ink,
             false => theme.quiet,
         };
-        let sign = icon(&TERMINAL, 16.0).color(rgb(color));
-        let sign = match self.status {
-            Some(ProgramStatus::Working) => sign.cycle(BEAT),
-            _ => sign,
+        let still = |color| icon(&TERMINAL, SIGN).color(rgb(color));
+        let (dot, sign) = match self.status {
+            Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), still(theme.ink)),
+            Some(ProgramStatus::Error) => (Some(theme.failed), still(theme.ink)),
+            Some(ProgramStatus::Working) => (None, shimmer.over(&TERMINAL, theme.ink)),
+            Some(ProgramStatus::Done) => (Some(theme.done), still(calm)),
+            Some(ProgramStatus::Idle) | None => (None, still(calm)),
         };
         let behind = match self.is_current {
             true => theme.selected,

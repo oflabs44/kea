@@ -20,8 +20,8 @@ use crate::draw::rgb;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
 use crate::link::{Link, Server, Wake, Want, Work, about};
-use crate::pane::Pane;
-use crate::sidebar::{self, Folded, Sidebar};
+use crate::pane::{Contact, Pane};
+use crate::sidebar::{self, Folded, Shimmer, Sidebar};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
@@ -191,7 +191,13 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     };
     is_new |= server.is_some();
     if let Some(server) = server {
+        let shown = s.shown;
         s.follow(server, now);
+        if let Shown::Tab(tab) = s.shown
+            && s.shown != shown
+        {
+            tx.scroll_into_view(format!("tab-{}", tab.0));
+        }
     }
     let ending = s.ending();
     for terminal in &mut s.terminals {
@@ -249,6 +255,8 @@ fn beside(w: f32, h: f32) -> Rect {
 
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
+    // Else a light desktop gives dark window buttons, on our dark surface.
+    cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
     let area = beside(w, h);
     // The buttons of the window, where the app has to leave room for them.
@@ -263,6 +271,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             folded: &s.folded,
             has_top: buttons.height > 0.0,
             height: h,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
         };
         sidebar.view(theme)
     });
@@ -477,8 +486,10 @@ impl Window {
             }
             // Without memory for it, the pane stays empty.
             if let Ok((half, reader)) = Pane::new(self.theme.terminal()) {
+                if !self.link.want(Want::Show(pane.id, Box::new(reader))) {
+                    half.shown().contact = Contact::Over("Not connected.".to_owned());
+                }
                 self.terminals.push(Terminal::new(pane.id, half, now));
-                self.link.want(Want::Show(pane.id, Box::new(reader)));
             }
         }
         self.resize();
