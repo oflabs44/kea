@@ -26,7 +26,7 @@ use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, Room, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
-use crate::link::{Answer, Server, Wake, Want, Work, about};
+use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, Encode, INPUT_DROPPED, Pane};
@@ -508,7 +508,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let new = |place: Rect| {
         let (opens, waits) = (&s.shortcuts.keys.opens, s.order.says());
-        let new = choice::view(&s.new, opens, waits, place.h, taken(&place), theme);
+        let new = choice::view(
+            &s.new,
+            opens,
+            waits,
+            (place.w, place.h),
+            taken(&place),
+            theme,
+        );
         at(place).children(new)
     };
     // With no sidebar, a Mac's window moves by the place around its buttons.
@@ -879,6 +886,12 @@ impl Window {
         }
     }
 
+    /// The name of the machine of this place, when it is another one.
+    fn elsewhere(&self, at: Place) -> Option<&str> {
+        let machine = at.machine();
+        (machine != HERE).then(|| &self.machines[machine.0].name[..])
+    }
+
     /// Somebody clicked in the place of the new pane, beside the list.
     pub fn stay(&mut self) {
         self.hears = Hears::Leader(Leader::Off);
@@ -918,7 +931,12 @@ impl Window {
                 let had = self.panes();
                 New::Starts { at, key, had }
             }
-            None => New::Asks(Ask::again(at, "Not connected.".to_owned(), &[], tx.clock())),
+            None => New::Asks(Ask::again(
+                at,
+                format!("{} did not start: Not connected.", entry.name),
+                &[],
+                tx.clock(),
+            )),
         };
     }
 
@@ -968,20 +986,19 @@ impl Window {
     /// action in it that makes them wait again, the rest waits for that one.
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
         let is_there = match end {
-            End::Refused(why) => {
+            End::Refused(refused) => {
                 match self.new {
                     New::Starts { at, key, .. } => {
                         let mut entries = self.shortcuts.keys.opens.iter();
-                        let entry = entries.find(|entry| entry.key == key);
                         // The words of the server do not say which one.
-                        let why = match entry {
-                            Some(entry) => format!("{} did not start. {why}", entry.name),
-                            None => why,
+                        let why = match entries.find(|entry| entry.key == key) {
+                            Some(entry) => choice::why(entry, &refused, self.elsewhere(at)),
+                            None => clean(&refused.why),
                         };
                         self.new = New::Asks(Ask::again(at, why, &kept, tx.clock()));
                     }
                     // Its place is gone, and no other one says it.
-                    New::No if !kept.is_empty() => self.complain(&why),
+                    New::No if !kept.is_empty() => self.complain(&clean(&refused.why)),
                     New::No | New::Asks(_) => {}
                 }
                 return;
@@ -1614,8 +1631,17 @@ pub mod tests {
     use crate::link::{End as Gone, Link};
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
-    use kea_client::{Axis, HiddenPane, ProjectId};
+    use kea_client::{Axis, Cause, HiddenPane, ProjectId, Reason, Refused};
     use tokio::sync::{mpsc, watch};
+
+    fn no() -> Refused {
+        Refused {
+            id: None,
+            reason: Reason::Command,
+            cause: Some(Cause::NotFound),
+            why: "no such program".to_owned(),
+        }
+    }
 
     pub fn tab(id: u64, panes: &[u64]) -> Tab {
         let layout = match panes {
@@ -1665,7 +1691,7 @@ pub mod tests {
         other_wants: mpsc::UnboundedReceiver<Want>,
         readers: Vec<(u64, Reader)>,
         /// Of the commands that the server did not answer.
-        waits: Vec<oneshot::Sender<Result<Map<String, Value>, String>>>,
+        waits: Vec<oneshot::Sender<Result<Map<String, Value>, Refused>>>,
         now: f64,
     }
 
@@ -1750,7 +1776,7 @@ pub mod tests {
         fn refuses(&mut self) {
             self.called();
             for wait in self.waits.drain(..) {
-                let _ = wait.send(Err("No such program.".to_owned()));
+                let _ = wait.send(Err(no()));
             }
             self.frame();
         }
@@ -2202,7 +2228,7 @@ pub mod tests {
             assert_eq!(heard(&mut fake), [(pane, "abcd ".to_owned())], "{command}");
             // The rest waits for the second one. That fails, so nothing gets it.
             let second = fake.waits.pop().unwrap();
-            let _ = second.send(Err("No.".to_owned()));
+            let _ = second.send(Err(no()));
             fake.frame();
             assert_eq!(heard(&mut fake), [], "{command}");
         }
@@ -2831,7 +2857,7 @@ pub mod tests {
         // Beside the list, and then on its third line.
         fake.mouse((75.0, 500.0), (75.0, 500.0));
         assert!(asks(&fake).is_some());
-        fake.mouse((75.0, 112.0), (75.0, 112.0));
+        fake.mouse((75.0, 435.0), (75.0, 435.0));
         let right = json!({ "pane": 1, "direction": "right" });
         assert_eq!(fake.called(), [("pane.split", right)]);
         fake.presses("a");

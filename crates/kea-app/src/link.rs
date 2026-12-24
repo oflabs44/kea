@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use kea_client::{
-    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Profile, Project, Role, StateCopy,
-    Status,
+    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Profile, Project, Refused, Role,
+    StateCopy, Status,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -134,18 +134,18 @@ pub enum Want {
         args: Map<String, Value>,
         failed: Box<dyn FnOnce(String) + Send>,
         /// Gets the result when the window has what the command did, or why the server refused it. Goes when the connection ends.
-        done: oneshot::Sender<Result<Map<String, Value>, String>>,
+        done: oneshot::Sender<Result<Map<String, Value>, Refused>>,
     },
 }
 
 /// Of a command. When it is in, the window has the state from after it.
-pub struct Answer(pub oneshot::Receiver<Result<Map<String, Value>, String>>);
+pub struct Answer(pub oneshot::Receiver<Result<Map<String, Value>, Refused>>);
 
 /// How a command ended.
 pub enum Ended {
     Did(Map<String, Value>),
     /// And why.
-    Refused(String),
+    Refused(Refused),
     /// The connection ended. Nobody knows if it was done.
     Lost,
 }
@@ -362,9 +362,9 @@ impl Follower {
                                         let _ = done.send(Ok(called.result));
                                     }
                                 }
-                                Err(why @ Error::Refused(_)) => {
-                                    failed(why.to_string());
-                                    let _ = done.send(Err(clean(&why.to_string())));
+                                Err(Error::Refused(refused)) => {
+                                    failed(refused.why.clone());
+                                    let _ = done.send(Err(refused));
                                 }
                                 // The connection ended, and each pane says so.
                                 Err(_) => drop(done),
@@ -403,9 +403,14 @@ fn end(error: &Error) -> End {
     }
 }
 
+/// What a terminal would obey has no place in the window.
+pub fn plain(why: &str) -> String {
+    why.replace(|c: char| c.is_control() && c != '\n', "\u{fffd}")
+}
+
 /// `ssh` and the other machine can say anything.
-fn clean(why: &str) -> String {
-    let why = why.replace(|c: char| c.is_control() && c != '\n', "\u{fffd}");
+pub fn clean(why: &str) -> String {
+    let why = plain(why);
     let mut letters = why.chars();
     // It begins a sentence here.
     (letters.next().into_iter().flat_map(char::to_uppercase))

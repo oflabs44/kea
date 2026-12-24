@@ -1,7 +1,7 @@
 //! Keeps what a person does in its order. An action such as a split gives the keys to another pane, and
 //! that pane is there only when the server has answered. What a person types until then is for it.
 
-use kea_client::{PaneId, TabId};
+use kea_client::{PaneId, Refused, TabId};
 use serde_json::{Map, Value};
 
 use crate::link::{Answer, Ended};
@@ -70,7 +70,7 @@ pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
     Goes(At, Option<On<TabId>>, Option<On<PaneId>>),
     /// The server did not do it, and this is why.
-    Refused(String),
+    Refused(Refused),
     /// No answer came.
     Late,
     /// The connection ended.

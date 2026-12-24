@@ -1,13 +1,15 @@
 //! The place of a new pane, before anything runs in it: it asks what goes in. It is of this window alone.
 //! The server hears of it only when the person has chosen, so nothing starts by itself.
 
-use kea_client::{Direction, PaneId, ProjectId, TabId};
-use kea_term::Key;
-use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use kea_client::{Cause, Direction, PaneId, ProjectId, Refused, TabId};
+use kea_term::{Key, Rgb};
+use rune::text::measure;
+use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 
-use crate::agent::Sign;
+use crate::agent::{DOT, Sign};
 use crate::draw::rgb;
-use crate::layout::{ROOM, TITLE};
+use crate::layout::TITLE;
+use crate::link::plain;
 use crate::machine::{At, On};
 use crate::order::Did;
 use crate::shortcuts::Opens;
@@ -143,27 +145,64 @@ impl Ask {
     }
 
     /// For the person, under the list.
-    fn says(&self) -> impl Iterator<Item = String> {
+    fn says(&self) -> impl Iterator<Item = Says> {
         let typed = (!self.typed.is_empty()).then(|| {
             let typed: String = self.typed.chars().take(40).collect();
             let typed = typed.replace(char::is_control, " ");
-            format!("Nothing opens with “{typed}”. Backspace takes it back.")
+            Says::Note(format!(
+                "Nothing opens with “{typed}”. Backspace takes it back."
+            ))
         });
-        let refused = self.refused.iter().map(|(why, _)| why.clone());
+        let refused = self.refused.iter().map(|(why, _)| Says::Wrong(why.clone()));
         refused.chain(typed)
     }
 }
 
-const ROW: f32 = 28.0;
-/// The words begin where those of a terminal do, and the rows reach out to both sides.
-const INSIDE: f32 = 6.0;
+/// Why this entry did not start. `elsewhere`: the name of its machine, when it is another one.
+pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String {
+    match (refused.cause, entry.command.as_deref()) {
+        (Some(Cause::NotFound), Some([program, ..])) => {
+            let machine = elsewhere.unwrap_or("this machine");
+            format!("'{program}' was not found on {machine}.")
+        }
+        _ => format!("{} did not start: {}", entry.name, plain(&refused.why)),
+    }
+}
+
+/// What stands under the list.
+enum Says {
+    /// With the red dot of the footer.
+    Wrong(String),
+    Note(String),
+}
+
+/// Of the design (`docs/design/app.js`).
+static PLUS: Icon = Icon::svg(
+    "plus",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
+);
+
+const QUESTION: &str = "What do you want here?";
+/// The widest list, and its least room to the edges of the place.
+const WIDTH: f32 = 400.0;
+const MARGIN: f32 = 20.0;
+const ROW: f32 = 34.0;
+/// From the edge of a row to its letter. The words above and below begin there too.
+const INSIDE: f32 = 10.0;
+/// Between the parts of a row.
+const GAP: f32 = 10.0;
+/// Under the question, and above what stands under the list.
+const UNDER: f32 = 10.0;
+const ABOVE: f32 = 14.0;
+/// From the dot to its text, as in the footer.
+const BESIDE: f32 = 8.0;
 
 /// `waits`: what the window says while the program starts slowly. `buttons`: as for the title of a pane.
 pub fn view(
     new: &New,
     opens: &[Opens],
     waits: Option<&'static str>,
-    height: f32,
+    (w, h): (f32, f32),
     buttons: (f32, f32),
     theme: &Theme,
 ) -> Option<El> {
@@ -171,45 +210,67 @@ pub fn view(
         Place::Beside(..) => "New pane",
         Place::Tab(_) => "New tab",
     };
-    let (says, chosen): (Vec<String>, _) = match new {
+    let (says, chosen): (Vec<Says>, _) = match new {
         New::No => return None,
+        // Nothing can be chosen, so nothing is asked.
+        New::Asks(_) if opens.is_empty() => {
+            let says = "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].";
+            (vec![Says::Note(says.to_owned())], None)
+        }
         New::Asks(ask) => (ask.says().collect(), None),
-        New::Starts { key, .. } => (waits.map(str::to_owned).into_iter().collect(), Some(*key)),
+        New::Starts { key, .. } => {
+            let waits = waits.map(|waits| Says::Note(waits.to_owned()));
+            (waits.into_iter().collect(), Some(*key))
+        }
     };
+    let sign = icon(&PLUS, 16.0).color(rgb(theme.ink));
     let name = text(title).font(theme.strong).color(rgb(theme.ink));
     let close = cross("Close this place".to_owned(), true, theme);
     let bar = bar(buttons, theme)
-        .child(name.truncate())
+        .child(el().size(20.0, 20.0).center().child(sign))
+        .child(name.truncate().ml(8.0))
         .child(rune::spacer())
         .child(close.on_press(Window::leave));
-    let rows = opens.iter().map(|opens| line(opens, chosen, theme));
-    let empty = opens
-        .is_empty()
-        .then(|| "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].".to_owned());
-    let says = empty.into_iter().chain(says).map(|says| {
-        let says = text(says)
-            .font(theme.font)
-            .color(rgb(theme.ink))
-            .wrap()
-            .w_full();
-        el().w_full().px(INSIDE).pt(8.0).child(says)
-    });
-    let [top, right, _, left] = ROOM;
+
+    let width = (w - 2.0 * MARGIN).clamp(0.0, WIDTH);
+    let mut parts = Vec::new();
+    let mut tall = 0.0;
+    if !opens.is_empty() {
+        let font = TextStyle {
+            line_height: 20.0,
+            ..TextStyle::new(15.0, 600.0).family(theme.strong.family)
+        };
+        let (question, height) = words(QUESTION.to_owned(), font, theme.ink, width - 2.0 * INSIDE);
+        parts.push(question.mx(INSIDE).mb(UNDER));
+        tall += height + UNDER + opens.len() as f32 * ROW;
+    }
+    parts.extend((opens.iter()).map(|opens| line(opens, chosen, theme).w(width)));
+    let has_message = !says.is_empty();
+    for says in says {
+        let (says, height) = under(says, width - 2.0 * INSIDE, theme);
+        parts.push(says.mx(INSIDE).mt(ABOVE));
+        tall += ABOVE + height;
+    }
+    let room = (h - TITLE).max(0.0);
     let list = col()
         .key("opens")
         .role("menu")
-        .label("What opens here")
+        .label(QUESTION)
         .w_full()
-        .h((height - TITLE).max(0.0))
-        .pt(top - INSIDE)
-        .pl(left - INSIDE)
-        .pr(right - INSIDE)
-        .children(rows)
-        .children(says);
-    // The text under the list can need two lines or three.
-    let list = match opens.len() as f32 * ROW + 100.0 > height - TITLE {
-        true => list.scroll(ScrollSpec::default()),
-        false => list,
+        .h(room)
+        .pl(((w - width) / 2.0).floor())
+        .pt(((room - tall) / 2.0).floor().max(MARGIN));
+    let list = match tall + 2.0 * MARGIN <= room {
+        true => list.children(parts),
+        // With an area that scrolls, Rune draws the whole window again for each key.
+        false => list
+            .key(if has_message { "opens-says" } else { "opens" })
+            // It begins at its end when something stands there, else nobody sees why nothing opened.
+            .scroll(ScrollSpec {
+                stick_bottom: has_message,
+            })
+            .children(parts)
+            .child(el().h(MARGIN)),
     };
     let place = col().key("new-pane").w_full().h_full().clip_x().clip_y();
     // Over the pane that starts.
@@ -219,7 +280,34 @@ pub fn view(
     Some(place.child(bar).child(list))
 }
 
-/// As a line of the hints, with the sign of what it opens.
+/// Text in as many lines as it needs, and how high that is.
+fn words(says: String, font: TextStyle, color: Rgb, width: f32) -> (El, f32) {
+    let width = width.max(0.0);
+    let height = measure(&says, &[], font, Some(width)).1;
+    let says = text(says).font(font).color(rgb(color)).wrap().w(width);
+    (says, height)
+}
+
+fn under(says: Says, width: f32, theme: &Theme) -> (El, f32) {
+    match says {
+        Says::Note(says) => words(says, theme.font, theme.quiet, width),
+        Says::Wrong(says) => {
+            let (says, height) = words(says, theme.font, theme.quiet, width - DOT - BESIDE);
+            let dot = el()
+                .size(DOT, DOT)
+                .radius(DOT / 2.0)
+                .fill(rgb(theme.failed));
+            // In the middle of the first line.
+            let dot = dot.mt((theme.font.line_height - DOT) / 2.0);
+            (
+                row().gap(BESIDE).child(dot).child(says.role("alert")),
+                height,
+            )
+        }
+    }
+}
+
+/// One thing that can open. All of it can be clicked.
 fn line(opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
     let key = opens.key;
     let font = TextStyle {
@@ -233,18 +321,51 @@ fn line(opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
         .key(format!("opens-{key}"))
         .role("menuitem")
         .label(opens.name.clone())
-        .w_full()
         .h(ROW)
         .px(INSIDE)
+        .gap(GAP)
         .items_center()
         .radius(6.0)
         .hover_fill(rgb(theme.selected))
-        .child(el().w(18.0).child(written))
+        .child(el().w(16.0).child(written))
         .child(Sign::opens(opens.command.as_deref()).view(None, true, theme))
-        .child(name.color(rgb(theme.ink)).truncate().ml(8.0))
+        .child(name.color(rgb(theme.ink)).truncate())
         .on_press(move |s: &mut Window, tx: &mut Tx| s.open(key, tx));
     match chosen == Some(key) {
         true => line.fill(rgb(theme.selected)),
         false => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kea_client::Reason;
+
+    #[test]
+    fn a_program_that_is_not_there_is_named_and_any_other_reason_is_said() {
+        let entry = |command: Option<&str>| Opens {
+            key: 'c',
+            name: "Claude".to_owned(),
+            command: command.map(|command| vec![command.to_owned(), "--resume".to_owned()]),
+        };
+        let refused = |cause| Refused {
+            id: None,
+            reason: Reason::Command,
+            cause,
+            why: "the command cannot be started: no".to_owned(),
+        };
+        let missing = refused(Some(Cause::NotFound));
+        let claude = entry(Some("claude"));
+        let here = "'claude' was not found on this machine.";
+        assert_eq!(why(&claude, &missing, None), here);
+        assert_eq!(
+            why(&claude, &missing, Some("pc")),
+            "'claude' was not found on pc."
+        );
+        // An older server does not say it, and the shell of the person has no name here.
+        let other = "Claude did not start: the command cannot be started: no";
+        assert_eq!(why(&claude, &refused(None), None), other);
+        assert_eq!(why(&entry(None), &missing, None), other);
     }
 }
