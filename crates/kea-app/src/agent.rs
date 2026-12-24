@@ -46,7 +46,7 @@ pub fn title(content: &Content, agent: Option<&Reported>) -> String {
             name.to_string_lossy().into_owned()
         }
         Content::Empty => crate::choice::NAME.to_owned(),
-        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+        Content::Editor(_) | Content::Unknown(_) => "This needs a newer Kea".to_owned(),
     }
 }
 

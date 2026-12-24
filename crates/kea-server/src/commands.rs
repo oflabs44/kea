@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,13 +23,14 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
+use crate::editor::NotOpen;
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
 use crate::registry::{Answer, Argument, Keys, Registry, Rows, Time, choices, fields};
-use crate::{ending, engine, environment, file, shell};
+use crate::{editor, ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -67,9 +68,16 @@ pub fn all() -> Registry {
         pane_start,
     );
     all.add_work(
+        "pane.edit",
+        "Open a file in an editor, in a new pane beside another one. The editor is your Neovim with \
+         your setup, one for each folder of the project. A file that does not exist is a new one",
+        pane_edit,
+    );
+    all.short("pane.edit", "edit");
+    all.add_work(
         "pane.close",
-        "Close a pane. It ends when nothing runs in it, or else it is hidden and goes on. \
-         A tab goes with its last pane",
+        "Close a pane. It ends when nothing runs in it, or else it is hidden and goes on. So is an \
+         editor with text that is not saved. A tab goes with its last pane",
         pane_close,
     );
     all.add(
@@ -85,7 +93,8 @@ pub fn all() -> Registry {
     all.add_work(
         "pane.end",
         "End a pane and all that runs in it, also a hidden one. Programs get a hang-up, and after 5 \
-         seconds they are killed, also those with `nohup`. To keep them, close or hide the pane",
+         seconds they are killed, also those with `nohup`. To keep them, close or hide the pane. An \
+         editor with text that is not saved is refused",
         pane_end,
     );
     all.add(
@@ -100,19 +109,19 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "pane.capture",
-        "Print the screen of a terminal, as text",
+        "Print the screen of a terminal or an editor, as text",
         pane_capture,
     );
     all.short("pane.capture", "capture");
     all.add_work(
         "pane.send",
-        "Paste text into a terminal, as if somebody did it there. `--enter` presses Enter after it. \
+        "Paste text into a terminal or an editor, as if somebody did it there. `--enter` presses Enter after it. \
          `-` as the text reads it from the standard input, without the end of its last line, so add `--enter` when the program waits for one. For other keys: `pane press`",
         pane_send,
     );
     all.add_work(
         "pane.press",
-        "Press keys in a terminal, one after the other: `enter`, `ctrl+c`, `shift+tab`, `up`, `f5`, \
+        "Press keys in a terminal or an editor, one after the other: `enter`, `ctrl+c`, `shift+tab`, `up`, `f5`, \
          `a`",
         pane_press,
     );
@@ -132,7 +141,7 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "pane.set-size",
-        "Set the size of a terminal, in columns and rows. Its program is told",
+        "Set the size of a terminal or an editor, in columns and rows. Its program is told",
         pane_set_size,
     );
     all.add_work(
@@ -317,6 +326,17 @@ fields! {
         env: Option<Environment>,
     }
 
+    struct PaneEdit {
+        /// The pane that gives half of its space
+        pane: PaneRef,
+        /// The file
+        file: Text,
+        /// The line where the cursor goes, from 1
+        line: Option<u64>,
+        /// Where the new pane goes. Without it: right
+        direction: Option<Direction>,
+    }
+
     struct PaneClose {
         /// The pane
         pane: PaneRef,
@@ -452,6 +472,10 @@ fields! {
         left_out: u64,
         /// Why `lines` is empty although there can be some: the full-screen program is in the middle of a very long sequence
         lines_hidden: Option<bool>,
+        /// The mode of an editor, such as `normal` or `insert`
+        mode: Option<String>,
+        /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one
+        waits: Option<Rows>,
     }
 }
 
@@ -510,6 +534,10 @@ async fn pane_set_size(core: Arc<Core>, args: PaneSetSize) -> Result<Answer<Noth
         let why = format!("a terminal has 1 to {MOST_COLS} columns and 1 to {MOST_ROWS} rows");
         return refuse(Reason::InvalidParams, why);
     };
+    if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
+        editor.set_size(pane, (cols.get(), rows.get())).await?;
+        return Ok(Nothing {}.into());
+    }
     let (worker, program, _) = core.look(|model| program(model, &args.pane))?;
     let size = Size {
         cols,
@@ -561,11 +589,21 @@ async fn pane_send(core: Arc<Core>, args: PaneSend) -> Result<Answer<Nothing>, R
     }
     let enter = args.enter == Some(true);
     let text = args.text;
+    if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
+        editor
+            .types(pane, editor::Typed::Text { text, enter })
+            .await?;
+        return Ok(Nothing {}.into());
+    }
     type_into(&core, &args.pane, engine::Typed::Text { text, enter }).await
 }
 
 async fn pane_press(core: Arc<Core>, args: PanePress) -> Result<Answer<Nothing>, Refusal> {
-    let Keys(_, keys) = args.keys;
+    let Keys(names, keys) = args.keys;
+    if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
+        editor.types(pane, editor::Typed::Keys(names)).await?;
+        return Ok(Nothing {}.into());
+    }
     type_into(&core, &args.pane, engine::Typed::Keys(keys)).await
 }
 
@@ -652,7 +690,11 @@ pub fn is_possible(size: Size) -> bool {
 }
 
 fn is_starting(content: &Content) -> bool {
-    matches!(content, Content::Terminal(terminal) if terminal.state == Life::Starting)
+    match content {
+        Content::Terminal(terminal) => terminal.state == Life::Starting,
+        Content::Editor(editor) => editor.state == Life::Starting,
+        Content::Empty | Content::Unknown(_) => false,
+    }
 }
 
 /// Waits until the server knows what is in a pane that a client wants to show.
@@ -698,7 +740,7 @@ pub fn to_show(
                 Life::Ended(exit) => Some(exit),
                 Life::Starting | Life::Running { .. } | Life::Ending | Life::Lost => None,
             },
-            Content::Empty | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         };
         Ok((terminal(model, &pane)?, ended))
     })
@@ -723,6 +765,13 @@ const MOST_TEXT: usize = MAX_JSON / 4 * 3;
 
 /// Reads the screen as it is when all output is in it that the server has now.
 async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captured>, Refusal> {
+    if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
+        if args.lines.is_some() || args.unwrap.is_some() {
+            let why = "an editor has no `lines` and no `unwrap`: scroll in it, or read the file";
+            return refuse(Reason::InvalidParams, why);
+        }
+        return captured(editor.capture(pane).await?);
+    }
     let how = engine::How {
         before: args.lines.map_or(0, |lines| lines as usize),
         wrapped: match args.unwrap {
@@ -769,8 +818,98 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         lost,
         left_out: left_out as u64,
         lines_hidden: hidden.then_some(true),
+        mode: None,
+        waits: None,
     };
     Ok(Answer { result, notices })
+}
+
+fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
+    let clean = |rows: Vec<String>| rows.iter().map(|row| kea_term::harmless(row)).collect();
+    let picture = editor::Picture {
+        rows: clean(picture.rows),
+        waits: picture.waits.map(clean),
+        ..picture
+    };
+    let waiting = picture.waits.iter().flatten();
+    // What it says while it waits is there twice, also as a notice.
+    let room =
+        |rows: &mut dyn Iterator<Item = &String>| rows.map(|row| room_of(row)).sum::<usize>();
+    if room(&mut picture.rows.iter()) + 2 * room(&mut waiting.into_iter()) > MOST_TEXT {
+        return refuse(Reason::NoRoom, "the text of the screen is too long");
+    }
+    let waits = "Neovim waits for a key, so the screen can be an old one";
+    let notices = picture.waits.iter().map(|said| match said.is_empty() {
+        true => waits.to_owned(),
+        false => {
+            let said = said.join(" ");
+            let words: Vec<_> = said.split_whitespace().collect();
+            format!("{waits}. It says: {}", words.join(" "))
+        }
+    });
+    let notices = notices.collect();
+    let result = Captured {
+        lines: Rows(Vec::new()),
+        cols: picture.cols as u64,
+        rows: picture.rows.len() as u64,
+        screen: Rows(picture.rows),
+        cursor_row: picture.cursor.map(|(row, _)| row + 1),
+        cursor_col: picture.cursor.map(|(_, col)| col + 1),
+        title: None,
+        alternate: false,
+        lost: false,
+        left_out: 0,
+        lines_hidden: None,
+        mode: Some(picture.mode),
+        waits: picture.waits.map(Rows),
+    };
+    Ok(Answer { result, notices })
+}
+
+/// The editor in a pane, when it has one that can be asked.
+async fn editor_of(
+    core: &Core,
+    pane: &PaneRef,
+) -> Result<Option<(PaneId, editor::Editor)>, Refusal> {
+    let id = core.look(|model| model.resolve(pane))?;
+    let started = core.until(|model| {
+        !model
+            .look(id)
+            .is_ok_and(|(pane, _)| is_starting(&pane.content))
+    });
+    if timeout(START, started).await.is_err() {
+        return Err(Trouble::NoAnswer.into());
+    }
+    let found = core.look(|model| {
+        let (pane, worker) = model.look(id)?;
+        match &pane.content {
+            Content::Editor(editor) => Ok::<_, Refusal>(Some((editor.clone(), worker.cloned()))),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => Ok(None),
+        }
+    })?;
+    let Some((shown, worker)) = found else {
+        return Ok(None);
+    };
+    let editor = worker.and_then(|worker| core.editor(&worker, shown.program));
+    match (editor, shown.state) {
+        (Some(editor), _) => Ok(Some((id, editor))),
+        (None, Life::Lost) if let Some(socket) = core.starter.left_neovim(shown.program) => {
+            let why = format!(
+                "the worker of this pane was ended, so Kea does not reach its Neovim any more. The \
+                 Neovim still runs, with all text that is not saved. {}",
+                editor::how_to_save(&socket)
+            );
+            refuse(Reason::Ended, why)
+        }
+        (None, Life::Ended(_) | Life::Lost) => refuse(
+            Reason::Ended,
+            "the Neovim of this pane has ended. Text that was not saved is in its swap file: open \
+             the file again to get it back",
+        ),
+        (None, Life::Starting | Life::Running { .. } | Life::Ending) => {
+            refuse(Reason::Ended, "the Neovim of this pane is ending")
+        }
+    }
 }
 
 /// Waits for the worker, and until the screen has caught up.
@@ -1056,7 +1195,7 @@ async fn give(
     let found = core.look(|model| match model.look(pane) {
         Ok((pane, _)) => match &pane.content {
             Content::Terminal(terminal) => Some((terminal.program, pane.folder.clone())),
-            Content::Empty | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         },
         Err(_) => None,
     });
@@ -1072,7 +1211,7 @@ async fn give(
         env: environment::for_pane(env, &core.starter.profile, pane, worker),
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
-    link.start(start, first_size()).await
+    link.start(start, Some(first_size())).await
 }
 
 async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusal> {
@@ -1142,6 +1281,168 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
     .await
 }
 
+/// Opens a file in the Neovim of its folder, which starts when there is none. As for a terminal, the
+/// pane is on disk first, and there is none when the file does not open.
+async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusal> {
+    let file = PathBuf::from(OsString::from(args.file.clone()));
+    if !file.is_absolute() {
+        return refuse(Reason::InvalidParams, "`file` must be a whole path");
+    }
+    if args.line == Some(0) {
+        return refuse(Reason::InvalidParams, "`line` counts from 1");
+    }
+    let (beside, folders) = core.look(|model| {
+        let beside = model.resolve(&args.pane)?;
+        Ok::<_, Refusal>((beside, model.folders_of(beside)?))
+    })?;
+    let root = root_of(folders, &file).await;
+    let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
+    let folder = root.clone().unwrap_or_else(|| around.into());
+    let (login, _) = core.login.get().await;
+    let command = editor::find(&login, &PathBuf::from(OsString::from(folder.clone()))).await?;
+    let id = new_worker_id()?;
+    let direction = args.direction.unwrap_or(Direction::Right);
+    let (pane, new_worker) = core.act(|draft| {
+        let model = &mut draft.model;
+        let like = model.neovim_for(beside, root.as_ref())?;
+        let starts = like.is_none();
+        let pane = model.split(beside, direction, Some(folder), None)?;
+        let new = (command.clone(), root.clone());
+        model.put_editor(pane, like, new, args.file.clone(), args.line)?;
+        // A Neovim that runs has its worker already.
+        let new_worker = match starts {
+            true => Some(model.worker_for(pane, id)?),
+            false => None,
+        };
+        Ok((pane, new_worker))
+    })?;
+    let opened = async {
+        if let Some(worker) = new_worker {
+            start_neovim(&core, pane, worker, &login).await?;
+        }
+        let Some((_, editor)) = editor_of(&core, &PaneRef::Id(pane)).await? else {
+            return refuse(
+                Reason::NoSuchPane,
+                "the pane was ended before its file was open",
+            );
+        };
+        Ok(editor
+            .open(pane, args.file, args.line, root.is_none())
+            .await)
+    };
+    let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
+    match opened {
+        Ok(notices) => Ok(Answer {
+            result: NewPane { pane },
+            notices,
+        }),
+        // A key can be the answer that its setup waits for.
+        Err(NotOpen::Yet(refusal)) => {
+            let why = format!("{}. The file is to open in pane {}", refusal.why, pane.0);
+            refuse(refusal.reason, why)
+        }
+        Err(NotOpen::Ever(refusal)) => {
+            // Its Neovim goes too when nothing else is in it.
+            if core.look(|model| model.runs_editor(pane)) {
+                let _ = close_editor(&core, pane).await;
+            }
+            if let Ok(Closed::Hidden) = core.act(|draft| draft.model.give_up(pane)) {
+                let why = format!(
+                    "{}. Its Neovim has other text that is not saved, or does not answer, so it \
+                     stays in the hidden pane {}",
+                    refusal.why, pane.0
+                );
+                return refuse(refusal.reason, why);
+            }
+            Err(refusal)
+        }
+    }
+}
+
+/// The folder of a project that a file is in: the deepest one. A folder can have two names, by a link,
+/// and must have one Neovim. So the real paths choose, and nobody sees them: the names stay as given.
+async fn root_of(folders: Vec<Text>, file: &Path) -> Option<Text> {
+    let mut named = Vec::new();
+    let mut resolved = Vec::new();
+    for folder in folders {
+        let path = PathBuf::from(OsString::from(folder.clone()));
+        let real = real_path(&path).await;
+        resolved.push((real.unwrap_or_else(|| path.clone()), folder.clone()));
+        named.push((path, folder));
+    }
+    let deepest = |file: &Path, folders: &[(PathBuf, Text)]| {
+        let around = folders.iter().filter(|(path, _)| file.starts_with(path));
+        let deepest = around.max_by_key(|(path, _)| path.components().count());
+        deepest.map(|(_, folder)| folder.clone())
+    };
+    // The folder, because the file need not exist.
+    let Some(around) = real_path(file.parent().unwrap_or(file)).await else {
+        return deepest(file, &named);
+    };
+    match deepest(&around, &resolved) {
+        // Only the file itself can be a link into the project.
+        None => deepest(&real_path(file).await?, &resolved),
+        found => found,
+    }
+}
+
+/// `None`: the system cannot say it, or not soon, as for a network drive that is gone.
+async fn real_path(path: &Path) -> Option<PathBuf> {
+    let path = path.to_owned();
+    let asked = tokio::task::spawn_blocking(move || std::fs::canonicalize(path));
+    timeout(REAL_PATH, asked).await.ok()?.ok()?.ok()
+}
+
+async fn start_neovim(
+    core: &Arc<Core>,
+    pane: PaneId,
+    mut worker: WorkerId,
+    login: &Environment,
+) -> Result<(), Refusal> {
+    let found = core.look(|model| match model.look(pane) {
+        Ok((pane, _)) => match &pane.content {
+            Content::Editor(editor) => Some((editor.clone(), pane.folder.clone())),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+        },
+        Err(_) => None,
+    });
+    let Some((shown, folder)) = found else {
+        return refuse(
+            Reason::NoSuchPane,
+            "the pane was ended before Neovim started",
+        );
+    };
+    let mut tries = 1;
+    loop {
+        core.settled().await;
+        let socket = core.starter.neovim_socket(&worker, shown.program);
+        if std::os::unix::net::SocketAddr::from_pathname(&socket).is_err() {
+            let why = format!("the path is too long for a socket: {}", socket.display());
+            return refuse(Reason::System, why);
+        }
+        let start = Start {
+            program: shown.program,
+            command: shown.command.clone(),
+            args: editor::arguments(&socket),
+            folder: match shown.root {
+                Some(_) => folder.clone(),
+                None => core.home.clone().into_os_string().into(),
+            },
+            env: environment::for_editor(login, &core.starter.profile),
+        };
+        let link = core.link(&worker).ok_or(Trouble::Gone)?;
+        match link.start(start, None).await {
+            Ok(()) => return Ok(()),
+            Err(Trouble::Gone) if tries < TRIES => {
+                tries += 1;
+                let id = new_worker_id()?;
+                worker = core.act(|draft| draft.model.worker_for(pane, id))?;
+            }
+            Err(trouble) => return Err(trouble.into()),
+        }
+    }
+}
+
 async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
     let closed = close(&core, vec![pane]).await?;
@@ -1157,15 +1458,19 @@ async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Clos
     }
     let closed = closings.iter().map(|(pane, closing)| match closing {
         Closing::Hide => (*pane, Closed::Hidden),
-        Closing::End(_) => (*pane, Closed::Ended),
+        Closing::End(_) | Closing::Gone => (*pane, Closed::Ended),
     });
     let mut closed: Vec<_> = closed.collect();
-    let ending = core.act(|draft| draft.model.close(&closed))?;
+    let still: Vec<_> = (closings.iter().zip(&closed))
+        .filter(|((_, closing), _)| !matches!(closing, Closing::Gone))
+        .map(|(_, closed)| *closed)
+        .collect();
+    let ending = core.act(|draft| draft.model.close(&still))?;
     // All of them start first, so that trouble with one leaves no other half closed.
     let ends: Vec<_> = (closings.iter().enumerate())
         .filter_map(|(at, (pane, closing))| match closing {
             Closing::End(wish) if ending.contains(pane) => Some((at, end(core, *pane, *wish))),
-            Closing::End(_) | Closing::Hide => None,
+            Closing::End(_) | Closing::Hide | Closing::Gone => None,
         })
         .collect();
     for (at, ended) in ends {
@@ -1181,15 +1486,35 @@ async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Clos
 enum Closing {
     Hide,
     End(Wish),
+    /// Neovim closed its window, and the pane went with it.
+    Gone,
 }
 
 /// The one rule for what closing a pane does: what is in it decides. A worker that does not answer
 /// in time leaves the pane hidden, because something can run in it.
 async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
+    let state = core.look(|model| {
+        model.is_shown(pane)?;
+        match &model.look(pane)?.0.content {
+            Content::Editor(editor) => Ok::<_, Refusal>(Some(editor.state)),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => Ok(None),
+        }
+    })?;
+    if let Some(state) = state {
+        return Ok(match state {
+            Life::Ended(_) | Life::Lost | Life::Ending => Closing::End(Wish::Always),
+            Life::Starting => Closing::Hide,
+            Life::Running { .. } => match close_editor(core, pane).await {
+                Ok(editor::Closing::Closed) => Closing::Gone,
+                // Also when Neovim does not answer: nobody knows then what it has.
+                Ok(editor::Closing::Unsaved | editor::Closing::Runs) | Err(_) => Closing::Hide,
+            },
+        });
+    }
     let (terminal, worker) = core.look(|model| {
         let (pane, worker) = model.look(pane)?;
         match &pane.content {
-            Content::Empty => Ok((None, None)),
+            Content::Empty | Content::Editor(_) => Ok((None, None)),
             Content::Terminal(terminal) => Ok((Some(terminal.clone()), worker.cloned())),
             Content::Unknown(_) => refuse(Reason::System, "it has an unknown content"),
         }
@@ -1220,10 +1545,19 @@ async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
     })
 }
 
+/// Closes the window of an editor that runs, unless that would lose something.
+async fn close_editor(core: &Core, pane: PaneId) -> Result<editor::Closing, Refusal> {
+    match editor_of(core, &PaneRef::Id(pane)).await? {
+        Some((_, editor)) => editor.close(pane).await,
+        None => refuse(Reason::NoSuchPane, "there is no such pane"),
+    }
+}
+
 /// Longer than an end takes when the worker answers: 5 s for the programs, and then about 2 s to
 /// kill them.
 const END: Duration = Duration::from_secs(12);
 const START: Duration = Duration::from_secs(5);
+const REAL_PATH: Duration = Duration::from_secs(1);
 const SAVE: Duration = Duration::from_secs(5);
 
 async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, Refusal> {
@@ -1232,6 +1566,17 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, R
     let started = core.until(|model| !model.look(pane).is_ok_and(|(p, _)| is_starting(&p.content)));
     if timeout(START, started).await.is_err() {
         return Err(Trouble::NoAnswer.into());
+    }
+    if core.look(|model| model.runs_editor(pane)) {
+        let why = match close_editor(&core, pane).await? {
+            editor::Closing::Closed => return Ok(EndedPane { left: Vec::new() }.into()),
+            editor::Closing::Unsaved => {
+                "the editor has text that is not saved. Save it with ':w', or drop it with ':q!'. \
+                 To keep it as it is, close or hide the pane"
+            }
+            editor::Closing::Runs => "a program still runs in a terminal of this editor",
+        };
+        return refuse(Reason::Unsaved, why);
     }
     let is_ending = core.act(|draft| draft.model.end(pane))?.is_some();
     let ended = match is_ending {
@@ -1256,6 +1601,7 @@ fn end(
         let (pane, worker) = model.look(pane).ok()?;
         match &pane.content {
             Content::Terminal(terminal) => Some((terminal.program, worker?.clone())),
+            Content::Editor(editor) => Some((editor.program, worker?.clone())),
             Content::Empty | Content::Unknown(_) => None,
         }
     });
@@ -1353,6 +1699,10 @@ async fn worker_end(core: Arc<Core>, args: WorkerEnd) -> Result<Answer<EndedWork
     }
     let link = core.link(&id).ok_or(Trouble::Gone)?;
     let programs = link.programs().await?;
+    for program in &programs {
+        let pid = core.look(|model| model.process_of_other(&id, *program));
+        editor::can_end(&core.starter.neovim_socket(&id, *program), pid).await?;
+    }
     let until = Instant::now() + END;
     // All at the same time, because each can need the 5 seconds.
     let ends: Vec<_> = (programs.into_iter())

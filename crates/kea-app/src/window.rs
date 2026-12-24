@@ -880,7 +880,7 @@ impl Window {
             Some((pane, _)) => match &pane.content {
                 Content::Empty => In::Nothing,
                 Content::Terminal(terminal) if terminal.state == Life::Starting => In::Starting,
-                Content::Terminal(_) | Content::Unknown(_) => In::Program,
+                Content::Terminal(_) | Content::Editor(_) | Content::Unknown(_) => In::Program,
             },
             None => In::Program,
         }
@@ -1148,7 +1148,7 @@ impl Window {
             .iter()
             .filter_map(|(pane, _)| match &pane.content {
                 Content::Terminal(terminal) => Some((machine.on(pane.id), terminal.program)),
-                Content::Empty | Content::Unknown(_) => None,
+                Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
             });
         let programs: Vec<_> = programs.collect();
         self.terminals

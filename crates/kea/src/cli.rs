@@ -10,9 +10,9 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
-    Agent, Axis, Called, Command, Connection, Contact, Content, Error, Exit, Field, Kind, Layout,
-    Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project, Reason, Refused, Role,
-    ScreenState, Start, Status, Terminal, Text, Worker, WorkerState,
+    Agent, Axis, Called, Command, Connection, Contact, Content, Editor, Error, Exit, Field, Kind,
+    Layout, Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project, Reason, Refused,
+    Role, ScreenState, Start, Status, Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -1223,15 +1223,28 @@ pub fn how_it_ended(exit: Exit) -> String {
     }
 }
 
-/// A program and what became of it, such as `claude, running`.
-pub fn program(terminal: &Terminal) -> String {
-    let state = match terminal.state {
+fn life(state: Life) -> String {
+    match state {
         Life::Starting => "starting".to_owned(),
         Life::Running { .. } => "running".to_owned(),
         Life::Ended(exit) => how_it_ended(exit),
         Life::Ending => "ending".to_owned(),
         Life::Lost => "lost".to_owned(),
-    };
+    }
+}
+
+/// The file of an editor and what became of its Neovim, such as `editor, running: /srv/a.rs`.
+pub fn editor(editor: &Editor) -> String {
+    format!(
+        "editor, {}: {}",
+        life(editor.state),
+        folder(editor.file.clone())
+    )
+}
+
+/// A program and what became of it, such as `claude, running`.
+pub fn program(terminal: &Terminal) -> String {
+    let state = life(terminal.state);
     // The same for `/usr/bin/bash` and `bash`.
     let command = OsString::from(terminal.command.clone());
     let name = Path::new(&command).file_name().unwrap_or(&command);
@@ -1254,6 +1267,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
             let content = match content {
                 Content::Empty => "  empty".to_owned(),
                 Content::Terminal(terminal) => format!("  {}", program(&terminal)),
+                Content::Editor(shown) => format!("  {}", editor(&shown)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
             *text += &format!("pane {}{content}  {}\n", id.0, folder(path));

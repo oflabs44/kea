@@ -176,6 +176,7 @@ pub enum Content {
     /// It has no app.
     Empty,
     Terminal(Terminal),
+    Editor(Editor),
     /// From a newer server, as it came. A client shows the pane in its place, without what is in
     /// it. A server never has one.
     #[serde(untagged)]
@@ -195,6 +196,38 @@ pub struct Terminal {
     pub state: Life,
     #[serde(default, skip_serializing_if = "ScreenState::is_on")]
     pub screen: ScreenState,
+}
+
+/// A pane with a window of a Neovim. All that have the same `program` share one Neovim, and what is
+/// said about it here is the same in each of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Editor {
+    /// The ID that the worker knows the Neovim by.
+    pub program: ProgramId,
+    /// The Neovim that was found for it, as a path.
+    pub command: Text,
+    /// The folder of the project that this Neovim is for. `None`: it is the one for files outside of
+    /// all folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<Text>,
+    /// Of the Neovim. [`Life::Ending`]: it ended by itself, or the pane was ended after that.
+    pub state: Life,
+    /// What the window shows. It changes when somebody opens another file there.
+    pub file: Text,
+    pub window: Window,
+}
+
+/// `Opening` becomes `Open`, and never the other way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Window {
+    /// Neovim did not say yet that it shows the file.
+    Opening {
+        /// Where the cursor goes, from 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u64>,
+    },
+    Open,
 }
 
 /// What the server does with the screen of a terminal, after a server died while it worked on it.

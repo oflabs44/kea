@@ -30,4 +30,18 @@ jobs:
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      # The tests of the editor fail without one. It is the file of Neovim's own release, and the sum is the
+      # one that GitHub shows beside that file.
+      - name: Install Neovim
+        env:
+          VERSION: v0.12.6
+          SHA256: 474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87
+        run: |
+          cd "$RUNNER_TEMP"
+          file=nvim-linux-x86_64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://github.com/neovim/neovim/releases/download/$VERSION/$file"
+          echo "$SHA256  $file" | sha256sum --check
+          tar -xzf "$file"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
       - run: just check

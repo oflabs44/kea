@@ -7,6 +7,7 @@ mod arrange;
 mod attach;
 mod client;
 mod crashes;
+mod editor;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;

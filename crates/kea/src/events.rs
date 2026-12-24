@@ -12,7 +12,7 @@ use kea_client::{
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
-use crate::cli::{Failure, Line, clean, folder, program, status};
+use crate::cli::{Failure, Line, clean, editor, folder, program, status};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
@@ -315,10 +315,14 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
             (Some(_), Some(tab)) => Some(format!("shown in tab {}", tab.0)),
         };
         found.extend(what.map(|what| format!("pane {} {what}", id.0)));
-        if let Content::Terminal(terminal) = &pane.content
-            && old.is_none_or(|(_, old)| old.content != pane.content)
-        {
-            found.push(format!("pane {}: {}", id.0, program(terminal)));
+        if old.is_none_or(|(_, old)| old.content != pane.content) {
+            match &pane.content {
+                Content::Terminal(terminal) => {
+                    found.push(format!("pane {}: {}", id.0, program(terminal)));
+                }
+                Content::Editor(shown) => found.push(format!("pane {}: {}", id.0, editor(shown))),
+                Content::Empty | Content::Unknown(_) => {}
+            }
         }
     }
     for id in old_panes.keys().filter(|id| !new_panes.contains_key(id)) {
