@@ -248,10 +248,13 @@ pub struct PaneStatus {
     pub reported: Reported,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reported {
     #[serde(flatten)]
     pub status: Status,
+    /// Which program says it, such as `claude-code`. `None`: it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// In seconds since 1970, because the reader can be on another machine. `None`: since before the
     /// server started, and nobody knows more.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -602,9 +602,9 @@ A program can also end with 124, 125, or more than 128 by itself. Where that cou
 
 - **A program says what it does with the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)** (OSC 7501), on its own terminal: `ESC ] 7501 ; state=blocked:kind=permission ESC \`. The states are `idle`, `working`, `blocked` (`kind`: `permission`, `question`, or `auth`, optional), `done`, and `error`. `state=clear` takes the status away. A program that asks (`ESC ] 7501 ; ? ESC \`) hears which ones there are.
 - **The terminal library reads and checks a report.** One that breaks a rule of the protocol, or is too long, changes nothing.
-- **A pane has one status: what the program says of itself.** A report with an `id` is about a part of it, such as a helper of Claude Code, and is skipped. `app`, `title`, `msg`, and `progress` are not kept.
+- **A pane has one status: what the program says of itself.** A report with an `id` is about a part of it, such as a helper of Claude Code, and is skipped. `app`, the name of the program (up to 32 letters, digits, and `_.+-`), is kept with the status. `title`, `msg`, and `progress` are not.
 - **It goes away when the program ends**, at a full reset of the terminal (`ESC c`), and, unless it is `done` or `error`, when a shell in the pane begins a new prompt (OSC 133): then the agent is gone, also when it was killed. A shell that does not mark its prompts leaves the status of a killed agent there.
-- **`agent.list`** (`kea agents`) has each pane with a status: `project` and its `name`, `tab` (left out for a hidden pane), `pane`, `state`, `kind`, and `since`. A pane that never reported is not in it. It has all that programs reported before. When the server cannot read all output within 5 seconds, a notice says so.
+- **`agent.list`** (`kea agents`) has each pane with a status: `project` and its `name`, `tab` (left out for a hidden pane), `pane`, `state`, `kind`, `app` (left out when the program did not say it), and `since`. A pane that never reported is not in it. It has all that programs reported before. When the server cannot read all output within 5 seconds, a notice says so.
 - **It is not saved.** After a restart, the server reads it again from what the worker kept: from the output, with its time, or from the [picture](#pictures-for-the-next-server), without. `since` is then left out. A report in output that the server had to skip is lost until the next one.
 
 ### Screens of terminals
@@ -691,7 +691,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | `"foreign"` | It lives, and belongs to another server. This one leaves it alone. |
 | `{"too_old":{"pid":…}}`, `{"too_new":{"pid":…}}` | Its [version](#do-two-versions-fit) does not fit |
 
-- **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, and `since`, optional, in seconds since 1970.
+- **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
