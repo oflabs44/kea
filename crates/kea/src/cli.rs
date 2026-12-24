@@ -9,9 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use kea_client::{
-    Axis, Called, Command, Connection, Content, Error, Exit, Field, Kind, Layout, Life, Machine,
-    Pane, Profile, Project, Reason, Role, ScreenState, Start, Status, Terminal, Text, Worker,
-    WorkerState,
+    Axis, Called, Command, Connection, Contact, Content, Error, Exit, Field, Kind, Layout, Life,
+    Link, Machine, Pane, Profile, Project, Reason, Refused, Role, ScreenState, Start, Status,
+    Terminal, Text, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -145,6 +145,8 @@ pub enum Failure {
     Refused(Reason, String),
     /// Nothing was done on the other machine.
     NoWay(NoWay, String),
+    /// Its answer never came. Nobody knows if it was done.
+    Lost(String),
     /// The connection, the versions, or this system.
     Other(String),
 }
@@ -161,41 +163,59 @@ enum Place {
 }
 
 impl Place {
-    async fn connect(&self, start: Start) -> Result<Connection, Error> {
-        match self {
-            Place::Here(socket) => Connection::open(socket, Role::CommandLine).await,
-            Place::There(machine) => machine.connect(Role::CommandLine, start).await,
+    async fn connect(&self, start: Start) -> Result<Line, Error> {
+        let role = Role::CommandLine;
+        let machine = match self {
+            Place::Here(socket) => return Ok(Line::Here(Connection::open(socket, role).await?)),
+            Place::There(machine) => machine,
+        };
+        let (connection, contact) = machine.connect(role.clone(), start).await?;
+        if contact == Contact::First {
+            let id = String::from(connection.identity().clone());
+            say(&format!("{} is the Kea {id} from now on", machine.name()));
         }
-    }
-
-    fn far(&self) -> Option<&Machine> {
-        match self {
-            Place::Here(_) => None,
-            Place::There(machine) => Some(machine),
-        }
+        let link = Link::new(machine.clone(), role, connection);
+        Ok(Line::There(link))
     }
 
     fn is_far(&self) -> bool {
-        self.far().is_some()
+        matches!(self, Place::There(_))
+    }
+}
+
+/// A connection to the server. Only one to another machine can come back.
+pub enum Line {
+    Here(Connection),
+    There(Link),
+}
+
+impl Line {
+    pub fn connection(&self) -> &Connection {
+        match self {
+            Line::Here(connection) => connection,
+            Line::There(link) => link.connection(),
+        }
     }
 }
 
 /// Connects again to a machine, for a command that only looks, and says so to the person.
-pub async fn again(machine: &Machine, lost: &Error) -> Result<Connection, Error> {
-    let name = machine.name();
-    let say = |text: &str| {
-        let _ = writeln!(io::stderr(), "kea: {}", clean_lines(text));
-    };
+pub async fn again(link: Link, lost: Error) -> Result<Link, Error> {
+    let name = link.machine().name().to_owned();
     say(&format!("not connected to {name}: {lost}. Trying again"));
-    let connection = machine.reconnect(Role::CommandLine, |status| {
+    let link = link.again(lost, |status| {
         // The next ones say the same most of the time.
         if let Status::Waiting { tried: 1, why, .. } = status {
             say(&format!("{why}\nTrying again until it works"));
         }
     });
-    let connection = connection.await?;
+    let link = link.await?;
     say(&format!("connected to {name} again"));
-    Ok(connection)
+    Ok(link)
+}
+
+/// Tells a person what becomes of the connection to another machine.
+fn say(text: &str) {
+    let _ = writeln!(io::stderr(), "kea: {}", clean_lines(text));
 }
 
 impl From<Error> for Failure {
@@ -211,6 +231,7 @@ impl From<Error> for Failure {
 
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
+    let until = limit(&invocation);
     let ends_as_program = match &invocation.wanted {
         Wanted::Attach(_) => true,
         Wanted::Call(words) => {
@@ -224,7 +245,7 @@ pub fn run(invocation: Invocation) -> ExitCode {
         .enable_all()
         .build()
         .map_err(|e| Failure::Other(e.to_string()))
-        .and_then(|runtime| runtime.block_on(go(invocation)));
+        .and_then(|runtime| runtime.block_on(go(invocation, until)));
     let failure = match done {
         // Not `print!`: it panics when the reader is gone.
         Ok(Done { text, code }) => match io::stdout().write_all(text.as_bytes()) {
@@ -240,6 +261,8 @@ pub fn run(invocation: Invocation) -> ExitCode {
     let (code, reason, why) = match failure {
         Failure::Refused(reason, why) => (1, json!(reason), why),
         Failure::Other(why) => (1, json!("failed"), why),
+        // Not 3, which says that nothing was done.
+        Failure::Lost(why) => (1, json!("lost"), why),
         Failure::Usage(why) => (2, json!("usage"), why),
         Failure::NoServer(why) => (3, json!("no_server"), why),
         Failure::NoWay(NoWay::Unreachable, why) => (3, json!("unreachable"), why),
@@ -259,8 +282,47 @@ fn tells_exit(command: &Command) -> Option<&Field> {
     (command.result.iter()).find(|field| field.kind == Kind::Exit)
 }
 
-/// What to print.
-async fn go(invocation: Invocation) -> Result<Done, Failure> {
+/// The moment when a command that waits has to give up. It counts from now on, so also what it takes to
+/// connect, and to start a server.
+fn limit(invocation: &Invocation) -> Option<Instant> {
+    let now = Instant::now();
+    let Wanted::Call(words) = &invocation.wanted else {
+        return None;
+    };
+    let commands = kea_server::commands();
+    let Ok(Found::Command(command, words)) = find(&commands, words) else {
+        return None;
+    };
+    tells_exit(command)?;
+    // What is wrong here is an error later.
+    match arguments(command, words, invocation.on.is_some()) {
+        Ok(Parsed::Args(args)) => Some(now + kea_server::time(args.get(LIMIT)?)?),
+        _ => None,
+    }
+}
+
+/// The argument of `pane.wait` with its limit.
+const LIMIT: &str = "timeout";
+
+/// Does it, or gives up when the time is over.
+async fn in_time<T>(
+    until: Option<Instant>,
+    does: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let Some(until) = until else {
+        return does.await;
+    };
+    timeout_at(until, does).await.unwrap_or_else(|_| {
+        Err(Error::Refused(Refused {
+            id: None,
+            reason: Reason::TimeLimit,
+            why: "the time was over while there was no connection to the other machine".to_owned(),
+        }))
+    })
+}
+
+/// What to print. `until`: see [`limit`].
+async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Failure> {
     let Invocation {
         profile,
         on,
@@ -282,7 +344,7 @@ async fn go(invocation: Invocation) -> Result<Done, Failure> {
     let mut started = false;
     // Somebody can stop also the one that was just started.
     for _ in 0..STARTS {
-        match once(&profile, &place, json, &wanted, started).await {
+        match once(&profile, &place, json, &wanted, until, started).await {
             Err(Failure::NoServer(why)) => match without_server(&wanted, json, why, &place)? {
                 Alone::Says(text) => return Ok(Done::said(text)),
                 Alone::NeedsServer => {}
@@ -295,7 +357,7 @@ async fn go(invocation: Invocation) -> Result<Done, Failure> {
             Place::There(_) => true,
         };
     }
-    let done = once(&profile, &place, json, &wanted, started).await;
+    let done = once(&profile, &place, json, &wanted, until, started).await;
     done.map_err(|failure| match failure {
         Failure::NoServer(_) => Failure::NoServer(format!(
             "the server ended each time, and said nothing. It was started {STARTS} times"
@@ -346,6 +408,7 @@ async fn once(
     place: &Place,
     json: bool,
     wanted: &Wanted,
+    until: Option<Instant>,
     started: bool,
 ) -> Result<Done, Failure> {
     let failure = |error| match error {
@@ -366,7 +429,13 @@ async fn once(
         true => Start::IfNone,
         false => Start::Never,
     };
-    let met = meet(place, start, wanted).await.map_err(failure);
+    let meets = meet(place, start, wanted);
+    let met = match place {
+        // The server looks at what is left, and a program that ended already is worth more than the limit.
+        Place::Here(_) => meets.await,
+        Place::There(_) => in_time(until, meets).await,
+    };
+    let met = met.map_err(failure);
     let words = match wanted {
         Wanted::Call(words) => words,
         Wanted::Help(text) => {
@@ -379,21 +448,21 @@ async fn once(
             };
         }
         Wanted::Events => {
-            crate::events::follow(met?.0, place.far(), json).await?;
+            crate::events::follow(met?.0, json).await?;
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
         Wanted::Machines(_) => return Ok(Done::said("")),
         Wanted::Attach(words) => {
             let pane = crate::attach::read(words, place.is_far()).map_err(Failure::Usage)?;
-            let attached = crate::attach::run(met?.0, pane, place.far()).await;
+            let attached = crate::attach::run(met?.0, pane).await;
             return attached.map_err(|error| match error {
                 Error::NoServer => failure(error),
                 error => crate::attach::failed(error),
             });
         }
     };
-    let (connection, commands) = met?;
+    let (line, commands) = met?;
     if is_server(words, "start") {
         return Ok(Done::said(match (json, started) {
             (true, _) => format!("{}\n", json!({ "started": started })),
@@ -405,14 +474,18 @@ async fn once(
         Asked::Call(command, args) => (command, args),
         Asked::Help(text) => return Ok(Done::said(text)),
     };
-    let called = match (place.far(), tells_exit(command)) {
-        // It changes nothing, so it can be asked again.
-        (Some(machine), Some(_)) => wait(connection, machine, command, args).await?,
-        _ => {
-            let called = connection.call(command.name.clone(), args).await;
-            called.map_err(failure)?
-        }
+    let called = match tells_exit(command) {
+        Some(_) => wait(line, until, command, args).await,
+        None => line.connection().call(command.name.clone(), args).await,
     };
+    let called = called.map_err(|error| match error {
+        // One that only waits did nothing.
+        Error::Ended(_) | Error::Lost(_) if tells_exit(command).is_none() => {
+            let what = "Nobody knows if this was done. Look before you do it again";
+            Failure::Lost(format!("{error}. {what}"))
+        }
+        error => failure(error),
+    })?;
     if !called.saved {
         let warning = "kea: done, but the server cannot write its state to disk now";
         let _ = writeln!(io::stderr(), "{warning}");
@@ -433,36 +506,26 @@ async fn once(
     Ok(Done { text, code })
 }
 
-/// Waits for the end of a program on another machine, also over a lost connection. The time that it
-/// takes to come back counts for the limit.
+/// Waits for the end of a program, on another machine also over a lost connection. It changes nothing, so
+/// it can be asked again, with the time that is left.
 async fn wait(
-    mut connection: Connection,
-    machine: &Machine,
+    mut line: Line,
+    until: Option<Instant>,
     command: &Command,
     mut args: Map<String, Value>,
-) -> Result<Called, Failure> {
-    const LIMIT: &str = "timeout";
-    let limit = args.get(LIMIT).and_then(kea_server::time);
-    let until = limit.map(|limit| Instant::now() + limit);
+) -> Result<Called, Error> {
     loop {
-        let called = connection.call(command.name.clone(), args.clone()).await;
-        let lost = match called {
-            Err(error) if error.is_lost() => error,
-            called => return Ok(called?),
+        if let Some(until) = until {
+            let left = until.saturating_duration_since(Instant::now());
+            args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
+        }
+        let call = line.connection().call(command.name.clone(), args.clone());
+        let called = call.await;
+        let (link, lost) = match (called, line) {
+            (Err(error), Line::There(link)) if error.is_lost() => (link, error),
+            (called, _) => return called,
         };
-        let back = again(machine, &lost);
-        connection = match until {
-            None => back.await?,
-            Some(until) => {
-                let back = timeout_at(until, back).await.map_err(|_| {
-                    let why = format!("the time was over, and {} is not reached", machine.name());
-                    Failure::Refused(Reason::TimeLimit, why)
-                })??;
-                let left = until.saturating_duration_since(Instant::now());
-                args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
-                back
-            }
-        };
+        line = Line::There(in_time(until, again(link, lost)).await?);
     }
 }
 
@@ -471,20 +534,22 @@ pub const STARTS: usize = 5;
 
 /// A connection, and the commands of the server when somebody needs them. Until here nothing is
 /// asked for, so a server that ends in the meantime is as good as none.
-async fn meet(
-    place: &Place,
-    start: Start,
-    wanted: &Wanted,
-) -> Result<(Connection, Vec<Command>), Error> {
-    let connection = place.connect(start).await?;
+async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec<Command>), Error> {
+    let line = place.connect(start).await?;
     let commands = match wanted {
         Wanted::Events | Wanted::Attach(_) | Wanted::Machines(_) => Vec::new(),
-        Wanted::Help(_) | Wanted::Call(_) => match connection.commands().await {
-            Err(Error::Ended(_)) => return Err(Error::NoServer),
-            commands => commands?,
+        Wanted::Help(_) | Wanted::Call(_) => match (line.connection().commands().await, place) {
+            (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
+            // The way there can be what ended, and the server runs.
+            (Err(Error::Ended(why)), Place::There(machine)) => {
+                let name = machine.name();
+                let why = format!("lost {name} before anything was asked there: {why}");
+                return Err(Error::Unreachable(why));
+            }
+            (commands, _) => commands?,
         },
     };
-    Ok((connection, commands))
+    Ok((line, commands))
 }
 
 /// What comes after `server` is known here, so that a wrong word starts no server.

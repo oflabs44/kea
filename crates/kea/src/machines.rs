@@ -28,8 +28,9 @@ $XDG_CONFIG_HOME:
               ~/.cargo/bin, /opt/homebrew/bin, or /usr/local/bin
   profile     The profile there. Without it: the same as here
 
-The first connection remembers which Kea it met. Later, another one is refused
-before anything is sent to it, at every address.
+The first connection remembers which Kea it met, and says so. Later, another one
+is refused at every address before it is asked anything. A command that needs a
+server can still start one there, when none ran.
 
   list        Shows the machines, their addresses, and which Kea each one is
   forget      Forgets which Kea a machine was, such as when it has a new one. The

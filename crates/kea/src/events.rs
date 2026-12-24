@@ -6,24 +6,20 @@ use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
 use kea_client::{
-    Changed, Connection, Content, Error, Layout, Machine, Pane, PaneId, Position, Project,
-    StateCopy, TabId, Text, Worker, WorkerState,
+    Changed, Connection, Content, Error, Layout, Pane, PaneId, Position, Project, StateCopy, TabId,
+    Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
-use crate::cli::{Failure, clean, folder, program};
+use crate::cli::{Failure, Line, clean, folder, program};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
 ///
-/// `far`: the machine of the server, when it is another one. A lost connection then comes back, and
-/// the server gives what changed since the last event, or everything when it is a new one.
-pub async fn follow(
-    mut connection: Connection,
-    far: Option<&Machine>,
-    json: bool,
-) -> Result<(), Failure> {
+/// A lost connection to another machine comes back, and the server gives what changed since the last
+/// event, or everything when it is a new one.
+pub async fn follow(mut line: Line, json: bool) -> Result<(), Failure> {
     let mut follower = Follower {
         output: Output::new().map_err(cannot_write)?,
         json,
@@ -31,16 +27,17 @@ pub async fn follow(
         copy: StateCopy::default(),
     };
     loop {
-        let lost = match follower.follow(&connection).await {
+        let lost = match follower.follow(line.connection()).await {
             Ok(()) => return Ok(()),
             Err(Stop::Failed(why)) => return Err(why),
             Err(Stop::Lost(why)) => why,
         };
-        let Some(machine) = far else {
-            return Err(lost.into());
+        let link = match line {
+            Line::Here(_) => return Err(lost.into()),
+            Line::There(link) => link,
         };
-        connection = tokio::select! {
-            back = crate::cli::again(machine, &lost) => back?,
+        line = tokio::select! {
+            back = crate::cli::again(link, lost) => Line::There(back?),
             () = follower.output.closed() => return Ok(()),
         };
     }

@@ -10,13 +10,13 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Exit, Machine, News, PaneName, Reason, Role, Size, Status, Stream,
+    Error, Exit, Link, Machine, News, PaneName, Reason, Refused, Size, Status, Stream,
 };
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep_until};
 
-use crate::cli::{Done, Failure, clean, clean_lines, exit_code, how_it_ended};
+use crate::cli::{Done, Failure, Line, clean, clean_lines, exit_code, how_it_ended};
 use filter::Filter;
 use keys::{Keys, Typed};
 use tty::Tty;
@@ -105,17 +105,13 @@ pub fn check(words: &[OsString], is_far: bool) -> Result<(), Failure> {
     }
 }
 
-/// Attaches, and gives how it ended when the terminal is back as it was. `far`: the machine of the
-/// pane, when it is another one. A lost connection then comes back.
-pub async fn run(
-    connection: Connection,
-    pane: PaneName,
-    far: Option<&Machine>,
-) -> Result<Done, Error> {
+/// Attaches, and gives how it ended when the terminal is back as it was. A lost connection to another
+/// machine comes back.
+pub async fn run(mut line: Line, pane: PaneName) -> Result<Done, Error> {
     let cannot = |e| Error::Lost(format!("cannot use this terminal: {e}"));
     let mut tty = Tty::open().map_err(cannot)?;
     let from = std::env::var("KEA_PANE").ok();
-    let stream = connection
+    let stream = (line.connection())
         .attach(pane.clone(), Some(tty.size()), from.clone())
         .await?;
     // Before the terminal changes, so that no signal finds it changed.
@@ -133,14 +129,17 @@ pub async fn run(
     };
     let end = loop {
         let end = attached.go(&mut signals).await;
-        let lost = match (end, far) {
-            (End::Lost(error), Some(machine)) if error.is_lost() => (machine, error.to_string()),
-            (End::Over(Reason::Stopped, why), Some(machine)) => (machine, why),
+        let (link, lost) = match (end, line) {
+            (End::Lost(error), Line::There(link)) if error.is_lost() => (link, error),
+            (End::Over(Reason::Stopped, why), Line::There(link)) => {
+                (link, refused(Reason::Stopped, why))
+            }
             (end, _) => break end,
         };
-        if let Err(end) = attached.away(&mut signals, lost, &pane, &from).await {
-            break end;
-        }
+        line = match attached.away(&mut signals, link, lost, &pane, &from).await {
+            Ok(link) => Line::There(link),
+            Err(end) => break end,
+        };
     };
     // The filter counts what it passed, so the terminal must have all of that.
     let mut last = std::mem::take(&mut attached.out);
@@ -152,10 +151,7 @@ pub async fn run(
             text: format!("The program {}.\n", how_it_ended(exit)),
             code: exit_code(exit),
         }),
-        End::Over(reason, why) => {
-            let id = None;
-            Err(Error::Refused(kea_client::Refused { id, reason, why }))
-        }
+        End::Over(reason, why) => Err(refused(reason, why)),
         End::Lost(error) => Err(error),
         End::Signal(signal) => Ok(Done {
             text: String::new(),
@@ -166,6 +162,11 @@ pub async fn run(
             code: exit_code(Exit::Signal(libc::SIGHUP)),
         }),
     }
+}
+
+fn refused(reason: Reason, why: String) -> Error {
+    let id = None;
+    Error::Refused(Refused { id, reason, why })
 }
 
 struct Signals {
@@ -289,33 +290,36 @@ impl Attached<'_> {
     async fn away(
         &mut self,
         signals: &mut Signals,
-        (machine, lost): (&Machine, String),
+        link: Link,
+        lost: Error,
         pane: &PaneName,
         from: &Option<String>,
-    ) -> Result<(), End> {
+    ) -> Result<Link, End> {
         let Signals { resized, ends, .. } = signals;
         (self.keys, self.picture) = (Keys::default(), 0);
+        let machine = &link.machine().clone();
         let (tell, mut told) = watch::channel(format!("{lost}\nTrying again."));
         let asked = self.size;
         let back = async {
+            let (mut link, mut lost) = (link, lost);
             loop {
-                let connection = machine.reconnect(Role::CommandLine, |status| {
+                let back = link.again(lost, |status| {
                     if let Status::Waiting { pause, why, .. } = status {
                         let next = format!("The next try is in {} s.", pause.as_secs_f32());
                         tell.send_replace(format!("{why}\n{next}"));
                     }
                 });
-                let connection = connection.await?;
-                match connection
+                link = back.await?;
+                let stream = (link.connection())
                     .attach(pane.clone(), Some(asked), from.clone())
-                    .await
-                {
+                    .await;
+                match stream {
                     // It was lost again, or that server just looks for its workers.
                     Err(why) if why.is_lost() || is_early(&why) => {
                         tell.send_replace(format!("{why}\nTrying again."));
-                        sleep(SHORTLY).await;
+                        lost = why;
                     }
-                    attached => return attached,
+                    stream => return stream.map(|stream| (link, stream)),
                 }
             }
         };
@@ -331,17 +335,18 @@ impl Attached<'_> {
                     Err(_) => return Err(End::NoTerminal),
                 },
                 back = &mut back => {
-                    self.stream = back.map_err(|error| match error {
+                    let (link, stream) = back.map_err(|error| match error {
                         Error::Refused(refused) => End::Over(refused.reason, refused.why),
                         error => End::Lost(error),
                     })?;
+                    self.stream = stream;
                     self.view = View::Shows;
                     self.keys = Keys::default();
                     if self.size != asked {
                         self.stream.input.resize(self.size);
                         self.view = View::Resizes(Instant::now() + SHORTLY);
                     }
-                    return Ok(());
+                    return Ok(link);
                 }
                 typed = tty.read(4096) => match typed {
                     Ok(bytes) if !bytes.is_empty() => match self.keys.read(&bytes) {

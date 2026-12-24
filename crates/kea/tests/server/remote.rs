@@ -102,9 +102,25 @@ impl Near<'_> {
     /// One that does not work: its exit code, and the reason and the text of its error.
     pub fn fails(&self, args: &[&str]) -> (i32, String, String) {
         let out = self.kea(&[&["--on", "pc", "--json"], args].concat());
-        let error: Value = serde_json::from_slice(&out.stderr).expect("an error is JSON");
+        // The line of the first contact can be before it.
+        let said = String::from_utf8(out.stderr).unwrap();
+        let error = said.lines().last().expect("it says why");
+        let error: Value = serde_json::from_str(error).expect("an error is JSON");
         let text = |name: &str| error["error"][name].as_str().unwrap().to_owned();
         (out.status.code().unwrap(), text("reason"), text("message"))
+    }
+
+    /// This address leads to another Kea, which has this home.
+    fn leads_to(&self, address: &str, other: &Home) {
+        let places = other.path.join(".local/bin");
+        fs::create_dir_all(&places).unwrap();
+        symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();
+        let (home, theirs) = (other.path.display(), other.profile());
+        let script = format!(
+            r#"command=$(echo "$command" | sed 's/--profile [^ ]*/--profile {theirs}/')
+            exec env -i HOME="{home}" PATH=/usr/bin:/bin XDG_STATE_HOME="{home}/state" sh -c "$command""#
+        );
+        self.host(address, &script);
     }
 
     pub fn tried(&self) -> Vec<String> {
@@ -162,6 +178,16 @@ impl Near<'_> {
     fn remembered(&self) -> Option<String> {
         fs::read_to_string(self.known()).ok()
     }
+}
+
+/// A piece of shell that prints the hello of a server that speaks the versions from `oldest` on.
+fn says_hello(machine: &str, version: u32, oldest: u32) -> String {
+    let hello = format!(
+        r#"{{"versions":{{"version":{version},"oldest":{oldest}}},"role":"server","machine":"{}","build":"7.7.7"}}"#,
+        machine.trim()
+    );
+    let length = hello.len() + 1;
+    format!("printf '\\000\\000\\000\\{length:03o}\\001%s' '{hello}'")
 }
 
 #[test]
@@ -327,6 +353,39 @@ fn a_server_of_another_version_is_named_with_both_versions() {
     for part in ["too old", "7.7.7", "8 to 9", "1 to 1"] {
         assert!(why.contains(part), "{why}");
     }
+}
+
+/// Two addresses are normal, and an update of one side is a normal day.
+#[test]
+fn a_version_that_does_not_fit_is_the_answer_also_with_two_addresses() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["home", "pc"]);
+    let real = fs::read_to_string(far.folder().join("machine")).unwrap();
+    let is_named = |why: &str| {
+        for part in ["too old", "7.7.7", "8 to 9", "1 to 1"] {
+            assert!(why.contains(part), "{why}");
+        }
+    };
+    near.host("home", "echo closed >&2; exit 255");
+    near.host("pc", &says_hello(&real, 9, 8));
+    // First when nobody knows yet which one is right.
+    let (code, reason, why) = near.fails(&["project", "list"]);
+    assert_eq!((code, &*reason), (1, "failed"));
+    is_named(&why);
+    near.host("pc", "far");
+    let mut follow = near.command(env!("CARGO_BIN_EXE_kea"));
+    follow.args(["events", "--on", "pc"]);
+    follow.stdout(fs::File::create(near.path.join("events")).unwrap());
+    let mut follow = follow.stderr(Stdio::piped()).spawn().unwrap();
+    eventually("it follows", || {
+        !fs::read(near.path.join("events")).unwrap().is_empty()
+    });
+    near.host("pc", &says_hello(&real, 9, 8));
+    near.signal_ssh("-KILL");
+    eventually("it ends by itself", || follow.try_wait().unwrap().is_some());
+    let out = follow.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    is_named(&String::from_utf8(out.stderr).unwrap());
 }
 
 /// This is what keeps typed text from the wrong machine.
@@ -506,9 +565,10 @@ fn an_attached_pane_comes_back_and_gets_no_key_from_between() {
 
         server.kill();
         person.shows(AWAY).await;
-        // It is not started for this.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!far.kea(&["events"]).status.success());
+        // A try finds none, and starts none.
+        let says = |rows: &[String]| rows.iter().any(|row| row.contains("no Kea server runs"));
+        person.until(says).await;
+        assert!(!far.folder().join("server.log").exists());
         let server = far.serve();
         person.until(|rows| rows == ["ready"]).await;
         person.input.send(b"d").await;
@@ -524,23 +584,54 @@ fn an_attached_pane_comes_back_and_gets_no_key_from_between() {
     });
 }
 
+/// Also when somebody forgets the machine in the middle: then any Kea is right for a new connection.
 #[test]
 fn a_pane_comes_back_only_from_the_same_kea() {
     let (far, _server) = home();
     let near = Near::new(&far, &["pc"]);
     let here = near.serve();
     let pane = tab(&far, TYPED);
+    let (other, _other_server) = home();
+    assert_eq!(tab(&other, TYPED), pane);
+    eventually("it is ready", || other.path.join("typed").exists());
     block_on(async {
         let mut person = near.person(&here, pane).await;
         person.shows("ready").await;
         near.cut();
         person.shows(AWAY).await;
-        fs::write(near.known(), "0123456789abcdef".repeat(2)).unwrap();
-        near.host("pc", "far");
-        person.shows("code 125").await;
+        let forgot = near.kea(&["machine", "forget", "pc"]);
+        assert!(forgot.status.success());
+        near.leads_to("pc", &other);
+        let ended = |rows: &[String]| rows.contains(&"code 125".to_owned());
+        person.until(|rows| ended(rows) || rows == ["ready"]).await;
+        person.input.send(b"secret").await;
+        person.until(ended).await;
         let rows = person.rows().join("");
-        assert!(rows.contains("kea machine forget pc"), "{rows}");
+        assert!(rows.contains("another Kea answered"), "{rows}");
     });
+    assert_eq!(fs::read_to_string(other.path.join("typed")).unwrap(), "");
+    assert_eq!(near.remembered(), None, "it is not learned by itself");
+}
+
+/// `ssh` works each time, so nothing but the short life of its connection says that something is wrong.
+#[test]
+fn a_far_side_that_ends_after_its_hello_is_asked_with_growing_pauses() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.run(&["project", "list"]);
+    near.tried();
+    let real = near.remembered().unwrap();
+    near.host("pc", &format!("{}; exit 255", says_hello(&real, 1, 1)));
+    let mut follow = near.command(env!("CARGO_BIN_EXE_kea"));
+    follow.args(["events", "--on", "pc"]);
+    let follow = follow.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut follow = follow.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+    // At 0, 0, 0.5, 1.5, and 3.5 seconds.
+    let tried = near.tried().len();
+    assert!((3..=5).contains(&tried), "{tried}");
 }
 
 /// The near machine sleeps, so nothing tells the far server that its client is gone.

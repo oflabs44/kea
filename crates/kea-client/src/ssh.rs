@@ -21,8 +21,10 @@ use crate::machine::{Machine, Start};
 /// - No shared connection (`ControlMaster`): after a sleep, a dead one would hold up each new one.
 /// - `ServerAlive`: only for an `ssh` that is left alone, when this process ended while the network was
 ///   gone. While it runs, the connection finds that out itself, and sooner.
+/// - `StdinNull` and `SessionType`: a person can have set them for a host that only forwards ports. Then
+///   nothing would reach `kea connect`, or it would not run. Both are as old as OpenSSH 8.7.
 /// - The rest: nothing of a normal login, such as forwarded ports or keys, comes along.
-const OPTIONS: [&str; 14] = [
+const OPTIONS: [&str; 16] = [
     "-T",
     "-a",
     "-x",
@@ -34,6 +36,8 @@ const OPTIONS: [&str; 14] = [
     "-oClearAllForwardings=yes",
     "-oPermitLocalCommand=no",
     "-oRemoteCommand=none",
+    "-oStdinNull=no",
+    "-oSessionType=default",
     "-oServerAliveInterval=5",
     "-oServerAliveCountMax=3",
     // The end of the options. The address comes next.
@@ -141,7 +145,7 @@ impl Ssh {
     }
 
     /// Why it ended before the far server said hello. `noise`: what came in the place of that.
-    pub async fn failed(&mut self, noise: &[u8]) -> Failed {
+    pub async fn failed(&mut self, address: &str, noise: &[u8]) -> Failed {
         let code = self.ended().await.map(|status| status.code());
         let said = self.said();
         let noise = String::from_utf8_lossy(noise).trim().to_owned();
@@ -161,6 +165,9 @@ impl Ssh {
             ),
             Some(Some(USAGE)) => {
                 format!("the 'kea' there does not know 'kea connect', so it must be updated: {all}")
+            }
+            Some(Some(SSH_FAILED)) if said.contains("Host key verification failed") => {
+                format!("{all}\nRun `ssh {address}` once yourself.")
             }
             Some(Some(SSH_FAILED)) => all,
             Some(Some(code)) => format!("it ended with code {code}: {all}"),

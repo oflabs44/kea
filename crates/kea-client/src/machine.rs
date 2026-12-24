@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use kea_protocol::client::Role;
 use kea_protocol::hello::{Hello, MachineId};
+use tokio::net::UnixStream;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
@@ -27,21 +28,45 @@ const HEAD_START: Duration = Duration::from_secs(1);
 /// The longest pause between two tries.
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
 
-/// A connection to a machine that comes back by itself: every state that it can have. It begins with
-/// `Trying` when one was lost. `Trying` becomes `Connected`, `Waiting`, or `Over`, and `Waiting` becomes
-/// `Trying`. The other two are the end.
+/// A connection that has lived for this long is a good one: when it is lost, the pauses begin anew. As long as
+/// the longest pause, so a far side that is sick is never asked more often than one that is dead.
+const LIVES: Duration = LONGEST_PAUSE;
+
+/// The way back to a machine: every state that it can have. A [`Link`] that was lost begins with `Trying`, or
+/// with `Waiting` when it did not live long after the last way back. `Trying` becomes `Connected`,
+/// `Waiting`, or `Over`, and `Waiting` becomes `Trying`. The other two are the end of this way.
 pub enum Status {
     /// The try with this number, from 1 on.
     Trying(u32),
-    /// The try with this number failed. The next one begins after the pause.
+    /// The try with this number failed, or its connection was lost soon. The next one begins after the pause.
     Waiting {
         tried: u32,
         pause: Duration,
         why: Error,
     },
-    Connected(Connection),
+    Connected(Link),
     /// No try can help: another Kea is there now, or one side needs an update.
     Over(Error),
+}
+
+/// A connection to another machine that can come back, always to the same Kea. It counts the tries, also
+/// over several ways back, so that nothing asks a far side that is sick again and again.
+pub struct Link {
+    machine: Machine,
+    role: Role,
+    connection: Connection,
+    since: Instant,
+    /// The tries since the last connection that lived. The first one of all has none.
+    tried: u32,
+}
+
+/// Which Kea a new connection has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contact {
+    /// The first one that was met there. It is remembered from now on.
+    First,
+    /// The one that is remembered.
+    Known,
 }
 
 /// Whether a server may be started there. Only for a command that somebody gave, and never for a
@@ -111,7 +136,23 @@ impl Machine {
 
     /// Connects over the first address where the right server answers. Needs a tokio runtime, as
     /// [`Connection::open`]. With an error, nothing was asked there, so it can be tried again.
-    pub async fn connect(&self, role: Role, start: Start) -> Result<Connection, Error> {
+    pub async fn connect(&self, role: Role, start: Start) -> Result<(Connection, Contact), Error> {
+        let known = self.identity().map_err(Error::Unreachable)?;
+        let met = self.meet(role, start, known.as_ref()).await?;
+        let contact = match known {
+            Some(_) => Contact::Known,
+            None => self.remember(&met.machine)?,
+        };
+        Ok((met.begin(), contact))
+    }
+
+    /// `expected`: the only Kea that is right.
+    async fn meet(
+        &self,
+        role: Role,
+        start: Start,
+        expected: Option<&MachineId>,
+    ) -> Result<Met, Error> {
         let mut left = self.addresses.iter();
         let mut tries = JoinSet::new();
         let mut failed = Vec::new();
@@ -133,51 +174,20 @@ impl Machine {
                 }
                 Some(tried) = tries.join_next() => {
                     let (address, met) = tried.map_err(|e| Error::Lost(e.to_string()))?;
-                    match met.and_then(|(connection, id)| self.check(&id).map(|()| connection)) {
-                        Ok(connection) => return Ok(connection),
-                        Err(error) => failed.push((address, error)),
-                    }
+                    // Before anything is sent to it.
+                    let error = match (met, expected) {
+                        (Ok(met), Some(right)) if met.machine != *right => another(&met.machine, right),
+                        (Ok(met), _) => return Ok(met),
+                        (Err(error), _) => error,
+                    };
+                    failed.push((address, error));
                     next = Instant::now();
                 }
             }
         }
     }
 
-    /// Connects again, for as long as it takes, and tells each state. It starts no server there. What was
-    /// asked on the connection before is not asked again: only the caller knows if it may be.
-    pub async fn reconnect(&self, role: Role, tell: impl Fn(&Status)) -> Result<Connection, Error> {
-        let mut status = Status::Trying(1);
-        loop {
-            tell(&status);
-            status = match status {
-                Status::Trying(tried) => match self.connect(role.clone(), Start::Never).await {
-                    Ok(connection) => Status::Connected(connection),
-                    Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
-                        Status::Over(why)
-                    }
-                    // Also a refused key: after a sleep, a program that keeps keys can be locked.
-                    Err(why) => Status::Waiting {
-                        tried,
-                        pause: pause(tried),
-                        why,
-                    },
-                },
-                Status::Waiting { tried, pause, .. } => {
-                    sleep(pause).await;
-                    Status::Trying(tried.saturating_add(1))
-                }
-                Status::Connected(connection) => return Ok(connection),
-                Status::Over(why) => return Err(why),
-            }
-        }
-    }
-
-    async fn over(
-        &self,
-        address: &str,
-        role: Role,
-        start: Start,
-    ) -> Result<(Connection, MachineId), Error> {
+    async fn over(&self, address: &str, role: Role, start: Start) -> Result<Met, Error> {
         let cannot = |e: io::Error| Error::Unreachable(format!("cannot run ssh: {e}"));
         let (mut stream, mut ssh) = Ssh::start(self, address, start).map_err(cannot)?;
         let mut buffer = Vec::new();
@@ -189,7 +199,7 @@ impl Machine {
         let Hello { machine, .. } = match timeout(limit, greeted).await {
             Ok(Ok(hello)) => hello,
             Ok(Err(Error::Ended(_))) => {
-                return Err(match ssh.failed(&buffer).await {
+                return Err(match ssh.failed(address, &buffer).await {
                     Failed::NoServer => Error::NoServer,
                     Failed::Other(why) => Error::Unreachable(why),
                 });
@@ -200,42 +210,35 @@ impl Machine {
                 return Err(Error::Unreachable(why.trim_end().to_owned()));
             }
         };
-        ssh.works();
-        Ok((
-            Connection::begin(stream, buffer, Carrier::Ssh(ssh)),
+        Ok(Met {
+            stream,
+            buffer,
+            ssh,
             machine,
-        ))
+        })
     }
 
-    /// Whether this is the Kea that was there before. The first one is remembered.
-    fn check(&self, met: &MachineId) -> Result<(), Error> {
-        let cannot = |why: String| Error::Unreachable(why);
-        let known = match self.identity().map_err(cannot)? {
-            Some(known) => known,
-            None => {
-                remember(&self.known, met).map_err(|e| {
-                    cannot(format!(
-                        "cannot remember it in {}: {e}",
-                        self.known.display()
-                    ))
-                })?;
-                // Another command can have been first.
-                self.identity().map_err(cannot)?.unwrap_or(met.clone())
-            }
-        };
-        match known == *met {
-            true => Ok(()),
-            false => Err(Error::WrongMachine(format!(
-                "another Kea answered: {}, and not {}",
-                String::from(met.clone()),
-                String::from(known)
-            ))),
+    /// The first Kea that was met. Another command can have been first meanwhile.
+    fn remember(&self, met: &MachineId) -> Result<Contact, Error> {
+        let is_new = remember(&self.known, met).map_err(|e| {
+            let path = self.known.display();
+            Error::Unreachable(format!("cannot remember it in {path}: {e}"))
+        })?;
+        if is_new {
+            return Ok(Contact::First);
+        }
+        match self.identity().map_err(Error::Unreachable)? {
+            Some(known) if known != *met => Err(another(met, &known)),
+            _ => Ok(Contact::Known),
         }
     }
 
-    /// One error for all addresses. It is only then more than "unreachable" when no address can still turn
-    /// out to be the right one.
-    fn no_way(&self, failed: Vec<(String, Error)>) -> Error {
+    /// One error for all addresses. An update helps whatever the others said. It is only then "wrong" when no
+    /// address can still turn out to be the right one.
+    fn no_way(&self, mut failed: Vec<(String, Error)>) -> Error {
+        if let Some(at) = failed.iter().position(|(_, e)| e.needs_update()) {
+            return failed.swap_remove(at).1;
+        }
         if failed.iter().any(|(_, e)| matches!(e, Error::NoServer)) {
             return Error::NoServer;
         }
@@ -246,19 +249,111 @@ impl Machine {
             .collect();
         if any {
             why += &format!(
-                "\nNothing was sent to the other Kea. If the one on {0} is a new one, remember it with: \
-                 kea machine forget {0}",
+                "\nThe other Kea was asked nothing. When no server ran there, one can have been started. If \
+                 the one on {0} is a new one, remember it with: kea machine forget {0}",
                 self.name
             );
         }
-        match <[_; 1]>::try_from(failed) {
-            Ok([(_, error)]) if error.needs_update() => error,
-            _ if all => {
-                Error::WrongMachine(format!("this is not the {} from before:{why}", self.name))
-            }
-            _ => Error::Unreachable(format!("cannot reach {}:{why}", self.name)),
+        match all {
+            true => Error::WrongMachine(format!("this is not the {} from before:{why}", self.name)),
+            false => Error::Unreachable(format!("cannot reach {}:{why}", self.name)),
         }
     }
+}
+
+/// A server that said hello, and nobody asked anything yet. When it is dropped, its `ssh` ends.
+struct Met {
+    stream: UnixStream,
+    buffer: Vec<u8>,
+    ssh: Ssh,
+    machine: MachineId,
+}
+
+impl Met {
+    /// Only for the right one: from now on, something is sent.
+    fn begin(mut self) -> Connection {
+        self.ssh.works();
+        let carrier = Carrier::Ssh(self.ssh);
+        Connection::begin(self.stream, self.buffer, carrier, self.machine)
+    }
+}
+
+impl Link {
+    pub fn new(machine: Machine, role: Role, connection: Connection) -> Link {
+        Link {
+            machine,
+            role,
+            connection,
+            since: Instant::now(),
+            tried: 0,
+        }
+    }
+
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// Connects again, for as long as it takes, and tells each state. It starts no server there, and only the
+    /// Kea of before is right, whatever is remembered by now. What was asked on the connection before is
+    /// not asked again: only the caller knows if it may be.
+    pub async fn again(self, lost: Error, mut tell: impl FnMut(&Status)) -> Result<Link, Error> {
+        let Link {
+            machine,
+            role,
+            connection,
+            since,
+            tried,
+        } = self;
+        let mut status = match tried {
+            1.. if since.elapsed() < LIVES => Status::Waiting {
+                tried,
+                pause: pause(tried),
+                why: lost,
+            },
+            _ => Status::Trying(1),
+        };
+        loop {
+            tell(&status);
+            status = match status {
+                Status::Trying(tried) => {
+                    let expected = Some(&connection.machine);
+                    match machine.meet(role.clone(), Start::Never, expected).await {
+                        Ok(met) => Status::Connected(Link {
+                            machine: machine.clone(),
+                            role: role.clone(),
+                            connection: met.begin(),
+                            since: Instant::now(),
+                            tried,
+                        }),
+                        Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
+                            Status::Over(why)
+                        }
+                        // Also a refused key: after a sleep, a program that keeps keys can be locked.
+                        Err(why) => Status::Waiting {
+                            tried,
+                            pause: pause(tried),
+                            why,
+                        },
+                    }
+                }
+                Status::Waiting { tried, pause, .. } => {
+                    sleep(pause).await;
+                    Status::Trying(tried.saturating_add(1))
+                }
+                Status::Connected(link) => return Ok(link),
+                Status::Over(why) => return Err(why),
+            }
+        }
+    }
+}
+
+fn another(met: &MachineId, expected: &MachineId) -> Error {
+    let [met, expected] = [met, expected].map(|id| String::from(id.clone()));
+    Error::WrongMachine(format!("another Kea answered: {met}, and not {expected}"))
 }
 
 /// Half a second, and then each time twice as long.
@@ -267,8 +362,8 @@ fn pause(tried: u32) -> Duration {
     pause.min(LONGEST_PAUSE)
 }
 
-/// Whole or not at all, and never in the place of one that is there.
-fn remember(path: &Path, id: &MachineId) -> io::Result<()> {
+/// Whole or not at all, and never in the place of one that is there. Whether it is there only now.
+fn remember(path: &Path, id: &MachineId) -> io::Result<bool> {
     let folder = path.parent().expect("it is in the folder of the profile");
     let of_profile = folder.parent().expect("the same");
     if let Some(around) = of_profile.parent() {
@@ -286,8 +381,8 @@ fn remember(path: &Path, id: &MachineId) -> io::Result<()> {
         .open(&new)?;
     writeln!(file, "{}", String::from(id.clone()))?;
     let linked = match fs::hard_link(&new, path) {
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
-        linked => linked,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        linked => linked.map(|()| true),
     };
     fs::remove_file(&new)?;
     linked

@@ -47,6 +47,7 @@ pub fn run(profile: &Profile, start: Start) -> ExitCode {
         Err(
             Failure::Usage(why)
             | Failure::Other(why)
+            | Failure::Lost(why)
             | Failure::Refused(_, why)
             | Failure::NoWay(_, why),
         ) => (1, why),

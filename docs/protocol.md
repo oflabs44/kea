@@ -505,14 +505,14 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 
 #### Coming back
 
-`kea-client` connects again by itself (`Machine::reconnect`): at once, and then with pauses of 0.5, 1, 2, 4, 8, and 10 seconds, without an end. Only another Kea in that place, or versions that do not fit, end it. A refused key does not, because a program that keeps keys can be locked after a sleep. **It never starts a server**, or it would undo a `server.stop`.
+`kea-client` connects again by itself (`Link::again`): at once, and then with pauses of 0.5, 1, 2, 4, 8, and 10 seconds, without an end. The pauses go on growing when the new connection is lost too, and begin anew after one that lived for 10 seconds. So a far side that is sick does not get one sign-in after the other. Only another Kea at every address, or a version that does not fit, ends it. The right one is that of the lost connection, also when somebody forgot the machine meanwhile. A refused key does not, because a program that keeps keys can be locked after a sleep. **It never starts a server**, or it would undo a `server.stop`.
 
 | | While it is away | After it |
 | --- | --- | --- |
 | `kea attach` | Says so, with the reason. A key makes a bell, and is **dropped**: nobody would see what it does later. `Ctrl+Q` twice leaves | A new picture. Input that was on its way is not sent again: [nobody knows if it arrived](#input) |
 | `kea events` | A line on the error output | `events.subscribe` with the last `run` and `revision`. So nothing is missing, but several changes come as one. After a new start of the server, `--json` prints everything again, with a new `run` |
-| `kea wait` | A line on the error output. The time of `--timeout` goes on | Asks again with the time that is left. If the pane is gone meanwhile, nobody knows how it ended: 125 |
-| Every other command | It ends with an error. Nobody knows if it was done | |
+| `kea wait` | A line on the error output. The time of `--timeout` goes on. It counts from the start of the command, so also what it takes to connect | Asks again with the time that is left. If the pane is gone meanwhile, nobody knows how it ended: 125 |
+| Every other command | It ends with exit code 1, and `--json` has the reason `lost`. Nobody knows if it was done, so look before you do it again | |
 
 A connection to a server of the same machine does not come back: there, a lost server is one that somebody ended.
 
@@ -591,7 +591,7 @@ These need no stream, so that a script or an agent can do them with one command 
 | --- | --- |
 | 0 to 255 | The code of the program |
 | 128 and the number | A signal ended it, such as 137 for `kill` |
-| 124 | The time was over, and the program still runs |
+| 124 | The time was over: the program still runs, or its machine was not reached |
 | 125 | Kea could not wait, or nobody saw how it ended |
 
 A program can also end with 124, 125, or more than 128 by itself. Where that counts, take `--json`: the result `{"exit":{"code":124}}` goes to stdout, and an error goes to stderr. `env`, `timeout`, and shells have the same numbers.

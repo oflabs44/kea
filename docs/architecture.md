@@ -148,7 +148,7 @@ profile = "dev"
 
 - **Addresses** go to `ssh` in this order. The next one begins when the one before failed, or after 1 second, so a dead one does not cost its whole 10 seconds. Keys, ports, and ways around, such as a Cloudflare tunnel, are in `~/.ssh/config`.
 - **`kea`** is only for a place where Kea does not look. It looks on the PATH, which is short for a command over SSH, and then in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
-- **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before anything is sent, so nobody types into the wrong machine. `kea machine forget <name>` is for a machine that really has a new Kea.
+- **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before it is asked anything, so nobody types into the wrong machine. A command that needs a server can still start one there, when none ran. `kea machine forget <name>` is for a machine that really has a new Kea.
 
 **What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 come later. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
 

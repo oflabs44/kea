@@ -24,6 +24,7 @@ pub use kea_protocol::client::{
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
+pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Reason, Refused};
@@ -39,7 +40,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
-pub use machine::{Machine, Start, Status};
+pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use stream::{Input, News, Output, Stream};
 use task::{Carrier, Job, Listener, Shared, Task};
@@ -53,6 +54,8 @@ const HELLO: Duration = Duration::from_secs(5);
 pub struct Connection {
     jobs: mpsc::UnboundedSender<Job>,
     shared: Arc<Shared>,
+    /// Which Kea it is.
+    machine: MachineId,
 }
 
 /// The changes of the state, for the one who subscribed.
@@ -167,7 +170,10 @@ impl Connection {
         let mut buffer = Vec::new();
         let greeted = greet(&mut stream, &mut buffer, role, Expects::Hello);
         match tokio::time::timeout(HELLO, greeted).await {
-            Ok(Ok(_)) => Ok(Connection::begin(stream, buffer, Carrier::Socket)),
+            Ok(Ok(hello)) => {
+                let machine = hello.machine;
+                Ok(Connection::begin(stream, buffer, Carrier::Socket, machine))
+            }
             Ok(Err(Error::Ended(_))) => Err(Error::NoServer),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(Error::Lost("it does not answer".to_owned())),
@@ -175,7 +181,12 @@ impl Connection {
     }
 
     /// After the hellos. `buffer`: what came after that of the server.
-    fn begin(stream: UnixStream, buffer: Vec<u8>, carrier: Carrier) -> Connection {
+    fn begin(
+        stream: UnixStream,
+        buffer: Vec<u8>,
+        carrier: Carrier,
+        machine: MachineId,
+    ) -> Connection {
         let (jobs, todo) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
         let task = Task::new(
@@ -187,7 +198,16 @@ impl Connection {
             shared.clone(),
         );
         tokio::spawn(task.run());
-        Connection { jobs, shared }
+        Connection {
+            jobs,
+            shared,
+            machine,
+        }
+    }
+
+    /// Which Kea it is.
+    pub fn identity(&self) -> &MachineId {
+        &self.machine
     }
 
     /// Every command of the server.
@@ -253,7 +273,7 @@ impl Changes {
     /// Waits for the next change. Several that came since the last one are one. It can be dropped
     /// at any moment without losing one.
     pub async fn next(&mut self) -> Result<Changed, Error> {
-        let Changes(Connection { jobs, shared }) = self;
+        let Changes(Connection { jobs, shared, .. }) = self;
         loop {
             if let Some(changed) = shared.changes.take() {
                 return Ok(changed);
