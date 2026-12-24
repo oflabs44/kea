@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::worker::Time;
 
@@ -53,6 +53,14 @@ pub fn now() -> Time {
     // SAFETY: Writes to a local. It cannot fail: both systems have the clock.
     unsafe { libc::clock_gettime(CLOCK, &mut time) };
     Time(time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
+}
+
+/// A moment on that clock, for whoever has another one.
+pub fn seconds_since_1970(time: Time) -> u64 {
+    let ago = Duration::from_millis(now().0.saturating_sub(time.0));
+    let then = SystemTime::now() - ago;
+    then.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// How long one thread has used a processor, for another thread to ask.

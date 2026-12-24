@@ -18,7 +18,7 @@ use std::time::Duration;
 use kea_protocol::frame;
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{ProjectId, WorkerId, WorkerState};
+use kea_protocol::state::{ProjectId, Reported, WorkerId, WorkerState};
 use kea_protocol::worker::{
     Answer, Ask, FromWorker, Input, Kind, Listed, Place, ProgramId, ProgramState, Request, Size,
     Start, Started, State, Tell, Time, Told, Unread, VERSIONS,
@@ -106,6 +106,8 @@ enum Job {
     Reset(ProgramId, Reply<()>),
     /// A picture of a terminal, for the next server.
     Keep(Kept),
+    /// What a program says that it does.
+    Reports(ProgramId, Option<Reported>),
     /// Somebody ends the program, so its screen gets nothing more.
     LeaveScreen(ProgramId),
     /// The engine is done with everything of a program before this place.
@@ -170,7 +172,13 @@ impl Job {
             }
             // The next one sends a job again.
             Job::TakeSize(program, sizes) => drop(sizes.take(program)),
-            Job::End(..) | Job::Say(_) | Job::Keep(_) | Job::Took(..) | Job::LeaveScreen(_) => {}
+            // The engine says a status again with each connection.
+            Job::End(..)
+            | Job::Say(_)
+            | Job::Keep(_)
+            | Job::Took(..)
+            | Job::Reports(..)
+            | Job::LeaveScreen(_) => {}
         }
     }
 }
@@ -192,9 +200,11 @@ impl Link {
     #[cfg(test)]
     pub fn to_nobody() -> (Link, impl FnMut() -> Option<Vec<u8>>) {
         let (give, mut jobs) = mpsc::unbounded_channel();
-        let said = move || match jobs.try_recv() {
-            Ok(Job::Say(Said { bytes, .. }) | Job::Keep(Kept { bytes, .. })) => Some(bytes),
-            _ => None,
+        let said = move || {
+            std::iter::from_fn(|| jobs.try_recv().ok()).find_map(|job| match job {
+                Job::Say(Said { bytes, .. }) | Job::Keep(Kept { bytes, .. }) => Some(bytes),
+                _ => None,
+            })
         };
         (Link::new(give), said)
     }
@@ -261,6 +271,10 @@ impl Link {
 
     pub fn keep(&self, kept: Kept) {
         let _ = self.jobs.send(Job::Keep(kept));
+    }
+
+    pub fn reports(&self, program: ProgramId, reported: Option<Reported>) {
+        let _ = self.jobs.send(Job::Reports(program, reported));
     }
 
     pub fn say(&self, said: Said) {
@@ -768,6 +782,11 @@ impl Talk<'_> {
                 return self.took(program, given.unwrap_or(Place(0))).await;
             }
             Job::Took(program, at) => return self.took(program, at).await,
+            Job::Reports(program, reported) => {
+                let (core, id) = (&self.task.core, &self.task.id);
+                core.learn(|model| model.program_reports(id, program, reported));
+                return Ok(());
+            }
             Job::Type(bytes, stream) => return self.types(&bytes, &stream).await,
             Job::Send(program, bytes, reply) => {
                 let input = Input {

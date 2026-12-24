@@ -60,6 +60,9 @@ pub struct State {
     /// Every worker that the server knows of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
+    /// Of each pane whose program says what it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<PaneStatus>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose
@@ -234,6 +237,63 @@ pub enum Life {
     Ending,
     /// Its worker is gone, or does not have it. Nobody saw how it ended.
     Lost,
+}
+
+/// What the program of a pane says that it does. It is not in the [`Pane`], because it changes often
+/// and is never saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneStatus {
+    pub pane: PaneId,
+    #[serde(flatten)]
+    pub reported: Reported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    #[serde(flatten)]
+    pub status: Status,
+    /// In seconds since 1970, because the reader can be on another machine. `None`: since before the
+    /// server started, and nobody knows more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The states of the Program Status Protocol (OSC 7501). A program goes from any to any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    Idle,
+    Working,
+    /// It waits for the person.
+    Blocked {
+        /// `None`: it did not say for what.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<Need>,
+    },
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    Permission,
+    Question,
+    /// A sign-in.
+    Auth,
+}
+
+/// A pane whose program says what it does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub project: ProjectId,
+    /// The name of the project.
+    pub name: String,
+    /// `None`: the pane is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabId>,
+    #[serde(flatten)]
+    pub status: PaneStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

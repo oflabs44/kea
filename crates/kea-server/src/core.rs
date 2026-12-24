@@ -285,7 +285,13 @@ impl Core {
         let result = change(&mut draft)?;
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
-        if same_projects && model.workers == current.model.workers {
+        if !same_projects {
+            model.forget_statuses();
+        }
+        if same_projects
+            && model.workers == current.model.workers
+            && model.statuses == current.model.statuses
+        {
             return Ok((current.revision, Effect::Nothing, result));
         }
         model.check()?;
@@ -400,6 +406,7 @@ impl Core {
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
             workers: current.model.workers.clone(),
+            statuses: current.model.statuses.clone(),
         }
     }
 
@@ -422,6 +429,7 @@ impl Core {
             projects: projects.iter().map(|project| project.id).collect(),
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
+            statuses: current.model.statuses.clone(),
         }
     }
 }

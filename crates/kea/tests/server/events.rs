@@ -301,6 +301,7 @@ fn changed(revision: u64) -> Changed {
         projects: Vec::new(),
         changed: Vec::new(),
         workers: Vec::new(),
+        statuses: Vec::new(),
     }
 }
 

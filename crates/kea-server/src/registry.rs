@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Project, ProjectId, TabId, Worker, WorkerId};
+use kea_protocol::state::{Agent, PaneId, Project, ProjectId, TabId, Worker, WorkerId};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
 use kea_term::Key;
@@ -446,6 +446,7 @@ arguments! {
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
     Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),
+    Vec<Agent> => Kind::List(Box::new(Kind::WholeAgent)),
     Exit => Kind::Exit,
     Vec<Process> => Kind::List(Box::new(Kind::Process)),
     Vec<Text> => Kind::Program,

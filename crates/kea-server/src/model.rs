@@ -11,8 +11,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, Part, Project, ProjectId,
-    ScreenState, Tab, TabId, Terminal, Was, Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus, Part,
+    Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -121,6 +122,9 @@ pub struct Model {
     pub projects: Vec<Arc<Project>>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
+    /// What programs say that they do. It is never saved: the next server reads it again from what
+    /// the workers kept.
+    pub statuses: Vec<PaneStatus>,
 }
 
 impl Model {
@@ -557,6 +561,77 @@ impl Model {
         }
     }
 
+    /// A program says what it does, or that it has no status any more.
+    pub fn program_reports(
+        &mut self,
+        worker: &WorkerId,
+        program: ProgramId,
+        reported: Option<Reported>,
+    ) {
+        let Some((pane, state)) = self.terminal(worker, program) else {
+            return;
+        };
+        let old = self.statuses.iter().position(|status| status.pane == pane);
+        // The end of a program can come before the last that it said.
+        match (reported.filter(|_| has_status(state)), old) {
+            (Some(reported), Some(at)) => self.statuses[at].reported = reported,
+            (Some(reported), None) => self.statuses.push(PaneStatus { pane, reported }),
+            (None, Some(at)) => drop(self.statuses.remove(at)),
+            (None, None) => {}
+        }
+    }
+
+    /// A status goes with its program.
+    pub fn forget_statuses(&mut self) {
+        let mut statuses = std::mem::take(&mut self.statuses);
+        statuses.retain(|status| match self.find(status.pane) {
+            Ok((_, pane)) => {
+                matches!(&pane.content, Content::Terminal(terminal) if has_status(terminal.state))
+            }
+            Err(_) => false,
+        });
+        self.statuses = statuses;
+    }
+
+    /// The panes that have a status, in the order of the projects and tabs.
+    pub fn agents(&self) -> Vec<Agent> {
+        let mut agents = Vec::new();
+        for project in &self.projects {
+            let shown = (project.tabs.iter()).flat_map(|tab| {
+                panes(&tab.layout)
+                    .into_iter()
+                    .map(|pane| (Some(tab.id), pane))
+            });
+            let hidden = project.hidden.iter().map(|hidden| (None, &hidden.pane));
+            for (tab, pane) in shown.chain(hidden) {
+                let status = self.statuses.iter().find(|status| status.pane == pane.id);
+                agents.extend(status.map(|status| Agent {
+                    project: project.id,
+                    name: project.name.clone(),
+                    tab,
+                    status: status.clone(),
+                }));
+            }
+        }
+        agents
+    }
+
+    /// Every program that runs and has a screen.
+    pub fn running(&self) -> Vec<(WorkerId, ProgramId)> {
+        let mut running = Vec::new();
+        for (at, project) in self.projects.iter().enumerate() {
+            let Some(worker) = &project.worker else {
+                continue;
+            };
+            let programs = self.terminals(at).into_iter();
+            let programs = programs.filter(|(_, program, state)| {
+                has_status(*state) && self.takes(worker, *program).is_some()
+            });
+            running.extend(programs.map(|(_, program, _)| (worker.clone(), program)));
+        }
+        running
+    }
+
     /// The idle shell that was to end with its pane got something to do. So it goes on, hidden.
     pub fn keep(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
         if let Some((pane, Life::Ending)) = self.terminal(worker, program) {
@@ -838,6 +913,14 @@ pub enum Closed {
     Ended,
     /// The pane is in no tab any more, and what runs in it goes on.
     Hidden,
+}
+
+/// Whether the program can still say what it does.
+fn has_status(state: Life) -> bool {
+    match state {
+        Life::Starting | Life::Running { .. } | Life::Ending => true,
+        Life::Ended(_) | Life::Lost => false,
+    }
 }
 
 fn life_of(found: &Program) -> Life {
@@ -1194,6 +1277,7 @@ mod tests {
                 worker: None,
             })],
             workers: Vec::new(),
+            statuses: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),

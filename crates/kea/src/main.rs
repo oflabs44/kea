@@ -64,8 +64,8 @@ their help.
 ";
 
 const EVENTS_HELP: &str = "\
-Prints each change of the projects, tabs, panes, and programs as it comes, until
-Ctrl+C.
+Prints each change of the projects, tabs, panes, and programs as it comes, also
+the status that a program reports, until Ctrl+C.
 
 Usage: kea events [--json]
 
@@ -76,8 +76,8 @@ changes come as one.
 Options:
   --json            Print one JSON object on each line: 'run' and 'revision',
                     'projects' (the ID of every project), 'changed' (each project
-                    that is new or different, whole), and 'workers' (all). The
-                    first line has every project. See 'events.changed' in
+                    that is new or different, whole), 'workers' (all), and
+                    'statuses' (all). The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'
   --profile <name>  Which Kea: see 'kea --help'
