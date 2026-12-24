@@ -832,11 +832,16 @@ impl Model {
             return refuse(Reason::InvalidParams, why);
         }
         let project = Arc::make_mut(&mut self.projects[at]);
-        let shown = project.hidden.remove(hidden_at).pane;
+        let hidden = project.hidden.remove(hidden_at);
+        let from = hidden.was.map(|was| was.tab);
         let tab = &mut project.tabs[tab_at];
-        split(&mut tab.layout, beside, direction, shown)?;
-        came_back(&mut project.hidden[hidden_at..], tab.id);
-        Ok(tab.id)
+        split(&mut tab.layout, beside, direction, hidden.pane)?;
+        let tab = tab.id;
+        // Only then can its space be in the shares of those that hid after it.
+        if from == Some(tab) {
+            came_back(&mut project.hidden[hidden_at..], tab);
+        }
+        Ok(tab)
     }
 
     /// Forgets where the hidden panes were, for a state that is too large with it.

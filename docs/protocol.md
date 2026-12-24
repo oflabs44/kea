@@ -562,7 +562,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 - **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.
 - **`pane.show` without `beside`** brings the pane back to where it was:
   - In its old tab, beside the same part, with the same share of their space. Rounding can change the shares a little.
-  - It gets an equal part of the split instead, from the parts that are larger than that, when the old share does not fit any more: a pane that was hidden before it came back first (`stale`), something of the part beside it is gone, or a part would get less than 1 percent.
+  - It gets an equal part of the split instead, from the parts that are larger than that, when the old share does not fit any more: a pane that was hidden before it came back first (`stale`), the first or the last pane of `beside` is not in the tab, or a part would get less than 1 percent.
   - When nothing of that part is in the tab any more, it goes to the edge of the whole tab, on the side where it was.
   - When the tab is gone, it opens a new tab without a name, after the others.
   - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
@@ -699,7 +699,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
-- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more. The server leaves it out when the pane was alone in its tab, or when the state would get too large.
+- **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
 - **An ID is a number** that the server gives once: never to two things, and never again. An ID and a revision are at most 2^53. A change that needs a higher one is refused with `no_room`.
 - The whole state is at most 2 MiB as JSON. A change that goes above it is refused with `no_room`.
