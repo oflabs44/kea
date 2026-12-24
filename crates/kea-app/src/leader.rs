@@ -155,7 +155,8 @@ pub fn pressed(event: &KeyEvent, is_repeat: bool, takes_text: bool) -> Press {
         _ => None,
     };
     match letter {
-        _ if held.alt || held.logo => Press::Other,
+        // Also the keys for copy and paste: they must not run an action.
+        _ if held.alt || held.logo || (held.ctrl && held.shift) => Press::Other,
         Some(ANYWHERE) if held.ctrl && !held.shift => Press::Leader,
         Some(PLAIN) if !held.ctrl && !held.shift && !takes_text => Press::Leader,
         // With Caps Lock, too.
@@ -335,7 +336,17 @@ mod tests {
         for (key, mods) in [(Key::Command('x'), ctrl), (text("X"), Mods::NONE)] {
             assert_eq!(press(&key, mods, true), Press::Letter('x'));
         }
-        for (key, mods) in [(text("x"), Mods::ALT), (Key::Escape, Mods::NONE)] {
+        // The keys for paste and copy do nothing after the leader.
+        let paste = Mods {
+            shift: true,
+            ..ctrl
+        };
+        for (key, mods) in [
+            (text("x"), Mods::ALT),
+            (Key::Escape, Mods::NONE),
+            (text("V"), paste),
+            (Key::Command('v'), paste),
+        ] {
             assert_eq!(press(&key, mods, true), Press::Other);
         }
     }
