@@ -26,7 +26,7 @@ use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Action, Leader, Press, Then};
 use crate::link::{Answer, Link, Server, Wake, Want, Work, about};
 use crate::order::{Did, End, Order, Taken, To};
-use crate::pane::{Contact, INPUT_DROPPED, Pane};
+use crate::pane::{Contact, Encode, INPUT_DROPPED, Pane};
 use crate::panel::{Choice, Lists, Panel};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
@@ -650,9 +650,13 @@ impl Window {
             return self.find(Lists::Everything);
         }
         match self.order.take(did) {
-            Taken::Now(Did::Text(text)) => self.send(|_| Ok(text.into_bytes()), tx),
-            Taken::Now(Did::Paste(text)) => self.send(|screen| screen.paste(&text), tx),
-            Taken::Now(Did::Key(key)) => self.send(|screen| screen.press(&[key]), tx),
+            Taken::Now(Did::Text(text)) => self.send(Box::new(|_| Ok(text.into_bytes())), tx),
+            Taken::Now(Did::Paste(text)) => {
+                self.send(Box::new(move |screen| screen.paste(&text)), tx);
+            }
+            Taken::Now(Did::Key(key)) => {
+                self.send(Box::new(move |screen| screen.press(&[key])), tx);
+            }
             Taken::Now(Did::Chose(choice)) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
@@ -1033,12 +1037,9 @@ impl Window {
     }
 
     /// Sends what somebody typed.
-    fn send(
-        &mut self,
-        input: impl FnOnce(&kea_term::Screen) -> Result<Vec<u8>, kea_term::Error>,
-        tx: &mut Tx,
-    ) {
-        if self.focused().is_some_and(|terminal| terminal.send(input)) {
+    fn send(&mut self, input: Encode, tx: &mut Tx) {
+        if let Some(terminal) = self.focused() {
+            terminal.send(input);
             tx.hold_frame(ANSWER);
             self.typed_at = tx.clock();
         }
@@ -1407,7 +1408,8 @@ pub mod tests {
         }
 
         fn types(&mut self, text: &str) {
-            self.window.update(|s, tx| s.send(|_| Ok(text.into()), tx));
+            let text = text.to_owned();
+            self.window.update(|s, tx| s.does(Did::Text(text), tx));
         }
 
         /// The commands that the window called.
