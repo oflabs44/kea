@@ -1,5 +1,6 @@
 //! One terminal as the window shows it: a copy of its rows, drawn, and what goes to its program.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -213,15 +214,27 @@ impl Terminal {
         self.drawn.borrow().background
     }
 
+    /// What went wrong last.
+    #[cfg(test)]
+    pub fn says(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
     /// What Kea says at the bottom of the pane.
-    pub fn notice(&self) -> Option<&str> {
-        match (&self.contact, self.waits) {
+    pub fn notice(&self) -> Option<Cow<'_, str>> {
+        let says = match (&self.contact, self.waits) {
             // Nothing else: how its program ended would only flash before the pane goes.
             (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
-            (Contact::Over(why), _) => Some(why),
+            (Contact::Over(why), _) => {
+                return Some(match &self.trouble {
+                    Some(trouble) => format!("{why} {trouble}").into(),
+                    None => why.into(),
+                });
+            }
             _ => self.trouble.as_deref(),
-        }
+        };
+        says.map(Cow::from)
     }
 
     /// The rows, in a pane whose title is above them.

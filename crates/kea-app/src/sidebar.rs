@@ -479,7 +479,7 @@ impl Row<'_> {
                 line.key(format!("tab-{}", id.0))
                     .pl(TAB)
                     .gap(GAP)
-                    .on_press(move |s: &mut Window, tx: &mut Tx| s.open(id, tx.clock()))
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click(id, None, tx))
                     .children(
                         self.sign
                             .map(|sign| sign.view(self.status, self.is_current, theme)),

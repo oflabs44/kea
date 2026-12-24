@@ -2,6 +2,7 @@
 //! focus.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use rune::{
     ResizeSync, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::oneshot;
 
 use crate::agent::{self, Sign};
 use crate::draw::rgb;
@@ -23,8 +24,9 @@ use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Action, Leader, Press, Then};
-use crate::link::{Link, Server, Wake, Want, Work, about};
-use crate::pane::{Contact, Pane};
+use crate::link::{Answer, Link, Server, Wake, Want, Work, about};
+use crate::order::{Did, End, Order, Taken, To};
+use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{Choice, Lists, Panel};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
@@ -54,8 +56,9 @@ static CROSS: Icon = Icon::svg(
 /// Between the name of a pane and what says that it is zoomed.
 const ZOOMED: f32 = 14.0;
 
-/// The timer for the footer's next minute.
+/// The timer for the footer's next minute, and for the keys that wait.
 const MINUTE: WakeKey = WakeKey::new(1);
+const ORDER: WakeKey = WakeKey::new(2);
 
 pub struct Window {
     link: Link,
@@ -66,7 +69,8 @@ pub struct Window {
     pub folded: Folded,
     /// A person can take it away.
     has_sidebar: bool,
-    zoom: Zoom,
+    /// Of each tab that has a zoomed pane.
+    zooms: HashMap<TabId, Zoom>,
     /// The name of the machine.
     machine: String,
     /// In seconds since 1970, as the footer counts.
@@ -75,7 +79,7 @@ pub struct Window {
     home: Option<PathBuf>,
     hears: Hears,
     clicked: Clicked,
-    opens: Opens,
+    order: Order,
     moving: Moving,
     /// The panes of the tab that have a terminal.
     terminals: Vec<Terminal>,
@@ -135,8 +139,9 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
 }
 
 /// Whether one pane fills the tab. This is of the window alone, as the shown tab is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Zoom {
+    #[default]
     Off,
     On(PaneId),
 }
@@ -182,33 +187,6 @@ enum Moving {
 enum Clicked {
     No,
     Sent(PaneId, Answer),
-}
-
-/// What a person opened and wants to work in. When it is there, the window goes to it. A choice of
-/// another pane or tab before that counts more.
-enum Opens {
-    Nothing,
-    Pane(Answer),
-    Tab(Answer),
-    /// A hidden pane that comes back to a tab.
-    Hidden(PaneId, Answer),
-}
-
-/// Of a command that changes the tab. When it is in, the window has the state from after it.
-struct Answer(oneshot::Receiver<Map<String, Value>>);
-
-impl Answer {
-    /// `None`: not yet. The result is empty when the command failed.
-    fn take(&mut self) -> Option<Map<String, Value>> {
-        match self.0.try_recv() {
-            Err(TryRecvError::Empty) => None,
-            answer => Some(answer.unwrap_or_default()),
-        }
-    }
-
-    fn is_in(&mut self) -> bool {
-        self.take().is_some()
-    }
 }
 
 /// Until the window closes. It begins with the tab that has this pane, or with the first one.
@@ -258,7 +236,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     // Before the state: the link gives the state first and the answer after it. An answer that is
     // taken with the state of before would give the keys to the old pane for a frame.
     let shown = s.shown;
-    let mut is_new = s.settle(now);
+    let ended = s.order.settle(now);
+    let mut is_new = s.settle() || ended.is_some();
     let server = {
         // `Receiver::has_changed` would miss the last words of a connection that ended.
         let server = s.link.server.borrow_and_update();
@@ -268,7 +247,15 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some(server) = server {
         s.follow(server, now);
     }
+    if let Some((end, kept)) = ended {
+        s.arrive(end, kept, tx);
+    }
     s.reveal(shown, tx);
+    let (changed, next) = s.order.look(now);
+    is_new |= changed;
+    if let Some(next) = next {
+        tx.wake_at_key(ORDER, next);
+    }
     let ending = s.ending();
     for terminal in &mut s.terminals {
         is_new |= terminal.take();
@@ -487,7 +474,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         // The system still gets its own, such as Cmd+Q.
         Then::Nothing => return !event.mods.logo,
         Then::Act(action) => {
-            s.act(action, tx);
+            s.does(Did::Chose(Choice::Act(action)), tx);
             return true;
         }
     }
@@ -497,11 +484,11 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Some(Typed::Paste) => tx.read_clipboard(|s: &mut Window, content, tx| {
             let text = content.text();
             if !text.is_empty() {
-                s.send(|screen| screen.paste(text), tx);
+                s.does(Did::Paste(text.to_owned()), tx);
             }
         }),
-        Some(Typed::Text(text)) => s.send(|_| Ok(text.into_bytes()), tx),
-        Some(Typed::Key(key)) => s.send(|screen| screen.press(&[key]), tx),
+        Some(Typed::Text(text)) => s.does(Did::Text(text), tx),
+        Some(Typed::Key(key)) => s.does(Did::Key(key), tx),
     }
     true
 }
@@ -511,7 +498,7 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
         Ime::Preedit(text, ..) => s.composed.clone_from(text),
         Ime::Commit(text) => {
             s.composed.clear();
-            s.send(|_| Ok(text.clone().into_bytes()), tx);
+            s.does(Did::Text(text.clone()), tx);
         }
         Ime::Enabled | Ime::Disabled => s.composed.clear(),
         Ime::Select(_) => return false,
@@ -528,12 +515,12 @@ impl Window {
             shown,
             folded: Folded::default(),
             has_sidebar: true,
-            zoom: Zoom::Off,
+            zooms: HashMap::new(),
             machine,
             time: footer::time(),
             home: std::env::home_dir(),
             hears: Hears::Leader(Leader::Off),
-            opens: Opens::Nothing,
+            order: Order::Direct,
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
@@ -589,6 +576,9 @@ impl Window {
 
     /// What the window says in the place of a tab.
     fn says(&self) -> Option<String> {
+        if let Some(says) = self.order.says() {
+            return Some(says.to_owned());
+        }
         let work = match &self.server {
             Server::Known(work) => work,
             Server::Unreachable(why) => return Some(why.clone()),
@@ -633,20 +623,73 @@ impl Window {
                 Server::Connecting | Server::Unreachable(_) => None,
             };
             let shown = self.shown.next(before, work);
+            let tabs = work.projects.iter().flat_map(|project| &project.tabs);
+            let tabs: Vec<_> = tabs.map(|tab| tab.id).collect();
+            self.zooms.retain(|tab, _| tabs.contains(tab));
             self.show(shown, now);
         }
         // Unfinished text of an input method does not move to another pane.
         if self.focus() != focus {
             self.composed.clear();
         }
-        self.set_zoom(self.zoom.after(self.focus(), self.count()));
+        self.keep_zoom();
     }
 
-    /// A person chose this tab.
-    pub fn open(&mut self, tab: TabId, now: f64) {
+    /// Somebody clicked this tab, or a pane in it.
+    pub fn click(&mut self, tab: TabId, pane: Option<PaneId>, tx: &mut Tx) {
         self.hears = Hears::Leader(Leader::Off);
-        self.opens = Opens::Nothing;
-        self.show(Shown::Tab(tab), now);
+        self.order.click();
+        self.does(Did::Chose(Choice::Show(tab, pane)), tx);
+    }
+
+    /// All that a person types or chooses comes here. It happens now, or in its order when the keys
+    /// wait for another pane.
+    fn does(&mut self, did: Did, tx: &mut Tx) {
+        // The panel is of the window, and the next keys are for its field.
+        if let Did::Chose(Choice::Act(Action::Find)) = did {
+            return self.find(Lists::Everything);
+        }
+        match self.order.take(did) {
+            Taken::Now(Did::Text(text)) => self.send(|_| Ok(text.into_bytes()), tx),
+            Taken::Now(Did::Paste(text)) => self.send(|screen| screen.paste(&text), tx),
+            Taken::Now(Did::Key(key)) => self.send(|screen| screen.press(&[key]), tx),
+            Taken::Now(Did::Chose(choice)) => match choice {
+                Choice::Show(tab, pane) => self.go(tab, pane, tx),
+                Choice::BringBack(pane) => self.bring_back(pane, tx),
+                Choice::Act(action) => self.act(action, tx),
+            },
+            Taken::Kept => {}
+            Taken::Dropped => self.complain(INPUT_DROPPED),
+        }
+    }
+
+    /// The keys wait no longer: they go to where `end` says, and what was kept goes there too. With an
+    /// action in it that makes them wait again, the rest waits for that one.
+    fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
+        if let End::Goes(tab, pane) = end {
+            // It can be gone again already.
+            if let Some(tab) = tab.or(self.tab().map(|tab| tab.id)) {
+                self.go(tab, pane, tx);
+            }
+        }
+        let has_kept = !kept.is_empty();
+        if end != End::Lost {
+            kept.into_iter().for_each(|did| self.does(did, tx));
+        }
+        match end {
+            End::Lost if has_kept => self.complain(INPUT_DROPPED),
+            End::Late if has_kept => {
+                self.complain("The server does not answer, so what you typed came here.");
+            }
+            End::Goes(..) | End::Late | End::Lost => {}
+        }
+    }
+
+    /// Says in the active pane what went wrong.
+    fn complain(&mut self, why: &str) {
+        if let Some(terminal) = self.focused() {
+            terminal.trouble()(why.to_owned());
+        }
     }
 
     fn show(&mut self, shown: Shown, now: f64) {
@@ -655,7 +698,6 @@ impl Window {
             self.composed.clear();
             self.clicked = Clicked::No;
             self.moving = Moving::No;
-            self.zoom = Zoom::Off;
             self.shown = shown;
         }
         let Some(layout) = self.tab().map(|tab| tab.layout.clone()) else {
@@ -682,28 +724,13 @@ impl Window {
     }
 
     /// Goes back to what the server says, where its answer is there.
-    fn settle(&mut self, now: f64) -> bool {
+    fn settle(&mut self) -> bool {
         let mut is_new = false;
-        if let Opens::Pane(answer) | Opens::Tab(answer) | Opens::Hidden(_, answer) = &mut self.opens
-            && let Some(result) = answer.take()
-        {
-            let id = |name| result.get(name).and_then(Value::as_u64);
-            match std::mem::replace(&mut self.opens, Opens::Nothing) {
-                Opens::Pane(_) => id("pane").map(|id| self.choose(PaneId(id))),
-                Opens::Tab(_) => id("tab").map(|id| self.show(Shown::Tab(TabId(id)), now)),
-                Opens::Hidden(pane, _) => id("tab").map(|id| {
-                    self.show(Shown::Tab(TabId(id)), now);
-                    self.choose(pane);
-                }),
-                Opens::Nothing => None,
-            };
-            is_new = true;
-        }
         if let Clicked::Sent(_, answer) = &mut self.clicked
             && answer.is_in()
         {
             self.clicked = Clicked::No;
-            self.set_zoom(self.zoom.after(self.focus(), self.count()));
+            self.keep_zoom();
             is_new = true;
         }
         if let Moving::Sent(_, answer) = &mut self.moving
@@ -727,14 +754,8 @@ impl Window {
         Some(focus.unwrap_or_else(|| layout::first(layout)))
     }
 
-    fn click(&mut self, pane: PaneId) {
-        self.hears = Hears::Leader(Leader::Off);
-        self.choose(pane);
-    }
-
     /// Gives the keys to a pane of the tab.
     fn choose(&mut self, pane: PaneId) {
-        self.opens = Opens::Nothing;
         if self.focus() == Some(pane) {
             return;
         }
@@ -743,7 +764,7 @@ impl Window {
         if let Some(answer) = self.call("pane.focus", Some(pane), about(pane)) {
             self.clicked = Clicked::Sent(pane, answer);
         }
-        self.set_zoom(self.zoom.after(self.focus(), self.count()));
+        self.keep_zoom();
     }
 
     /// The panes of the tab.
@@ -752,16 +773,32 @@ impl Window {
             .map_or(0, |tab| place(&tab.layout, Rect::default()).panes.len())
     }
 
+    /// Of the shown tab.
+    fn zoom(&self) -> Zoom {
+        let zoom = self.tab().and_then(|tab| self.zooms.get(&tab.id));
+        zoom.copied().unwrap_or_default()
+    }
+
     fn set_zoom(&mut self, zoom: Zoom) {
-        if self.zoom != zoom {
-            self.zoom = zoom;
+        if self.zoom() != zoom
+            && let Some(tab) = self.tab().map(|tab| tab.id)
+        {
+            match zoom {
+                Zoom::Off => self.zooms.remove(&tab),
+                Zoom::On(_) => self.zooms.insert(tab, zoom),
+            };
             self.resize();
         }
     }
 
+    /// After a change of the tab or its focus: the zoom ends where it has to.
+    fn keep_zoom(&mut self) {
+        self.set_zoom(self.zoom().after(self.focus(), self.count()));
+    }
+
     /// The places of the panes as they are drawn: a zoomed one has the whole area.
     fn zoomed<'a>(&self, mut places: Places<'a>, area: Rect) -> Places<'a> {
-        if let Zoom::On(zoomed) = self.zoom {
+        if let Zoom::On(zoomed) = self.zoom() {
             places.panes.retain(|(pane, _)| pane.id == zoomed);
             places.panes.iter_mut().for_each(|(_, at)| *at = area);
             places.borders.clear();
@@ -778,7 +815,8 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self) -> bool {
-        if matches!(self.hears, Hears::Panel(_)) {
+        // What the keys wait for is a terminal.
+        if matches!(self.hears, Hears::Panel(_)) || self.order.waits() {
             return true;
         }
         let Some(tab) = self.tab() else {
@@ -813,23 +851,31 @@ impl Window {
     /// A person chose this in the panel.
     pub fn pick(&mut self, choice: Choice, tx: &mut Tx) {
         self.close_panel();
-        match choice {
-            Choice::Show(tab, agent) => {
-                self.go(tab, tx);
-                let is_there =
-                    |pane: &PaneId| self.tab().is_some_and(|tab| has(&tab.layout, *pane));
-                if let Some(pane) = agent.filter(is_there) {
-                    self.choose(pane);
-                }
-            }
-            Choice::BringBack(pane) => self.bring_back(pane),
-            Choice::Act(action) => self.act(action, tx),
+        self.does(Did::Chose(choice), tx);
+    }
+
+    fn bring_back(&mut self, pane: PaneId, tx: &mut Tx) {
+        let answer = self.call("pane.show", self.focus(), about(pane));
+        self.wait(To::Back(pane), answer, tx);
+    }
+
+    /// By the leader or by the cross.
+    fn close(&mut self, pane: PaneId, tx: &mut Tx) {
+        let answer = self.call("pane.close", Some(pane), about(pane));
+        if self.focus() == Some(pane) {
+            self.wait(To::Next, answer, tx);
         }
     }
 
-    fn bring_back(&mut self, pane: PaneId) {
-        let answer = self.call("pane.show", self.focus(), about(pane));
-        self.opens = answer.map_or(Opens::Nothing, |answer| Opens::Hidden(pane, answer));
+    /// Until the answer is in, the keys wait.
+    fn wait(&mut self, to: To, answer: Option<Answer>, tx: &mut Tx) {
+        if let Some(answer) = answer {
+            let now = tx.clock();
+            self.order.wait(to, answer, now);
+            if let (_, Some(next)) = self.order.look(now) {
+                tx.wake_at_key(ORDER, next);
+            }
+        }
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -840,7 +886,7 @@ impl Window {
                 let mut args = about(pane);
                 args.insert("direction".to_owned(), json!(direction));
                 let answer = self.call("pane.split", focus, args);
-                self.opens = answer.map_or(Opens::Nothing, Opens::Pane);
+                self.wait(To::NewPane, answer, tx);
             }
             Action::Focus(side) => {
                 let (Some(pane), Some(layout), Some((area, _))) =
@@ -855,7 +901,7 @@ impl Window {
             }
             Action::Close => {
                 if let Some(pane) = focus {
-                    self.call("pane.close", focus, about(pane));
+                    self.close(pane, tx);
                 }
             }
             Action::NewTab => {
@@ -865,7 +911,7 @@ impl Window {
                 };
                 let args = Map::from_iter([("project".to_owned(), json!(project))]);
                 let answer = self.call("tab.new", focus, args);
-                self.opens = answer.map_or(Opens::Nothing, Opens::Tab);
+                self.wait(To::NewTab, answer, tx);
             }
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
@@ -875,15 +921,12 @@ impl Window {
                     return;
                 };
                 match sidebar::next_waiting(work, focus) {
-                    Some(Waiting::Shown(tab, pane)) => {
-                        self.go(tab, tx);
-                        self.choose(pane);
-                    }
-                    Some(Waiting::Hidden(pane)) => self.bring_back(pane),
+                    Some(Waiting::Shown(tab, pane)) => self.go(tab, Some(pane), tx),
+                    Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
                     None => {}
                 }
             }
-            Action::Zoom => self.set_zoom(self.zoom.turn(focus, self.count())),
+            Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
                 self.resize();
@@ -918,12 +961,12 @@ impl Window {
             project.tabs.get(next as usize)
         });
         if let Some(tab) = next.map(|tab| tab.id) {
-            self.go(tab, tx);
+            self.go(tab, None, tx);
         }
     }
 
-    /// Goes to a tab, if it is still there.
-    fn go(&mut self, tab: TabId, tx: &mut Tx) {
+    /// Goes to a tab and gives the keys to this pane of it, if they are still there.
+    fn go(&mut self, tab: TabId, pane: Option<PaneId>, tx: &mut Tx) {
         let Server::Known(work) = &self.server else {
             return;
         };
@@ -931,8 +974,12 @@ impl Window {
         if tabs.any(|there| there.id == tab) {
             let before = self.shown;
             self.show(Shown::Tab(tab), tx.clock());
-            self.opens = Opens::Nothing;
+            self.keep_zoom();
             self.reveal(before, tx);
+        }
+        let is_there = |pane: &PaneId| self.tab().is_some_and(|tab| has(&tab.layout, *pane));
+        if let Some(pane) = pane.filter(is_there) {
+            self.choose(pane);
         }
     }
 
@@ -955,7 +1002,7 @@ impl Window {
             let panes = place(&layout, area).panes.into_iter();
             // Those behind a zoomed one keep their size, so nothing in them moves.
             let sizes = panes.map(|(pane, at)| {
-                let is_zoomed = self.zoom == Zoom::On(pane.id);
+                let is_zoomed = self.zoom() == Zoom::On(pane.id);
                 let at = if is_zoomed { area } else { at };
                 (pane.id, layout::size(at, cell, scale))
             });
@@ -1070,9 +1117,9 @@ impl Window {
                     .color(rgb(theme.quiet))
                     .group_color(rgb(theme.ink)),
             )
-            .on_press(move |s: &mut Window| {
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
                 s.hears = Hears::Leader(Leader::Off);
-                s.call("pane.close", Some(id), about(id));
+                s.close(id, tx);
             });
         let status = agent.map(|agent| agent.status);
         let sign = Sign::of(agent).view(status, is_active, theme);
@@ -1084,7 +1131,7 @@ impl Window {
             true => (theme.strong, theme.ink),
             false => (theme.font, theme.quiet),
         };
-        let zoomed = (self.zoom == Zoom::On(id)).then(|| {
+        let zoomed = (self.zoom() == Zoom::On(id)).then(|| {
             let says = format!("zoomed, {} more", self.count() - 1);
             (advance(&says, theme.font), says)
         });
@@ -1139,7 +1186,9 @@ impl Window {
                         .opacity(if is_active { 1.0 } else { 0.8 }),
                 )
         });
-        let notice = terminal.and_then(Terminal::notice).map(|notice| {
+        let waits = self.order.says().filter(|_| is_active).map(Cow::from);
+        let notice = waits.or_else(|| terminal.and_then(Terminal::notice));
+        let notice = notice.map(|notice| {
             row()
                 .w_full()
                 .px(14.0)
@@ -1147,7 +1196,7 @@ impl Window {
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
                 .child(
-                    text(notice.to_owned())
+                    text(notice.into_owned())
                         .font(theme.font)
                         .color(rgb(theme.ink))
                         .truncate(),
@@ -1160,7 +1209,11 @@ impl Window {
             .clip_y()
             .hover_group()
             .press_on_down()
-            .on_press(move |s: &mut Window| s.click(id))
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                if let Some(tab) = s.tab().map(|tab| tab.id) {
+                    s.click(tab, Some(id), tx);
+                }
+            })
             .child(bar)
             .children(body)
             .children(notice)
@@ -1241,7 +1294,7 @@ pub mod tests {
         wants: mpsc::UnboundedReceiver<Want>,
         readers: Vec<(u64, Reader)>,
         /// Of the commands that the server did not answer.
-        waits: Vec<oneshot::Sender<Map<String, Value>>>,
+        waits: Vec<oneshot::Sender<Option<Map<String, Value>>>>,
         now: f64,
     }
 
@@ -1306,8 +1359,17 @@ pub mod tests {
             self.has(vec![project(1000, "shop", vec![tab])]);
         }
 
-        /// The window hears that all commands are done, or that they failed.
-        fn answers(&mut self) {
+        /// The server refuses all commands that wait.
+        fn refuses(&mut self) {
+            self.called();
+            for wait in self.waits.drain(..) {
+                let _ = wait.send(None);
+            }
+            self.frame();
+        }
+
+        /// The connection ends.
+        fn loses(&mut self) {
             self.called();
             self.waits.clear();
             self.frame();
@@ -1320,6 +1382,13 @@ pub mod tests {
             });
             self.window.frame(1.0 / 60.0);
             self.now += 1.0 / 60.0;
+        }
+
+        /// So many seconds go by.
+        fn waits_for(&mut self, seconds: f64) {
+            for _ in 0..(seconds * 60.0) as usize {
+                self.frame();
+            }
         }
 
         /// From the left edge of the panes. Below 0 is the sidebar.
@@ -1378,13 +1447,31 @@ pub mod tests {
             }
         }
 
+        /// The system says again that this key is down.
+        fn holds(&mut self, key: &str) {
+            let mods = rune::Mods::NONE;
+            let input = rune::PhysicalInput::Key {
+                key: rune::PhysicalKeyCode::KeyY,
+                mods,
+                pressed: true,
+                repeat: true,
+                text: None,
+                consumed_mods: mods,
+            };
+            let key = rune::Key::Text(key.to_owned());
+            self.window.on_key = Some(on_key);
+            self.window
+                .physical_key_input(input, KeyEvent { key, mods }, None);
+            self.frame();
+        }
+
         /// The last command did what it says.
         fn did(&mut self, result: Value) {
             self.called();
             let Value::Object(result) = result else {
                 panic!("{result}")
             };
-            self.waits.pop().unwrap().send(result).unwrap();
+            self.waits.pop().unwrap().send(Some(result)).unwrap();
             self.frame();
         }
 
@@ -1422,7 +1509,7 @@ pub mod tests {
             fake.types("c");
             assert_eq!(fake.typed_into(), [pane]);
             fake.shows(pane, nested());
-            fake.answers();
+            fake.refuses();
             fake.types("d");
             assert_eq!(fake.typed_into(), [pane]);
         }
@@ -1435,7 +1522,7 @@ pub mod tests {
         assert_eq!(fake.typed_into(), [3]);
         // The server refuses: the keys go where it says.
         fake.mouse((100.0, 100.0), (100.0, 100.0));
-        fake.answers();
+        fake.refuses();
         fake.types("f");
         assert_eq!(fake.typed_into(), [3]);
     }
@@ -1486,7 +1573,7 @@ pub mod tests {
         fake.has(both(&[10, 11, 12]));
         assert_eq!(fake.window.state.shown, Shown::Tab(TabId(9)));
 
-        fake.window.state.open(TabId(11), 0.0);
+        fake.window.update(|s, tx| s.click(TabId(11), None, tx));
         for (left, shown) in [(&[10, 12][..], 12), (&[10], 10), (&[], 9)] {
             fake.has(both(left));
             assert_eq!(fake.window.state.shown, Shown::Tab(TabId(shown)));
@@ -1545,6 +1632,8 @@ pub mod tests {
         assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 3 }))]);
         fake.presses("b^x");
         assert_eq!(fake.called(), [("pane.close", json!({ "pane": 3 }))]);
+        fake.shows(3, nested());
+        fake.refuses();
         // Not known, and then the leader for the program itself.
         fake.presses("^qc^^");
         assert_eq!(fake.called(), []);
@@ -1568,6 +1657,19 @@ pub mod tests {
         fake.presses("x");
         assert_eq!(fake.called(), []);
         assert_eq!(fake.typed_into(), [1]);
+        // So do the cross of a pane, and a tab in the sidebar.
+        for (at, called) in [
+            ((980.0, 18.0), Some(("pane.close", json!({ "pane": 2 })))),
+            ((-100.0, 87.0), None),
+        ] {
+            fake.presses("^");
+            fake.frame();
+            fake.mouse(at, at);
+            assert_eq!(fake.called(), Vec::from_iter(called));
+            fake.presses("x");
+            assert_eq!(fake.called(), []);
+            assert_eq!(fake.typed_into(), [1]);
+        }
     }
 
     #[test]
@@ -1584,14 +1686,16 @@ pub mod tests {
         fake.presses("a");
         assert_eq!(fake.typed_into(), [5]);
         fake.shows(5, with(5));
-        fake.answers();
-        // Whoever goes elsewhere before it is there stays there.
-        fake.presses("^sr^h");
+        fake.refuses();
+        // Whoever clicks elsewhere before it is there, and typed nothing, stays there.
+        fake.presses("^s");
         fake.called();
-        let other = fake.waits.remove(0);
+        let other = fake.waits.pop().unwrap();
+        fake.mouse((100.0, 100.0), (100.0, 100.0));
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 1 }))]);
         fake.shows(5, with(6));
         // The window does not listen for it any more.
-        let _ = other.send(Map::from_iter([("pane".to_owned(), json!(6))]));
+        let _ = other.send(Some(Map::from_iter([("pane".to_owned(), json!(6))])));
         fake.frame();
         assert_eq!(fake.called(), []);
 
@@ -1604,7 +1708,7 @@ pub mod tests {
         };
         let mut fake = Fake::empty();
         fake.has(tabs(&[10, 11]));
-        fake.window.state.open(TabId(11), 0.0);
+        fake.window.update(|s, tx| s.click(TabId(11), None, tx));
         // Around, and not into another project.
         for (keys, shown) in [("^n", 10), ("^p", 11), ("^p", 10)] {
             fake.presses(keys);
@@ -1615,6 +1719,164 @@ pub mod tests {
         fake.has(tabs(&[10, 11, 12]));
         fake.did(json!({ "tab": 12, "pane": 112 }));
         assert_eq!(fake.window.state.shown, Shown::Tab(TabId(12)));
+    }
+
+    /// The tab 10 with the panes 1 and 2, and the pane 9 that is hidden. `more`: also in the tab.
+    fn shop(more: &[u64], tabs: &[u64]) -> Vec<Project> {
+        let panes = [&[1, 2], more].concat();
+        let others = tabs.iter().map(|id| tab(*id, &[id + 100]));
+        let tabs = std::iter::once(tab(10, &panes)).chain(others).collect();
+        let mut shop = project(1, "shop", tabs);
+        shop.hidden = hidden(if more.contains(&9) { &[] } else { &[9] });
+        vec![shop]
+    }
+
+    fn fake_shop() -> Fake {
+        let mut fake = Fake::empty();
+        fake.has(shop(&[], &[]));
+        fake.frame();
+        fake.called();
+        fake
+    }
+
+    #[test]
+    fn what_one_types_while_an_action_is_under_way_goes_to_the_pane_that_it_gives_the_keys() {
+        let closed = || {
+            let mut shop = shop(&[], &[]);
+            shop[0].tabs[0] = tab(10, &[2]);
+            shop
+        };
+        for (keys, command, now, result, pane) in [
+            ("^v", "pane.split", shop(&[3], &[]), json!({ "pane": 3 }), 3),
+            (
+                "^c",
+                "tab.new",
+                shop(&[], &[11]),
+                json!({ "tab": 11, "pane": 111 }),
+                111,
+            ),
+            (
+                "^x",
+                "pane.close",
+                closed(),
+                json!({ "closed": "ended" }),
+                2,
+            ),
+            ("", "pane.show", shop(&[9], &[]), json!({ "tab": 10 }), 9),
+        ] {
+            let mut fake = fake_shop();
+            fake.presses(keys);
+            if keys.is_empty() {
+                let back = Choice::BringBack(PaneId(9));
+                fake.window.update(|s, tx| s.pick(back, tx));
+            }
+            assert_eq!(fake.called()[0].0, command);
+            // With a paste, text of an input method, and a second action in it.
+            fake.presses("a");
+            fake.window.update(|s, tx| {
+                s.does(Did::Paste("b".to_owned()), tx);
+                on_ime(s, &Ime::Commit("c".to_owned()), tx);
+            });
+            fake.presses("d ^x");
+            fake.frame();
+            // The state can come before the answer.
+            fake.has(now);
+            fake.presses("e");
+            assert_eq!(fake.called(), [], "{command}");
+            assert!(fake.typed_into().is_empty(), "{command}");
+            fake.did(result);
+            let called = fake.called();
+            assert_eq!(
+                called.last().unwrap(),
+                &("pane.close", json!({ "pane": pane }))
+            );
+            let heard = |fake: &mut Fake| {
+                let heard = fake.heard().into_iter();
+                let heard = heard.filter(|(_, _, typed)| !typed.is_empty());
+                heard
+                    .map(|(pane, _, typed)| (pane, typed))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(heard(&mut fake), [(pane, "abcd ".to_owned())], "{command}");
+            // The rest waits for the second one.
+            let second = fake.waits.pop().unwrap();
+            let _ = second.send(None);
+            fake.frame();
+            assert_eq!(heard(&mut fake), [(pane, "e".to_owned())], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_click_comes_after_the_keys_that_were_typed_before_it() {
+        let mut fake = fake_shop();
+        fake.presses("^va");
+        fake.called();
+        // On the pane 2, and then text for it.
+        fake.mouse((900.0, 300.0), (900.0, 300.0));
+        fake.presses("b");
+        assert_eq!(fake.called(), []);
+        fake.has(shop(&[3], &[]));
+        fake.did(json!({ "pane": 3 }));
+        let focus = |pane| ("pane.focus", json!({ "pane": pane }));
+        assert_eq!(fake.called(), [focus(3), focus(2)]);
+        let typed = fake
+            .heard()
+            .into_iter()
+            .map(|(pane, _, typed)| (pane, typed));
+        let typed: Vec<_> = typed.filter(|(_, typed)| !typed.is_empty()).collect();
+        assert_eq!(typed, [(2, "b".to_owned()), (3, "a".to_owned())]);
+    }
+
+    #[test]
+    fn kept_keys_are_not_lost_when_the_action_fails_or_no_answer_comes() {
+        let typed = |fake: &mut Fake| {
+            let heard = fake.heard();
+            heard
+                .into_iter()
+                .map(|(_, _, typed)| typed)
+                .collect::<Vec<_>>()
+        };
+        let trouble = |fake: &mut Fake| {
+            fake.frame();
+            let terminal = fake.window.state.focused().unwrap();
+            terminal.says().map(str::to_owned)
+        };
+        // The server refuses.
+        let mut fake = fake_shop();
+        fake.presses("^va");
+        fake.refuses();
+        assert_eq!(typed(&mut fake), ["a", ""]);
+        // The new pane is gone again before the answer.
+        fake.presses("^vb");
+        fake.called();
+        fake.did(json!({ "pane": 77 }));
+        assert_eq!(typed(&mut fake), ["b", ""]);
+        // No answer: the window says that it waits, and then the keys go on.
+        fake.presses("^vc");
+        fake.frame();
+        assert_eq!(fake.window.state.order.says(), None);
+        fake.waits_for(1.0);
+        assert!(fake.window.state.order.says().is_some());
+        fake.waits_for(5.0);
+        assert_eq!(typed(&mut fake), ["", ""]);
+        fake.waits_for(3.0);
+        assert_eq!(typed(&mut fake), ["c", ""]);
+        assert!(trouble(&mut fake).unwrap().contains("does not answer"));
+        fake.presses("d");
+        assert_eq!(typed(&mut fake), ["d", ""]);
+        // The connection ends: nobody can get them, and the window says so.
+        fake.presses("^ve");
+        fake.loses();
+        assert_eq!(typed(&mut fake), ["", ""]);
+        assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
+        // What has no room is not kept, and nothing after it.
+        fake.presses("^v");
+        for _ in 0..1001 {
+            fake.presses("f");
+        }
+        assert_eq!(trouble(&mut fake).as_deref(), Some(INPUT_DROPPED));
+        fake.refuses();
+        assert_eq!(typed(&mut fake)[0].len(), 1000);
     }
 
     #[test]
@@ -1647,6 +1909,14 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(TabId(11)));
         assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 4 }))]);
         fake.presses("a");
+        assert_eq!(fake.typed_into(), [4]);
+        // A key that closes the panel does not run into the program while it is held.
+        fake.window
+            .update(|s, tx| s.pick(Choice::Act(Action::Sidebar), tx));
+        fake.holds("y");
+        assert!(fake.typed_into().is_empty());
+        fake.presses("y");
+        fake.holds("y");
         assert_eq!(fake.typed_into(), [4]);
         // The leader closes the panel, and a tab that is gone is no choice.
         fake.presses("^f^");
@@ -1695,6 +1965,31 @@ pub mod tests {
     }
 
     #[test]
+    fn each_tab_keeps_its_own_zoom() {
+        let mut fake = Fake::empty();
+        let tabs = |first: Tab| vec![project(1, "shop", vec![first, tab(11, &[3, 4])])];
+        fake.has(tabs(tab(10, &[1, 2])));
+        fake.frame();
+        let zoomed = |fake: &Fake| fake.window.state.zoom();
+        fake.presses("^z^n");
+        assert_eq!(zoomed(&fake), Zoom::Off);
+        fake.presses("^z");
+        assert_eq!(zoomed(&fake), Zoom::On(PaneId(3)));
+        fake.presses("^n");
+        assert_eq!(zoomed(&fake), Zoom::On(PaneId(1)));
+        // It ends in one tab only.
+        fake.presses("^z^n");
+        assert_eq!(zoomed(&fake), Zoom::On(PaneId(3)));
+        // While nobody looks, the keys of the other tab go to another pane.
+        fake.presses("^n^z^n");
+        let mut moved = tab(10, &[1, 2]);
+        moved.focus = Some(PaneId(2));
+        fake.has(tabs(moved));
+        fake.presses("^n");
+        assert_eq!(zoomed(&fake), Zoom::Off);
+    }
+
+    #[test]
     fn a_space_is_the_leader_only_where_no_program_is() {
         let mut fake = Fake::new(1, nested());
         fake.called();
@@ -1706,6 +2001,7 @@ pub mod tests {
         fake.has(vec![project(1000, "shop", vec![empty])]);
         fake.presses(" x");
         assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
+        fake.refuses();
         // No tab: a new one is what one can want.
         fake.has(vec![project(1000, "shop", vec![])]);
         fake.presses(" c");
@@ -1728,7 +2024,7 @@ pub mod tests {
         // Another change of the tab does not move it back, and a refusal does.
         fake.shows(3, nested());
         assert_eq!(first(&fake), 500.0);
-        fake.answers();
+        fake.refuses();
         assert_eq!(first(&fake), 600.0);
         // A click on it is no move.
         fake.mouse((600.0, 300.0), (600.0, 300.0));

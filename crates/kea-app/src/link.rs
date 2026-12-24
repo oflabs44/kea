@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use kea_client::{
-    Changes, Connection, PaneId, PaneName, PaneStatus, Profile, Project, Role, StateCopy,
+    Changes, Connection, Error, PaneId, PaneName, PaneStatus, Profile, Project, Role, StateCopy,
 };
 use serde_json::{Map, Value};
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
@@ -35,14 +36,42 @@ pub struct Work {
 /// What the window wants from the server.
 pub enum Want {
     Show(PaneId, Box<Reader>),
-    /// Calls a command. When that fails, `failed` hears why.
+    /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
         command: &'static str,
         args: Map<String, Value>,
         failed: Box<dyn FnOnce(String) + Send>,
-        /// Gets the result when the window has what the command did. Goes when it failed.
-        done: oneshot::Sender<Map<String, Value>>,
+        /// Gets the result when the window has what the command did, or `None` when the server refused
+        /// it. Goes when the connection ends.
+        done: oneshot::Sender<Option<Map<String, Value>>>,
     },
+}
+
+/// Of a command. When it is in, the window has the state from after it.
+pub struct Answer(pub oneshot::Receiver<Option<Map<String, Value>>>);
+
+/// How a command ended.
+pub enum Ended {
+    Did(Map<String, Value>),
+    Refused,
+    /// The connection ended. Nobody knows if it was done.
+    Lost,
+}
+
+impl Answer {
+    /// `None`: not yet.
+    pub fn take(&mut self) -> Option<Ended> {
+        match self.0.try_recv() {
+            Ok(Some(result)) => Some(Ended::Did(result)),
+            Ok(None) => Some(Ended::Refused),
+            Err(TryRecvError::Closed) => Some(Ended::Lost),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+
+    pub fn is_in(&mut self) -> bool {
+        self.take().is_some()
+    }
 }
 
 pub struct Link {
@@ -137,15 +166,18 @@ async fn follow(
                     let mut has = has.subscribe();
                     tokio::spawn(async move {
                         match connection.call(command.to_owned(), args).await {
-                            // When the connection ends, nobody waits for more.
                             Ok(called) => {
-                                drop(has.wait_for(|has| *has >= called.revision).await);
-                                let _ = done.send(called.result);
+                                let has = has.wait_for(|has| *has >= called.revision).await;
+                                if has.is_ok() {
+                                    let _ = done.send(Some(called.result));
+                                }
                             }
-                            Err(why) => {
+                            Err(why @ Error::Refused(_)) => {
                                 failed(why.to_string());
-                                drop(done);
+                                let _ = done.send(None);
                             }
+                            // The connection ended, and each pane says so.
+                            Err(_) => drop(done),
                         }
                         wake();
                     });

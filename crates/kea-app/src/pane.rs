@@ -18,7 +18,7 @@ const LONGEST_HOLD: Duration = Duration::from_millis(150);
 /// The least time between two new sizes, for a window that somebody resizes. The last one counts.
 const SIZES: Duration = Duration::from_millis(50);
 
-const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
+pub const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
 
 /// What a program sends when it begins to draw.
 const BEGIN: &[u8] = b"\x1b[?2026h";
