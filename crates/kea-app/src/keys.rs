@@ -2,7 +2,7 @@
 //!
 //! Adapted from Kea v1 (`src/keys.rs`, see `NOTICE.md`).
 
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, Mods};
 
 #[derive(Debug, PartialEq)]
 pub enum Typed {
@@ -32,23 +32,46 @@ pub fn typed(event: &KeyEvent) -> Option<Typed> {
         _ if held.logo => return None,
         _ => {}
     }
-    // The name of the key, and if Shift is still to be said: "A" and "?" have it in them.
-    let (name, shift) = match &event.key {
+    if let Key::Text(text) = &event.key {
+        let mut chars = text.chars();
+        return match (chars.next(), chars.next()) {
+            (None, _) => None,
+            // With Shift, a space is still a space. "A" and "?" have the Shift in them.
+            (Some(c), None) if !made_by_alt(held) => {
+                let shift = held.shift && c == ' ';
+                named(&c.to_string(), Mods { shift, ..held }).map(Typed::Key)
+            }
+            _ => Some(Typed::Text(text.clone())),
+        };
+    }
+    key(event).map(Typed::Key)
+}
+
+/// Ctrl and Alt together are AltGr, which was used to make this character. On a Mac, Option was: a German
+/// keyboard has `@`, `[`, and `|` there.
+fn made_by_alt(held: Mods) -> bool {
+    held.alt && (held.ctrl || cfg!(target_os = "macos"))
+}
+
+/// The key for the shortcuts of the window: the same with Caps Lock, and with all that is held.
+pub fn key(event: &KeyEvent) -> Option<kea_term::Key> {
+    let held = event.mods;
+    let (name, held) = match &event.key {
         Key::Text(text) => {
             let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (None, _) => return None,
-                // Ctrl and Alt together are AltGr, which was used to make this character. On a Mac,
-                // Option was: a German keyboard has `@`, `[`, and `|` there.
-                (Some(c), None) if !(held.alt && (held.ctrl || cfg!(target_os = "macos"))) => {
-                    // With Shift, a space is still a space.
-                    (c.to_string(), held.shift && c == ' ')
-                }
-                _ => return Some(Typed::Text(text.clone())),
-            }
+            let c = chars.next().filter(|_| chars.next().is_none())?;
+            let held = match made_by_alt(held) {
+                true => Mods::NONE,
+                // Others have the Shift in them: "?".
+                false => Mods {
+                    shift: held.shift && (c == ' ' || c.is_ascii_alphabetic()),
+                    ..held
+                },
+            };
+            (c.to_ascii_lowercase().to_string(), held)
         }
-        Key::Command(c) => (c.to_string(), held.shift),
-        Key::Function(n) => (format!("f{n}"), held.shift),
+        Key::Command(c) => (c.to_string(), held),
+        Key::Function(n) => (format!("f{n}"), held),
         key => {
             let name = match key {
                 Key::Enter => "enter",
@@ -67,22 +90,30 @@ pub fn typed(event: &KeyEvent) -> Option<Typed> {
                 Key::PageDown => "pagedown",
                 _ => return None,
             };
-            (name.to_owned(), held.shift)
+            (name.to_owned(), held)
         }
     };
+    named(&name, held)
+}
+
+fn named(name: &str, held: Mods) -> Option<kea_term::Key> {
     let mut whole = String::new();
-    for (is_held, word) in [(held.ctrl, "ctrl+"), (held.alt, "alt+"), (shift, "shift+")] {
+    for (is_held, word) in [
+        (held.ctrl, "ctrl+"),
+        (held.alt, "alt+"),
+        (held.shift, "shift+"),
+        (held.logo, "super+"),
+    ] {
         if is_held {
             whole += word;
         }
     }
-    (whole + &name).parse().ok().map(Typed::Key)
+    (whole + name).parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::Mods;
 
     const CTRL: Mods = Mods {
         ctrl: true,

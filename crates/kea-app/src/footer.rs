@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{ProgramStatus, Reported};
-use rune::{El, row, spacer, text};
+use rune::{El, el, row, spacer, text};
 
+use crate::agent::DOT;
 use crate::draw::rgb;
 use crate::layout::LINE;
 use crate::theme::Theme;
@@ -131,10 +132,12 @@ fn decoded(path: &str) -> Option<String> {
 }
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
+/// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
     says: Option<String>,
+    trouble: Option<String>,
     theme: &Theme,
 ) -> El {
     // Each digit has the same width, so that nothing moves while they change.
@@ -152,12 +155,35 @@ pub fn view(
         };
         text(name).font(theme.font).color(rgb(theme.quiet))
     });
+    let trouble = trouble.map(|trouble| {
+        let dot = el()
+            .size(DOT, DOT)
+            .radius(DOT / 2.0)
+            .fill(rgb(theme.failed));
+        let says = text(trouble.clone()).font(theme.font).color(ink);
+        row()
+            .key("trouble")
+            .role("alert")
+            .label(trouble.clone())
+            // A narrow window does not have all of it.
+            .help(trouble)
+            .min_w(0.0)
+            .gap(8.0)
+            .items_center()
+            .child(dot)
+            .child(says.min_w(0.0).truncate())
+    });
+    let (machine, folder) = match trouble {
+        Some(_) => (None, None),
+        None => (machine, folder),
+    };
     row()
         .px(14.0)
         .gap(18.0)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
         .pt(LINE)
+        .children(trouble)
         .children(machine)
         .children(folder)
         .child(spacer())

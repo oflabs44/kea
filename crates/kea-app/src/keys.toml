@@ -1,0 +1,52 @@
+# The keys of the Kea window. This file is yours: Kea wrote it once and never changes it.
+# A change works when you save. When something is wrong, the keys from before stay, and the bottom of the
+# window says the line. When you delete the file, Kea writes a new one like this.
+#
+# A key is a character or a name, with ctrl+, alt+, shift+, or cmd+ before it: "v", "?", "ctrl+left", "f5".
+# The names: enter tab esc backspace delete insert home end pageup pagedown up down left right space f1 to f24.
+# Write the character that the key types: "?" and not "shift+/". On a Mac, Option types characters, so
+# alt+ works there only with a name, such as "alt+left".
+
+# After this key, the next one is for Kea, also inside a program. Twice sends it to the program.
+leader_anywhere = "ctrl+b"
+# This one does the same where nothing takes text, such as in an empty pane.
+leader = "space"
+
+# What follows the leader: a key, or several with a space between them ("p r"), and the command.
+# The command panel ("panel.open") lists all that there is, also what has no key here.
+[leader_map]
+"h" = "pane.focus direction=left"
+"j" = "pane.focus direction=down"
+"k" = "pane.focus direction=up"
+"l" = "pane.focus direction=right"
+"a" = "agent.next-waiting"
+"v" = "pane.split direction=right"
+"s" = "pane.split direction=down"
+"z" = "pane.zoom"
+"x" = "pane.close"
+"c" = "tab.new"
+"n" = "tab.next"
+"p" = "tab.previous"
+"f" = "panel.open"
+"b" = "sidebar.toggle"
+"o" = "project.fold"
+
+# Keys that work at once, without the leader. Programs do not get them any more. Such as:
+# "ctrl+shift+t" = "tab.new"
+[shortcuts]
+
+# What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
+# your shell. Kea only checks this list for now: a new pane still opens the shell.
+[[new_pane]]
+key = "c"
+name = "Claude"
+command = ["claude"]
+
+[[new_pane]]
+key = "p"
+name = "Pi"
+command = ["pi"]
+
+[[new_pane]]
+key = "t"
+name = "Terminal"

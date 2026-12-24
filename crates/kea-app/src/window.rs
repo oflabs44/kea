@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use kea_client::{
@@ -19,16 +19,18 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use crate::agent::{self, Sign};
+use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
-use crate::leader::{self, Action, Leader, Press, Then};
+use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about};
 use crate::machine::{self, At, HERE, Machine, On, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, Encode, INPUT_DROPPED, Pane};
 use crate::panel::{Choice, Lists, Panel};
+use crate::shortcuts::{self, Read, Shortcuts};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
@@ -75,6 +77,9 @@ pub struct Window {
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
+    shortcuts: Shortcuts,
+    /// The keys file, each time that it changed.
+    reads: mpsc::Receiver<Read>,
     hears: Hears,
     clicked: Clicked,
     order: Order,
@@ -236,6 +241,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let wake: Wake = Arc::new(move || {
         handle.update_urgent(|_, _| {});
     });
+    let (read, reads) = shortcuts::follow(&profile, wake.clone())?;
+    let shortcuts = Shortcuts::new(read);
     let machines = machine::open(profile, &wake)?;
     let at = match machine {
         None => HERE,
@@ -249,6 +256,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let window = Window::new(
         machines,
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
+        shortcuts,
+        reads,
     );
     #[cfg(feature = "timing")]
     let app = crate::timing::watch(app);
@@ -276,6 +285,10 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     let shown = s.shown;
     let ended = s.order.settle(now);
     let mut is_new = s.settle() || ended.is_some();
+    while let Ok(read) = s.reads.try_recv() {
+        s.take_keys(read);
+        is_new = true;
+    }
     for at in (0..s.machines.len()).map(At) {
         let server = {
             // `Receiver::has_changed` would miss the last words of a connection that ended.
@@ -411,9 +424,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         h: footer::HEIGHT,
     };
     let over = match &s.hears {
-        Hears::Leader(leader) => leader
-            .waits()
-            .map(|menu| leader::hints(menu, (w, h), theme)),
+        Hears::Leader(Leader::Waits(before)) => {
+            Some(leader::hints(&s.shortcuts.keys, before, (w, h), theme))
+        }
+        Hears::Leader(Leader::Off | Leader::Ended) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
@@ -501,22 +515,26 @@ fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
 fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
-    let press = leader::pressed(event, tx.key_repeat(), s.takes_text());
+    let press = Press {
+        event,
+        is_repeat: tx.key_repeat(),
+        takes_text: s.takes_text(),
+    };
     let leader = match &s.hears {
-        Hears::Leader(leader) => *leader,
-        Hears::Panel(_) if press == Press::Leader => Leader::Off,
-        // The `f` that opened it is still held.
+        Hears::Leader(leader) => leader.clone(),
+        // The key that opened it is still held.
         Hears::Panel(panel)
-            if press == Press::Repeat
-                && panel.is_empty()
-                && matches!(event.key, rune::Key::Text(_)) =>
+            if press.is_repeat && panel.is_empty() && matches!(event.key, rune::Key::Text(_)) =>
         {
             return true;
         }
-        // For its text field.
-        Hears::Panel(_) => return false,
+        Hears::Panel(_) => Leader::Off,
     };
-    let (leader, then) = leader.press(press);
+    let (leader, then) = leader.press(press, &s.shortcuts.keys);
+    // Only the keys of the window close the panel. The others are for its text field.
+    if matches!(s.hears, Hears::Panel(_)) && then == Then::Program {
+        return false;
+    }
     s.hears = Hears::Leader(leader);
     match then {
         Then::Program => {}
@@ -556,8 +574,15 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
 }
 
 impl Window {
-    fn new(machines: Vec<Machine>, shown: Shown) -> Window {
+    fn new(
+        machines: Vec<Machine>,
+        shown: Shown,
+        shortcuts: Shortcuts,
+        reads: mpsc::Receiver<Read>,
+    ) -> Window {
         Window {
+            shortcuts,
+            reads,
             machines,
             theme: Theme::default(),
             shown,
@@ -652,7 +677,7 @@ impl Window {
         let cursor = terminal.filter(shows).and_then(Terminal::cursor);
         let says = footer::says(self.agent(focus), cursor, self.time);
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
-        footer::view(other, folder, says, &self.theme)
+        footer::view(other, folder, says, self.shortcuts.trouble(), &self.theme)
     }
 
     /// What the window says in the place of a tab.
@@ -696,6 +721,17 @@ impl Window {
         }
     }
 
+    /// The person changed the keys file.
+    fn take_keys(&mut self, read: Read) {
+        self.shortcuts.take(read);
+        match &mut self.hears {
+            Hears::Panel(panel) => panel.has_keys(&self.shortcuts.keys),
+            // The keys so far can mean something else now.
+            Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
+            Hears::Leader(Leader::Off | Leader::Ended) => {}
+        }
+    }
+
     /// Takes what the server of this machine says.
     fn follow(&mut self, at: At, server: Server, now: f64) {
         let focus = self.focus();
@@ -731,8 +767,8 @@ impl Window {
     /// wait for another pane.
     fn does(&mut self, did: Did, tx: &mut Tx) {
         // The panel is of the window, and the next keys are for its field.
-        if let Did::Chose(Choice::Act(Action::Find)) = did {
-            return self.find(Lists::Everything);
+        if let Did::Chose(Choice::Act(action @ (Action::Find | Action::Hidden))) = did {
+            return self.act(action, tx);
         }
         match self.order.take(did) {
             Taken::Now(Did::Text(text)) => self.send(Box::new(|_| Ok(text.into_bytes())), tx),
@@ -927,7 +963,8 @@ impl Window {
         if works(&self.machines).next().is_some() {
             // It belongs to the pane below.
             self.composed.clear();
-            self.hears = Hears::Panel(Box::new(Panel::new(&self.machines, lists)));
+            let panel = Panel::new(&self.machines, lists, &self.shortcuts.keys);
+            self.hears = Hears::Panel(Box::new(panel));
         }
     }
 
@@ -1011,6 +1048,11 @@ impl Window {
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
+            Action::Hidden => {
+                if let Some((project, _)) = self.project() {
+                    self.find(Lists::Hidden(project.machine.on(project.id.id)));
+                }
+            }
             Action::NextWaiting => match sidebar::next_waiting(&self.machines, focus) {
                 Some(Waiting::Shown(tab, pane)) => self.go(tab, Some(pane), tx),
                 Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
@@ -1344,6 +1386,7 @@ pub mod tests {
     use crate::layout::tests::{nested, pane, split};
     use crate::link::{End as Gone, Link};
     use crate::pane::Reader;
+    use crate::shortcuts::{Keys, START};
     use kea_client::{Axis, HiddenPane, ProjectId};
     use tokio::sync::{mpsc, watch};
 
@@ -1439,7 +1482,12 @@ pub mod tests {
             let machines = [("mac", link), ("pc", second)];
             let machines = machines.map(|(name, link)| Machine::new(name.to_owned(), link));
             let machines = machines.into_iter().take(count).collect();
-            let window = Window::new(machines, Shown::First);
+            let window = Window::new(
+                machines,
+                Shown::First,
+                Shortcuts::new(Keys::read(START).map_err(|wrong| wrong.why)),
+                std::sync::mpsc::channel().1,
+            );
             let env = rune::Env::new(true, 1.0);
             Fake {
                 window: rune::Runtime::new(
@@ -2121,6 +2169,31 @@ pub mod tests {
         fake.has(tabs(moved));
         fake.presses("^n");
         assert_eq!(zoomed(&fake), Zoom::Off);
+    }
+
+    #[test]
+    fn new_keys_work_at_once_also_in_the_panel() {
+        let mut fake = Fake::new(1, nested());
+        let text =
+            "leader_anywhere = 'ctrl+b'\n[leader_map]\n'g g' = 'pane.close'\n'f' = 'panel.open'";
+        let file = |more: &str| Ok(Keys::read(&format!("{text}\n{more}")).unwrap());
+        fake.presses("^");
+        fake.window.state.take_keys(file(""));
+        fake.called();
+        fake.presses("gg");
+        assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
+        fake.refuses();
+        // In the panel, a shortcut comes before the field, and other keys are for the field.
+        fake.presses("^f");
+        let direct = "[shortcuts]\n'ctrl+b' = 'pane.close'";
+        let file = |leader| Keys::read(&format!("leader_anywhere = '{leader}'\n{direct}"));
+        fake.window.state.take_keys(Ok(file("ctrl+a").unwrap()));
+        fake.presses("x");
+        assert!(fake.window.state.panel().is_some());
+        assert_eq!(fake.called(), []);
+        fake.presses("^");
+        assert!(fake.window.state.panel().is_none());
+        assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
     }
 
     #[test]

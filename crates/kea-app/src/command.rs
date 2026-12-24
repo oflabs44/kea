@@ -1,0 +1,116 @@
+//! What a person can do in the window: the one table of all actions. The keys file calls them by their
+//! names. Those that the server has too have its names (`kea commands`).
+
+use kea_client::Direction::{self, Down, Left, Right, Up};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Action {
+    Split(Direction),
+    Focus(Direction),
+    Close,
+    NewTab,
+    NextTab,
+    PreviousTab,
+    /// Opens the panel.
+    Find,
+    /// Opens the panel with the hidden panes of the project.
+    Hidden,
+    /// Goes to the next agent that waits for the person.
+    NextWaiting,
+    /// One pane fills the tab, or all have their places again.
+    Zoom,
+    /// Shows the sidebar, or takes it away.
+    Sidebar,
+    /// Folds the project, or opens it.
+    Fold,
+}
+
+pub struct Command {
+    /// The name, and the arguments if it needs some.
+    pub call: &'static str,
+    /// In the panel.
+    pub says: &'static str,
+    pub action: Action,
+}
+
+const fn command(call: &'static str, says: &'static str, action: Action) -> Command {
+    Command { call, says, action }
+}
+
+/// In the order of the panel.
+pub const COMMANDS: &[Command] = &[
+    command(
+        "agent.next-waiting",
+        "Next waiting agent",
+        Action::NextWaiting,
+    ),
+    command(
+        "pane.split direction=right",
+        "Split to the right",
+        Action::Split(Right),
+    ),
+    command(
+        "pane.split direction=down",
+        "Split down",
+        Action::Split(Down),
+    ),
+    command(
+        "pane.split direction=left",
+        "Split to the left",
+        Action::Split(Left),
+    ),
+    command("pane.split direction=up", "Split up", Action::Split(Up)),
+    command("pane.zoom", "Zoom this pane", Action::Zoom),
+    command("pane.close", "Close this pane", Action::Close),
+    command("panel.hidden", "Bring back a hidden pane", Action::Hidden),
+    command("tab.new", "New tab", Action::NewTab),
+    command("tab.next", "Next tab", Action::NextTab),
+    command("tab.previous", "Previous tab", Action::PreviousTab),
+    command("panel.open", "Find anything", Action::Find),
+    command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
+    command("project.fold", "Fold this project", Action::Fold),
+    // Nobody looks for these in the panel, so they come last.
+    command(
+        "pane.focus direction=left",
+        "Go to the pane on the left",
+        Action::Focus(Left),
+    ),
+    command(
+        "pane.focus direction=right",
+        "Go to the pane on the right",
+        Action::Focus(Right),
+    ),
+    command(
+        "pane.focus direction=up",
+        "Go to the pane above",
+        Action::Focus(Up),
+    ),
+    command(
+        "pane.focus direction=down",
+        "Go to the pane below",
+        Action::Focus(Down),
+    ),
+];
+
+/// The one that this text calls. An error is for the person.
+pub fn find(call: &str) -> Result<&'static Command, String> {
+    let words: Vec<_> = call.split_whitespace().collect();
+    let Some(name) = words.first() else {
+        return Err("a command is missing".to_owned());
+    };
+    let same_name = |command: &&Command| command.call.split(' ').next() == Some(*name);
+    let calls: Vec<_> = COMMANDS.iter().filter(same_name).collect();
+    let found = calls.iter().find(|command| command.call == words.join(" "));
+    if let Some(command) = found {
+        return Ok(command);
+    }
+    let takes: Vec<_> = calls
+        .iter()
+        .filter_map(|command| Some(command.call.split_once(' ')?.1))
+        .collect();
+    Err(match (calls.is_empty(), takes.is_empty()) {
+        (true, _) => format!("there is no command '{name}'"),
+        (false, true) => format!("'{name}' takes no argument"),
+        (false, false) => format!("'{name}' needs one of {}", takes.join(", ")),
+    })
+}

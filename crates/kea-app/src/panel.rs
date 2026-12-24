@@ -3,18 +3,19 @@
 
 use std::cmp::Reverse;
 
-use kea_client::{Direction, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId};
+use kea_client::{Pane, PaneId, ProgramStatus, Project, ProjectId, TabId};
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
 
 use crate::agent::{self, Sign, word};
+use crate::command::{Action, COMMANDS};
 use crate::draw::rgb;
 use crate::keys::{Typed, typed};
 use crate::layout::{LINE, Rect, place};
-use crate::leader::{self, Action};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
+use crate::shortcuts::Keys;
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -58,7 +59,7 @@ pub enum Choice {
     Act(Action),
 }
 
-fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
+fn lines(machines: &[Machine], lists: Lists, keys: &Keys) -> Vec<Line> {
     if let Lists::Hidden(On { machine, id }) = lists {
         let mut works = works(machines);
         let Some((.., work)) = works.find(|(at, ..)| *at == machine) else {
@@ -82,31 +83,13 @@ fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
     }
     // What waits for a person is first.
     lines.sort_by_key(|line| !matches!(line.status, Some(ProgramStatus::Blocked { .. })));
-    let actions = leader::KEYS.iter().flat_map(|hint| {
-        let keys = hint.keys.iter();
-        keys.map(|(key, action)| (hint.says, *key, *action))
-    });
-    let actions = actions.filter(|(.., action)| *action != Action::Find);
-    // Nobody looks for these here, so they come last.
-    let (moves, others): (Vec<_>, Vec<_>) =
-        actions.partition(|(.., action)| matches!(action, Action::Focus(_)));
-    let actions = others.into_iter().chain(moves);
-    lines.extend(actions.map(|(says, key, action)| {
-        let name = match action {
-            Action::Focus(Direction::Left) => "Go to the pane on the left",
-            Action::Focus(Direction::Right) => "Go to the pane on the right",
-            Action::Focus(Direction::Up) => "Go to the pane above",
-            Action::Focus(Direction::Down) => "Go to the pane below",
-            _ => says,
-        };
-        Line {
-            sign: None,
-            name: name.to_owned(),
-            status: None,
-            place: leader::written(key),
-            finds: name.to_owned(),
-            does: Choice::Act(action),
-        }
+    lines.extend(COMMANDS.iter().map(|command| Line {
+        sign: None,
+        name: command.says.to_owned(),
+        status: None,
+        place: keys.ways(command.action),
+        finds: command.says.to_owned(),
+        does: Choice::Act(command.action),
     }));
     lines
 }
@@ -224,14 +207,23 @@ impl Panel {
         self.typed.text.is_empty()
     }
 
-    pub fn new(machines: &[Machine], lists: Lists) -> Panel {
+    pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
         let mut typed = TextEdit::new("");
         typed.focused = true;
         Panel {
             lists,
-            lines: lines(machines, lists),
+            lines: lines(machines, lists, keys),
             typed,
             at: 0,
+        }
+    }
+
+    /// The person changed the keys. The lines stay where they are.
+    pub fn has_keys(&mut self, keys: &Keys) {
+        for line in &mut self.lines {
+            if let Choice::Act(action) = line.does {
+                line.place = keys.ways(action);
+            }
         }
     }
 
@@ -260,6 +252,7 @@ impl Panel {
         let list = match (found.is_empty(), self.lists) {
             (true, lists) => {
                 let says = match lists {
+                    Lists::Hidden(_) if self.lines.is_empty() => "This project has no hidden pane.",
                     Lists::Everything => {
                         "Nothing has this name. Try a project, a tab, or a word such as split."
                     }
@@ -381,7 +374,10 @@ impl Line {
         let line = row()
             .key(format!("found-{at}"))
             .role("option")
-            .label(format!("{}, {}", said(&self.name, self.status), self.place))
+            .label(match self.place.is_empty() {
+                true => said(&self.name, self.status),
+                false => format!("{}, {}", said(&self.name, self.status), self.place),
+            })
             .w_full()
             .h(LINE_HEIGHT)
             .px(12.0)
@@ -415,8 +411,13 @@ impl Line {
 mod tests {
     use super::*;
     use crate::machine::HERE;
+    use crate::shortcuts::START;
     use crate::window::tests::{hidden, machine, project, tab};
     use serde_json::json;
+
+    fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
+        super::lines(machines, lists, &Keys::read(START).unwrap())
+    }
 
     fn work() -> Work {
         let mut shop = project(1, "shop", vec![tab(10, &[1, 2]), tab(11, &[3])]);
@@ -469,11 +470,7 @@ mod tests {
         );
         assert_eq!(found(&all, "pi split")[0].does, places[2].does);
         assert!(found(&all, "tab").iter().all(|line| line.sign.is_none()));
-        let keys = leader::KEYS.iter().flat_map(|hint| hint.keys);
-        // All but the one that opens the panel, and no two with one name.
-        assert_eq!(actions.len(), keys.count() - 1);
-        let names: std::collections::HashSet<_> = actions.iter().map(|line| &line.name).collect();
-        assert_eq!(names.len(), actions.len());
+        assert!(!actions.is_empty());
 
         let hidden = lines(
             &[machine("mac", work())],
@@ -491,6 +488,22 @@ mod tests {
             ),
             []
         );
+    }
+
+    #[test]
+    fn it_lists_an_action_without_a_key_too_and_follows_the_file() {
+        let keys = |text: &str| Keys::read(&format!("leader_anywhere = 'ctrl+a'\n{text}")).unwrap();
+        let before = keys("[leader_map]\n'x' = 'pane.close'\n[shortcuts]\n'cmd+w' = 'pane.close'");
+        let mut panel = Panel::new(&[], Lists::Everything, &before);
+        let place = |panel: &Panel, name: &str| {
+            let line = panel.lines.iter().find(|line| line.name == name);
+            line.unwrap().place.clone()
+        };
+        assert_eq!(place(&panel, "Close this pane"), "ctrl+a x, cmd+w");
+        assert_eq!(place(&panel, "Zoom this pane"), "");
+        panel.has_keys(&keys("[leader_map]\n'g z' = 'pane.zoom'"));
+        assert_eq!(place(&panel, "Close this pane"), "");
+        assert_eq!(place(&panel, "Zoom this pane"), "ctrl+a g z");
     }
 
     #[test]
