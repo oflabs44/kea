@@ -10,6 +10,7 @@ use rune::{
 
 use crate::agent::{self, Sign, word};
 use crate::draw::rgb;
+use crate::keys::{Typed, typed};
 use crate::layout::LINE;
 use crate::leader::{self, Action};
 use crate::link::Work;
@@ -67,6 +68,10 @@ fn lines(work: &Work, lists: Lists) -> Vec<Line> {
         keys.map(|(key, action)| (hint.says, *key, *action))
     });
     let actions = actions.filter(|(.., action)| *action != Action::Find);
+    // Nobody looks for these here, so they come last.
+    let (moves, others): (Vec<_>, Vec<_>) =
+        actions.partition(|(.., action)| matches!(action, Action::Focus(_)));
+    let actions = others.into_iter().chain(moves);
     lines.extend(actions.map(|(says, key, action)| Line {
         sign: None,
         name: match action {
@@ -275,6 +280,18 @@ impl Panel {
                 }
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, tx| {
+                // As in a terminal. The field itself knows only Ctrl+V.
+                if typed(event) == Some(Typed::Paste) {
+                    tx.read_clipboard(|s: &mut Window, content, tx| {
+                        if let Some(panel) = s.panel() {
+                            // Each line would else get a line of its own.
+                            let words: Vec<_> = content.text().split_whitespace().collect();
+                            panel.typed.insert(&words.join(" "));
+                            panel.go(0, tx);
+                        }
+                    });
+                    return true;
+                }
                 let (Some(by), Some(panel)) = (steps(event), s.panel()) else {
                     return false;
                 };

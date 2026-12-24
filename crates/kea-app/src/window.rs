@@ -21,12 +21,12 @@ use crate::agent::{self, Sign};
 use crate::draw::rgb;
 use crate::footer;
 use crate::keys::{Typed, typed};
-use crate::layout::{self, Border, Move, Rect, TITLE, has, place};
+use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Action, Leader, Press, Then};
 use crate::link::{Link, Server, Wake, Want, Work, about};
 use crate::pane::{Contact, Pane};
 use crate::panel::{Choice, Lists, Panel};
-use crate::sidebar::{self, Folded, Shimmer, Sidebar};
+use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
@@ -51,6 +51,9 @@ static CROSS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
 
+/// Between the name of a pane and what says that it is zoomed.
+const ZOOMED: f32 = 14.0;
+
 /// The timer for the footer's next minute.
 const MINUTE: WakeKey = WakeKey::new(1);
 
@@ -61,6 +64,9 @@ pub struct Window {
     server: Server,
     shown: Shown,
     pub folded: Folded,
+    /// A person can take it away.
+    has_sidebar: bool,
+    zoom: Zoom,
     /// The name of the machine.
     machine: String,
     /// In seconds since 1970, as the footer counts.
@@ -73,8 +79,8 @@ pub struct Window {
     moving: Moving,
     /// The panes of the tab that have a terminal.
     terminals: Vec<Terminal>,
-    /// The window, and the pixels of a point. `None` until the first layout.
-    area: Option<(Rect, f32)>,
+    /// The size of the window, and the pixels of a point. `None` until the first layout.
+    size: Option<((f32, f32), f32)>,
     /// Text that an input method has not finished. Empty: none.
     composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
@@ -126,6 +132,32 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
     let project = now.projects.iter().find(|now| now.id == project)?;
     let tab = project.tabs.get(at).or(project.tabs.last())?;
     Some(tab.id)
+}
+
+/// Whether one pane fills the tab. This is of the window alone, as the shown tab is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zoom {
+    Off,
+    On(PaneId),
+}
+
+impl Zoom {
+    /// The person asks for the other one.
+    fn turn(self, focus: Option<PaneId>, count: usize) -> Zoom {
+        match (self, focus) {
+            (Zoom::Off, Some(pane)) => Zoom::On(pane).after(focus, count),
+            (Zoom::Off, None) | (Zoom::On(_), _) => Zoom::Off,
+        }
+    }
+
+    /// After a change of the tab, which has so many panes. It ends when the keys go to another pane, and
+    /// when no other one is left.
+    fn after(self, focus: Option<PaneId>, count: usize) -> Zoom {
+        match self {
+            Zoom::On(pane) if focus == Some(pane) && count > 1 => self,
+            Zoom::On(_) | Zoom::Off => Zoom::Off,
+        }
+    }
 }
 
 /// What hears a key before the program does. The leader opens the panel, and a choice there, Esc, or a
@@ -283,8 +315,11 @@ fn at(place: Rect) -> El {
 
 /// The place of the panes in a window of this size: above the footer, and beside the sidebar, where there
 /// is room for it.
-fn beside(w: f32, h: f32) -> Rect {
-    let x = if w < LEAST.0 { 0.0 } else { sidebar::WIDTH };
+fn beside((w, h): (f32, f32), has_sidebar: bool) -> Rect {
+    let x = match has_sidebar && w >= LEAST.0 {
+        true => sidebar::WIDTH,
+        false => 0.0,
+    };
     Rect {
         x,
         y: 0.0,
@@ -293,12 +328,17 @@ fn beside(w: f32, h: f32) -> Rect {
     }
 }
 
+/// Where a title begins beside the buttons of the window, which end here. As in the design.
+fn beside_buttons(end: f32) -> f32 {
+    end + 16.0
+}
+
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
-    let area = beside(w, h);
+    let area = beside((w, h), s.has_sidebar);
     // The buttons of the window, where the app has to leave room for them.
     let buttons = cx.chrome_insets();
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
@@ -353,7 +393,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .child(at(area).px(24.0).center().children(says))
             .children(over);
     };
-    let places = place(&layout, area);
+    let places = s.zoomed(place(&layout, area), area);
     let shows = Shows {
         theme,
         cell: cell(theme),
@@ -365,12 +405,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
-        let is_under_buttons = place.y == 0.0 && place.x + place.w >= w;
-        let taken = if is_under_buttons {
-            buttons.trailing
-        } else {
-            0.0
-        };
+        let is_top = place.y == 0.0;
+        let taken = |is_there, buttons| if is_top && is_there { buttons } else { 0.0 };
+        let taken = (
+            taken(place.x == 0.0, buttons.leading),
+            taken(place.x + place.w >= w, buttons.trailing),
+        );
         at(*place)
             .child(s.pane(pane, place.w, taken, &shows))
             .key(format!("pane-{}", pane.id.0))
@@ -392,8 +432,15 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             })
             .on_drag(move |s: &mut Window, drag, _| s.drag(&grabbed, drag))
     });
+    // With no sidebar, a Mac's window moves by the place around its buttons.
+    let handle = (area.x == 0.0 && buttons.leading > 0.0).then(|| {
+        el().absolute(0.0, 0.0)
+            .size(beside_buttons(buttons.leading), TITLE)
+            .window_drag()
+    });
     window
         .children(panes)
+        .children(handle)
         .children(lines)
         .children(active)
         .children(grabs)
@@ -404,7 +451,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
 fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
     // This frame has the new places. The next output draws the rows for them.
     tx.live_only();
-    s.area = Some((beside(w, h), tx.scale()));
+    s.size = Some(((w, h), tx.scale()));
     s.resize();
 }
 
@@ -465,6 +512,8 @@ impl Window {
             server: Server::Connecting,
             shown,
             folded: Folded::default(),
+            has_sidebar: true,
+            zoom: Zoom::Off,
             machine,
             time: footer::time(),
             home: std::env::home_dir(),
@@ -473,7 +522,7 @@ impl Window {
             moving: Moving::No,
             terminals: Vec::new(),
             clicked: Clicked::No,
-            area: None,
+            size: None,
             composed: String::new(),
             typed_at: 0.0,
             is_lit: true,
@@ -575,6 +624,7 @@ impl Window {
         if self.focus() != focus {
             self.composed.clear();
         }
+        self.set_zoom(self.zoom.after(self.focus(), self.count()));
     }
 
     /// A person chose this tab.
@@ -590,6 +640,7 @@ impl Window {
             self.composed.clear();
             self.clicked = Clicked::No;
             self.moving = Moving::No;
+            self.zoom = Zoom::Off;
             self.shown = shown;
         }
         let Some(layout) = self.tab().map(|tab| tab.layout.clone()) else {
@@ -637,6 +688,7 @@ impl Window {
             && answer.is_in()
         {
             self.clicked = Clicked::No;
+            self.set_zoom(self.zoom.after(self.focus(), self.count()));
             is_new = true;
         }
         if let Moving::Sent(_, answer) = &mut self.moving
@@ -676,6 +728,36 @@ impl Window {
         if let Some(answer) = self.call("pane.focus", Some(pane), about(pane)) {
             self.clicked = Clicked::Sent(pane, answer);
         }
+        self.set_zoom(self.zoom.after(self.focus(), self.count()));
+    }
+
+    /// The panes of the tab.
+    fn count(&self) -> usize {
+        self.tab()
+            .map_or(0, |tab| place(&tab.layout, Rect::default()).panes.len())
+    }
+
+    fn set_zoom(&mut self, zoom: Zoom) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.resize();
+        }
+    }
+
+    /// The places of the panes as they are drawn: a zoomed one has the whole area.
+    fn zoomed<'a>(&self, mut places: Places<'a>, area: Rect) -> Places<'a> {
+        if let Zoom::On(zoomed) = self.zoom {
+            places.panes.retain(|(pane, _)| pane.id == zoomed);
+            places.panes.iter_mut().for_each(|(_, at)| *at = area);
+            places.borders.clear();
+        }
+        places
+    }
+
+    /// Without the sidebar and the footer, and the pixels of a point.
+    fn area(&self) -> Option<(Rect, f32)> {
+        let (size, scale) = self.size?;
+        Some((beside(size, self.has_sidebar), scale))
     }
 
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
@@ -739,7 +821,8 @@ impl Window {
                 self.opens = answer.map_or(Opens::Nothing, Opens::Pane);
             }
             Action::Focus(side) => {
-                let (Some(pane), Some(layout), Some((area, _))) = (focus, self.layout(), self.area)
+                let (Some(pane), Some(layout), Some((area, _))) =
+                    (focus, self.layout(), self.area())
                 else {
                     return;
                 };
@@ -765,6 +848,29 @@ impl Window {
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
+            Action::NextWaiting => {
+                let Server::Known(work) = &self.server else {
+                    return;
+                };
+                match sidebar::next_waiting(work, focus) {
+                    Some(Waiting::Shown(tab, pane)) => {
+                        self.go(tab, tx);
+                        self.choose(pane);
+                    }
+                    Some(Waiting::Hidden(pane)) => self.bring_back(pane),
+                    None => {}
+                }
+            }
+            Action::Zoom => self.set_zoom(self.zoom.turn(focus, self.count())),
+            Action::Sidebar => {
+                self.has_sidebar = !self.has_sidebar;
+                self.resize();
+            }
+            Action::Fold => {
+                if let Some(project) = self.project().map(|(project, _)| project.id) {
+                    self.folded.turn(project);
+                }
+            }
         }
     }
 
@@ -819,13 +925,18 @@ impl Window {
 
     /// Each terminal gets the size of its place.
     fn resize(&mut self) {
-        let Some((area, scale)) = self.area else {
+        let Some((area, scale)) = self.area() else {
             return;
         };
         let cell = cell(&self.theme);
         let sizes = self.layout().map_or(Vec::new(), |layout| {
             let panes = place(&layout, area).panes.into_iter();
-            let sizes = panes.map(|(pane, at)| (pane.id, layout::size(at, cell, scale)));
+            // Those behind a zoomed one keep their size, so nothing in them moves.
+            let sizes = panes.map(|(pane, at)| {
+                let is_zoomed = self.zoom == Zoom::On(pane.id);
+                let at = if is_zoomed { area } else { at };
+                (pane.id, layout::size(at, cell, scale))
+            });
             sizes.collect()
         });
         for (pane, size) in sizes {
@@ -916,8 +1027,8 @@ impl Window {
     }
 
     /// The title bar, and the terminal under it. `width`: of the pane. `buttons`: what those of the window
-    /// take of it, at the right end of the bar.
-    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: f32, shows: &Shows) -> El {
+    /// take of it, at the left and the right end of the bar.
+    fn pane(&self, pane: &kea_client::Pane, width: f32, buttons: (f32, f32), shows: &Shows) -> El {
         let (theme, id) = (&self.theme, pane.id);
         let is_active = Some(id) == self.focus();
         let agent = self.agent(Some(id));
@@ -951,10 +1062,19 @@ impl Window {
             true => (theme.strong, theme.ink),
             false => (theme.font, theme.quiet),
         };
+        let zoomed = (self.zoom == Zoom::On(id)).then(|| {
+            let says = format!("zoomed, {} more", self.count() - 1);
+            (advance(&says, theme.font), says)
+        });
+        let left = match buttons.0 > 0.0 {
+            true => beside_buttons(buttons.0),
+            false => 12.0,
+        };
         let name = match status {
             Some(ProgramStatus::Working) => {
-                // Between the sign and the button that closes it.
-                let room = width - (12.0 + 20.0 + 8.0) - (24.0 + 8.0 + buttons);
+                // Between the sign and what is right of the name.
+                let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
+                let room = width - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1);
                 shows.shimmer.over(&title, font, theme.ink, room)
             }
             _ => text(title).font(font).color(rgb(color)).truncate(),
@@ -962,14 +1082,18 @@ impl Window {
         let bar = row()
             .w_full()
             .h(TITLE)
-            .pl(12.0)
-            .pr(8.0 + buttons)
+            .pl(left)
+            .pr(8.0 + buttons.1)
             // The line is not a part of the room.
             .pb(layout::LINE)
             .items_center()
             .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
             .child(sign)
             .child(name.ml(8.0))
+            .children(zoomed.map(|(_, says)| {
+                let says = text(says).font(theme.font).color(rgb(theme.quiet));
+                says.ml(ZOOMED)
+            }))
             .child(spacer())
             .child(close);
         let terminal = self.terminals.iter().find(|terminal| terminal.id == id);
@@ -1512,6 +1636,43 @@ pub mod tests {
     }
 
     #[test]
+    fn zoom_lasts_until_the_keys_go_to_another_pane() {
+        let (one, two) = (Some(PaneId(1)), Some(PaneId(2)));
+        let on = Zoom::Off.turn(one, 2);
+        assert_eq!(on, Zoom::On(PaneId(1)));
+        assert_eq!(on.turn(one, 2), Zoom::Off);
+        assert_eq!(on.after(one, 3), on);
+        assert_eq!(on.after(two, 3), Zoom::Off);
+        // An only pane fills the tab already.
+        assert_eq!(on.after(one, 1), Zoom::Off);
+        assert_eq!(Zoom::Off.turn(one, 1), Zoom::Off);
+        assert_eq!(Zoom::Off.turn(None, 0), Zoom::Off);
+    }
+
+    #[test]
+    fn a_zoomed_pane_gets_the_whole_space_and_the_others_keep_their_size() {
+        let mut fake = Fake::new(1, nested());
+        let sizes = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+        };
+        let before = sizes(&mut fake);
+        fake.presses("^z");
+        let zoomed = sizes(&mut fake);
+        assert!(zoomed[0].0 > before[0].0);
+        assert_eq!(zoomed[1..], before[1..]);
+        // Without the sidebar, there is more room.
+        fake.presses("^b");
+        assert!(sizes(&mut fake)[0].0 > zoomed[0].0);
+        fake.presses("^b");
+        // The panes behind it are still where they were.
+        fake.called();
+        fake.presses("^l");
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 3 }))]);
+        assert_eq!(sizes(&mut fake), before);
+    }
+
+    #[test]
     fn a_space_is_the_leader_only_where_no_program_is() {
         let mut fake = Fake::new(1, nested());
         fake.called();
@@ -1535,7 +1696,7 @@ pub mod tests {
         fake.called();
         let first = |fake: &Fake| {
             let layout = fake.window.state.layout().unwrap().into_owned();
-            let area = fake.window.state.area.unwrap().0;
+            let area = fake.window.state.area().unwrap().0;
             place(&layout, area).panes[0].1.w
         };
         fake.mouse((600.0, 300.0), (500.0, 300.0));

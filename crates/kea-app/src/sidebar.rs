@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
-use kea_client::{HiddenPane, Layout, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
+use kea_client::{HiddenPane, Layout, PaneId, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
@@ -257,6 +257,37 @@ pub fn most<'a, 'b>(
     })
 }
 
+/// A pane whose agent waits for the person.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Waiting {
+    Shown(TabId, PaneId),
+    Hidden(PaneId),
+}
+
+/// The next one after this pane, in the order of the sidebar, also in what is folded. After the last one
+/// comes the first.
+pub fn next_waiting(work: &Work, after: Option<PaneId>) -> Option<Waiting> {
+    let mut all = Vec::new();
+    for project in &work.projects {
+        for tab in &project.tabs {
+            let panes = place(&tab.layout, Rect::default()).panes.into_iter();
+            all.extend(panes.map(|(pane, _)| (pane.id, Waiting::Shown(tab.id, pane.id))));
+        }
+        let hidden = project.hidden.iter().map(|hidden| hidden.pane.id);
+        all.extend(hidden.map(|pane| (pane, Waiting::Hidden(pane))));
+    }
+    let start = all.iter().position(|(pane, _)| Some(*pane) == after);
+    all.rotate_left(start.map_or(0, |at| at + 1));
+    let waits = |pane| {
+        let mut agents = work.statuses.iter();
+        agents.any(|agent| {
+            agent.pane == pane && matches!(agent.reported.status, ProgramStatus::Blocked { .. })
+        })
+    };
+    let next = all.into_iter().find(|(pane, _)| waits(*pane));
+    next.map(|(_, waiting)| waiting)
+}
+
 /// The name that the machine has in its network, without the network.
 pub fn machine() -> String {
     let name = Command::new("uname").arg("-n").output();
@@ -495,7 +526,6 @@ fn chevron(is_open: bool, theme: &Theme) -> El {
 mod tests {
     use super::*;
     use crate::window::tests::{hidden, project, tab};
-    use kea_client::PaneId;
     use serde_json::json;
 
     fn status(pane: u64, status: serde_json::Value) -> PaneStatus {
@@ -570,5 +600,34 @@ mod tests {
         assert_eq!(said(&work, 20, &folded)[4], "+ 2 hidden Needs you");
         folded.turn_machine();
         assert_eq!(said(&work, 20, &folded), [""; 0]);
+    }
+
+    #[test]
+    fn the_next_waiting_agent_goes_down_the_sidebar_and_round_again() {
+        let mut shop = project(1, "shop", vec![tab(10, &[1, 2]), tab(11, &[3])]);
+        shop.hidden = hidden(&[4]);
+        let mut work = Work {
+            projects: vec![shop, project(2, "bar", vec![tab(20, &[5])])],
+            statuses: vec![status(1, json!({ "state": "working" }))],
+        };
+        let next = |work: &Work, after| next_waiting(work, Some(PaneId(after)));
+        assert_eq!(next(&work, 1), None);
+        // Not in the order in which they began to wait.
+        for pane in [5, 2, 4] {
+            work.statuses
+                .push(status(pane, json!({ "state": "blocked" })));
+        }
+        let second = Waiting::Shown(TabId(10), PaneId(2));
+        let last = Waiting::Shown(TabId(20), PaneId(5));
+        for (after, expected) in [
+            (1, second),
+            (2, Waiting::Hidden(PaneId(4))),
+            (3, Waiting::Hidden(PaneId(4))),
+            (4, last),
+            (5, second),
+        ] {
+            assert_eq!(next(&work, after), Some(expected), "after {after}");
+        }
+        assert_eq!(next_waiting(&work, None), Some(second));
     }
 }
