@@ -1,6 +1,8 @@
 # The one place that pins the tools, for every machine and for CI. The `justfile` has the tasks.
 [tools]
-rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt" }
+# The Apple target is only for the lint of `just check` on Linux: code and tests for macOS alone are
+# compiled nowhere else before a Mac sees them.
+rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", targets = "aarch64-apple-darwin" }
 just = "1.60.0"
 # Builds libghostty-vt, the terminal in `kea-term`. It needs 0.17.
 zig = "0.17.1"
