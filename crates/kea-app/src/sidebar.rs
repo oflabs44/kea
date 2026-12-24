@@ -7,9 +7,7 @@ use std::process::Command;
 
 use kea_client::{Need, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
 use kea_term::Rgb;
-use rune::{
-    Current, Cycle, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text,
-};
+use rune::{Current, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text};
 
 use crate::draw::rgb;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
@@ -25,16 +23,6 @@ const ABOVE: f32 = 6.0;
 const BELOW: f32 = 8.0 + LINE;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
-
-/// The sign of an agent that works is bright for half of this time, and then dim. It looks twice in
-/// each round, in the middle of both, so it costs two small frames.
-const BEAT: Cycle = Cycle {
-    period: 1.2,
-    phase: 0.25,
-    stops: &[(0.0, 1.0), (0.5, 1.0), (0.5, 0.45), (1.0, 0.45)],
-    still: 1.0,
-    fps: 1.0 / 0.6,
-};
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -367,7 +355,8 @@ impl Row<'_> {
         }
     }
 
-    /// A terminal, and what its agent does: a dot, or it blinks.
+    /// A terminal, and what its agent does: a dot, or bright while it works. It does not move:
+    /// Oladayo found a sign that blinks too much with many agents.
     fn sign(&self, theme: &Theme) -> El {
         let (dot, is_bright) = match self.status {
             Some(ProgramStatus::Blocked { .. }) => (Some(theme.needs_you), true),
@@ -381,10 +370,6 @@ impl Row<'_> {
             false => theme.quiet,
         };
         let sign = icon(&TERMINAL, 16.0).color(rgb(color));
-        let sign = match self.status {
-            Some(ProgramStatus::Working) => sign.cycle(BEAT),
-            _ => sign,
-        };
         let behind = match self.is_current {
             true => theme.selected,
             false => theme.surface,
