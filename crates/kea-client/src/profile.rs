@@ -44,8 +44,17 @@ impl Profile {
 
     /// The settings that the person writes. The file need not be there.
     pub fn settings(&self) -> Result<PathBuf, String> {
+        self.of_the_person("settings.toml")
+    }
+
+    /// The keys of the window. The app writes the file once, and then it is the person's.
+    pub fn keys(&self) -> Result<PathBuf, String> {
+        self.of_the_person("keys.toml")
+    }
+
+    fn of_the_person(&self, name: &str) -> Result<PathBuf, String> {
         let folder = self.in_folder("XDG_CONFIG_HOME", ".config")?;
-        Ok(folder.join("settings.toml"))
+        Ok(folder.join(name))
     }
 
     fn in_folder(&self, variable: &str, or: &str) -> Result<PathBuf, String> {

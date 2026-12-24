@@ -6,6 +6,7 @@
 //! server of this machine, or over SSH to one of another [`Machine`].
 
 mod copy;
+mod keys;
 mod machine;
 mod profile;
 mod settings;
@@ -41,6 +42,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
+pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use stream::{Input, News, Output, Stream};

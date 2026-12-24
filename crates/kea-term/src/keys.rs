@@ -100,6 +100,15 @@ impl Key {
         text: None,
     };
 
+    /// Whether a person presses it while writing: it types a character, or it is one such as Enter,
+    /// without Ctrl, Alt, or Super. A window that takes such a key for itself takes it from every program.
+    pub fn is_for_writing(&self) -> bool {
+        let is_alone = self.modifiers & !ffi::MODS_SHIFT == 0;
+        let is_function = (ffi::Key::F1..=ffi::Key::F1 + 23).contains(&self.code);
+        let is_shifted = self.modifiers != 0 && self.text.is_none();
+        is_alone && !is_function && !is_shifted
+    }
+
     /// Ctrl+[ is Escape, Ctrl+I is Tab, and Ctrl+M is Enter: in the old bytes they are the same key.
     /// The library sends `ESC [ 91 ; 5 u` and the like even to a program that did not ask for it, as
     /// Ghostty does. Vim, for one, needs the Escape.
