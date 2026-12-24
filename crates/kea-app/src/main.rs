@@ -7,6 +7,7 @@ mod keys;
 mod layout;
 mod leader;
 mod link;
+mod order;
 mod pane;
 mod panel;
 mod sidebar;

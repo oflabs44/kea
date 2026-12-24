@@ -1,15 +1,16 @@
 //! One terminal as the window shows it: a copy of its rows, drawn, and what goes to its program.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use kea_client::{PaneId, Size};
-use kea_term::{Cell, CursorShape, Rgb, Screen, View, WheelTo};
+use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
 use rune::{El, GridRow, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
-use crate::pane::{Contact, Pane, Tell};
+use crate::pane::{Contact, Encode, Pane, Tell};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
@@ -155,15 +156,9 @@ impl Terminal {
         }
     }
 
-    /// Sends what somebody typed. False: there was no memory for it.
-    pub fn send(
-        &mut self,
-        input: impl FnOnce(&Screen) -> Result<Vec<u8>, kea_term::Error>,
-    ) -> bool {
+    /// Sends what somebody typed.
+    pub fn send(&mut self, input: Encode) {
         let mut shown = self.pane.shown();
-        let Ok(input) = input(&shown.screen) else {
-            return false;
-        };
         // One types at the end, so it has to show.
         shown.is_new |= shown.screen.scroll_to_end().is_ok();
         shown.trouble = None;
@@ -177,7 +172,6 @@ impl Terminal {
             self.pane.resize(size);
         }
         self.pane.tell(Tell::Input(input));
-        true
     }
 
     /// Scrolls by so many rows. Down is more than 0. False: not by a whole row yet.
@@ -199,7 +193,7 @@ impl Terminal {
                 let name = if rows > 0.0 { "up" } else { "down" };
                 let count = (rows.abs() as usize).min(MOST_ARROWS);
                 if let Ok(key) = name.parse::<kea_term::Key>() {
-                    self.send(|screen| screen.press(&vec![key; count]));
+                    self.send(Box::new(move |screen| screen.press(&vec![key; count])));
                 }
             }
             // Programs do not get the mouse yet.
@@ -213,15 +207,27 @@ impl Terminal {
         self.drawn.borrow().background
     }
 
+    /// What went wrong last.
+    #[cfg(test)]
+    pub fn says(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
     /// What Kea says at the bottom of the pane.
-    pub fn notice(&self) -> Option<&str> {
-        match (&self.contact, self.waits) {
+    pub fn notice(&self) -> Option<Cow<'_, str>> {
+        let says = match (&self.contact, self.waits) {
             // Nothing else: how its program ended would only flash before the pane goes.
             (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
-            (Contact::Over(why), _) => Some(why),
+            (Contact::Over(why), _) => {
+                return Some(match &self.trouble {
+                    Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
+                    None => why.into(),
+                });
+            }
             _ => self.trouble.as_deref(),
-        }
+        };
+        says.map(Cow::from)
     }
 
     /// The rows, in a pane whose title is above them.

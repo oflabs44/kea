@@ -18,7 +18,7 @@ const LONGEST_HOLD: Duration = Duration::from_millis(150);
 /// The least time between two new sizes, for a window that somebody resizes. The last one counts.
 const SIZES: Duration = Duration::from_millis(50);
 
-const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
+pub const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
 
 /// What a program sends when it begins to draw.
 const BEGIN: &[u8] = b"\x1b[?2026h";
@@ -131,9 +131,13 @@ fn parts(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// Gives the bytes for what somebody typed. They depend on what the program asked of its terminal: a paste
+/// has marks around it only for a program that knows them, and without them a shell runs each line.
+pub type Encode = Box<dyn FnOnce(&Screen) -> Result<Vec<u8>, kea_term::Error> + Send>;
+
 /// What the window tells the pane.
 pub enum Tell {
-    Input(Vec<u8>),
+    Input(Encode),
     /// The window cannot draw it, for this reason. This ends the stream.
     Failed(String),
 }
@@ -206,8 +210,8 @@ impl Reader {
     pub fn heard(&mut self) -> (Option<(u16, u16)>, String) {
         let size = (*self.size.borrow()).map(|size| (size.cols.get(), size.rows.get()));
         let mut typed = Vec::new();
-        while let Ok(Tell::Input(bytes)) = self.told.try_recv() {
-            typed.extend(bytes);
+        while let Ok(Tell::Input(encode)) = self.told.try_recv() {
+            typed.extend(encode(&lock(&self.shown).screen).unwrap());
         }
         (size, String::from_utf8(typed).unwrap())
     }
@@ -225,12 +229,15 @@ impl Reader {
             Err(_) => return,
         };
         let stream = connection.attach(PaneName::Id(pane), first, None).await;
+        let (whole, is_whole) = watch::channel(false);
         let why = match stream {
             Err(why) => format!("Not connected: {why}"),
             // Apart, because input can wait for the server, and output must not wait for that.
             Ok(Stream { output, input }) => tokio::select! {
-                why = read(&shown, &colors, &wake, output) => why.unwrap_or_else(|e| e.to_string()),
-                why = send(input, told, size) => why,
+                why = read(&shown, &colors, &wake, output, &whole) => {
+                    why.unwrap_or_else(|e| e.to_string())
+                }
+                why = send(&shown, input, told, size, is_whole) => why,
             },
         };
         let mut shown = lock(&shown);
@@ -241,11 +248,13 @@ impl Reader {
     }
 }
 
+/// `whole`: hears whether the screen has all that the server sent of it at first.
 async fn read(
     shown: &Mutex<Shown>,
     colors: &Colors,
     wake: &Wake,
     mut output: Output,
+    whole: &watch::Sender<bool>,
 ) -> Result<String, kea_term::Error> {
     let all = shown;
     loop {
@@ -300,6 +309,9 @@ async fn read(
         if let Draws::Now = shown.draws {
             shown.is_new = true;
         }
+        let is_whole =
+            shown.contact == Contact::Showing && !matches!(shown.draws, Draws::AfterPicture(_));
+        whole.send_if_modified(|was| std::mem::replace(was, is_whole) != is_whole);
         // Once for all that comes until the window draws.
         let wakes = shown.is_new && !was_new;
         drop(shown);
@@ -311,9 +323,11 @@ async fn read(
 
 /// Until the window is gone, or cannot draw. Gives why, for a person.
 async fn send(
+    shown: &Mutex<Shown>,
     mut input: Input,
     mut told: mpsc::UnboundedReceiver<Tell>,
     mut size: watch::Receiver<Option<Size>>,
+    mut is_whole: watch::Receiver<bool>,
 ) -> String {
     let mut next = Instant::now();
     loop {
@@ -331,7 +345,15 @@ async fn send(
                 next = Instant::now() + SIZES;
             }
             tell = told.recv() => match tell {
-                Some(Tell::Input(bytes)) => input.send(&bytes).await,
+                Some(Tell::Input(encode)) => {
+                    // Before that, nobody knows what the program asked for.
+                    let _ = is_whole.wait_for(|is_whole| *is_whole).await;
+                    let bytes = encode(&lock(shown).screen);
+                    // Else there was no memory for it.
+                    if let Ok(bytes) = bytes {
+                        input.send(&bytes).await;
+                    }
+                }
                 Some(Tell::Failed(why)) => return why,
                 None => return String::new(),
             },

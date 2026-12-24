@@ -1,0 +1,169 @@
+//! Keeps what a person does in its order. An action such as a split gives the keys to another pane, and
+//! that pane is there only when the server has answered. What a person types until then is for it.
+
+use kea_client::{PaneId, TabId};
+use serde_json::{Map, Value};
+
+use crate::link::{Answer, Ended};
+use crate::panel::Choice;
+
+/// The window says that it waits only after this time, in seconds. Mostly it is over before.
+const SLOW: f64 = 0.3;
+/// After this time, the keys go to the pane that has the focus: a lost answer does not hold them for
+/// ever. The server gives a program 5 seconds to end, and a close waits for that. A close that needs longer loses the keys that came after it.
+const LONGEST: f64 = 8.0;
+/// So many things are kept. A key that is held for all of [`LONGEST`] is less.
+const MOST: usize = 1000;
+
+/// `Direct` becomes `Waits` with an action that gives the keys to another pane, and that becomes `Direct`
+/// with its answer, after [`LONGEST`], or with a click that comes before any key.
+pub enum Order {
+    /// What a person does happens at once.
+    Direct,
+    Waits(Wait),
+}
+
+pub struct Wait {
+    to: To,
+    answer: Answer,
+    /// On the clock of the window.
+    since: f64,
+    /// For [`SLOW`].
+    is_slow: bool,
+    kept: Vec<Did>,
+}
+
+/// Where the keys go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum To {
+    NewPane,
+    NewTab,
+    /// A hidden pane that comes back to a tab.
+    Back(PaneId),
+    /// The pane that has the focus when this one is closed.
+    Next,
+}
+
+/// What a person did.
+#[derive(Debug)]
+pub enum Did {
+    Text(String),
+    Paste(String),
+    Key(kea_term::Key),
+    Chose(Choice),
+}
+
+/// What becomes of it.
+pub enum Taken {
+    Now(Did),
+    Kept,
+    /// There is no room for more.
+    Dropped,
+}
+
+/// How the waiting ended.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
+    Goes(Option<TabId>, Option<PaneId>),
+    /// The server did not do it, and the pane says why.
+    Refused,
+    /// No answer came.
+    Late,
+    /// The connection ended.
+    Lost,
+}
+
+impl Order {
+    /// The keys wait for this answer. An action before it that still waits counts more.
+    pub fn wait(&mut self, to: To, answer: Answer, now: f64) {
+        if let Order::Direct = self {
+            *self = Order::Waits(Wait {
+                to,
+                answer,
+                since: now,
+                is_slow: false,
+                kept: Vec::new(),
+            });
+        }
+    }
+
+    pub fn take(&mut self, did: Did) -> Taken {
+        match self {
+            Order::Direct => Taken::Now(did),
+            Order::Waits(wait) if wait.kept.len() < MOST => {
+                wait.kept.push(did);
+                Taken::Kept
+            }
+            Order::Waits(_) => Taken::Dropped,
+        }
+    }
+
+    /// Somebody clicked elsewhere. With no key before that, nothing has to wait.
+    pub fn click(&mut self) {
+        if let Order::Waits(wait) = self
+            && wait.kept.is_empty()
+        {
+            *self = Order::Direct;
+        }
+    }
+
+    /// Ends the waiting when it is over. Gives what was kept, which the caller does now, in this order.
+    pub fn settle(&mut self, now: f64) -> Option<(End, Vec<Did>)> {
+        let Order::Waits(wait) = self else {
+            return None;
+        };
+        let end = match wait.answer.take() {
+            Some(Ended::Did(result)) => wait.to.goes(&result),
+            Some(Ended::Refused) => End::Refused,
+            Some(Ended::Lost) => End::Lost,
+            None if now >= wait.since + LONGEST => End::Late,
+            None => return None,
+        };
+        let kept = std::mem::take(&mut wait.kept);
+        *self = Order::Direct;
+        Some((end, kept))
+    }
+
+    /// Whether what [`Order::says`] gives has changed, and when to look again.
+    pub fn look(&mut self, now: f64) -> (bool, Option<f64>) {
+        let Order::Waits(wait) = self else {
+            return (false, None);
+        };
+        let slow = wait.since + SLOW;
+        let is_slow = now >= slow;
+        let was_slow = std::mem::replace(&mut wait.is_slow, is_slow);
+        let next = if is_slow { wait.since + LONGEST } else { slow };
+        (is_slow != was_slow, Some(next))
+    }
+
+    pub fn waits(&self) -> bool {
+        matches!(self, Order::Waits(_))
+    }
+
+    /// For the person, when it takes long.
+    pub fn says(&self) -> Option<&'static str> {
+        match self {
+            Order::Waits(wait) if wait.is_slow => Some(match wait.to {
+                To::NewPane => "Opening a pane… What you type goes there.",
+                To::NewTab => "Opening a tab… What you type goes there.",
+                To::Back(_) => "Bringing the pane back… What you type goes there.",
+                To::Next => "Closing this pane… What you type goes to the next one.",
+            }),
+            Order::Waits(_) | Order::Direct => None,
+        }
+    }
+}
+
+impl To {
+    /// `result`: of the command.
+    fn goes(self, result: &Map<String, Value>) -> End {
+        let id = |name| result.get(name).and_then(Value::as_u64);
+        match self {
+            To::NewPane => End::Goes(None, id("pane").map(PaneId)),
+            To::NewTab => End::Goes(id("tab").map(TabId), None),
+            To::Back(pane) => End::Goes(id("tab").map(TabId), Some(pane)),
+            To::Next => End::Goes(None, None),
+        }
+    }
+}
