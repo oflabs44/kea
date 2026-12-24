@@ -510,6 +510,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | | While it is away | After it |
 | --- | --- | --- |
 | `kea attach` | Says so, with the reason. A key makes a bell, and is **dropped**: nobody would see what it does later. `Ctrl+Q` twice leaves | A new picture. Input that was on its way is not sent again: [nobody knows if it arrived](#input) |
+| The window | The panes keep their last screen and say so, and the row of the machine and the footer too. What somebody types is **dropped**, and the pane says that. A command does nothing | It asks for what changed, as `kea events` does, and each pane gets a new picture. Input that was on its way is not sent again: the pane says that it may be lost |
 | `kea events` | A line on the error output | `events.subscribe` with the last `run` and `revision`. So nothing is missing, but several changes come as one. After a new start of the server, `--json` prints everything again, with a new `run` |
 | `kea wait` | A line on the error output. The time of `--timeout` goes on. It counts from the start of the command, so also what it takes to connect | Asks again with the time that is left. If the pane is gone meanwhile, nobody knows how it ended: 125 |
 | Every other command | It ends with exit code 1, and `--json` has the reason `lost`. Nobody knows if it was done, so look before you do it again | |
@@ -734,7 +735,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 
 #### Flow control
 
-- **Each direction of each stream has a window of 64 KiB** (65,536): so many bytes may be on their way that the other side did not take. The sender then waits. `stream.taken` opens the window again. Say it at least after each 16 KiB, and say the sum and not the difference. The picture counts too.
+- **Each direction of each stream has a window of 64 KiB** (65,536): so many bytes may be on their way that the other side did not take. The sender then waits. `stream.taken` opens the window again. Say it at least after each 16 KiB, and say the sum and not the difference. The picture counts too. The server also says it for less when it has nothing else to send in the stream, so that a client that loses the connection knows if its last keys arrived.
 - **Take bytes when you are done with them,** not when they arrive. That is what tells the server that a client is slow.
 - **A client that sends more input than its window** loses that stream (`invalid_request`), and nothing else.
 - Commands, events, and input never wait for the output of a stream. An output frame of the server has at most 16 KiB, so that nothing waits long behind it. The stream that the client typed into last gets every second turn, and the others share the rest.

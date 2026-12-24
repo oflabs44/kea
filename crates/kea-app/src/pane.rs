@@ -23,6 +23,8 @@ const SIZES: Duration = Duration::from_millis(50);
 const EARLY: Duration = Duration::from_millis(500);
 
 pub const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
+/// It was on its way when the connection ended.
+const INPUT_UNSURE: &str = "Some of the input may not have reached the program.";
 
 /// What a program sends when it begins to draw.
 const BEGIN: &[u8] = b"\x1b[?2026h";
@@ -275,9 +277,9 @@ impl Reader {
         wake();
     }
 
-    fn dropped(&self, wake: &Wake) {
+    fn trouble(&self, says: &str, wake: &Wake) {
         let mut shown = lock(&self.shown);
-        shown.trouble = Some(INPUT_DROPPED.to_owned());
+        shown.trouble = Some(says.to_owned());
         shown.is_new = true;
         drop(shown);
         wake();
@@ -289,7 +291,7 @@ impl Reader {
             tokio::select! {
                 changed = line.changed() => return changed.is_ok(),
                 tell = self.told.recv() => match tell {
-                    Some(Tell::Input(_)) => self.dropped(wake),
+                    Some(Tell::Input(_)) => self.trouble(INPUT_DROPPED, wake),
                     // The next screen can be drawn again.
                     Some(Tell::Failed(_)) => {}
                     None => return false,
@@ -316,8 +318,12 @@ impl Reader {
             }
             why = send(shown, &mut input, told, size, is_whole, &holds) => Stop::Over(why),
         };
-        if matches!(stop, Stop::Lost) && (holds.load(Ordering::Relaxed) || !input.is_taken()) {
-            self.dropped(wake);
+        if matches!(stop, Stop::Lost) {
+            if holds.load(Ordering::Relaxed) {
+                self.trouble(INPUT_DROPPED, wake);
+            } else if !input.is_taken() {
+                self.trouble(INPUT_UNSURE, wake);
+            }
         }
         stop
     }

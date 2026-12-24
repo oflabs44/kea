@@ -13,6 +13,8 @@ Oladayo accepted this direction as the starting point on 24 December 2026. `kea-
 
 Tried and rejected: a second bar with the tabs, titles that sit on the lines, a list "waiting for you" (an inbox can be a plugin later), a window without a sidebar, marks with different shapes.
 
-Open: the kea sign is hard to recognise when small, the default theme, and if the footer shows a slow or lost connection.
+Open: the kea sign is hard to recognise when small, and the default theme.
+
+Built as a proposal, for Oladayo to accept: a machine that is not connected is quiet in the sidebar, with two words at the right end of its row ("Connecting…", "No answer", "Not connected") and the reason under the mouse. The footer has the name of another machine before the folder, and the same words after it. After 2 seconds without a sign of life it says "No answer", and a line that is only slow says nothing.
 
 The licences of the fonts and the icons are in `licences/` and in `NOTICE.md`. The app does not have the logos of Claude and Pi, because their terms do not allow this use: `NOTICE.md` says why.
