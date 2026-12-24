@@ -117,7 +117,12 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
     let hints = keys.hints(before).into_iter();
     // Several keys that do the same kind of thing take a whole row.
     let (wide, narrow): (Vec<Hint>, Vec<Hint>) = hints
-        .map(|(keys, says)| (keys.len() > 1, keys.join(" "), says))
+        .map(|(keys, says)| {
+            // "p r, s" is two ways, and "h j k l" is four.
+            let has_sequence = keys.iter().any(|keys| keys.contains(' '));
+            let between = if has_sequence { ", " } else { " " };
+            (keys.len() > 1, keys.join(between), says)
+        })
         .partition(|(is_wide, ..)| *is_wide);
     // All words of a column start at the same place, also beside a long key.
     let line = |(_, keys, says): &Hint, hints: &[Hint], least| {

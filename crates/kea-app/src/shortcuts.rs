@@ -139,7 +139,7 @@ impl Keys {
     /// What these keys do after the leader.
     pub fn after(&self, keys: &[Key]) -> Next {
         match self.follow(keys).next() {
-            Some((rest, command)) if rest.is_empty() => Next::Does(command.action),
+            Some(([], command)) => Next::Does(command.action),
             Some(_) => Next::Waits,
             None => Next::Nothing,
         }
@@ -303,7 +303,7 @@ impl Shortcuts {
         match &self.file {
             State::Right => None,
             State::Before(why) => Some(format!("{why}. The keys from before still work.")),
-            State::Start(why) => Some(format!("{why}. Until it is right, Kea's first keys work.")),
+            State::Start(why) => Some(format!("{why}. Until it is right, the starting keys work.")),
         }
     }
 }
@@ -527,6 +527,6 @@ mod tests {
         let mut all = Shortcuts::new(Err("line 1".to_owned()));
         assert_eq!(all.keys.ways(Action::Zoom), "ctrl+b z");
         all.take(Err("line 2".to_owned()));
-        assert!(all.trouble().unwrap().contains("first keys"));
+        assert!(all.trouble().unwrap().contains("starting keys"));
     }
 }

@@ -383,23 +383,33 @@ Nothing is hardcoded. Kea has defaults, and the settings override them. The file
 ```toml
 theme = "paper"
 
-[keys]
-leader = "space"
-leader_anywhere = "ctrl+b"
-
-[keys.leader_map]
-"p r" = "pr.open"
-"v" = "pane.split direction=right"
-
-[keys.shortcuts]
-"cmd+t" = "tab.new"
-
 [plugins.pr]
 check_every = "2m"
 ```
 
-- Any key can run any command. A plugin can suggest keys. The person's keys win.
-- The default leader is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
+**The keys are in a file of their own,** `keys.toml`, beside the settings file ([decision 6](decisions/6-keys-of-the-person.md)). The app writes it once, when it is not there, and never changes it after that: it is the person's. The code has no other keys. What is not in the file has no key, and the command panel lists every action, also one without a key.
+
+```toml
+leader_anywhere = "ctrl+b"
+leader = "space"
+
+[leader_map]
+"p r" = "pr.open"
+"v" = "pane.split direction=right"
+
+[shortcuts]
+"cmd+t" = "tab.new"
+
+[[new_pane]]
+key = "c"
+name = "Claude"
+command = ["claude"]
+```
+
+- Any key can run any command of the window. A plugin can suggest keys. The person's keys win.
+- When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
+- `new_pane` lists what a new pane can open. An entry without a command is the person's shell.
+- The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.
 
