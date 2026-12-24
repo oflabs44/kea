@@ -36,7 +36,7 @@ pub use kea_protocol::state::{
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
-pub use kea_protocol::worker::{Exit, Size};
+pub use kea_protocol::worker::{Exit, ProgramId, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};

@@ -3,7 +3,7 @@
 use kea_client::{Cause, PaneId, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
-use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::agent::{DOT, Sign};
 use crate::draw::rgb;
@@ -206,12 +206,6 @@ pub struct Shown<'a> {
     pub buttons: (f32, f32),
 }
 
-/// Of the design (`docs/design/app.js`).
-static PLUS: Icon = Icon::svg(
-    "plus",
-    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
-);
-
 /// Of an empty pane, wherever Kea names it.
 pub const NAME: &str = "New pane";
 /// How strong a pane without the keys shows.
@@ -253,10 +247,10 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         true => (theme.strong, theme.ink),
         false => (theme.font, theme.quiet),
     };
-    let sign = icon(&PLUS, 16.0).color(rgb(color));
+    let sign = Sign::Empty.view(None, is_active, theme);
     let name = text(NAME).font(font).color(rgb(color));
     let bar = bar(buttons, theme)
-        .child(el().size(20.0, 20.0).center().child(sign))
+        .child(sign)
         .child(name.truncate().ml(8.0))
         .children(zoomed)
         .child(rune::spacer())

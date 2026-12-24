@@ -66,17 +66,26 @@ pub fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
+/// Of the design (`docs/design/app.js`).
+static PLUS: Icon = Icon::svg(
+    "plus",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
+);
+
 /// What a pane or a tab runs. `app`: the agent in it, as it calls itself.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Sign {
+    /// Nothing yet.
+    Empty,
     Terminal,
     Agent,
     Pi,
 }
 
 impl Sign {
-    pub fn of(agent: Option<&Reported>) -> Self {
+    pub fn of(content: &Content, agent: Option<&Reported>) -> Self {
         match agent.map(|agent| agent.app.as_deref()) {
+            None if matches!(content, Content::Empty) => Self::Empty,
             None => Self::Terminal,
             Some(Some("pi")) => Self::Pi,
             Some(_) => Self::Agent,
@@ -106,6 +115,7 @@ impl Sign {
             false => theme.ink,
         };
         let sign = match self {
+            Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask.

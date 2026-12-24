@@ -144,7 +144,7 @@ fn line(work: &Work, pane: &Pane, place: String, finds: &str, does: Choice) -> L
     let name = agent::title(&pane.content, agent);
     let status = agent.map(|agent| agent.status);
     Line {
-        sign: Some(Sign::of(agent)),
+        sign: Some(Sign::of(&pane.content, agent)),
         finds: format!("{} {finds}", said(&name, status)),
         name,
         status,

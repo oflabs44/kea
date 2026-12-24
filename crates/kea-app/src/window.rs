@@ -223,6 +223,14 @@ enum Moving {
     Sent(Move, Answer),
 }
 
+/// What is in the pane that has the keys.
+enum In {
+    Nothing,
+    /// The server shows a program before it knows if it can start, and takes it away again when not.
+    Starting,
+    Program,
+}
+
 /// The pane that a person clicked. The window gives it the focus at once, and does not listen to what
 /// the server says of the focus until it has the answer. Else keys could go to the pane before.
 enum Clicked {
@@ -845,14 +853,14 @@ impl Window {
             return;
         };
         let does = (self.empty.take()).and_then(|empty| (empty.pane == pane).then_some(empty.does));
-        let does = match (does, self.is_empty(pane)) {
-            // The server shows the program before it knows if it can start.
+        let does = match (does, self.has_in(pane)) {
             (Some(does @ Does::Starts { .. }), _) => does,
-            (Some(does @ Does::Taken { .. }), false) => does,
-            (Some(_), false) => Does::Taken { since: now },
-            (Some(does @ (Does::Unasked | Does::Asks(_) | Does::Typed { .. })), true) => does,
-            (Some(Does::Taken { .. }) | None, true) => Does::Unasked,
-            (None, false) => return,
+            (Some(Does::Taken { .. }) | None, In::Nothing) => Does::Unasked,
+            (Some(does @ Does::Taken { .. }), In::Starting | In::Program) => does,
+            // One that starts can still go again, and the refusal can come before that.
+            (Some(does), In::Nothing | In::Starting) => does,
+            (Some(_), In::Program) => Does::Taken { since: now },
+            (None, In::Starting | In::Program) => return,
         };
         self.empty = Some(Empty { pane, does });
     }
@@ -864,11 +872,18 @@ impl Window {
         }
     }
 
-    /// Whether nothing is in this pane of the shown tab.
-    fn is_empty(&self, pane: On<PaneId>) -> bool {
+    /// What the server says of this pane of the shown tab.
+    fn has_in(&self, pane: On<PaneId>) -> In {
         let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
         let mut panes = panes.into_iter().flat_map(|places| places.panes);
-        panes.any(|(there, _)| self.on(there) == pane && matches!(there.content, Content::Empty))
+        match panes.find(|(there, _)| self.on(there) == pane) {
+            Some((pane, _)) => match &pane.content {
+                Content::Empty => In::Nothing,
+                Content::Terminal(terminal) if terminal.state == Life::Starting => In::Starting,
+                Content::Terminal(_) | Content::Unknown(_) => In::Program,
+            },
+            None => In::Program,
+        }
     }
 
     /// Whether the pane that has the keys shows its list, and a key can choose.
@@ -918,12 +933,24 @@ impl Window {
         self.wait(To::Start(pane.id), pane.machine, Some(answer), tx);
     }
 
-    /// The program did not start, or nobody knows. What was typed for it reaches nothing.
-    fn did_not_start(&mut self, pane: On<PaneId>, why: String, kept: Vec<Did>, tx: &mut Tx) {
+    /// The program did not start, or nobody knows. What was typed for it reaches nothing. `is_taken`: somebody
+    /// else was first.
+    fn did_not_start(
+        &mut self,
+        pane: On<PaneId>,
+        is_taken: bool,
+        why: String,
+        kept: Vec<Did>,
+        tx: &mut Tx,
+    ) {
         let now = tx.clock();
         self.empty = None;
-        if !self.is_empty(pane) {
-            // It has the program of somebody else, or its own one can still come.
+        let is_program = match self.has_in(pane) {
+            In::Nothing => false,
+            In::Starting => is_taken,
+            In::Program => true,
+        };
+        if is_program {
             let does = Does::Taken { since: now };
             self.empty = Some(Empty { pane, does });
             let why = match kept.is_empty() {
@@ -1037,9 +1064,11 @@ impl Window {
             let mut entries = self.shortcuts.keys.opens.iter();
             let entry = entries.find(|entry| entry.key == key);
             let elsewhere = (pane.machine != HERE).then(|| &self.machines[pane.machine.0].name[..]);
+            let is_taken =
+                matches!(&end, End::Refused(refused) if refused.reason == Reason::NotEmpty);
             let why = match (&end, entry) {
                 (End::Goes(..), _) => None,
-                (End::Refused(refused), _) if refused.reason == Reason::NotEmpty => {
+                (End::Refused(_), _) if is_taken => {
                     Some("Something else was started here first.".to_owned())
                 }
                 // The words of the server do not say which one.
@@ -1053,7 +1082,7 @@ impl Window {
                 }
             };
             if let Some(why) = why {
-                return self.did_not_start(pane, why, kept, tx);
+                return self.did_not_start(pane, is_taken, why, kept, tx);
             }
             self.empty = None;
         }
@@ -1114,12 +1143,18 @@ impl Window {
         let places = place(&layout, Rect::default());
         let machine = self.shown.machine();
         // The other one can have a pane with the same number.
+        let programs = places
+            .panes
+            .iter()
+            .filter_map(|(pane, _)| match &pane.content {
+                Content::Terminal(terminal) => Some((machine.on(pane.id), terminal.program)),
+                Content::Empty | Content::Unknown(_) => None,
+            });
+        let programs: Vec<_> = programs.collect();
         self.terminals
-            .retain(|t| t.id.machine == machine && has(&layout, t.id.id));
-        for (pane, _) in &places.panes {
-            if !matches!(pane.content, Content::Terminal(_))
-                || self.terminals.iter().any(|t| t.id == machine.on(pane.id))
-            {
+            .retain(|t| programs.contains(&(t.id, t.program)));
+        for (pane, program) in programs {
+            if self.terminals.iter().any(|t| t.id == pane) {
                 continue;
             }
             // Without memory for it, the pane stays empty.
@@ -1128,8 +1163,7 @@ impl Window {
                 if !link.want(Want::Show(pane.id, Box::new(reader))) {
                     half.shown().contact = Contact::Over("Not connected.".to_owned());
                 }
-                self.terminals
-                    .push(Terminal::new(machine.on(pane.id), half, now));
+                self.terminals.push(Terminal::new(pane, program, half, now));
             }
         }
         self.resize();
@@ -1580,7 +1614,8 @@ impl Window {
             });
         let empty = self.empty.as_ref().filter(|empty| empty.pane == id);
         let does = empty.map(|empty| &empty.does);
-        if self.starts_in(id) || matches!(pane.content, Content::Empty) {
+        let has_list = does.is_some_and(|does| !matches!(does, Does::Taken { .. }));
+        if has_list || matches!(pane.content, Content::Empty) {
             return frame.child(choice::show(
                 choice::Shown {
                     pane: id,
@@ -1600,7 +1635,7 @@ impl Window {
             ));
         }
         let status = agent.map(|agent| agent.status);
-        let sign = Sign::of(agent).view(status, is_active, theme);
+        let sign = Sign::of(&pane.content, agent).view(status, is_active, theme);
         let sign = match status {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
@@ -3046,6 +3081,43 @@ pub mod tests {
         fake.presses("c");
         fake.loses();
         assert!(fake.window.state.asks() && told(&fake));
+    }
+
+    #[test]
+    fn a_pane_gets_the_keys_of_its_present_program_and_says_why_one_did_not_start() {
+        let starting = |fake: &mut Fake, program: u64, state: Value| {
+            let mut shop = shop(&[3], &[]);
+            shop[0].tabs[0].focus = Some(PaneId(3));
+            let Layout::Split { parts, .. } = &mut shop[0].tabs[0].layout else {
+                unreachable!()
+            };
+            let Layout::Pane(pane) = &mut parts[2].layout else {
+                unreachable!()
+            };
+            pane.content = serde_json::from_value(json!({ "terminal": {
+                "program": program, "command": "/bin/sh", "state": state,
+            }}))
+            .unwrap();
+            fake.has(shop);
+        };
+        let mut fake = asking();
+        fake.presses("p");
+        starting(&mut fake, 50, json!("starting"));
+        // The refusal comes before the state without the program.
+        fake.refuses();
+        focus_is(&mut fake, 3);
+        let empty = fake.window.state.empty.as_ref().unwrap();
+        assert!(!empty.does.says(None).is_empty());
+        fake.waits_for(1.0);
+        fake.presses("ta");
+        fake.called();
+        starting(&mut fake, 51, json!("starting"));
+        starting(&mut fake, 51, json!({ "running": { "pid": 1 } }));
+        // The connection to the first one is gone.
+        fake.called();
+        fake.readers.drain(..fake.readers.len() - 1);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), [(3, "a".to_owned())]);
     }
 
     #[test]

@@ -219,7 +219,10 @@ fn rows<'a>(
             Row {
                 is: Is::Tab(machine.on(tab.id)),
                 name: self::name(tab, agent),
-                sign: Some(Sign::of(agent.map(|agent| &agent.reported))),
+                sign: Some(Sign::of(
+                    &active(tab).content,
+                    agent.map(|agent| &agent.reported),
+                )),
                 is_current: Some(machine.on(tab.id)) == shown,
                 status: agent.map(|agent| agent.reported.status),
             }
@@ -245,12 +248,15 @@ pub fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     if let Some(name) = tab.name.as_deref().or(app) {
         return name.into();
     }
+    agent::title(&active(tab).content, None).into()
+}
+
+/// The pane that has the keys in this tab.
+fn active(tab: &Tab) -> &kea_client::Pane {
     let focus = tab.focus.unwrap_or_else(|| layout::first(&tab.layout));
     let panes = place(&tab.layout, Rect::default()).panes;
     let pane = panes.iter().find(|(pane, _)| pane.id == focus);
-    pane.map_or(Cow::default(), |(pane, _)| {
-        agent::title(&pane.content, None).into()
-    })
+    pane.unwrap_or(&panes[0]).0
 }
 
 /// The agent in these tabs and hidden panes that matters most to a person.

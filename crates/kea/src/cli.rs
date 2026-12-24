@@ -1252,7 +1252,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
             content,
         }) => {
             let content = match content {
-                Content::Empty => String::new(),
+                Content::Empty => "  empty".to_owned(),
                 Content::Terminal(terminal) => format!("  {}", program(&terminal)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
