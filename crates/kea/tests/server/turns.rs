@@ -26,7 +26,7 @@ fn with_setup(folder: &Path, more: &str) -> Editors {
 }
 
 /// Every Neovim at the same time.
-fn on_each(test: impl Fn(&Path) + Sync) {
+pub fn on_each(test: impl Fn(&Path) + Sync) {
     std::thread::scope(|all| {
         for folder in neovims() {
             let test = &test;

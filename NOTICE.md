@@ -19,6 +19,7 @@ Code in this repository that comes from other projects.
 | `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
 | `crates/kea-client/src/look.rs`, `docs/settings.md` | Kea v1: the names, ranges, and texts of `settings.example.toml`, `src/settings.rs`, and `src/theme.rs`, changed |
+| `crates/kea-server/src/person.rs` | Kea v1: `src/editor_state.rs`, its rule, changed |
 | `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
 ## Kea v1

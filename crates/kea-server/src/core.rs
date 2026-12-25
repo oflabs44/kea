@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kea_protocol::client::{Called, Changed, Command};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Position, Project, ProjectId, State, WorkerId};
+use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
 use tokio::sync::{broadcast, watch};
@@ -299,10 +299,12 @@ impl Core {
         let same_projects = model.projects == current.model.projects;
         if !same_projects {
             model.forget_statuses();
+            model.forget_panes();
         }
         if same_projects
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
+            && model.person == current.model.person
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -378,6 +380,20 @@ impl Core {
         kept.map(|kept| kept.editor.clone())
     }
 
+    /// Every Neovim that runs.
+    pub fn editors(&self) -> Vec<Editor> {
+        let current = self.current();
+        let kept = current.editors.values();
+        kept.map(|kept| kept.editor.clone()).collect()
+    }
+
+    /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.
+    pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
+        if !self.look(|model| model.person.is_in(pane)) {
+            self.learn(|model| model.person.types_in(pane));
+        }
+    }
+
     /// Looks for the workers that run. It waits for none of them. Once, at the start.
     pub fn find_workers(self: &Arc<Self>) -> io::Result<()> {
         let folders = self.starter.folders()?;
@@ -437,6 +453,7 @@ impl Core {
             projects: copy(&current.model.projects),
             workers: current.model.workers.clone(),
             statuses: current.model.statuses.clone(),
+            seen: current.model.seen(),
         }
     }
 
@@ -460,6 +477,7 @@ impl Core {
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
             statuses: current.model.statuses.clone(),
+            seen: current.model.seen(),
         }
     }
 }

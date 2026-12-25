@@ -6,13 +6,13 @@ use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
 use kea_client::{
-    Changed, Connection, Content, Error, Layout, Pane, PaneId, PaneStatus, Position, Project,
+    Changed, Connection, Content, Error, Layout, Pane, PaneId, PaneStatus, Position, Project, Seen,
     StateCopy, TabId, Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
-use crate::cli::{Failure, Line, clean, editor, folder, program, status};
+use crate::cli::{Failure, Line, clean, editor, folder, program, selection, status};
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
@@ -110,6 +110,7 @@ impl Follower {
         let before = copy.projects().to_vec();
         let workers = copy.workers().to_vec();
         let statuses = copy.statuses().to_vec();
+        let seen = copy.seen().cloned();
         copy.apply(changed)?;
         let mut text = match is_first {
             true => format!("{revision}  projects now: {}\n", copy.projects().len()),
@@ -119,6 +120,9 @@ impl Follower {
             text += &trouble(revision, worker);
         }
         text += &new_statuses(revision, &statuses, copy.statuses());
+        if copy.seen() != seen.as_ref() {
+            text += &new_seen(revision, copy.seen());
+        }
         Ok(text)
     }
 }
@@ -215,6 +219,21 @@ fn trouble(revision: u64, worker: &Worker) -> String {
     };
     let of = (worker.project).map_or_else(String::new, |id| format!(" of project {}", id.0));
     format!("{revision}  worker {}{of}: {what}\n", worker.id.as_str())
+}
+
+/// A line for another file or selection of the editor that agents see.
+fn new_seen(revision: u64, now: Option<&Seen>) -> String {
+    let Some(seen) = now else {
+        return format!("{revision}  no editor is seen any more\n");
+    };
+    let selected = (seen.selection.as_ref()).map_or("nothing selected".to_owned(), |range| {
+        format!("selected {}", selection(range))
+    });
+    let file = folder(seen.file.clone());
+    format!(
+        "{revision}  pane {} is seen: {file}, {selected}\n",
+        seen.pane.0
+    )
 }
 
 /// A line for each program that has another status, or none any more.

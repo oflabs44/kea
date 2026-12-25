@@ -1,0 +1,598 @@
+//! What an agent learns of the editor of a person: what they see, the text as it is now, and events. The
+//! person is a client that shows the editor, as the window does, and hears nothing of it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use kea_client::{EditorRoom, PaneId, Selected, Text};
+use serde_json::{Value, json};
+use tokio::time::{sleep, timeout};
+
+use crate::client::eventually;
+use crate::editor::{Editors, SETUP, setup_folder};
+use crate::pictures::{Window, room};
+use crate::streams::{block_on, open};
+use crate::turns::on_each;
+
+const TEXT: &str = "one two three\n\tzwei ü 漢字 end\nfour\nfive\nsix\n";
+
+/// All that somebody could miss after a read, and how often Neovim drew.
+const STATE: &str = r#"
+function! State() abort
+  let registers = map(split('"-0123456789abz/:.', '\zs'), 'getreginfo(v:val)')
+  let undo = undotree()
+  return json_encode([mode(1), getpos('.'), getpos('v'), getpos("'<"), getpos("'>"), getpos("'["), getpos("'^"),
+    \ winsaveview(), registers, getjumplist(), getchangelist(), [undo.seq_cur, undo.seq_last, undo.save_cur],
+    \ b:changedtick, win_getid(), visualmode(), getcmdline(), reg_recording(), v:count, v:operator])
+endfunction
+lua << END
+redraws = 0
+vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace('test'), {
+  on_start = function() redraws = redraws + 1 end,
+})
+END
+"#;
+
+fn editors(folder: &Path) -> Editors {
+    let editors = Editors::new(folder);
+    let init = setup_folder(&editors.home).join("init.vim");
+    fs::write(init, format!("{SETUP}{STATE}")).unwrap();
+    fs::write(editors.home.path.join("shop/c.txt"), TEXT).unwrap();
+    editors
+}
+
+fn own_room() -> Option<EditorRoom> {
+    Some(room((60, 20), (100, 30)))
+}
+
+fn sockets(folder: &Path, found: &mut Vec<PathBuf>) {
+    use std::os::unix::fs::FileTypeExt;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if kind.is_dir() {
+            sockets(&path, found);
+        } else if kind.is_socket()
+            && name
+                .strip_prefix('n')
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// Asks the one Neovim directly, beside Kea.
+fn ask(editors: &Editors, nvim: &Path, expression: &str) -> String {
+    let mut found = Vec::new();
+    sockets(&editors.home.path, &mut found);
+    sockets(&editors.home.folder(), &mut found);
+    let mut ask = Command::new(nvim.join("nvim"));
+    ask.args(["--clean", "--server"]).arg(&found[0]);
+    let out = ask.args(["--remote-expr", expression]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+}
+
+fn show(editors: &Editors, pane: &str) -> Value {
+    editors.home.call(&["editor", "show", pane])["editor"].clone()
+}
+
+impl Window {
+    /// Presses keys, and waits until Neovim took them.
+    async fn does(&mut self, keys: &[&str]) {
+        self.press(keys).await;
+        while !self.input.is_taken() {
+            let _ = timeout(Duration::from_millis(10), self.next()).await;
+        }
+    }
+}
+
+#[test]
+fn reading_changes_nothing_for_the_person() {
+    // What they do first, what it is then, how they go on, and the text after that.
+    let cases: [(&[&str], &str, &[&str], &str); 9] = [
+        (&["j"], "normal", &["x"], "zwei ü"),
+        (&["A", "x"], "insert", &["y"], "threexy\n"),
+        (&["w", "R", "x"], "replace", &["y"], "one xyo three\n"),
+        (&["w", "v", "e"], "visual", &["d"], "one  three\n"),
+        (&["V", "j"], "visual", &["d"], "four\nfive\nsix\n"),
+        (&["ctrl+v", "l"], "visual", &["d"], "e two three\n"),
+        (&["w", "g", "h"], "select", &["x"], "one xwo three\n"),
+        (&["w", "2", "d"], "operator", &["w"], "one \n"),
+        (
+            &[":", "s", "/", "o", "n"],
+            "command",
+            &["e", "/", "enter"],
+            " two three\n",
+        ),
+    ];
+    on_each(|folder| {
+        let editors = editors(folder);
+        block_on(async {
+            let pane = editors.edit("shop/c.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            person.does(&["\"", "a", "y", "y", "G", "g", "g"]).await;
+            for (before, mode, after, text) in cases {
+                person.does(before).await;
+                // The timer for the selection, and all that Neovim draws late.
+                sleep(Duration::from_millis(500)).await;
+                let state = || ask(&editors, folder, "State()");
+                let redraws = || -> u64 {
+                    let said = ask(&editors, folder, "luaeval('redraws')");
+                    said.trim().parse().unwrap()
+                };
+                let (was, first) = (state(), redraws());
+                // What the two questions of this test themselves do.
+                state();
+                let own = redraws() - first;
+                let drawn = redraws();
+                while timeout(Duration::from_millis(100), person.next())
+                    .await
+                    .is_ok()
+                {}
+                let seen = show(&editors, &pane);
+                assert_eq!(seen["mode"], mode, "{seen}");
+                editors.home.call(&["editor", "read", &pane]);
+                editors
+                    .home
+                    .call(&["editor", "read", "--file", "shop/c.txt"]);
+                let news = timeout(Duration::from_millis(200), person.output.next()).await;
+                assert!(news.is_err(), "{before:?}: the window hears {news:?}");
+                assert_eq!(state(), was, "{before:?}");
+                let drew = redraws() - drawn;
+                assert!(
+                    drew <= own,
+                    "{before:?} drew {drew} times, and {own} without a read"
+                );
+                person.does(after).await;
+                person.does(&["escape"]).await;
+                let now = editors.home.call(&["editor", "read", &pane]);
+                let now = format!("{}\n", now["text"].as_str().unwrap());
+                assert!(now.contains(text), "{before:?} {after:?}: {now}");
+                person.does(&["escape", "u", "g", "g", "0"]).await;
+            }
+        });
+    });
+}
+
+#[test]
+fn a_neovim_that_waits_or_is_busy_says_so_soon_and_loses_nothing() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        block_on(async {
+            let pane = editors.edit("shop/c.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            let refused = |args: &[&str], what: &str| {
+                let begun = Instant::now();
+                let (_, reason, why) = editors.home.fails(args);
+                let took = begun.elapsed();
+                assert_eq!(reason, "no_answer", "{why}");
+                assert!(why.contains(what), "{why}");
+                assert!(took < Duration::from_secs(3), "{took:?}");
+            };
+            // The rest of a command: a register.
+            person.does(&["\""]).await;
+            refused(&["editor", "show", &pane], "waits for a key");
+            person.does(&["b", "y", "y"]).await;
+            assert!(ask(&editors, folder, "getreg('b')").starts_with("one two three"));
+            // "Press Enter".
+            person.command("echo \"a\\nb\\nc\"").await;
+            person.does(&[]).await;
+            refused(
+                &["editor", "read", "--file", "shop/c.txt"],
+                "waits for a key",
+            );
+            person.does(&["enter"]).await;
+            // Busy.
+            // `:sleep` would answer.
+            person.command("lua vim.uv.sleep(3000)").await;
+            sleep(Duration::from_millis(200)).await;
+            refused(&["editor", "show"], "busy");
+            sleep(Duration::from_millis(3200)).await;
+            assert_eq!(show(&editors, &pane)["cursor"]["line"], 1);
+        });
+    });
+}
+
+#[test]
+fn a_selection_has_its_text_and_its_places() {
+    // The keys, the kind, first and last place as line, column, byte, and the text.
+    type Place = [u64; 3];
+    let cases: [(&[&str], &str, Place, Place, &str); 8] = [
+        // Over half of a tab, and the wide letters. A tab has two cells here.
+        (
+            &["l", "ctrl+v", "j", "f", "字"],
+            "block",
+            [1, 2, 2],
+            [2, 10, 13],
+            "ne two three\n zwei ü 漢字",
+        ),
+        (
+            &["V", "2", "j"],
+            "lines",
+            [1, 1, 1],
+            [3, 4, 4],
+            "one two three\n\tzwei ü 漢字 end\nfour",
+        ),
+        // Backwards, over letters of two and three bytes.
+        (
+            &[
+                "j", "0", "f", "e", "3", "l", "o", "escape", "k", "0", "f", "字", "v", "3", "h",
+            ],
+            "chars",
+            [2, 7, 7],
+            [2, 10, 13],
+            "ü 漢字",
+        ),
+        (
+            &["w", "v", "j"],
+            "chars",
+            [1, 5, 5],
+            [2, 4, 4],
+            "two three\n\tzwe",
+        ),
+        (
+            &["3", "G", "l", "ctrl+v", "j", "l"],
+            "block",
+            [3, 2, 2],
+            [4, 3, 3],
+            "ou\niv",
+        ),
+        (
+            &["3", "G", "l", "ctrl+v", "j", "$"],
+            "block",
+            [3, 2, 2],
+            [4, 5, 5],
+            "our\nive",
+        ),
+        (
+            &["v", "$"],
+            "chars",
+            [1, 1, 1],
+            [1, 14, 14],
+            "one two three",
+        ),
+        (&["g", "h", "right"], "chars", [1, 1, 1], [1, 2, 2], "on"),
+    ];
+    on_each(|folder| {
+        let editors = editors(folder);
+        block_on(async {
+            let pane = editors.edit("shop/c.txt", &[]);
+            let other = editors.edit("shop/b.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            let mut beside = Window::attach(&connection, &other, own_room()).await;
+            for (keys, kind, start, end, text) in cases {
+                person.does(&["escape", "g", "g", "0"]).await;
+                person.does(keys).await;
+                let spot = |[line, column, byte]: Place| json!({"line": line, "column": column, "byte": byte});
+                let wanted =
+                    json!({"kind": kind, "start": spot(start), "end": spot(end), "text": text});
+                let selected = |pane: &str| show(&editors, pane)["selection"].clone();
+                assert_eq!(selected(&pane), wanted, "{keys:?}");
+                // The keys go to another pane of the same Neovim, which ends its mode. The person still
+                // sees a selection there when they come back.
+                beside.does(&["l"]).await;
+                assert_eq!(selected(&other), Value::Null);
+                let paused = selected(&pane);
+                assert_eq!(paused["kind"], kind);
+                assert_eq!(paused["start"]["line"], start[0]);
+                assert_eq!(paused["end"]["line"], end[0]);
+                // Neovim itself copies the same, but for `$`, which it forgets with the mode.
+                if !keys.contains(&"$") && !keys.contains(&"g") {
+                    person.does(&["y"]).await;
+                    let copied = ask(&editors, folder, "getreg('\"')");
+                    assert_eq!(copied.trim_end(), text, "{keys:?}");
+                }
+                person.does(&["escape", "u"]).await;
+            }
+        });
+    });
+}
+
+#[test]
+fn a_selection_is_the_one_of_neovim_with_the_options_of_a_person() {
+    // The options, the keys, the place of its end, and the text.
+    type Place = [u64; 3];
+    let cases: [(&str, &[&str], Place, &str); 8] = [
+        ("selection=exclusive", &["w", "v", "e"], [1, 7, 7], "two"),
+        // The cursor is behind a wide letter, and at the begin of a line.
+        (
+            "selection=exclusive",
+            &["j", "f", "漢", "v", "l"],
+            [2, 9, 10],
+            "漢",
+        ),
+        (
+            "selection=exclusive",
+            &["w", "v", "j", "0"],
+            [1, 14, 14],
+            "two three",
+        ),
+        (
+            "selection=exclusive",
+            &["3", "G", "ctrl+v", "j", "l", "l"],
+            [4, 3, 3],
+            "fo\nfi",
+        ),
+        // Behind the end of a line.
+        (
+            "virtualedit=block",
+            &["3", "G", "ctrl+v", "j", "9", "l"],
+            [4, 5, 5],
+            "four\nfive",
+        ),
+        (
+            "vartabstop=2,6",
+            &["6", "G", "ctrl+v", "j", "l", "l"],
+            [7, 3, 3],
+            "a\tb\nabc",
+        ),
+        // Two that are one letter for a person: a mark on a letter, and joined pictures.
+        (
+            "vartabstop=",
+            &["8", "G", "l", "ctrl+v", "j"],
+            [9, 2, 2],
+            "b\nb",
+        ),
+        (
+            "vartabstop=",
+            &["1", "0", "G", "ctrl+v", "j", "l"],
+            [11, 2, 2],
+            "👩‍💻\nab",
+        ),
+    ];
+    on_each(|folder| {
+        let editors = editors(folder);
+        let file = editors.home.path.join("shop/c.txt");
+        fs::write(
+            file,
+            format!("{TEXT}a\tb\nabcdef\ne\u{301}b\nabc\n👩‍💻c\nabc\n"),
+        )
+        .unwrap();
+        let long = editors.home.path.join("shop/long.txt");
+        fs::write(long, ("a".repeat(5_000_000) + "\n").repeat(3)).unwrap();
+        block_on(async {
+            let pane = editors.edit("shop/c.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            for (options, keys, [line, column, byte], text) in cases {
+                person.does(&["escape"]).await;
+                person
+                    .command(&format!("set selection& virtualedit& {options}"))
+                    .await;
+                person.does(&["g", "g", "0"]).await;
+                person.does(keys).await;
+                let selected = show(&editors, &pane)["selection"].clone();
+                assert_eq!(selected["text"], text, "{options} {keys:?}");
+                let end = json!({"line": line, "column": column, "byte": byte});
+                assert_eq!(selected["end"], end, "{options} {keys:?}");
+            }
+            // The person waits while Neovim reads, so it must not go through all of a long line.
+            person.does(&["escape"]).await;
+            person
+                .command("set selection& nowrap | edit long.txt")
+                .await;
+            person.does(&["ctrl+v", "2", "j", "l"]).await;
+            assert_eq!(show(&editors, &pane)["selection"]["text"], "aa\naa\naa");
+        });
+    });
+}
+
+#[test]
+fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        block_on(async {
+            let seen = || editors.home.client().state().seen.map(|seen| seen.pane);
+            let out = editors.home.kea(&["editor", "show"]);
+            let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert!(
+                out.status.success() && said.contains("no editor pane"),
+                "{said}"
+            );
+            assert_eq!(editors.home.fails(&["editor", "read"]).1, "no_editor");
+
+            let long = editors.edit("shop/a.txt", &[]);
+            let short = editors.edit("shop/c.txt", &[]);
+            let id = |pane: &str| Some(PaneId(pane.parse().unwrap()));
+            // Keys of an agent are not those of the person.
+            editors.press(&short, &["j"]);
+            assert_eq!(seen(), None);
+            let connection = open(&editors.home).await;
+            let mut first = Window::attach(&connection, &long, own_room()).await;
+            // Another window of the same person.
+            let connection = open(&editors.home).await;
+            let mut second = Window::attach(&connection, &short, own_room()).await;
+            assert_eq!(seen(), None, "only shown");
+            // What the window sends when it goes to a pane.
+            first.does(&[]).await;
+            assert_eq!(seen(), id(&long));
+            second.does(&["j"]).await;
+            assert_eq!(seen(), id(&short));
+            // A terminal takes the keys, and an agent there asks.
+            editors.home.call(&["split", &editors.first, "--", "sh"]);
+            editors.home.call(&["pane", "focus", &editors.first]);
+            let shown = editors.home.call(&["editor", "show"]);
+            assert_eq!(
+                shown["editor"]["file"],
+                json!(editors.home.path.join("shop/c.txt"))
+            );
+            assert_eq!(
+                shown["editor"]["folder"],
+                json!(editors.home.path.join("shop"))
+            );
+
+            // Help is no file.
+            second.command("help").await;
+            second.does(&[]).await;
+            eventually("the other one is seen", || seen() == id(&long));
+            let help = show(&editors, &short);
+            assert_eq!(help["kind"], "help", "{help}");
+            assert!(help.get("file").is_none(), "{help}");
+            second.command("close").await;
+            second.does(&[]).await;
+            eventually("it is seen again", || seen() == id(&short));
+            // A hidden pane is not there for the person, and neither is one that closed.
+            editors.home.call(&["pane", "hide", &short]);
+            assert_eq!(seen(), id(&long));
+            editors.home.call(&["pane", "show", &short]);
+            assert_eq!(seen(), id(&short));
+            drop(second);
+            editors.home.call(&["pane", "close", &short]);
+            assert_eq!(seen(), id(&long));
+        });
+    });
+}
+
+#[test]
+fn the_text_is_the_one_of_now_within_its_limits() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let shop = editors.home.path.join("shop");
+        let read = |args: &[&str]| editors.home.call(&[&["editor", "read"], args].concat());
+        let read_cut = |args: &[&str]| -> Value {
+            let out = editors
+                .home
+                .kea(&[&["editor", "read", "--json"], args].concat());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("cut here"),
+                "{out:?}"
+            );
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        let pane = editors.edit("shop/a.txt", &["--line", "50"]);
+        editors.press(&pane, &["o"]);
+        (editors.home).call(&["pane", "send", &pane, "new\tü"]);
+        let text = read(&[&pane, "--first", "50", "--last", "52"]);
+        assert_eq!(text["text"], "line 50\nnew\tü\nline 51");
+        assert_eq!(
+            (&text["unsaved"], &text["lines"]),
+            (&json!(true), &json!(101))
+        );
+        // As a person reads it, with the tab.
+        let out = editors
+            .home
+            .kea(&["editor", "read", &pane, "--first", "51", "--last", "51"]);
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "new\tü\n");
+        assert_eq!(
+            read(&[&pane, "--first", "101", "--last", "999"])["text"],
+            "line 100"
+        );
+        for wrong in [["--first", "0"], ["--first", "102"]] {
+            let args = ["editor", "read", &pane, wrong[0], wrong[1]];
+            assert_eq!(editors.home.fails(&args).1, "invalid_params");
+        }
+
+        // The file has no pane any more, but its text is there. By a link too.
+        editors.press(&pane, &["escape"]);
+        editors.type_text(&pane, ":set hidden | edit b.txt");
+        editors.press(&pane, &["enter"]);
+        std::os::unix::fs::symlink(shop.join("a.txt"), shop.join("link.txt")).unwrap();
+        for name in ["shop/a.txt", "shop/link.txt"] {
+            let text = read(&["--file", name, "--first", "51", "--last", "51"]);
+            assert_eq!(
+                (&text["text"], &text["unsaved"]),
+                (&json!("new\tü"), &json!(true))
+            );
+        }
+        let (_, reason, _) = editors
+            .home
+            .fails(&["editor", "read", "--file", "shop/c.txt"]);
+        assert_eq!(reason, "no_editor");
+
+        // Many lines, one line that is too long, and bytes that are no text.
+        let line = "ü".repeat(49) + "\n";
+        fs::write(shop.join("many.txt"), line.repeat(200_000)).unwrap();
+        let many = editors.edit("shop/many.txt", &[]);
+        let begun = Instant::now();
+        let text = read_cut(&[&many, "--first", "10"]);
+        assert!(begun.elapsed() < Duration::from_secs(1));
+        let last = text["last"].as_u64().unwrap();
+        assert_eq!((last, &text["cut"]), (9 + (64 << 10) / 99, &json!(true)));
+        let lines = text["text"].as_str().unwrap().lines().count() as u64;
+        assert_eq!(lines, last - 9, "whole lines");
+        editors.press(&many, &["V", "G"]);
+        let out = editors.home.kea(&["editor", "show", &many, "--json"]);
+        let selected =
+            &serde_json::from_slice::<Value>(&out.stdout).unwrap()["editor"]["selection"];
+        assert_eq!(
+            (&selected["cut"], &selected["end"]["line"]),
+            (&json!(true), &json!(200_000))
+        );
+        assert!(selected["text"].as_str().unwrap().len() <= 64 << 10);
+
+        fs::write(shop.join("wide.txt"), "ü".repeat(1 << 20)).unwrap();
+        let wide = editors.edit("shop/wide.txt", &[]);
+        let text = read_cut(&[&wide]);
+        assert_eq!(text["text"].as_str().unwrap(), "ü".repeat(32 << 10));
+        fs::write(shop.join("bytes.bin"), b"a\0b\xff\nc\x1b[2J\n").unwrap();
+        let bytes = editors.edit("shop/bytes.bin", &[]);
+        let text = read(&[&bytes]);
+        assert!(text["text"].as_str().unwrap().starts_with("a\0b"), "{text}");
+        assert_eq!(text["lines"], 2);
+        let out = editors.home.kea(&["editor", "read", &bytes]);
+        assert!(
+            !out.stdout.contains(&0x1b),
+            "a terminal obeys nothing of it"
+        );
+    });
+}
+
+#[test]
+fn events_come_when_a_selection_rests_and_none_while_it_moves() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        block_on(async {
+            let pane = editors.edit("shop/a.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            person.does(&["j"]).await;
+            let mut client = editors.home.client();
+            let seen = client.subscribe(None).seen.unwrap();
+            assert_eq!(
+                seen.file,
+                Text::from(editors.home.path.join("shop/a.txt").into_os_string())
+            );
+            assert_eq!(seen.selection, None);
+            let revision = || editors.home.client().state().position.revision;
+            let before = revision();
+            // Only the cursor moves, and that is no event.
+            person.does(&["5", "j", "k", "k"]).await;
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(revision(), before);
+            // A key that somebody holds, for more than a second.
+            person.does(&["V"]).await;
+            for _ in 0..40 {
+                person.does(&["j"]).await;
+                sleep(Duration::from_millis(30)).await;
+            }
+            let selected = client.changed().seen.unwrap().selection.unwrap();
+            assert_eq!(selected.kind, Selected::Lines);
+            assert_eq!((selected.start.line, selected.end.line), (5, 45));
+            assert_eq!(revision(), before + 1);
+            person.does(&["escape"]).await;
+            assert_eq!(client.changed().seen.unwrap().selection, None);
+            // Typing is no event, but for the first change of the file.
+            person.does(&["o"]).await;
+            client.changed();
+            let before = revision();
+            for _ in 0..20 {
+                person.does(&["x"]).await;
+            }
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(revision(), before);
+            // Another file in the same pane.
+            person.does(&["escape"]).await;
+            person.command("w | edit c.txt").await;
+            person.does(&[]).await;
+            let file = Text::from(editors.home.path.join("shop/c.txt").into_os_string());
+            while client.changed().seen.unwrap().file != file {}
+        });
+    });
+}
