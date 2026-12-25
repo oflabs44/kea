@@ -476,19 +476,22 @@ fn slow(left: f64, speed: f64, time: f64) -> f64 {
 }
 
 #[cfg(test)]
+mod replay;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    const H: f32 = 20.0;
+    pub const H: f32 = 20.0;
     const FRAME: f64 = 1.0 / 60.0;
 
     /// A file of `lines` numbers in a window of `rows`, that answers `late` after it was asked.
-    struct Text {
+    pub struct Text {
         glide: Glide<i64>,
-        now: f64,
+        pub now: f64,
         top: i64,
         lines: i64,
-        late: f64,
+        pub late: f64,
         is_calm: bool,
         /// When, and how many rows.
         coming: VecDeque<(f64, i64)>,
@@ -499,7 +502,7 @@ mod tests {
     const ROWS: i64 = 10;
 
     impl Text {
-        fn new(top: i64, late: f64) -> Text {
+        pub fn new(top: i64, late: f64) -> Text {
             Text {
                 glide: Glide::default(),
                 now: 1.0,
@@ -516,14 +519,21 @@ mod tests {
         fn ask(&mut self) {
             let rows = self.glide.asks(self.now);
             if rows != 0 {
-                self.coming.push_back((self.now + self.late, rows));
+                // Neovim answers in the order of the questions.
+                let last = self.coming.back().map_or(0.0, |(at, _)| *at);
+                self.coming
+                    .push_back((last.max(self.now + self.late), rows));
                 self.next = self.next.or(self.glide.step(self.now).next);
             }
         }
 
         /// One frame, and where the text is drawn, in points from the first line. All rows that show must be there.
         fn frame(&mut self) -> f64 {
-            self.now += FRAME;
+            self.frame_at(self.now + FRAME)
+        }
+
+        pub fn frame_at(&mut self, now: f64) -> f64 {
+            self.now = now;
             while self.coming.front().is_some_and(|(at, _)| *at <= self.now) {
                 let (_, rows) = self.coming.pop_front().unwrap();
                 let top = (self.top + rows).clamp(0, self.lines - 1);
@@ -548,7 +558,7 @@ mod tests {
             self.place()
         }
 
-        fn place(&mut self) -> f64 {
+        pub fn place(&mut self) -> f64 {
             let behind = self.glide.behind();
             let place = self.top as f64 - behind;
             let (first, above, below) = self.glide.around();
@@ -572,7 +582,13 @@ mod tests {
 
         /// Down by so many points.
         fn finger(&mut self, points: f32, phase: GesturePhase, momentum: bool) {
+            self.trackpad(points, phase, momentum, self.now);
+        }
+
+        /// `time`: when the hand made it.
+        pub fn trackpad(&mut self, points: f32, phase: GesturePhase, momentum: bool, time: f64) {
             let mut event = WheelEvent::default();
+            event.time = Some(time);
             (event.dy, event.phase) = (-points, phase);
             (event.momentum, event.precise) = (momentum, true);
             self.event(event);
