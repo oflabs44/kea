@@ -214,6 +214,8 @@ profile = "dev"
 | `kea send <pane> <text>` | A message to a pane |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
+| `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
+| `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |

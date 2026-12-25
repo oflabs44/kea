@@ -477,7 +477,7 @@ impl Core {
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
             statuses: current.model.statuses.clone(),
-            seen: current.model.seen(),
+            seen: current.model.seen().map(Box::new),
         }
     }
 }

@@ -896,7 +896,13 @@ impl Model {
 
     /// The editor that agents see.
     pub fn seen(&self) -> Option<Seen> {
-        (self.person).sees(|pane| self.is_shown(pane).is_ok() && self.runs_editor(pane))
+        let can_see = |pane| self.is_shown(pane).is_ok() && self.runs_editor(pane);
+        let seen = self.person.sees(can_see)?;
+        let folder = match &self.find(seen.pane).ok()?.1.content {
+            Content::Editor(editor) => editor.root.clone(),
+            _ => None,
+        };
+        Some(Seen { folder, ..seen })
     }
 
     /// The panes that have a status, in the order of the projects and tabs.

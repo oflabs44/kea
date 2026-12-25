@@ -10,10 +10,10 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
-    Agent, Axis, Called, Command, Connection, Contact, Content, Editor, EditorView, Error, Exit,
-    Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project,
-    Reason, Refused, Role, ScreenState, Selected, Selection, Start, Status, Terminal, Text, Worker,
-    WorkerState,
+    Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
+    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, Places,
+    Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection,
+    Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -1056,6 +1056,8 @@ fn kind_name(kind: &Kind) -> String {
         Kind::EditorPicture => "layers".to_owned(),
         Kind::EditorView => "editor".to_owned(),
         Kind::Asked => "question".to_owned(),
+        Kind::Diagnosis => "diagnosis".to_owned(),
+        Kind::Places => "places".to_owned(),
         Kind::Lines => "lines".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
@@ -1141,6 +1143,10 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::Asked, Some(value)) => {
                 (serde_json::from_value(value.clone()).ok()).map(|asked| question(&asked))
             }
+            (Kind::Diagnosis, Some(value)) => {
+                serde_json::from_value(value.clone()).ok().map(diagnosis)
+            }
+            (Kind::Places, Some(value)) => serde_json::from_value(value.clone()).ok().map(places),
             (Kind::Exit, Some(value)) => (serde_json::from_value(value.clone()).ok())
                 .map(|exit| format!("{}\n", how_it_ended(exit))),
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
@@ -1286,6 +1292,110 @@ fn question(asked: &kea_client::Asked) -> String {
         all += &format!("  {}. {}\n", at + 1, clean(choice));
     }
     all
+}
+
+/// The word comes first, because an empty list says nothing without it.
+fn diagnosis(found: Diagnosis) -> String {
+    let mut text = match (found.truth, found.total) {
+        (Truth::Fresh, 0) => "fresh: the servers found nothing in this text\n".to_owned(),
+        (Truth::Fresh, _) => "fresh: the servers looked at exactly this text\n".to_owned(),
+        (Truth::Settled, 0) => {
+            "settled: the servers sent nothing to report after the last change. Likely, not sure\n"
+                .to_owned()
+        }
+        (Truth::Settled, _) => {
+            "settled: the servers sent this after the last change. Likely, not sure\n".to_owned()
+        }
+        (Truth::NotKnown { why }, 0) => {
+            format!(
+                "not known: {}. The empty list does not say that all is good\n",
+                doubt(why)
+            )
+        }
+        (Truth::NotKnown { why }, _) => {
+            format!(
+                "not known: {}. The list can be old or not whole\n",
+                doubt(why)
+            )
+        }
+    };
+    for one in found.list {
+        let severity = match one.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+            Severity::Hint => "hint",
+        };
+        let from: Vec<_> = one.source.into_iter().chain(one.code).collect();
+        let from = match from.is_empty() {
+            true => String::new(),
+            false => format!(" [{}]", from.join(" ")),
+        };
+        let line = format!("{severity}: {}{from}", one.text.replace('\n', "\n    "));
+        text += &format!("{}: {}", at(one.file, &one.start), lines_of(&line));
+    }
+    if !found.files.is_empty() {
+        text += "files:\n";
+    }
+    for file in found.files {
+        let unsaved = if file.unsaved { ", not saved" } else { "" };
+        text += &format!("  {}{unsaved}: {}", folder(file.file), word(file.truth));
+        let servers: Vec<_> = (file.servers.iter())
+            .map(|server| format!("{} {}", clean(&server.name), word(server.truth)))
+            .collect();
+        if !servers.is_empty() {
+            text += &format!(" ({})", servers.join("; "));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+fn word(truth: Truth) -> String {
+    match truth {
+        Truth::Fresh => "fresh".to_owned(),
+        Truth::Settled => "settled".to_owned(),
+        Truth::NotKnown { why } => format!("not known, {}", doubt(why)),
+    }
+}
+
+fn doubt(why: Doubt) -> &'static str {
+    match why {
+        Doubt::NotOpen => "no editor has it open",
+        Doubt::NoServer => "no language server runs for it",
+        Doubt::NeverSent => "the server never sent any",
+        Doubt::Starting => "the server still starts",
+        Doubt::Working => "the server is still at work",
+        Doubt::Silent => "the server said nothing after the last change",
+        Doubt::Failed => "the server gave an error",
+        Doubt::Ended => "the server has ended",
+        Doubt::Busy => "an editor did not answer",
+        Doubt::Unknown => "for a reason that this 'kea' does not know",
+    }
+}
+
+/// Such as `/srv/shop/cart.rs:4:2`, with the column in characters.
+fn at(file: Text, spot: &Spot) -> String {
+    format!("{}:{}:{}", folder(file), spot.line, spot.column)
+}
+
+fn places(found: Places) -> String {
+    if found.list.is_empty() {
+        return "the servers found nothing\n".to_owned();
+    }
+    let mut text = String::new();
+    for place in found.list {
+        let what = match place.symbol {
+            None => place.text.unwrap_or_default(),
+            Some(symbol) => {
+                let kind = symbol.kind.unwrap_or_default();
+                let within = symbol.within.map(|name| format!(" in {name}"));
+                format!("{kind} {}{}", symbol.name, within.unwrap_or_default())
+            }
+        };
+        text += &format!("{}: {}\n", at(place.file, &place.start), clean(&what));
+    }
+    text
 }
 
 /// Such as `lines 3-5`.

@@ -39,6 +39,8 @@ use crate::person;
 use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
+/// What it gets after that.
+const SERVERS: &str = include_str!("servers.lua");
 /// Kea's defaults, which run before the setup of the person.
 const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
@@ -602,6 +604,8 @@ impl Editor {
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
         nvim.send("nvim_exec_lua", code).await?;
+        let code = vec![SERVERS.into(), Value::Array(vec![])];
+        nvim.send("nvim_exec_lua", code).await?;
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);
@@ -698,6 +702,11 @@ impl Editor {
         }
     }
 
+    /// Whether it is of the project with this worker.
+    pub fn is_of(&self, worker: &WorkerId) -> bool {
+        self.worker == *worker
+    }
+
     /// Its panes in the state.
     fn panes(&self) -> Vec<(PaneId, state::Editor)> {
         self.core
@@ -710,11 +719,12 @@ impl Editor {
             .into_iter()
             .map(|shown| {
                 let file = Some(shown.file).filter(|file| *file != Text::Utf8(String::new()));
-                let selection = shown.selection;
-                (
-                    shown.pane,
-                    (person::Shown { file, selection }, shown.unsaved),
-                )
+                let person = person::Shown {
+                    file,
+                    cursor: shown.cursor,
+                    selection: shown.selection,
+                };
+                (shown.pane, (person, shown.unsaved))
             })
             .collect();
         let (worker, program) = (&self.worker, self.program);
@@ -1003,7 +1013,7 @@ impl Editor {
 
     /// Asks `editor.lua` for something that moves and changes nothing. The person can be in the middle of
     /// something, and an agent must not end that to read.
-    async fn asks_only(&self, name: &str, args: Vec<Value>) -> Result<Value, Refusal> {
+    pub async fn asks_only(&self, name: &str, args: Vec<Value>) -> Result<Value, Refusal> {
         let asked = async {
             let nvim = self.ready().await?;
             // At a question, Neovim still does requests. An agent can read while the person thinks about it.
@@ -1711,6 +1721,7 @@ struct Shown {
     size: (u16, u16),
     unsaved: bool,
     selection: Option<Selection>,
+    cursor: Option<Spot>,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -1731,12 +1742,13 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             size: (cells(3)?, cells(4)?),
             unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
             selection: entry.get(6).and_then(selection),
+            cursor: entry.get(7).and_then(spot),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()
 }
 
-fn spot(value: &Value) -> Option<Spot> {
+pub fn spot(value: &Value) -> Option<Spot> {
     let [line, column, byte] = value.as_array()?.as_slice() else {
         return None;
     };
@@ -1765,7 +1777,7 @@ fn selection(value: &Value) -> Option<Selection> {
 }
 
 /// A text of Neovim, which can have bytes that are no UTF-8.
-fn text(value: &Value) -> Option<String> {
+pub fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(String::from_utf8_lossy(text.as_bytes()).into_owned()),
         _ => None,
@@ -1918,7 +1930,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A path as Neovim takes it: bytes, which need not be UTF-8.
-fn path(file: Text) -> Value {
+pub fn path(file: Text) -> Value {
     let bytes = OsString::from(file).into_vec();
     match String::from_utf8(bytes) {
         Ok(text) => text.into(),
@@ -1926,7 +1938,7 @@ fn path(file: Text) -> Value {
     }
 }
 
-fn makes_no_sense<T>() -> Result<T, Refusal> {
+pub fn makes_no_sense<T>() -> Result<T, Refusal> {
     refuse(Reason::System, "Neovim gave an answer that makes no sense")
 }
 
