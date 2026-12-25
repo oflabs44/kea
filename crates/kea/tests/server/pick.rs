@@ -296,6 +296,13 @@ fn a_picked_file_takes_the_editor_or_the_empty_pane_of_the_tab() {
             shown["file"].as_str().unwrap().ends_with("shop/a.txt") && shown["unsaved"] == true
         });
 
+        // A repository can have such a name, and its second line is no command.
+        let odd = "shop/x\nlet g:ran = 1";
+        fs::write(home.path.join(odd), "odd\n").unwrap();
+        assert_eq!(pick(odd, &[]), pane);
+        assert!(show(&pane)["file"].as_str().unwrap().ends_with(odd));
+        assert_eq!(editors.lua(&pane, "vim.g.ran == nil"), "true");
+
         // An empty pane asks what goes in it, so the file goes there.
         assert_eq!(editors.edit("shop/b.txt", &["--reuse"]), editors.first);
     });

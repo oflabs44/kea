@@ -427,7 +427,8 @@ function M.turn_to(file, line, column)
   vim.cmd("normal! m'")
   local win = api.nvim_get_current_win()
   if name_of(win) ~= file then
-    plainly(vim.cmd, 'hide edit ' .. vim.fn.fnameescape(file))
+    -- Never as one string: the second line of a file name would run as a command.
+    plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { hide = true } })
     local buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
   end
