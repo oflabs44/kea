@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::earlier::{Earlier, More, Part};
 use crate::link::{Line, Wake};
-use crate::select::{Place, Range, Selection, Text, Unit};
+use crate::select::{Place, Selection, Text, Unit};
 
 /// How long a program can hold back what it draws, as in Alacritty. One that crashed never ends that.
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
@@ -208,26 +208,27 @@ impl Shown {
     /// The button is up. Gives the text when there is some.
     pub fn release(&mut self) -> Result<Option<String>, kea_term::Error> {
         if let Selection::Dragging { range, .. } = std::mem::take(&mut self.selection) {
-            let is_empty = |ends: (Place, Place)| ends.0 == ends.1;
-            if self.text().ends(&range)?.is_none_or(is_empty) {
+            let Some((from, to)) = self.text().ends(&range)?.filter(|(from, to)| from < to) else {
                 return Ok(None);
-            }
+            };
+            let text = self.text().read(from, to)?;
             let live = self.text().live(&range)?;
-            self.selection = Selection::Held { range, live };
+            self.selection = Selection::Held { range, text, live };
         }
         self.selected()
     }
 
     /// The text that is selected. `None`: nothing is, or only blanks are.
     pub fn selected(&self) -> Result<Option<String>, kea_term::Error> {
-        let ends = self
-            .selection
-            .range()
-            .map(|range: &Range| self.text().ends(range));
-        let Some((from, to)) = ends.transpose()?.flatten() else {
-            return Ok(None);
+        let text = match &self.selection {
+            Selection::None => return Ok(None),
+            Selection::Held { text, .. } => text.clone(),
+            Selection::Dragging { range, .. } => match self.text().ends(range)? {
+                Some((from, to)) => self.text().read(from, to)?,
+                None => return Ok(None),
+            },
         };
-        Ok(Some(self.text().read(from, to)?).filter(|text| !text.is_empty()))
+        Ok(Some(text).filter(|text| !text.is_empty()))
     }
 
     pub fn unselect(&mut self) {

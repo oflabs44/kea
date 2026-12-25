@@ -47,6 +47,8 @@ pub enum Selection {
     },
     Held {
         range: Range,
+        /// What one copies: as it shows, also while a program draws and holds the new picture back.
+        text: String,
         /// The part that the program can still change. When it does, that is another text, and this ends.
         live: Option<Live>,
     },

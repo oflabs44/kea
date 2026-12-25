@@ -971,6 +971,43 @@ mod tests {
     }
 
     #[test]
+    fn while_a_program_draws_one_copies_what_shows() {
+        // The program holds its picture back, and has erased the text and written another one.
+        let half = "\x1b[?2026h\x1b[1;1H\x1b[2Ksix";
+        let mut back = says("one\r\ntwo\r\nthree");
+        let one = drags(&mut back, (0.5, 0.0), (0.5, 9.0), 1, false);
+        assert_eq!(one.as_deref(), Some("one"));
+        back.writes(half);
+        back.terminal.take();
+        assert_eq!(back.terminal.selected(), one);
+        // It was the same text again.
+        back.writes("\x1b[1;1Hone\x1b[?2026l");
+        back.terminal.take();
+        assert_eq!(back.terminal.selected(), one);
+    }
+
+    #[test]
+    fn a_new_width_ends_a_selection_and_a_new_height_does_not() {
+        let size = |cols: u16, rows: u16| Size {
+            cols: cols.try_into().unwrap(),
+            rows: rows.try_into().unwrap(),
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut back = says("one two\r\nthree");
+        let one = drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, false);
+        let mut to = |cols, rows| {
+            back.terminal.pane.shown().resize(size(cols, rows)).unwrap();
+            back.terminal.pane.shown().is_new = true;
+            back.terminal.take();
+            back.terminal.selected()
+        };
+        assert_eq!(to(80, 12), one);
+        assert_eq!(to(80, 30), one);
+        assert_eq!(to(40, 30), None);
+    }
+
+    #[test]
     fn shift_selects_when_a_program_has_the_mouse() {
         let mut back = says("one two\x1b[?1000h\x1b[?1006h");
         assert!(!back.terminal.has_mouse());
