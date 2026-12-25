@@ -1069,12 +1069,34 @@ local function pattern(typed, sign)
     if c == sign then
       return typed:sub(1, at - 1)
     end
-    at = at + (c == '\\' and 2 or 1)
+    -- In brackets, the sign is one of the characters.
+    at = c == '[' and typed:match('^%[%^?%]?[^%]]*%]()', at) or at + (c == '\\' and 2 or 1)
   end
   return typed
 end
--- A large file must not hold up the keys.
+-- A large file must not hold up the keys: so many matches, and so many milliseconds. `searchcount()` looks at its own
+-- limit only at a match, so without one it reads the whole file.
 local MOST_MATCHES, COUNTS = 999, 10
+-- How many there are, and whether there are more. Nothing when the time was too short to find one.
+local function count(typed)
+  local ends = vim.uv.hrtime() + COUNTS * 1e6
+  local found, flags = 0, 'cW'
+  vim.fn.cursor(1, 1)
+  while found < MOST_MATCHES do
+    -- 0 would be no limit.
+    local left = math.max(1, math.ceil((ends - vim.uv.hrtime()) / 1e6))
+    if vim.fn.search(typed, flags, 0, left) == 0 then
+      if vim.uv.hrtime() < ends then
+        return found, false
+      end
+      break
+    end
+    found, flags = found + 1, 'W'
+  end
+  if found > 0 then
+    return found, true
+  end
+end
 local counts = false
 local function count_matches()
   if counts then
@@ -1089,14 +1111,14 @@ local function count_matches()
       return
     end
     local typed = pattern(vim.fn.getcmdline(), sign)
-    local count
+    local ok, found, has_more
     if typed ~= '' then
-      local ok, found = pcall(vim.fn.searchcount, { pattern = typed, maxcount = MOST_MATCHES, timeout = COUNTS })
+      local view = vim.fn.winsaveview()
       -- A half pattern can be a wrong one.
-      count = ok and found.total and found or nil
+      ok, found, has_more = pcall(count, typed)
+      vim.fn.winrestview(view)
     end
-    local total = count and math.min(count.total, MOST_MATCHES)
-    pcall(vim.rpcnotify, channel, 'kea_matches', total or vim.NIL, count ~= nil and count.incomplete > 0)
+    pcall(vim.rpcnotify, channel, 'kea_matches', ok and found or vim.NIL, ok and has_more or false)
   end)
 end
 

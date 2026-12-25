@@ -279,8 +279,26 @@ fn a_search_is_data_and_a_question_stays_on_the_card() {
             count(&mut window, Some(1)).await;
             window.press(&["ctrl+u"]).await;
             count(&mut window, None).await;
+            // In brackets, the sign is one of the characters.
+            keys(&mut window, "[?l]ine 5$").await;
+            count(&mut window, Some(1)).await;
+            window.press(&["ctrl+u"]).await;
+            count(&mut window, None).await;
             keys(&mut window, "nowhere").await;
             count(&mut window, Some(0)).await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+
+            // Neovim would need long to know that a large text has no match, and hold up the keys.
+            window.command("enew").await;
+            window
+                .command("call setline(1, repeat([repeat('ab ', 40)], 200000))")
+                .await;
+            keys(&mut window, "/a.*b.*x").await;
+            until_typed(&mut window, "/a.*b.*x").await;
+            let quiet = Duration::from_millis(1500);
+            while tokio::time::timeout(quiet, window.next()).await.is_ok() {}
+            assert_eq!(line(&window).unwrap().matches, None);
             window.press(&["escape"]).await;
             until_closed(&mut window).await;
 
