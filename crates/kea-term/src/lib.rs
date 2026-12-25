@@ -375,6 +375,11 @@ impl Screen {
         Ok(Mark::After(terminal.track(ffi::PointTag::HISTORY, x, y)?))
     }
 
+    /// Follows the oldest row that it has.
+    pub fn oldest(&self) -> Result<Tracked, Error> {
+        self.terminal.track(ffi::PointTag::SCREEN, 0, 0)
+    }
+
     /// The newest `rows` rows before the mark, without the `skip` nearest to it. Fewer when they have more than
     /// `most` bytes, and one that alone has more comes as plain text. `None`: they are behind the alternate screen.
     pub fn earlier(
@@ -607,6 +612,11 @@ fn taken(data: *mut u8, len: usize) -> Vec<u8> {
 }
 
 impl Tracked {
+    /// The terminal dropped it: it has too many rows, or the program cleared them.
+    pub fn is_gone(&self) -> bool {
+        matches!(self.place(), Ok(None))
+    }
+
     /// The column and the row, from the oldest one that the terminal has. `None`: it is gone.
     fn place(&self) -> Result<Option<(u16, u32)>, Error> {
         let mut at = ffi::PointCoordinate::default();

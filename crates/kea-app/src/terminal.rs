@@ -462,7 +462,7 @@ mod tests {
 
         fn writes(&self, output: &str) {
             let mut shown = self.terminal.pane.shown();
-            shown.screen.write(output.as_bytes());
+            shown.read(output.as_bytes()).unwrap();
             shown.is_new = true;
         }
 
@@ -495,7 +495,7 @@ mod tests {
             };
             let part = Part::new(&came, (80, 24), &Theme::default().terminal()).unwrap();
             let more = if came.more { More::Open } else { More::Over };
-            shown.came(part, more);
+            shown.came(part, more).unwrap();
         }
 
         /// Draws the next frame. Gives the line at the upper edge, with the part of it that is out of view, and whether
@@ -596,5 +596,28 @@ mod tests {
         back.frame();
         assert_eq!(back.terminal.pane.shown().earlier.rows(), 0);
         assert_eq!(scroll(&mut back, 60.0), 476.0);
+    }
+
+    #[test]
+    fn no_line_is_missing_when_the_screen_drops_its_oldest_rows() {
+        let mut back = Back::new(500, 1);
+        back.finger(0.0, GesturePhase::Began);
+        back.finger(HEIGHT * 10.0, GesturePhase::Moved);
+        for _ in 0..80 {
+            back.frame();
+        }
+        back.finger(0.0, GesturePhase::Ended);
+        for _ in 0..60 {
+            back.frame();
+        }
+        assert_eq!(back.frame().0, 490.0);
+        // More than a terminal keeps. Each frame looks if the lines follow each other.
+        for n in 0..12 {
+            let first = 524 + n * 1000;
+            let lines: String = (first..first + 1000).map(|n| format!("\r\n{n}")).collect();
+            back.writes(&lines);
+            back.frame();
+        }
+        assert_eq!(back.terminal.pane.shown().earlier.rows(), 0);
     }
 }

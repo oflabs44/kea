@@ -4,7 +4,7 @@
 //! gives the older rows in parts, from the newest. They stay beside the screen and not in it: nothing can be put before
 //! the rows that a terminal has. They go when the terminal has a new size, and the server is asked again.
 
-use kea_term::{Cell, Colors, Error, Screen, View};
+use kea_term::{Cell, Colors, Error, Screen, Tracked, View};
 use tokio::time::Instant;
 
 use crate::glide::LATE;
@@ -35,6 +35,8 @@ pub struct Earlier {
     parts: Vec<Part>,
     /// So many of their rows are between the first one that shows and the screen.
     pub up: usize,
+    /// The row of the screen right below them. The screen keeps only so many rows.
+    below: Option<Tracked>,
 }
 
 /// Rows that came together. They are in a terminal of their own, which needs far less memory than cells.
@@ -98,6 +100,7 @@ impl Earlier {
             more,
             parts: Vec::new(),
             up: 0,
+            below: None,
         }
     }
 
@@ -115,8 +118,18 @@ impl Earlier {
         matches!(self.more, More::Asked(since) if since.elapsed().as_secs_f64() < LATE)
     }
 
-    pub fn add(&mut self, part: Part) {
+    /// `screen`: the one below them.
+    pub fn add(&mut self, part: Part, screen: &Screen) -> Result<(), Error> {
+        if self.below.is_none() {
+            self.below = Some(screen.oldest()?);
+        }
         self.parts.push(part);
+        Ok(())
+    }
+
+    /// The screen dropped rows, so some are missing between these and it.
+    pub fn is_cut(&self) -> bool {
+        self.below.as_ref().is_some_and(Tracked::is_gone)
     }
 
     /// Gives the first `count` rows that show.
@@ -162,7 +175,8 @@ mod tests {
         };
         let part = Part::new(&came, (100, 37), &Theme::default().terminal());
         let mut earlier = Earlier::new(More::Open);
-        earlier.add(part.unwrap().unwrap());
+        let screen = Screen::new(100, 37).unwrap();
+        earlier.add(part.unwrap().unwrap(), &screen).unwrap();
         for up in [1, 36, 37, 50, 500] {
             earlier.up = up;
             let mut rows = Vec::new();

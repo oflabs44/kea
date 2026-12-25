@@ -137,12 +137,15 @@ impl Shown {
     }
 
     /// The answer for earlier rows. Not when a new picture or a new size made it one of before.
-    pub fn came(&mut self, part: Option<Part>, more: More) {
+    pub fn came(&mut self, part: Option<Part>, more: More) -> Result<(), kea_term::Error> {
         if let More::Asked(_) = self.earlier.more {
             self.earlier.more = more;
-            part.into_iter().for_each(|part| self.earlier.add(part));
+            if let Some(part) = part {
+                self.earlier.add(part, &self.screen)?;
+            }
             self.is_new = true;
         }
+        Ok(())
     }
 
     /// The program can clear the rows before the screen, and only the server knows it. So when nobody looks at the
@@ -176,7 +179,7 @@ impl Shown {
 
     /// Reads output. When the program begins to draw, what it finished before is taken first, so that
     /// a program that draws without a pause does not hide all that it finishes.
-    fn read(&mut self, mut bytes: &[u8]) -> Result<(), kea_term::Error> {
+    pub fn read(&mut self, mut bytes: &[u8]) -> Result<(), kea_term::Error> {
         // The server answers what a program asks its terminal, so the answers go nowhere here.
         if let Draws::AfterPicture(left) = self.draws {
             let len = usize::try_from(left).map_or(bytes.len(), |left| left.min(bytes.len()));
@@ -206,6 +209,9 @@ impl Shown {
                 _ => Draws::Held(Instant::now() + LONGEST_HOLD),
             };
             was_held = is_held;
+        }
+        if self.earlier.is_cut() {
+            self.earlier = Earlier::new(More::Open);
         }
         Ok(())
     }
@@ -644,7 +650,9 @@ async fn look_back(
         };
         let mut shown = lock(shown);
         if (shown.pictures, shown.earlier.rows()) == (picture, skip) {
-            shown.came(part, more);
+            if let Err(e) = shown.came(part, more) {
+                return e;
+            }
             drop(shown);
             wake();
         }
