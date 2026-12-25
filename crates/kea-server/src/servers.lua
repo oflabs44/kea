@@ -85,6 +85,44 @@ function M.published(id, params)
   end
 end
 
+-- When Neovim reads a file again, it tells a server that the file closed and opened. Some answer the first with an
+-- empty list (vtsls), which looks as if the new text were good. So this makes one change of the text of it.
+local function change_not_reopen(client)
+  local tell, held = client.notify, {}
+  local function close(buf)
+    local params = held[buf]
+    held[buf] = nil
+    if params then
+      tell(client, 'textDocument/didClose', params, buf)
+    end
+  end
+  client.notify = function(self, method, params, buf)
+    local sync = vim.tbl_get(client.server_capabilities or {}, 'textDocumentSync')
+    local change = type(sync) == 'table' and sync.change or sync
+    if method == 'textDocument/didClose' and buf and (change == 1 or change == 2) then
+      held[buf] = params
+      -- The opening comes at once, or not at all.
+      vim.schedule(function()
+        close(buf)
+      end)
+      return true
+    elseif method == 'textDocument/didOpen' and held[buf] then
+      local text = params.textDocument
+      if held[buf].textDocument.uri == text.uri then
+        held[buf] = nil
+        local version = api.nvim_buf_get_changedtick(buf)
+        vim.lsp.util.buf_versions[buf] = version
+        return tell(self, 'textDocument/didChange', {
+          textDocument = { uri = text.uri, version = version },
+          contentChanges = { { text = text.text } },
+        }, buf)
+      end
+      close(buf)
+    end
+    return tell(self, method, params, buf)
+  end
+end
+
 -- - `sent`: by buffer, the version that Neovim sent last. `told`: whether it sent diagnostics after that.
 -- - `last`: the buffer that changed last. `at`: when one of both said something last.
 -- - `ever`: it sent diagnostics by itself, for any file. `since`: when this began.
@@ -100,6 +138,7 @@ local function follow(client)
   end
   local server = { sent = {}, told = {}, asked = {}, at = now(), ever = false, since = now() }
   kept.servers[client.id] = server
+  change_not_reopen(client)
   -- The table can be the one of the setup, which other clients share.
   local own = client.handlers
   client.handlers = setmetatable({

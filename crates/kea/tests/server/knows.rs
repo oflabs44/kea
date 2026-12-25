@@ -111,6 +111,27 @@ fn an_agent_sees_an_error_repairs_the_file_and_hears_that_it_is_gone() {
 }
 
 #[test]
+fn the_empty_list_of_a_file_that_closed_is_no_answer() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("a.thrifty", "bad\n");
+        editors.edit("shop/a.thrifty", &[]);
+        for (text, word, count) in [
+            ("bad\n", "settled", 1),
+            ("good\n", "settled", 0),
+            ("bad\nbad\n", "settled", 2),
+            ("good\n", "settled", 0),
+            // It says nothing of this one, and nobody can know why.
+            ("still good\n", "not_known silent", 0),
+        ] {
+            fs::write(&path, text).unwrap();
+            let (found, _) = editors.checks("a.thrifty", &["--timeout", "3"]);
+            assert_eq!(said(&found), is(word, count), "{text:?}");
+        }
+    });
+}
+
+#[test]
 fn an_empty_list_is_never_good_without_an_answer_for_this_text() {
     on_each(|folder| {
         let editors = editors(folder);
@@ -137,14 +158,6 @@ fn an_empty_list_is_never_good_without_an_answer_for_this_text() {
         assert_eq!(said(&editors.checks("a.ends", &[]).0), is("settled", 1));
         editors.file("a.ends", "good\n");
         // Its end comes while this waits.
-        let (found, _) = editors.checks("a.ends", &[]);
-        assert_eq!(
-            said(&found),
-            is("settled", 0),
-            "a file that is read again opens anew"
-        );
-        let pane = editors.edit("shop/a.ends", &[]);
-        editors.press(&pane, &["x"]);
         let (found, _) = editors.checks("a.ends", &[]);
         assert_eq!(said(&found), is("not_known ended", 0));
 

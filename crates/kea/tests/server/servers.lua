@@ -5,6 +5,8 @@ local kinds = {
   pull = { pulls = true },
   -- It sends by itself, and only some of it at first.
   push = { sends = 20 },
+  -- As vtsls: it empties the list of a file that closes, and says nothing when it stays empty.
+  thrifty = { sends = 300, thrifty = true },
   -- It says that it works, and takes long.
   late = { sends = 1200, works = true },
   -- It never says anything.
@@ -41,8 +43,11 @@ end
 local function start(kind)
   return function(dispatchers)
     local texts, closed, id = {}, false, 0
+    local had = {}
     local function send(uri, list)
-      if not closed then
+      local is_new = not kind.thrifty or #list > 0 or had[uri]
+      had[uri] = #list > 0
+      if not closed and is_new then
         dispatchers.notification('textDocument/publishDiagnostics', { uri = uri, diagnostics = list })
       end
     end
@@ -130,6 +135,12 @@ local function start(kind)
           else
             changed(params.textDocument.uri, params.contentChanges[1].text)
           end
+        end
+        if method == 'textDocument/didClose' and kind.thrifty then
+          vim.schedule(function()
+            had[params.textDocument.uri] = true
+            send(params.textDocument.uri, {})
+          end)
         end
         return not closed
       end,
