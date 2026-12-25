@@ -2138,7 +2138,7 @@ impl Window {
 pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
-    use crate::link::{End as Gone, Link};
+    use crate::link::Link;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
     use kea_client::{Axis, Cause, HiddenPane, ProjectId, Reason, Refused};
@@ -3297,8 +3297,8 @@ pub mod tests {
         // Not before it is known what is here.
         fake.other_is(Server::Known(work));
         assert_eq!(fake.window.state.shown, Shown::First);
-        fake.server.send_replace(Server::Over {
-            end: Gone::NoServer,
+        fake.server.send_replace(Server::Away {
+            since: 0,
             why: "no Kea server runs".to_owned(),
             work: None,
         });

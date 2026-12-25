@@ -518,7 +518,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `kea wait` | A line on the error output. The time of `--timeout` goes on. It counts from the start of the command, so also what it takes to connect | Asks again with the time that is left. If the pane is gone meanwhile, nobody knows how it ended: 125 |
 | Every other command | It ends with exit code 1, and `--json` has the reason `lost`. Nobody knows if it was done, so look before you do it again | |
 
-A connection to a server of the same machine does not come back: there, a lost server is one that somebody ended.
+**To a server of the same machine**, only the window connects again. It tries once each second, without longer pauses: a try is one look at a socket. It never starts a server either, so one that somebody stopped stays stopped, and it goes only to the Kea of before. For a command, a lost server of this machine is the end.
 
 ### Methods
 
