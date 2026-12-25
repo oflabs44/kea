@@ -25,7 +25,7 @@ use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::stream::{self, Asks};
-use crate::editor::{Editor, Spot};
+use crate::editor::{Editor, Last, Spot};
 use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
@@ -1582,8 +1582,28 @@ impl Window {
         self.running.iter_mut().find(|t| t.id == focus)
     }
 
+    /// Every pane of this Neovim hears it: the one beside it scrolls along in a diff.
+    fn moves(&mut self, pane: On<PaneId>, last: Last) {
+        let program = self
+            .running
+            .iter()
+            .find(|t| t.id == pane)
+            .map(|t| t.program);
+        for running in &mut self.running {
+            if let What::Editor(editor) = &mut running.what
+                && running.id.machine == pane.machine
+                && Some(running.program) == program
+            {
+                editor.last = last;
+            }
+        }
+    }
+
     /// Sends what somebody typed.
     fn send(&mut self, did: Did, tx: &mut Tx) {
+        if let Some(focus) = self.focus() {
+            self.moves(focus, Last::Other);
+        }
         if let Some(terminal) = self.focused() {
             terminal.send(did);
             tx.hold_frame(ANSWER);
@@ -1614,6 +1634,14 @@ impl Window {
         self.is_in_front && self.focus() == Some(pane)
     }
 
+    fn give(&mut self, pane: On<PaneId>, answer: oneshot::Sender<String>, text: String) {
+        if self.pastes(pane)
+            && let Some(What::Editor(editor)) = self.what(pane)
+        {
+            editor.give(answer, text);
+        }
+    }
+
     fn answer(&mut self, tx: &mut Tx) {
         let mut asks = Vec::new();
         for running in &mut self.running {
@@ -1632,16 +1660,12 @@ impl Window {
                 // The text comes later, and the keys can be somewhere else then.
                 Asks::Paste(Register::Clipboard, answer) => {
                     tx.read_clipboard(move |s: &mut Window, content, _| {
-                        if s.pastes(pane) {
-                            let _ = answer.send(content.text().to_owned());
-                        }
+                        s.give(pane, answer, content.text().to_owned());
                     });
                 }
                 Asks::Paste(Register::Selection, answer) => {
                     tx.read_primary_selection(move |s: &mut Window, text, _| {
-                        if s.pastes(pane) {
-                            let _ = answer.send(text.unwrap_or_default());
-                        }
+                        s.give(pane, answer, text.unwrap_or_default());
                     });
                 }
             }
@@ -1672,6 +1696,7 @@ impl Window {
         if let Some(What::Editor(editor)) = self.what(pane) {
             editor.wheel(spot, event);
         }
+        self.moves(pane, Last::Wheel);
         // The answer of Neovim draws.
         tx.live_only();
         true

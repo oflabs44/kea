@@ -20,6 +20,7 @@ use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
 use rune::text::advance;
 use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
+use tokio::sync::oneshot;
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::{self, LINE, ROOM, Rect};
@@ -70,12 +71,12 @@ pub struct Editor {
     /// What Neovim wants of the clipboard. The window takes it.
     pub asks: Vec<Asks>,
     half: Half,
-    last: Last,
+    pub last: Last,
 }
 
 /// What somebody did last here. Only the wheel slides the text: with a key, the cursor stays in its row.
 #[derive(Clone, Copy, PartialEq)]
-enum Last {
+pub enum Last {
     Wheel,
     Other,
 }
@@ -159,8 +160,13 @@ struct Foot {
     records: Option<char>,
 }
 
-/// The number at the end of what one searched, `/word      [1/45]`.
+/// The number at the end of what one searched, `/word      [1/45]`. Neovim writes it at the right end of the row. A
+/// message that only looks like it, such as `/tmp/a [1/45]`, ends before.
 fn found(says: &str) -> Option<String> {
+    let free = says.len() - says.trim_end().len();
+    if free > 2 {
+        return None;
+    }
     let (_, count) = says.trim_end().strip_suffix(']')?.rsplit_once('[')?;
     let (this, all) = count.split_once('/')?;
     let is_number = |n: &str| {
@@ -394,6 +400,15 @@ impl Editor {
         self.pane.trouble()
     }
 
+    /// Gives Neovim the clipboard that it asked for.
+    pub fn give(&self, answer: oneshot::Sender<String>, text: String) {
+        if text.len() > MOST_COPIED {
+            self.trouble()(TOO_LONG.to_owned());
+        }
+        // Without an answer, it pastes nothing. The server also drops what is too long.
+        let _ = answer.send(text);
+    }
+
     pub fn blinks(&mut self) -> bool {
         self.drawn.get_mut().cursor.is_some_and(|c| c.blinks)
     }
@@ -458,11 +473,7 @@ impl Editor {
                 self.pane.send(Input::Keys(keys.collect()));
             }
             Did::Key(key) => self.pane.send(Input::Keys(vec![key.to_string()])),
-            Did::Paste(text) if text.len() > MOST_COPIED => {
-                let mut shown = self.pane.shown();
-                shown.trouble = Some(TOO_LONG.to_owned());
-                shown.is_new = true;
-            }
+            Did::Paste(text) if text.len() > MOST_COPIED => self.trouble()(TOO_LONG.to_owned()),
             Did::Paste(text) => {
                 let mut pieces = pieces(&text).peekable();
                 while let Some(piece) = pieces.next() {
@@ -1350,7 +1361,7 @@ mod tests {
     fn the_footer_has_the_number_of_a_match() {
         assert_eq!(found("/pub      [1/45]  ").as_deref(), Some("1 of 45"));
         assert_eq!(found("?a[0]     W [2/>99]").as_deref(), Some("2 of >99"));
-        for no in ["/a[1/b]", "see [1/45]", "/pub"] {
+        for no in ["/a[1/b]", "see [1/45]", "/pub", "/tmp/a [1/45]        "] {
             assert_eq!(found(no), None);
         }
     }
@@ -1388,6 +1399,41 @@ mod tests {
         // It ran. Neovim leaves it there until it has a message.
         assert_eq!(shows(":w", false), None);
         assert_eq!(shows("3L written", false).as_deref(), Some("3L written"));
+    }
+
+    #[test]
+    fn a_message_shows_only_while_its_pane_has_the_keys_and_a_question_always() {
+        let theme = Theme::default();
+        let shows = Shows {
+            theme: &theme,
+            cell: (8.0, 20.0),
+            has_keys: false,
+            is_lit: true,
+            composed: "",
+            shimmer: crate::sidebar::Shimmer::Still,
+            is_calm: false,
+        };
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 600.0,
+        };
+        let count = |is_question, is_active| {
+            let sheet = Sheet {
+                grid: 3,
+                cols: 80,
+                rows: Vec::new(),
+            };
+            let editor = Editor::new(stream::halves().0);
+            editor.drawn.borrow_mut().messages = match is_question {
+                true => Messages::Asks(sheet),
+                false => Messages::Says(sheet),
+            };
+            editor.over(None, area, &shows, is_active).len()
+        };
+        assert_eq!([count(false, true), count(false, false)], [1, 0]);
+        assert_eq!([count(true, true), count(true, false)], [1, 1]);
     }
 
     /// A window of 4 rows with the lines 11 to 14 of a file, with the cursor in this line, and a float on the
