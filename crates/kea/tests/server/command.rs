@@ -249,6 +249,18 @@ fn a_mapping_flashes_nothing_and_history_is_a_list() {
             .await;
             window.press(&["down"]).await;
             until_typed(&mut window, ":setfiletype").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+            // Left goes into the text, and takes nothing of the list.
+            keys(&mut window, ":setf").await;
+            sees(&mut window, "the completion", |screen| {
+                screen
+                    .command_line()
+                    .is_some_and(|line| line.list.is_some())
+            })
+            .await;
+            window.press(&["left", "backspace"]).await;
+            until_typed(&mut window, ":sef").await;
         });
     }
 }

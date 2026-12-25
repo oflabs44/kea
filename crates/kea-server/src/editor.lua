@@ -1167,6 +1167,13 @@ function M.arrow(step)
   end
   return key
 end
+-- Left and right move in the text. Neovim would choose in the list, which is open as soon as somebody types.
+function M.side(key)
+  if vim.fn.getcmdtype() == ':' and vim.fn.wildmenumode() == 1 then
+    return (vim.fn.cmdcomplete_info().selected >= 0 and '<C-y>' or '<C-e>') .. key
+  end
+  return key
+end
 
 local function type_soon()
   vim.schedule(function()
