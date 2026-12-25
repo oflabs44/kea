@@ -461,17 +461,33 @@ fn a_click_and_a_wheel_reach_the_window_under_them() {
                     .await;
             }
 
-            // The wheel scrolls the pane under it, and the keys stay where they were.
+            // The wheel scrolls the pane under it, by the one row that the window asks for, and the keys stay where they
+            // were.
             other.settle().await;
             let below = other.screen().pane().grid.unwrap();
             other.mouse("wheel", "down", below, 3, 3).await;
             let scrolled = |screen: &Screen| {
                 let first = &screen.grid(below).unwrap().text()[0];
-                !first.ends_with(" line 1")
+                first.ends_with(" line 2")
             };
             other.until("it scrolled", scrolled).await;
             assert!(!other.screen().pane().is_current);
             assert!(window.text()[0].ends_with(" line 1"));
+
+            // The window asks for rows ahead and gives them back. The cursor stays in the first or the second line, where
+            // the one row of before moved it.
+            for action in ["down", "down", "down", "down", "up", "up", "up", "up", "up"] {
+                other.mouse("wheel", action, below, 3, 3).await;
+            }
+            other.press(&["i", "Z", "escape"]).await;
+            other
+                .until("text at the cursor", |screen| {
+                    let rows = screen.grid(below).unwrap().text();
+                    let at = rows.iter().position(|row| row.contains('Z'));
+                    assert!(at.is_none_or(|at| at < 2), "in row {at:?}");
+                    at.is_some()
+                })
+                .await;
 
             // What makes no sense is dropped, and the client hears it.
             window.input.send_whole(b"nonsense".to_vec()).await;

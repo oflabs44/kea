@@ -834,6 +834,28 @@ fn a_folder_with_two_names_has_one_neovim() {
     }
 }
 
+#[test]
+fn a_pane_has_the_name_of_what_a_plugin_shows() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        // As oil.nvim does when one goes back to a folder: the buffer is there already, and the plugin saves it.
+        let show = "(function() local b = vim.api.nvim_create_buf(false, false) \
+                    vim.api.nvim_buf_set_name(b, 'made://shop/') vim.bo[b].buftype = 'acwrite' \
+                    vim.api.nvim_win_set_buf(0, b) return b end)()";
+        editors.lua(&pane, show);
+        eventually("the pane has its name", || {
+            let state = editors.home.client().state();
+            super::panes(&state.projects[0].tabs[0].layout, None)
+                .iter()
+                .any(|pane| match &pane.content {
+                    Content::Editor(editor) => editor.file == Text::Utf8("made://shop/".into()),
+                    _ => false,
+                })
+        });
+    }
+}
+
 /// Counts what Neovim tells the server of its panes.
 const COUNTS: &str = "lua << E
 local notify = vim.rpcnotify

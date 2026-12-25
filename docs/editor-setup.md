@@ -22,6 +22,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 They run before your file, so your file wins. They are in `crates/kea-server/src/setup.lua`.
 
 - **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`.
+- **Scrolling is Kea's:** the text follows the hand by single rows, also inside a wrapped line. So Kea keeps `mousescroll=ver:1,hor:1` and `smoothscroll`, and your file cannot change these two.
 - **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. The indent of 2 is only a fallback: an `.editorconfig` of the project wins, and then the rule that Neovim has for the file type (Rust: 4 spaces, Go and Makefiles: tabs). Neovim has no such rule for PHP.
 - **Searching:** `ignorecase`, `smartcase`.
 - **Completion:** the menu opens as you type, with what the language server knows and then words of open files. `Ctrl+N` and `Ctrl+P` choose, `Ctrl+Y` takes, `Ctrl+E` closes. The options are `autocomplete`, `complete=o,.,w,b`, and `completeopt=menuone,noselect,popup,fuzzy`.
@@ -32,6 +33,13 @@ Some things Kea sets after your file, because it draws them itself: `showmode` i
 Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for Svelte.
 
 **Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. After that first install, close the files of the project once: the Neovim that installed does not get the finer colours, the next one does. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
+
+**The files of a folder:** until Kea has its own file tree, the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
+
+- `Space` `e` opens the folder of the file, and `Space` `E` the working folder. `kea edit <folder>` does it too. The lines make Space the leader of your mappings.
+- `Enter` opens, `-` goes up, and `g?` shows all keys. Oil's keys for a split, a tab, and the preview (`Ctrl+S`, `Ctrl+H`, `Ctrl+T`, `Ctrl+P`) are of little use yet: they make windows of Neovim, and a pane shows one at a time.
+- A folder is text. Change a name, add or delete a line, and `:w` does it to the files, after a question that `y` or `n` answers.
+- **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
 
 ## Language servers
 

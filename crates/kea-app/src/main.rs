@@ -7,6 +7,7 @@ mod draw;
 mod editor;
 mod files;
 mod footer;
+mod glide;
 mod keys;
 mod layout;
 mod leader;
