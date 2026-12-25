@@ -443,6 +443,21 @@ mod tests {
     }
 
     #[test]
+    fn the_documented_file_has_every_default() {
+        let docs = include_str!("../../../docs/settings.md");
+        let file = docs.split("```toml\n").nth(1).unwrap();
+        let file = file.split("```").next().unwrap();
+        let read = Settings::read(file, &Profile::named("dev").unwrap()).unwrap();
+        let json = |settings: &Settings| serde_json::to_value(settings).unwrap();
+        assert_eq!(json(&read), json(&Settings::default()));
+        let has = |s: &&look::Setting| {
+            let key = s.name.rsplit('.').next().unwrap();
+            file.contains(&format!("\n{key} = "))
+        };
+        assert_eq!(look::ALL.iter().filter(has).count(), look::ALL.len());
+    }
+
+    #[test]
     fn one_setting_changes_and_the_rest_of_the_file_stays() {
         let set = |text: &str, name: &str, word: &str| {
             Setting::named(name).unwrap().put(text, word).unwrap()

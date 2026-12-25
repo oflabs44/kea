@@ -2485,6 +2485,31 @@ pub mod tests {
     }
 
     #[test]
+    fn new_settings_reach_every_pane_and_a_wrong_file_changes_nothing() {
+        let mut fake = Fake::new(1, split(Axis::Row, [(5000, pane(1)), (5000, pane(2))]));
+        let sizes = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+        };
+        let before = sizes(&mut fake);
+        let read = |text: &str| Settings::read(text, &Profile::choose(None).unwrap());
+        let window = &mut fake.window.state;
+        window.take_settings(read("status_bar.show = false\nfont.size = 28"));
+        assert_eq!(window.footer_height(), 0.0);
+        let after = sizes(&mut fake);
+        assert_eq!(after.len(), 2);
+        for (before, after) in before.iter().zip(&after) {
+            assert!(after.0 <= before.0 / 2 && after.1 < before.1, "{after:?}");
+        }
+        // The footer comes back to say it, and the font stays.
+        let window = &mut fake.window.state;
+        window.take_settings(read("font.size = 5"));
+        assert!(window.trouble().unwrap().contains("line 1"));
+        assert_eq!(window.footer_height(), footer::HEIGHT);
+        assert_eq!(window.theme.mono.size, 28.0);
+    }
+
+    #[test]
     fn the_cross_closes_its_own_pane() {
         let mut fake = Fake::new(1, nested());
         fake.called();

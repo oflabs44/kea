@@ -177,6 +177,38 @@ fn the_link_follows_the_server() {
     assert!(fs::metadata(&link).unwrap().permissions().mode() & 0o100 != 0);
 }
 
+#[test]
+fn the_settings_of_the_window_change_in_the_file_of_the_person() {
+    let home = Home::with_workers(Way::Session);
+    let folder = home.path.join(".config");
+    let folder = folder.join(format!("kea-{}", home.profile()));
+    let mine = folder.join("mine.toml");
+    let file = folder.join("settings.toml");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&mine, "# Mine.\n[env]\nKEY = 'xyzzy'\n").unwrap();
+    std::os::unix::fs::symlink(&mine, &file).unwrap();
+    let kea = |args: &[&str]| {
+        let out = home.kea(args);
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+
+    // No server runs, and none starts.
+    assert_eq!(kea(&["settings", "get", "font.size"]).1, "14\n");
+    assert_eq!(kea(&["settings", "set", "font.size", "15.5"]).1, "15.5\n");
+    let changed = "# Mine.\n[env]\nKEY = 'xyzzy'\n\n[font]\nsize = 15.5\n";
+    assert_eq!(fs::read_to_string(&mine).unwrap(), changed);
+    assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+    let (_, list, _) = kea(&["settings", "list"]);
+    assert!(list.contains("15.5") && !list.contains("xyzzy"), "{list}");
+
+    let (code, _, why) = kea(&["settings", "set", "font.size", "100"]);
+    assert!(code == Some(1) && why.contains("from 6 to 72"), "{why}");
+    let (code, _, why) = kea(&["settings", "get", "font.sise"]);
+    assert!(code == Some(2) && why.contains("font.sise"), "{why}");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), changed);
+}
+
 /// Two servers on one machine, each with a build of its own, and one of them is reached as another
 /// machine. A pane talks to its own server, also when its shell finds the other `kea` first.
 #[test]
