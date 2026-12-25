@@ -1484,17 +1484,18 @@ impl Window {
             let shows = self.shows(running, is_active, shows);
             let home = Home {
                 place: *place,
+                window: size,
                 line: editor.sees(*place, shows.cell.1),
                 is_active,
             };
             if let Some(asked) = &editor.asked {
-                cards.extend(panel::question(asked, id, size, &home, &shows));
+                cards.extend(panel::question(asked, id, &home, &shows));
             } else if let Some(line) = editor.command()
                 && is_active
                 && command::is_in_panel(&line)
                 && matches!(self.hears, Hears::Leader(_))
             {
-                cards.push(panel::command_line(&line, size, Some(&home), &shows));
+                cards.push(panel::command_line(&line, &home, &shows));
             }
         }
         cards

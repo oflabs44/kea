@@ -338,9 +338,9 @@ impl Screen {
         self.talk.question(self.command_line().as_ref())
     }
 
-    /// What a pane has of the notes, on the server.
-    pub(crate) fn notes_of(&self, pane: u64) -> Notes {
-        self.talk.notes_of(pane)
+    /// On the server.
+    pub(crate) fn talk(&self) -> &Talk {
+        &self.talk
     }
 
     /// In the picture of a client.

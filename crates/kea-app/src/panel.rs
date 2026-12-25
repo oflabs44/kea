@@ -383,6 +383,8 @@ enum Over {
 /// The pane that a card of Neovim is for.
 pub struct Home {
     pub place: Rect,
+    /// The size of the window.
+    pub window: (f32, f32),
     /// The top and the bottom of the line that one must see.
     pub line: Option<(f32, f32)>,
     /// It has the keys.
@@ -394,10 +396,31 @@ const EDGE: f32 = 12.0;
 const BESIDE: f32 = 6.0;
 /// A narrower pane has no room for a card.
 const NARROW: f32 = 300.0;
-/// The field and four lines.
-const LEAST: f32 = FIELD + 4.0 * LINE_HEIGHT + 2.0 * ROOM;
 /// A question has fewer words than the panel.
 const QUESTION: f32 = 460.0;
+
+/// A command line, with the field and as many lines as the panel of Kea has.
+const COMMAND: Needs = Needs {
+    width: WIDTH,
+    height: FIELD + MOST as f32 * LINE_HEIGHT + 2.0 * ROOM,
+    least: FIELD + 4.0 * LINE_HEIGHT + 2.0 * ROOM,
+    free: FIELD + 2.0 * ROOM,
+    is_low: false,
+};
+
+/// What a card needs. All of it is in points.
+struct Needs {
+    width: f32,
+    /// With all that it can show.
+    height: f32,
+    /// A pane with less room than this has none for it.
+    least: f32,
+    /// From its top edge on: this part stands on the line of the cursor only when there is no other place. The rest
+    /// does so rather than get smaller.
+    free: f32,
+    /// It is about a place in the text, so it stands at the end of the pane.
+    is_low: bool,
+}
 
 /// In the middle of a window of this size.
 fn in_window((w, h): (f32, f32), widest: f32) -> Stand {
@@ -412,64 +435,44 @@ fn in_window((w, h): (f32, f32), widest: f32) -> Stand {
 }
 
 impl Home {
-    /// The top and the bottom that a card can have.
-    fn span(&self) -> (f32, f32) {
-        let Rect { y, h, .. } = self.place;
-        (y + TITLE + EDGE, y + h - EDGE)
-    }
-
-    /// The top edge for a card that lies where nobody must see anything.
-    fn top(&self) -> f32 {
-        let Rect { y, h, .. } = self.place;
-        (y + h * TOP).max(self.span().0).round()
-    }
-
-    fn stand(&self, top: f32, bottom: f32, widest: f32) -> Stand {
-        let Rect { x, w, .. } = self.place;
-        let width = widest.min(w - 2.0 * EDGE).floor();
+    /// Over the middle of the pane, and wider or higher than it only when it has no room. The place is that of a card
+    /// with all that it can show, so that nothing moves while its list gets longer and shorter.
+    fn stand(&self, needs: &Needs) -> Stand {
+        let Rect { x, y, w, h } = self.place;
+        let (first, bottom) = (y + TITLE + EDGE, y + h - EDGE);
+        let has_room = w - 2.0 * EDGE >= NARROW && bottom - first >= needs.least;
+        let (over, (left, right), (first, bottom)) = match has_room {
+            true => (Over::Pane, (x + EDGE, x + w - EDGE), (first, bottom)),
+            false => {
+                let (w, h) = self.window;
+                (Over::Window, (EDGE, w - EDGE), (EDGE, h - EDGE))
+            }
+        };
+        let width = needs.width.min(right - left).floor();
+        let height = needs.height.min(bottom - first);
+        let last = bottom - height;
+        let usual = match needs.is_low {
+            true => last,
+            false => (y + h * TOP).clamp(first, last),
+        };
+        // The nearest place where so much of it leaves the line free.
+        let beside = |part: f32| {
+            let (from, to) = self.line?;
+            let places = [usual, from - BESIDE - part, to + BESIDE].into_iter();
+            places
+                .filter(|top| (first..=last).contains(top))
+                .filter(|top| *top >= to || top + part <= from)
+                .min_by(|a, b| (a - usual).abs().total_cmp(&(b - usual).abs()))
+        };
+        let top = beside(height).or_else(|| beside(needs.free));
+        let top = top.unwrap_or(usual).round();
         Stand {
-            x: (x + (w - width) / 2.0).round(),
-            top: top.round(),
+            x: (x + (w - width) / 2.0).clamp(left, right - width).round(),
+            top,
             width,
             room: bottom - top,
-            over: Over::Pane,
+            over,
         }
-    }
-
-    /// For a command line, whose list gets longer and shorter: so its place is that for a long one. `None`: the pane
-    /// is too small.
-    fn for_command(&self) -> Option<Stand> {
-        let (top, (_, bottom)) = (self.top(), self.span());
-        if self.place.w - 2.0 * EDGE < NARROW || bottom - top < LEAST {
-            return None;
-        }
-        let (top, bottom) = match self.line {
-            Some((from, to)) if to > top && from < bottom => {
-                match (from - BESIDE - top >= LEAST, bottom - to - BESIDE >= LEAST) {
-                    (true, _) => (top, from - BESIDE),
-                    (false, true) => (to + BESIDE, bottom),
-                    (false, false) => (top, bottom),
-                }
-            }
-            _ => (top, bottom),
-        };
-        Some(self.stand(top, bottom, WIDTH))
-    }
-
-    /// For a question of this height. `is_low`: it is about a place in the text, so it stands at the end of the pane.
-    fn for_question(&self, height: f32, is_low: bool) -> Option<Stand> {
-        let (first, bottom) = self.span();
-        let last = bottom - height;
-        if self.place.w - 2.0 * EDGE < NARROW || last < first {
-            return None;
-        }
-        let usual = if is_low { last } else { self.top().min(last) };
-        let (from, to) = self.line.unwrap_or((0.0, 0.0));
-        let is_clear =
-            |top: &f32| (first..=last).contains(top) && (*top >= to || *top + height <= from);
-        let mut places = [usual, to + BESIDE, from - BESIDE - height, last, first].into_iter();
-        let top = places.find(is_clear).unwrap_or(usual);
-        Some(self.stand(top, bottom, QUESTION))
     }
 }
 
@@ -507,17 +510,10 @@ fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
     }
 }
 
-/// The command line of Neovim, with its completion or history. All keys go to Neovim. `size`: of the window. `shows`:
-/// that of the editor.
-pub fn command_line(
-    line: &CommandLine,
-    size: (f32, f32),
-    home: Option<&Home>,
-    shows: &Shows,
-) -> El {
+/// The command line of Neovim, with its completion or history. All keys go to Neovim. `shows`: that of the editor.
+pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let theme = shows.theme;
-    let stand = home.and_then(Home::for_command);
-    let stand = stand.unwrap_or_else(|| in_window(size, WIDTH));
+    let stand = home.stand(&COMMAND);
     let list = line.list.as_ref().filter(|list| !list.rows.is_empty());
     let all = list.map_or(0, |list| list.all);
     // It has its place from the start, so that the text does not move for it.
@@ -564,13 +560,7 @@ pub fn command_line(
 }
 
 /// The question of Neovim in this pane. `None`: there is no room for it, and the keys are elsewhere.
-pub fn question(
-    asked: &Asked,
-    id: On<PaneId>,
-    size: (f32, f32),
-    home: &Home,
-    shows: &Shows,
-) -> Option<El> {
+pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Option<El> {
     let theme = shows.theme;
     let says = &asked.question.says;
     // What comes after the first line only explains it.
@@ -595,12 +585,17 @@ pub fn question(
         ),
         Answer::Text { .. } => (LINE_HEIGHT, LINE_HEIGHT),
     };
-    let is_low = is_replace(&asked.question);
-    let stand = match home.for_question(head + least + 2.0 * ROOM, is_low) {
-        Some(stand) => stand,
-        None if home.is_active => in_window(size, width),
-        None => return None,
-    };
+    let height = head + least + 2.0 * ROOM;
+    let stand = home.stand(&Needs {
+        width,
+        height,
+        least: height,
+        free: height,
+        is_low: is_replace(&asked.question),
+    });
+    if stand.over == Over::Window && !home.is_active {
+        return None;
+    }
     let list = match &asked.question.answer {
         Answer::Choice { choices, .. } => {
             let lines = choices.iter().enumerate().map(|(at, one)| {
@@ -912,22 +907,33 @@ mod tests {
         assert_eq!(found(&lines, "").len(), lines.len());
     }
 
+    const WINDOW: (f32, f32) = (1280.0, 900.0);
+
+    fn home(x: f32, w: f32, h: f32, line: Option<f32>) -> Home {
+        Home {
+            place: Rect { x, y: 50.0, w, h },
+            window: WINDOW,
+            line: line.map(|from| (from, from + 20.0)),
+            is_active: true,
+        }
+    }
+
+    fn asks(height: f32, is_low: bool) -> Needs {
+        Needs {
+            width: QUESTION,
+            height,
+            least: height,
+            free: height,
+            is_low,
+        }
+    }
+
     #[test]
     fn a_question_stands_in_its_pane_and_leaves_one_line_free_when_it_fits() {
-        let pane = |w, h, line| Home {
-            place: Rect {
-                x: 100.0,
-                y: 50.0,
-                w,
-                h,
-            },
-            line,
-            is_active: true,
-        };
         for low in [true, false] {
-            for from in (100..840).step_by(20).map(|y| y as f32) {
-                let home = pane(500.0, 800.0, Some((from, from + 20.0)));
-                let stand = home.for_question(200.0, low).unwrap();
+            for from in (100..820).step_by(20).map(|y| y as f32) {
+                let stand = home(100.0, 500.0, 800.0, Some(from)).stand(&asks(200.0, low));
+                assert!(stand.over == Over::Pane);
                 assert!(stand.x >= 100.0 && stand.x + stand.width <= 600.0);
                 assert!(stand.top >= 88.0 && stand.top + 200.0 <= 850.0, "{from}");
                 assert!(
@@ -936,15 +942,38 @@ mod tests {
                 );
             }
         }
-        assert!(
-            pane(300.0, 800.0, None)
-                .for_question(200.0, false)
-                .is_none()
-        );
-        assert!(
-            pane(500.0, 200.0, None)
-                .for_question(200.0, false)
-                .is_none()
-        );
+    }
+
+    #[test]
+    fn a_card_without_room_in_its_pane_stands_over_the_middle_of_it_as_far_as_the_window_goes() {
+        let middle = |x: f32, w: f32, needs: &Needs| {
+            let stand = home(x, w, 800.0, None).stand(needs);
+            assert!(stand.over == Over::Window);
+            assert!(stand.x >= EDGE && stand.x + stand.width <= WINDOW.0 - EDGE);
+            stand.x + stand.width / 2.0
+        };
+        assert_eq!(middle(700.0, 260.0, &asks(200.0, false)), 830.0);
+        assert_eq!(middle(500.0, 260.0, &COMMAND), 630.0);
+        // The pane is at the right edge.
+        assert_eq!(middle(1020.0, 260.0, &COMMAND), 1280.0 - EDGE - WIDTH / 2.0);
+        // Too low, and at the end of the window.
+        let mut low = home(300.0, 500.0, 120.0, None);
+        low.place.y = 780.0;
+        let stand = low.stand(&asks(200.0, false));
+        assert!(stand.over == Over::Window && stand.top + 200.0 <= WINDOW.1 - EDGE);
+    }
+
+    #[test]
+    fn the_list_of_a_command_is_never_cut_for_the_line_with_the_cursor() {
+        for h in [560.0, 700.0, 860.0] {
+            for from in (100..840).step_by(20).map(|y| y as f32) {
+                let stand = home(100.0, 800.0, h, Some(from)).stand(&COMMAND);
+                assert!(stand.room >= COMMAND.height, "{h} {from}");
+                let is_free = |part: f32| stand.top >= from + 20.0 || stand.top + part <= from;
+                assert!(is_free(COMMAND.free), "{h} {from}");
+                // With room for both, all of it stands beside the line.
+                assert!(h < 860.0 || is_free(COMMAND.height), "{h} {from}");
+            }
+        }
     }
 }

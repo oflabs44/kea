@@ -188,6 +188,8 @@ pub(crate) struct Talk {
     /// The number of the last note.
     last: u64,
     notes: VecDeque<Kept>,
+    /// What a language server does now.
+    progress: Option<String>,
     /// What the command that runs wrote so far.
     output: VecDeque<Piece>,
     output_size: usize,
@@ -353,7 +355,9 @@ impl Talk {
             }
             SECRET => self.is_secret = true,
             REFUSES => self.refuses = flag(0),
-            PROGRESS => self.goes_on(args.first().and_then(Value::as_str)),
+            PROGRESS => self.progress = args.first().and_then(Value::as_str).map(str::to_owned),
+            // The list that comes now has them all.
+            "msg_history_show" => self.notes.clear(),
             NOTES => self.told.notes = Notes::read(args),
             QUESTION => self.told.question = Question::read(args),
             FOOT => self.foot = Foot::read(args),
@@ -417,6 +421,7 @@ impl Talk {
         if let Some(last) = self.notes.back_mut()
             && last.note.text == text
             && last.note.level == level
+            && last.since.elapsed() < OLD
         {
             last.note.times += 1;
             last.since = Instant::now();
@@ -427,16 +432,10 @@ impl Talk {
         let hidden = id
             .as_str()
             .and_then(|id| id.strip_prefix(HIDDEN)?.parse().ok());
-        let number = match level {
-            Level::Progress => 0,
-            _ => {
-                self.last += 1;
-                self.last
-            }
-        };
+        self.last += 1;
         self.notes.push_back(Kept {
             note: Note {
-                number,
+                number: self.last,
                 level,
                 text: text.to_owned(),
                 times: 1,
@@ -448,16 +447,6 @@ impl Talk {
         });
         if self.notes.len() > MOST_NOTES {
             self.notes.pop_front();
-        }
-    }
-
-    fn goes_on(&mut self, says: Option<&str>) {
-        let there = (self.notes.iter()).position(|kept| kept.note.level == Level::Progress);
-        match (there, says) {
-            (Some(at), Some(says)) => self.notes[at].note.text = says.to_owned(),
-            (Some(at), None) => drop(self.notes.remove(at)),
-            (None, Some(says)) => self.note(Level::Progress, says, Value::Nil),
-            (None, None) => {}
         }
     }
 
@@ -498,12 +487,26 @@ impl Talk {
 
     // ---- What a client gets ----
 
-    pub(crate) fn notes_of(&self, pane: u64) -> Notes {
-        let is_new =
-            |kept: &&Kept| kept.note.level == Level::Progress || kept.since.elapsed() < OLD;
-        let own = self.notes.iter().filter(|kept| kept.pane == Some(pane));
-        let own = own.filter(is_new);
-        Notes(own.map(|kept| kept.note.clone()).collect())
+    /// `has_keys`: the pane has them, and its footer says what a language server does. `first`: the number of the first
+    /// one that this client gets ([`Talk::first_new`]).
+    pub(crate) fn notes_of(&self, pane: u64, has_keys: bool, first: u64) -> Notes {
+        let progress = self.progress.iter().filter(|_| has_keys);
+        let progress = progress.map(|says| Note {
+            number: 0,
+            level: Level::Progress,
+            text: says.clone(),
+            times: 1,
+            hidden: None,
+        });
+        let is_own = |kept: &&Kept| kept.pane == Some(pane) && kept.note.number >= first;
+        let own = self.notes.iter().filter(is_own);
+        Notes(progress.chain(own.map(|kept| kept.note.clone())).collect())
+    }
+
+    /// The number of the first note that a client gets that comes new now.
+    pub(crate) fn first_new(&self) -> u64 {
+        let new = self.notes.iter().find(|kept| kept.since.elapsed() < OLD);
+        new.map_or(self.last + 1, |kept| kept.note.number)
     }
 
     /// In the picture of a client.
@@ -881,5 +884,31 @@ mod tests {
         let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
         assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
         assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");
+    }
+
+    #[test]
+    fn a_note_stays_for_the_client_that_has_it_and_an_old_one_is_not_for_a_new_client() {
+        let mut talk = Talk::default();
+        let says = |talk: &mut Talk| {
+            talk.note(Level::Error, "No such file", Value::Nil);
+            talk.adopt(1, &[1, 2]);
+        };
+        says(&mut talk);
+        let first = talk.first_new();
+        says(&mut talk);
+        assert_eq!(talk.notes_of(1, true, first).0[0].times, 2);
+        let old = Instant::now().checked_sub(OLD).unwrap();
+        talk.notes[0].since = old;
+        assert_eq!(talk.notes_of(1, true, first).0.len(), 1);
+        assert_eq!(talk.notes_of(1, true, talk.first_new()).0, []);
+        // The same again after a while is news, also for who came between.
+        let late = talk.first_new();
+        says(&mut talk);
+        let notes = talk.notes_of(1, true, late).0;
+        assert_eq!((notes.len(), notes[0].times), (1, 1));
+        // What a language server does takes no place of theirs, and is for the pane with the keys.
+        talk.progress = Some("Indexing".to_owned());
+        assert_eq!(talk.notes_of(1, true, first).0.len(), 3);
+        assert_eq!(talk.notes_of(2, false, first).0, []);
     }
 }

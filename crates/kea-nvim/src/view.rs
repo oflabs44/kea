@@ -21,6 +21,8 @@ pub struct View {
     pane: Pane,
     draws: Draws,
     has: Has,
+    /// It gets the notes from this number on.
+    first_note: u64,
     /// When it got the last notes, and whether there are newer ones.
     noted: Option<Instant>,
     owes_notes: bool,
@@ -48,10 +50,11 @@ struct Has {
 }
 
 impl Has {
-    fn of(screen: &Screen, id: u64, pane: Pane, draws: Draws) -> Has {
+    /// `first`: the number of the first note for this client.
+    fn of(screen: &Screen, id: u64, pane: Pane, draws: Draws, first: u64) -> Has {
         let mut has = Has::default();
         if draws.messages {
-            has.notes = screen.notes_of(id);
+            has.notes = screen.talk().notes_of(id, pane.is_current, first);
         }
         if !pane.is_current {
             return has;
@@ -106,6 +109,7 @@ impl View {
             pane: Pane::default(),
             draws,
             has: Has::default(),
+            first_note: 0,
             noted: None,
             owes_notes: false,
         }
@@ -125,7 +129,8 @@ impl View {
         for id in &self.grids {
             bytes.extend(message(screen.again(*id)));
         }
-        self.has = Has::of(screen, self.id, pane, self.draws);
+        self.first_note = screen.talk().first_new();
+        self.has = Has::of(screen, self.id, pane, self.draws, self.first_note);
         let mut last = vec![pane.event()];
         last.extend(self.has.events(&Has::default(), screen, false));
         last.push(flush());
@@ -153,7 +158,7 @@ impl View {
             self.pane = pane;
             out.push(pane.event());
         }
-        let mut has = Has::of(screen, self.id, pane, self.draws);
+        let mut has = Has::of(screen, self.id, pane, self.draws, self.first_note);
         self.owes_notes = false;
         if has.notes != self.has.notes {
             if self.noted.is_some_and(|at| at.elapsed() < NOTES) {

@@ -185,9 +185,12 @@ fn several_lines_are_a_list_that_closes_with_one_key() {
                 })
                 .await;
             }
+            window.command("nosuch").await;
+            sees(&mut window, "an error", |s| !s.notes().0.is_empty()).await;
             window.command("messages").await;
+            // The list has the notes, so the corner has them no more.
             sees(&mut window, "the last messages", |s| {
-                text(s).iter().any(|row| row == "c")
+                text(s).iter().any(|row| row == "c") && s.notes().0.is_empty()
             })
             .await;
             window.press(&["escape"]).await;

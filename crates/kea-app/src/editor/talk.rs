@@ -273,6 +273,10 @@ impl Said {
                 held => held,
             };
         }
+        // The list of messages is open now, and has them all.
+        if notes.0.iter().all(|note| note.level == Level::Progress) {
+            self.card = Card::Closed;
+        }
         self.notes = notes;
     }
 
@@ -558,6 +562,10 @@ mod tests {
         // More came than the server keeps.
         said.take(Notes((5..8).map(|n| note(n, Level::Info)).collect()), 71.0);
         assert_eq!(said.shown().unwrap().1, 3);
+        // The list of messages opened, and what comes next is not "and 8 more".
+        said.take(Notes(vec![note(0, Level::Progress)]), 72.0);
+        said.take(Notes(vec![note(9, Level::Info)]), 72.5);
+        assert_eq!(said.shown().unwrap().1, 0);
     }
 
     #[test]
