@@ -905,11 +905,13 @@ fn refusal(trouble: Trouble) -> Refusal {
             return Refusal {
                 reason: Reason::System,
                 why,
+                cause: None,
             };
         }
     };
     Refusal {
         reason,
         why: why.to_owned(),
+        cause: None,
     }
 }

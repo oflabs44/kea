@@ -52,7 +52,7 @@ notification   {"jsonrpc":"2.0","method":"cut","params":{"program":7,"from":10,"
 - **`id`** is a whole number from 0 on. Any other one (a string, null, a fraction, a negative number) is an invalid request, and nothing is done. The standard also allows strings. On this link only Kea's own server asks, and it counts. The link to a client takes strings too, because many libraries send them.
 - **`params`** is an object with the fields by name. An array is refused, because a field by its position cannot be skipped or added.
 - **A response has `result` or `error`**, never both. A `result` is always an object, `{}` when there is nothing to say, so that it can get fields. Only the request says what is in it.
-- **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along. `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
+- **An error** goes by its `code`, see [Reasons](#reasons). `data` has the same as a name, for a person who reads along, and sometimes a [`cause`](#reasons). `message` is for a person too, and never repeats a value from the request. `id` is null when the refused frame had no `id` that could be read, or was no message at all.
 - **A notification** has no `id`, and never gets an answer, also not an error. So a request that lost its `id` is not done, and nobody says so.
 - **No batches.** A frame already holds one message, and several can go out in one write. An array of any length is an invalid request: a worker answers it with one error with `id` null, and does nothing that is in it.
 - **Names of methods** are lower case with `_`. Here they have no prefix, because a connection is one link and this link has one subject: programs. A link with several groups puts the group in front, such as `commands.list`. No name starts with `rpc.`, which the standard keeps for itself.
@@ -260,6 +260,8 @@ A refusal has one of these. The numbers below zero are from the standard, which 
 | 14 | `system` | The system said no, for another reason |
 
 A code that you do not know is a refusal like any other.
+
+**`data` can also have a `cause`:** one word more about the reason, so that nobody has to read the `message` to know it. There is one so far, with `command`: `"cause":"not_found"`, when the machine does not have the program. The server gives it to its client as it came from the worker. An older worker or server does not say it, and an older client skips it. Skip one that you do not know.
 
 ## Decisions
 
@@ -572,6 +574,8 @@ The words and arguments are in `commands.list`. This is what the commands promis
 ### Programs in panes
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
+- **`pane.start` starts a program in an empty pane** (`program` and `env` as for `pane.split`). The pane keeps its number, its place, and its folder. When the program does not start, the pane stays, empty again, and the refusal says why. When the server itself ends during the start, the pane is a terminal that is `lost`, as after a split, and only a close removes it. A pane that is not empty refuses with `not_empty`, so when two clients want the same one, exactly one has it. While the program starts, the state already shows a terminal that is `starting`. A server from before 25 December 2026 does not know this command.
+- **An empty pane** (`content` = `empty`) is a pane as any other: it can be split, hidden, shown, resized, and given the focus, and it stays over a restart. `pane.close` ends it at once, because nothing runs in it. When somebody closes or hides it while its program starts, and that program then does not start, it is gone.
 - **`program` is separate words.** No shell reads them.
 - **`env` has variables on top of the [login environment](#the-environment)**, which every program gets. The command line fills it only from `--env`. The server never saves or logs it, or repeats a value in an error. An empty pane has none.
 - **A program finds its pane** in `KEA_PANE`, such as `5@3fa9c1d2`: the pane and its worker. `KEA_PROFILE` has the profile of the server. The command line sends `KEA_PANE` as it is when a command needs a pane and none is given. The server refuses it with `other_kea` when it does not have this worker for a project, and with `no_such_pane` when the pane is gone. It never takes another pane.
@@ -849,7 +853,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 101 | `no_such_project` | About the ID or the name |
 | 102 | `no_such_pane` | About the ID |
 | 103 | `name_taken` | Another project has this name |
-| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has |
+| 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has. Or a program was to start in a pane that is not empty |
 | 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
 | 106 | `no_such_tab` | About the ID |
 | 107 | `hidden` | The pane is hidden, and the command needs one in a tab |

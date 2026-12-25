@@ -16,13 +16,13 @@
 //!
 //! `timing/pairs.py <machine>` compares a pane of another machine with plain SSH, typed at the same moment.
 //!
-//! On a Mac, the app can press the keys itself, and then it quits (`timing/press.rs`): `--press delay
+//! The app can press the keys itself (`timing/press.rs`). `--press "ctrl+b v t" [<pane>]` presses this
+//! sequence, and the window stays open. On a Mac, there are three more, and then it quits: `--press delay
 //! <pane>` prints the times of 200 letters, and `--press keys <pane>` presses a fixed list, for a pane
 //! with `echo.py keys`. `--press pairs <pane>` is for `pairs.py`. On Linux, `wtype` presses them from outside.
 //!
 //! One key must be done before the next comes. Adapted from Kea v1 (`src/timing.rs`, see `NOTICE.md`).
 
-#[cfg(target_os = "macos")]
 pub mod press;
 
 use std::cell::{Cell, RefCell};
@@ -101,7 +101,6 @@ pub fn pressed(tx: &Tx) {
 }
 
 pub fn watch(app: App<Window>) -> App<Window> {
-    #[cfg(target_os = "macos")]
     press::start(app.handle());
     let start = Instant::now();
     app.on_frame_stage(|event| {

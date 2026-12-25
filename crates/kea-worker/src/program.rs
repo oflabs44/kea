@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use kea_protocol::frame::TooLong;
 use kea_protocol::handover::{self, Tie};
-use kea_protocol::rpc::Reason;
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{
     self as wire, Exit, Input, Place, Process, Processes, ProgramId, ProgramState, Signal, Size,
@@ -33,12 +33,17 @@ const INPUT: usize = 1 << 20;
 /// Why something is not done. The text is for a person, and never repeats a value of the request.
 pub struct No {
     pub reason: Reason,
+    pub cause: Option<Cause>,
     pub why: String,
 }
 
 pub fn no(reason: Reason, why: impl Into<String>) -> No {
     let why = why.into();
-    No { reason, why }
+    No {
+        reason,
+        cause: None,
+        why,
+    }
 }
 
 fn system(e: &io::Error) -> No {
@@ -170,7 +175,7 @@ impl Program {
             }
             None => (Kind::Plain, Session::WithoutTerminal),
         };
-        let pid = sys::spawn(&mut run, session, files).map_err(|e| not_started(&e, to))?;
+        let pid = sys::spawn(&mut run, session, files).map_err(|e| not_started(&e, &run, to))?;
         Ok(Program {
             pid,
             tie: Tie::Child,
@@ -725,7 +730,7 @@ fn not_opened(e: &io::Error) -> No {
 }
 
 /// The system gives one error for the folder, the command, and the new process together.
-fn not_started(e: &io::Error, folder: &Path) -> No {
+fn not_started(e: &io::Error, run: &Command, folder: &Path) -> No {
     if let Some(libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::E2BIG) =
         e.raw_os_error()
     {
@@ -733,9 +738,24 @@ fn not_started(e: &io::Error, folder: &Path) -> No {
     } else if !sys::can_enter(folder) {
         no(Reason::Folder, format!("the folder cannot be entered: {e}"))
     } else {
-        no(
-            Reason::Command,
-            format!("the command cannot be started: {e}"),
-        )
+        let is_missing = e.kind() == io::ErrorKind::NotFound && !is_there(run, folder);
+        No {
+            cause: is_missing.then_some(Cause::NotFound),
+            ..no(
+                Reason::Command,
+                format!("the command cannot be started: {e}"),
+            )
+        }
     }
+}
+
+/// The system also says "not found" of a script that is there, when the program in its first line is not.
+fn is_there(run: &Command, folder: &Path) -> bool {
+    let program = Path::new(run.get_program());
+    if program.components().count() > 1 {
+        return folder.join(program).exists();
+    }
+    let path = run.get_envs().find(|(name, _)| *name == "PATH");
+    let path = path.and_then(|(_, path)| path).unwrap_or_default();
+    std::env::split_paths(path).any(|dir| folder.join(dir).join(program).exists())
 }

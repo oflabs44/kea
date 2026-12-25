@@ -178,6 +178,8 @@ fn an_error_is_known_by_its_code() {
     );
     let new = r#"{"code":9000000000,"message":"no","data":{"reason":"too_late"}}"#;
     assert_eq!(refused(new), Some(Reason::Unknown));
+    let new = r#"{"code":9,"message":"no","data":{"reason":"command","cause":"too_new"}}"#;
+    assert_eq!(refused(new), Some(Reason::Command));
     assert_eq!(refused(r#"{"code":"ended","message":"no"}"#), None);
     assert_eq!(refused(r#"{"code":5}"#), None);
 }
@@ -384,6 +386,7 @@ fn a_message_has_a_lower_limit_than_a_state() {
     let refused = |why: usize| Refused::<u64> {
         id: None,
         reason: Reason::System,
+        cause: None,
         why: "x".repeat(why),
     };
     let around = refused(0).encode().unwrap().len() - 5;

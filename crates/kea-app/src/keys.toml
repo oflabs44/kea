@@ -37,7 +37,8 @@ leader = "space"
 [shortcuts]
 
 # What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
-# your shell. Kea only checks this list for now: a new pane still opens the shell.
+# your shell. A new pane or tab is empty and shows this list. Nothing starts before you press a letter.
+# A letter starts at once. If you type a command right after a new tab, use digits: almost no command begins with one.
 [[new_pane]]
 key = "c"
 name = "Claude"

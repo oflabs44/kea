@@ -25,10 +25,6 @@ pub struct Keys {
     /// In the order of the file.
     after: Vec<(Vec<Combo>, &'static Command)>,
     direct: Vec<(Combo, &'static Command)>,
-    #[allow(
-        dead_code,
-        reason = "the choice in a new pane, the next step, reads it"
-    )]
     pub opens: Vec<Opens>,
 }
 
@@ -40,10 +36,6 @@ struct Combo {
 }
 
 /// One thing that a new pane can open.
-#[allow(
-    dead_code,
-    reason = "the choice in a new pane, the next step, reads it"
-)]
 #[derive(Debug, PartialEq)]
 pub struct Opens {
     pub key: char,

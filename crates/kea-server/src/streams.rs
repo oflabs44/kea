@@ -283,7 +283,7 @@ impl Stream {
                 let View::Ends(_, refusal) = std::mem::replace(&mut inner.view, View::Over) else {
                     return Next::Over;
                 };
-                let Refusal { reason, why } = refusal;
+                let Refusal { reason, why, .. } = refusal;
                 return Next::Frame(
                     Event::Over {
                         stream,
@@ -347,9 +347,8 @@ impl Stream {
         inner.typed += bytes as u64;
         let fits = inner.typed - inner.passed <= WINDOW;
         if !fits {
-            let why = "the client sent more input than the window allows".to_owned();
-            let reason = Reason::InvalidRequest;
-            inner.end(Refusal { reason, why });
+            let why = "the client sent more input than the window allows";
+            inner.end(Refusal::new(Reason::InvalidRequest, why));
         }
         fits
     }
@@ -468,10 +467,8 @@ impl Stream {
             rest.retain(|item| matches!(item, Item::Ended(_)));
         }
         drop(inner);
-        self.end(Refusal {
-            reason: Reason::Stopped,
-            why: "the server stops. The program goes on".to_owned(),
-        });
+        let why = "the server stops. The program goes on";
+        self.end(Refusal::new(Reason::Stopped, why));
     }
 
     pub fn has_no_screen(&self) {
@@ -530,10 +527,8 @@ impl Inner {
 }
 
 fn no_screen() -> Refusal {
-    Refusal {
-        reason: Reason::NoScreen,
-        why: "the server has no screen of this terminal".to_owned(),
-    }
+    let why = "the server has no screen of this terminal";
+    Refusal::new(Reason::NoScreen, why)
 }
 
 /// A terminal that the server follows.

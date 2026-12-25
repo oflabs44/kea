@@ -228,6 +228,7 @@ pub fn turn_away(stream: UnixStream) {
     let refused = Refused::<RequestId> {
         id: None,
         reason: Reason::NoRoom,
+        cause: None,
         why: "the server has too many connections".to_owned(),
     };
     // It never waits: a new socket has room for this, and the stream does not block.
@@ -485,10 +486,7 @@ impl Connection {
 
     /// Whether a stream with this number can begin.
     fn can_attach(&mut self, stream: StreamId, size: Option<Size>) -> Result<(), Refusal> {
-        let refuse = |reason, why: &str| {
-            let why = why.to_owned();
-            Err(Refusal { reason, why })
-        };
+        let refuse = |reason, why: &str| Err(Refusal::new(reason, why));
         if self.streams.last >= Some(stream) {
             let why = "the number of a new stream must be higher than all before";
             return refuse(Reason::InvalidParams, why);
@@ -512,10 +510,9 @@ impl Connection {
                 let attached = match self.stage {
                     Stage::Talks => found.and_then(|()| self.attach(attach)),
                     // Nobody would take its output.
-                    Stage::OnlyListens | Stage::Closes => Err(Refusal {
-                        reason: Reason::Stopped,
-                        why: "the connection ends".to_owned(),
-                    }),
+                    Stage::OnlyListens | Stage::Closes => {
+                        Err(Refusal::new(Reason::Stopped, "the connection ends"))
+                    }
                 };
                 self.done(id, attached)
             }
@@ -595,13 +592,23 @@ impl Connection {
     fn done(&mut self, id: RequestId, result: Result<impl Serialize, Refusal>) -> io::Result<()> {
         match result {
             Ok(result) => self.write(encode_answer(&id, &result)),
-            Err(Refusal { reason, why }) => self.refuse(Some(id), reason, &why),
+            Err(refusal) => self.write_refusal(Some(id), refusal),
         }
     }
 
     fn refuse(&mut self, id: Option<RequestId>, reason: Reason, why: &str) -> io::Result<()> {
-        let why = why.to_owned();
-        self.write(Refused { id, reason, why }.encode())
+        self.write_refusal(id, Refusal::new(reason, why))
+    }
+
+    fn write_refusal(&mut self, id: Option<RequestId>, refusal: Refusal) -> io::Result<()> {
+        let Refusal { reason, cause, why } = refusal;
+        let refused = Refused {
+            id,
+            reason,
+            cause,
+            why,
+        };
+        self.write(refused.encode())
     }
 
     fn tell_changes(&mut self) -> io::Result<()> {

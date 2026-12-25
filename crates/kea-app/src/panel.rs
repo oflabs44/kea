@@ -56,6 +56,10 @@ pub enum Choice {
     /// The pane gets the keys. Without one, it is the pane that had them there.
     Show(On<TabId>, Option<On<PaneId>>),
     BringBack(On<PaneId>),
+    /// The cross of this pane.
+    Close(On<PaneId>),
+    /// The entry with this letter, in this empty pane.
+    Open(On<PaneId>, char),
     Act(Action),
 }
 
@@ -140,7 +144,7 @@ fn line(work: &Work, pane: &Pane, place: String, finds: &str, does: Choice) -> L
     let name = agent::title(&pane.content, agent);
     let status = agent.map(|agent| agent.status);
     Line {
-        sign: Some(Sign::of(agent)),
+        sign: Some(Sign::of(&pane.content, agent)),
         finds: format!("{} {finds}", said(&name, status)),
         name,
         status,

@@ -148,6 +148,14 @@ impl Reason {
     }
 }
 
+/// What else is known about a [`Reason`]. Optional: a side that does not know it has the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// Of [`Reason::Command`]: this machine does not have the program.
+    NotFound,
+}
+
 /// What a link takes as the `id` of a request.
 pub(crate) trait Id: Clone + Serialize {
     /// What an `id` has to be, for a person.
@@ -170,13 +178,19 @@ pub struct Refused<Id = u64> {
     /// `None`: the refused frame had no number that could be read.
     pub id: Option<Id>,
     pub reason: Reason,
+    pub cause: Option<Cause>,
     /// For a person. It never repeats a value from the request.
     pub why: String,
 }
 
 impl<Id> From<Malformed<Id>> for Refused<Id> {
     fn from(Malformed { id, reason, why }: Malformed<Id>) -> Refused<Id> {
-        Refused { id, reason, why }
+        Refused {
+            id,
+            reason,
+            cause: None,
+            why,
+        }
     }
 }
 
@@ -201,12 +215,15 @@ impl<I: Id> Refused<I> {
         #[derive(Serialize)]
         struct Data {
             reason: Reason,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cause: Option<Cause>,
         }
         let error = Error {
             code: self.reason as i32,
             message: &self.why,
             data: Data {
                 reason: self.reason,
+                cause: self.cause,
             },
         };
         let (jsonrpc, id) = (VERSION, self.id.as_ref());
@@ -300,12 +317,16 @@ pub(crate) fn decode<I: Id>(content: &[u8]) -> Result<Message<I>, Malformed<I>> 
             if number.is_none() && id != Some(Value::Null) {
                 return Err(invalid("an error without the number of its request"));
             }
+            // Also one from a newer version, which is no fault.
+            let cause = error.get("data").and_then(|data| data.get("cause"));
+            let cause = cause.and_then(|cause| Cause::deserialize(cause).ok());
             let Ok(Error { code, message }) = Error::deserialize(error) else {
                 return Err(invalid("an error without a code or a message"));
             };
             Ok(Message::Refused(Refused {
                 id: number,
                 reason: Reason::from_code(code),
+                cause,
                 why: message,
             }))
         }
