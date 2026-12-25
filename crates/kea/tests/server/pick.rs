@@ -2,7 +2,6 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -14,7 +13,7 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::ProjectId;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, eventually};
+use crate::client::{Client, Home};
 use crate::editor::Editors;
 use crate::turns::on_each;
 
@@ -130,9 +129,9 @@ fn hidden_and_ignored_files_stay_out_until_somebody_asks() {
     symlink("../outside", folder.join("link")).unwrap();
     let closed = folder.join("closed");
     write(&closed, &[("in", "key")]);
-    fs::set_permissions(&closed, Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
     write(&folder, &[("shut", "key")]);
-    fs::set_permissions(folder.join("shut"), Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(folder.join("shut"), Permissions::from_mode(0o000)).unwrap();
     let _server = home.serve();
     home.call(&["project", "new", "shop", "--folder", "shop"]);
     let some = pick(&home, &["files", "", "--project", "shop"]);
@@ -455,7 +454,10 @@ fn a_folder_that_is_gone_is_named_and_a_long_name_leaves_rows_out() {
 }
 
 /// Text that no search is through with in less than a second.
+#[cfg(target_os = "linux")]
 fn slow_files(folder: &Path) {
+    use std::io::Write;
+
     let line = "the quick brown fox jumps over the lazy dog\n".repeat(1 << 14);
     for at in 0..4 {
         let mut file = File::create(folder.join(format!("slow-{at}"))).unwrap();
@@ -476,6 +478,8 @@ fn searching(server: &crate::client::Server) -> usize {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_letter_a_close_and_a_lost_client_stop_the_search() {
+    use crate::client::eventually;
+
     let (home, folder) = shop(&[("needle", "needle\n")]);
     slow_files(&folder);
     let server = home.serve();
