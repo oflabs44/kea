@@ -1857,7 +1857,8 @@ api.nvim_create_autocmd('SwapExists', {
       -- With several, Neovim asks which one, so nobody knows here which one the text is from.
       local is_only = #vim.fn.glob(swap:sub(1, -2) .. '?', true, true) == 1
       if vim.fn.confirm(says, '&Bring that text back\n&Open the file as it is', 1) == 1 then
-        local ok, why = pcall(plainly, vim.cmd, 'silent recover! ' .. vim.fn.fnameescape(file))
+        local recover = { args = { vim.fn.fnameescape(file) }, bang = true, mods = { silent = true } }
+        local ok, why = pcall(plainly, vim.cmd.recover, recover)
         if not ok then
           api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
           return
