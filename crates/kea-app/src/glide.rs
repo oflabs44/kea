@@ -27,7 +27,8 @@ const SETTLE: f64 = 0.12;
 const PAUSE: f64 = 0.08;
 /// The rows that were asked for and did not come in this time do not come: the text is at its end.
 const LATE: f64 = 1.0;
-/// Where the text seems to be at its end already, it is so many times the slowest answer, and at least this.
+/// Where the text seems to be at its end already, it is so many times the slowest answer, and at least this. After a
+/// key too: rows that were asked for and taken back at once do not move Neovim, so nothing says that it did both.
 const LATE_AT_END: (f64, f64) = (4.0, 0.1);
 /// Two places that are nearer than this are one.
 const SAME: f64 = 1e-6;
@@ -586,7 +587,7 @@ impl<R> Glide<R> {
             Ends {
                 top: false,
                 bottom: false,
-            } => LATE,
+            } if self.motion != Motion::Stopping => LATE,
             _ => (self.slowest * LATE_AT_END.0).clamp(LATE_AT_END.1, LATE),
         };
         // Another pane can move the grid, and then nothing was asked for here.
@@ -1042,6 +1043,21 @@ mod tests {
         let top = text.top;
         text.frames(10, |text| text.finger(100.0, Moved, true));
         assert_eq!((text.top, text.glide.rests()), (top, true));
+    }
+
+    #[test]
+    fn after_a_key_that_nothing_answers_the_text_follows_the_finger_again() {
+        let mut text = Text::new(500, 0.03);
+        text.finger(0.0, Began, false);
+        text.finger(17.0, Moved, false);
+        // Neovim gets the rows and their way back at once.
+        text.glide.stop();
+        text.coming.clear();
+        text.frames(12, |_| ());
+        let place = text.place();
+        text.finger(0.0, Began, false);
+        text.frames(10, |text| text.finger(17.0, Moved, false));
+        assert!(text.place() > place + 60.0, "{} to {}", place, text.place());
     }
 
     #[test]
