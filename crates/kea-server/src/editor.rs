@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
+use kea_nvim::input::Input;
 use kea_nvim::{Value, field, keys, screen};
+use kea_protocol::client::EditorRoom;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{self, Life, PaneId, Window, WorkerId};
 use kea_protocol::text::{Environment, Text};
@@ -25,13 +27,18 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::core::Core;
+use crate::layers;
 use crate::model::{Refusal, refuse};
-use crate::nvim::{self, Nvim, Trouble};
+use crate::nvim::{self, Nvim, Trouble, Viewed};
+use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
 
-/// Neovim's own screen, which nobody sees. It must have room for one row of each window.
+/// Neovim's own screen, which nobody sees, until a client says how large the area of its tab is: what
+/// Neovim places on its whole screen stands over that. It must have room for one row of each window.
 const HIDDEN: (u16, u16) = (240, 80);
+/// The smallest one. On a smaller one, plugins such as fzf-lua fail to open their windows.
+const LEAST: (u16, u16) = (40, 10);
 /// The size of a window until somebody says another one, as for a terminal.
 const FIRST: (u16, u16) = (80, 24);
 
@@ -197,14 +204,31 @@ pub enum Typed {
     /// By the names that Kea has for keys.
     Keys(Vec<String>),
     /// As a paste. `enter`: Enter comes after it.
-    Text { text: String, enter: bool },
+    Text {
+        text: String,
+        enter: bool,
+    },
+    Mouse(Mouse),
+    /// The size of the pane and of its tab, of the client that uses it now.
+    Room(EditorRoom),
 }
 
 struct Typing {
     pane: PaneId,
     typed: Typed,
-    reply: oneshot::Sender<Result<(), Refusal>>,
+    reply: Reply,
 }
+
+/// Who wants to know what became of an input.
+enum Reply {
+    Answer(oneshot::Sender<Result<(), Refusal>>),
+    /// So many bytes of the input of a client.
+    Stream(Arc<Stream>, usize),
+    Nobody,
+}
+
+/// The most text of one paste, in bytes.
+const MOST_PASTED: usize = 512 << 10;
 
 /// A window of Neovim, as text.
 pub struct Picture {
@@ -217,6 +241,8 @@ pub struct Picture {
     /// Neovim waits for a key and cannot draw now, so the picture can be an old one. It has what
     /// Neovim shows meanwhile, such as a question.
     pub waits: Option<Vec<String>>,
+    /// All that a client gets of it, when somebody asked for that.
+    pub layers: Option<serde_json::Value>,
 }
 
 /// Why a file is not open.
@@ -246,6 +272,8 @@ pub struct Editor {
     typing: mpsc::UnboundedSender<Typing>,
     /// The size that each pane must have.
     sizes: Arc<Mutex<BTreeMap<PaneId, (u16, u16)>>>,
+    /// The size that Neovim's own screen must have.
+    hidden: Arc<Mutex<(u16, u16)>>,
 }
 
 /// It ends its tasks when it is dropped, and never the Neovim.
@@ -271,6 +299,7 @@ pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId) -> Kept {
         stage: Arc::new(watch::Sender::new(Stage::Connecting)),
         typing,
         sizes: Arc::default(),
+        hidden: Arc::new(Mutex::new(HIDDEN)),
     };
     let tasks = [
         tokio::spawn(editor.clone().stay_connected()),
@@ -289,7 +318,12 @@ impl Editor {
         loop {
             if let Ok(stream) = UnixStream::connect(self.socket()).await {
                 // Its end is news from the worker, which then ends this task.
-                let _ = self.talk(Nvim::over(stream)).await;
+                let nvim = Nvim::over(stream);
+                tokio::select! {
+                    _ = self.talk(nvim.clone()) => {}
+                    () = nvim.watch_waits() => {}
+                }
+                drop(nvim);
                 let was = self.stage.send_replace(Stage::Connecting);
                 // One that always fails before that must not be asked all the time.
                 if matches!(was, Stage::Ready(_)) {
@@ -305,10 +339,13 @@ impl Editor {
         self.stage.send_replace(Stage::SettingUp(nvim.clone()));
         let info = nvim.send("nvim_get_api_info", vec![]).await?;
         let channel = (info.as_array().and_then(|info| info.first()?.as_u64())).unwrap_or(0);
-        let options = ["rgb", "ext_linegrid", "ext_multigrid"]
+        // `ext_hlstate`: with the meaning of each highlight, by which a theme colours it.
+        let options = ["rgb", "ext_linegrid", "ext_multigrid", "ext_hlstate"]
             .map(|name| (Value::from(name), Value::from(true)))
             .to_vec();
-        let screen = vec![HIDDEN.0.into(), HIDDEN.1.into(), Value::Map(options)];
+        let hidden = *lock(&self.hidden);
+        nvim.asks_size(hidden);
+        let screen = vec![hidden.0.into(), hidden.1.into(), Value::Map(options)];
         // These wait as long as the setup of the person takes, or a question in it.
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
@@ -327,6 +364,8 @@ impl Editor {
         }
         self.learn(&nvim);
         self.stage.send_replace(Stage::Ready(nvim.clone()));
+        // Somebody can have said it meanwhile.
+        let _ = self.arrange(&nvim).await;
         while said.changed().await.is_ok() {
             self.learn(&nvim);
             for shown in shown(&nvim) {
@@ -406,6 +445,8 @@ impl Editor {
             .collect();
         let (worker, program) = (&self.worker, self.program);
         (self.core).learn(|model| model.editors_show(worker, program, &shown));
+        let panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
+        nvim.keep_only(&panes);
     }
 
     /// Waits until its setup is done, or it waits for a key there.
@@ -493,9 +534,16 @@ impl Editor {
             line.map_or(Value::Nil, Value::from),
             own_folder.into(),
         ];
-        let swap = nvim
-            .ask_now("nvim_exec_lua", nvim::lua("open", args))
-            .await?;
+        let open = nvim::lua("open", args);
+        let swap = match nvim.ask_now("nvim_exec_lua", open.clone()).await {
+            // The area of a tab can be too small for the windows of all tabs. The next key makes the
+            // screen small again, and Neovim then keeps it as large as its windows need.
+            Err(Trouble::Refused(why)) if why.contains("E36:") && nvim.asks_size(HIDDEN) => {
+                resize_screen(nvim, HIDDEN).await?;
+                nvim.ask_now("nvim_exec_lua", open).await?
+            }
+            opened => opened?,
+        };
         if let Some(shown) = shown(nvim).iter().find(|shown| shown.pane == pane) {
             // The file is open. A capture gives the window its size too.
             let _ = self.fit(nvim, shown).await;
@@ -514,6 +562,21 @@ impl Editor {
         resize(nvim, shown.window, wanted).await
     }
 
+    /// Neovim's own screen gets the size that the client wants which used it last.
+    async fn arrange(&self, nvim: &Nvim) -> Result<(), Trouble> {
+        let wanted = *lock(&self.hidden);
+        if !nvim.asks_size(wanted) {
+            return Ok(());
+        }
+        if nvim.waits().await? {
+            // It does this as soon as it has its key, and answers only then.
+            let size = vec![wanted.0.into(), wanted.1.into()];
+            nvim.tell("nvim_ui_try_resize", size);
+            return Ok(());
+        }
+        resize_screen(nvim, wanted).await
+    }
+
     pub async fn set_size(&self, pane: PaneId, size: (u16, u16)) -> Result<(), Refusal> {
         sizes(self).insert(pane, size);
         let nvim = self.ready().await?;
@@ -525,7 +588,13 @@ impl Editor {
 
     // ---- Reading ----
 
-    pub async fn capture(&self, pane: PaneId) -> Result<Picture, Refusal> {
+    /// `layers`: also all that a client gets.
+    pub async fn capture(&self, pane: PaneId, layers: bool) -> Result<Picture, Refusal> {
+        let layers = |nvim: &Nvim, waits: bool| {
+            let picture = || nvim.picture(pane, waits).ok();
+            let client = layers.then(picture).flatten();
+            client.map(|client| layers::read(client.screen()))
+        };
         let nvim = match self.ready().await {
             Ok(nvim) => nvim,
             Err(refusal) => {
@@ -540,7 +609,12 @@ impl Editor {
                     cursor: None,
                     mode: screen.mode().to_owned(),
                     waits: Some(screen.messages()),
-                }));
+                    layers: None,
+                }))
+                .map(|picture| Picture {
+                    layers: layers(&nvim, true),
+                    ..picture
+                });
             }
         };
         let drawn = match self.draw(&nvim, pane).await {
@@ -564,10 +638,14 @@ impl Editor {
                 cursor: drawn.map_or_else(old, |(_, cursor)| Some(cursor)),
                 mode: screen.mode().to_owned(),
                 waits: drawn.is_none().then(|| screen.messages()),
+                layers: None,
             })
         });
         match picture {
-            Some(picture) => Ok(picture),
+            Some(picture) => Ok(Picture {
+                layers: layers(&nvim, picture.waits.is_some()),
+                ..picture
+            }),
             None => refuse(Reason::NoScreen, "Neovim did not draw this pane yet"),
         }
     }
@@ -626,17 +704,54 @@ impl Editor {
     /// Gives a pane input, after all that came before it, and waits until Neovim took it.
     pub async fn types(&self, pane: PaneId, typed: Typed) -> Result<(), Refusal> {
         let (reply, answer) = oneshot::channel();
-        let _ = self.typing.send(Typing { pane, typed, reply });
+        self.queue(pane, typed, Reply::Answer(reply));
         answer.await.unwrap_or_else(|_| refused(Trouble::Gone))
+    }
+
+    fn queue(&self, pane: PaneId, typed: Typed, reply: Reply) {
+        let _ = self.typing.send(Typing { pane, typed, reply });
     }
 
     async fn type_all(self, mut typing: mpsc::UnboundedReceiver<Typing>) {
         let mut feed = Feed::default();
         while let Some(Typing { pane, typed, reply }) = typing.recv().await {
-            let done = self.type_one(&mut feed, pane, typed).await;
+            let done = match typed {
+                Typed::Room(room) => {
+                    self.make_room(pane, room).await;
+                    Ok(())
+                }
+                typed => self.type_one(&mut feed, pane, typed).await,
+            };
             // The next input must not begin with the rest of this one.
             feed.clear();
-            let _ = reply.send(done);
+            match reply {
+                Reply::Answer(reply) => drop(reply.send(done)),
+                Reply::Stream(stream, bytes) => {
+                    stream.passed(bytes, done.err().map(|refusal| refusal.reason));
+                }
+                Reply::Nobody => {}
+            }
+            if let Stage::Ready(nvim) | Stage::Held(nvim) | Stage::SettingUp(nvim) =
+                &*self.stage.borrow()
+            {
+                nvim.look_again();
+            }
+        }
+    }
+
+    /// Before Neovim is ready, this is only kept: it gets its size then.
+    async fn make_room(&self, pane: PaneId, room: EditorRoom) {
+        let EditorRoom { size, area } = room;
+        lock(&self.sizes).insert(pane, (size.cols.get(), size.rows.get()));
+        let area = (area.cols.get().max(LEAST.0), area.rows.get().max(LEAST.1));
+        *lock(&self.hidden) = area;
+        let Stage::Ready(nvim) = self.stage.borrow().clone() else {
+            return;
+        };
+        // What fails now is tried again with the next input.
+        let _ = self.arrange(&nvim).await;
+        if let Some(shown) = shown(&nvim).iter().find(|shown| shown.pane == pane) {
+            let _ = self.fit(&nvim, shown).await;
         }
     }
 
@@ -644,6 +759,10 @@ impl Editor {
         let ready = self.ready().await;
         let stage = self.stage.borrow().clone();
         let nvim = match (ready, stage) {
+            // A wheel or a move of the mouse goes to the pane under it, and changes nothing else.
+            (Ok(nvim), _) if matches!(&typed, Typed::Mouse(mouse) if mouse.action != "press") => {
+                nvim
+            }
             (Ok(nvim), _) => {
                 self.focus(&nvim, feed, pane).await.or_else(refused)?;
                 nvim
@@ -675,6 +794,9 @@ impl Editor {
                     feed.keys("<CR>");
                 }
             }
+            Typed::Mouse(mouse) => feed.mouse(mouse),
+            // The queue does it itself.
+            Typed::Room(_) => {}
         }
         empty(&nvim, feed).await
     }
@@ -708,12 +830,127 @@ impl Editor {
     }
 }
 
+// ---- One stream of a client ----
+
+/// The pane that a stream shows.
+pub struct Shows {
+    editor: Editor,
+    pane: PaneId,
+    nvim: Viewed,
+    said: watch::Receiver<nvim::Said>,
+    pasting: Mutex<Pasting>,
+}
+
+/// The pieces of a paste that came.
+enum Pasting {
+    Some(String),
+    /// The rest of it is dropped too.
+    TooLong,
+}
+
+impl Editor {
+    /// The Neovim to show, when it can draw or asks something.
+    pub async fn to_show(&self) -> Result<Nvim, Refusal> {
+        match self.ready().await {
+            Ok(nvim) => Ok(nvim),
+            Err(refusal) => match self.stage.borrow().clone() {
+                Stage::SettingUp(nvim) | Stage::Held(nvim) | Stage::Ready(nvim) => Ok(nvim),
+                Stage::Connecting => Err(refusal),
+            },
+        }
+    }
+
+    pub fn shows(&self, nvim: &Nvim, pane: PaneId) -> Shows {
+        Shows {
+            editor: self.clone(),
+            pane,
+            nvim: nvim.viewed(),
+            said: nvim.said.clone(),
+            pasting: Mutex::new(Pasting::Some(String::new())),
+        }
+    }
+}
+
+impl Shows {
+    pub fn give_picture(&self, stream: &Arc<Stream>) {
+        self.nvim.give_picture(stream, &self.said.borrow());
+    }
+
+    pub fn again(&self, stream: &Arc<Stream>) {
+        self.nvim.again(stream);
+    }
+
+    pub fn pasted(&self, stream: &Arc<Stream>, paste: u64, text: String) {
+        self.nvim.pasted(stream, paste, text);
+    }
+
+    /// The client attached, typed, or has a new room.
+    pub fn used(&self, stream: &Arc<Stream>, room: Option<EditorRoom>) {
+        self.make_room(self.nvim.used(stream, room));
+    }
+
+    pub fn leave(&self, stream: &Arc<Stream>) {
+        self.make_room(self.nvim.leave(stream));
+    }
+
+    /// In the queue, so that Neovim answers the next key in it.
+    fn make_room(&self, room: Option<EditorRoom>) {
+        if let Some(room) = room {
+            let room = Typed::Room(room);
+            self.editor.queue(self.pane, room, Reply::Nobody);
+        }
+    }
+
+    /// One frame of input.
+    pub fn types(&self, stream: &Arc<Stream>, bytes: &[u8]) {
+        let len = bytes.len();
+        let typed = match Input::decode(bytes) {
+            Some(Input::Keys(names)) if names.iter().all(|name| is_key(name)) => Typed::Keys(names),
+            Some(Input::Mouse(mouse)) => Typed::Mouse(mouse),
+            Some(Input::Paste { text, is_last }) => {
+                let mut pasting = lock(&self.pasting);
+                match &mut *pasting {
+                    Pasting::Some(before) if before.len() + text.len() <= MOST_PASTED => {
+                        *before += &text;
+                    }
+                    Pasting::Some(_) => *pasting = Pasting::TooLong,
+                    Pasting::TooLong => {}
+                }
+                if !is_last {
+                    let is_lost = matches!(*pasting, Pasting::TooLong);
+                    return stream.passed(len, is_lost.then_some(Reason::NoRoom));
+                }
+                match std::mem::replace(&mut *pasting, Pasting::Some(String::new())) {
+                    Pasting::Some(text) => Typed::Text { text, enter: false },
+                    Pasting::TooLong => return stream.passed(len, Some(Reason::NoRoom)),
+                }
+            }
+            Some(Input::Keys(_)) | None => {
+                return stream.passed(len, Some(Reason::InvalidParams));
+            }
+        };
+        self.used(stream, None);
+        let reply = Reply::Stream(stream.clone(), len);
+        self.editor.queue(self.pane, typed, reply);
+    }
+}
+
+fn is_key(name: &str) -> bool {
+    name.parse::<kea_term::Key>().is_ok()
+}
+
 /// Gives Neovim all that the queue has.
 async fn empty(nvim: &Nvim, feed: &mut Feed) -> Result<(), Refusal> {
     loop {
         match feed.step() {
             Step::Done => return Ok(()),
-            Step::Mouse(event) => mouse(nvim, event),
+            Step::Mouse(event) => {
+                let event = mouse(event);
+                (nvim.send_soon("nvim_input_mouse", event).await).or_else(refused)?;
+                // Neovim keeps only the place of the last event (`:help nvim_input_mouse()`), so the next
+                // one must not come before it did this one. It answers this only then.
+                nvim.waits().await.or_else(refused)?;
+            }
             Step::Keys(keys) => {
                 let sent = keys.len();
                 let taken = match nvim.send_soon("nvim_input", vec![keys.into()]).await {
@@ -733,7 +970,9 @@ async fn empty(nvim: &Nvim, feed: &mut Feed) -> Result<(), Refusal> {
                     Took::Full => {
                         ran_all(nvim).await.or_else(refused)?;
                         if !frees_itself(nvim).await.or_else(refused)? {
-                            feed.free().into_iter().for_each(|event| mouse(nvim, event));
+                            for event in feed.free() {
+                                nvim.tell("nvim_input_mouse", mouse(event));
+                            }
                         }
                     }
                     Took::Nothing { .. } => {
@@ -774,16 +1013,20 @@ async fn frees_itself(nvim: &Nvim) -> Result<bool, Trouble> {
     Ok((part("major").unwrap_or(0), part("minor").unwrap_or(0)) >= FREES)
 }
 
-fn mouse(nvim: &Nvim, event: Mouse) {
-    let args = vec![
+fn mouse(event: Mouse) -> Vec<Value> {
+    vec![
         event.button.into(),
         event.action.into(),
         event.modifier.into(),
         event.grid.into(),
         event.row.into(),
         event.col.into(),
-    ];
-    nvim.tell("nvim_input_mouse", args);
+    ]
+}
+
+async fn resize_screen(nvim: &Nvim, (cols, rows): (u16, u16)) -> Result<(), Trouble> {
+    let size = vec![cols.into(), rows.into()];
+    nvim.send_soon("nvim_ui_try_resize", size).await.map(drop)
 }
 
 /// The window that a pane shows, as `editor.lua` tells it.
@@ -871,7 +1114,11 @@ fn size_of(screen: &screen::Screen, window: u64) -> Option<(u16, u16)> {
 }
 
 fn sizes(editor: &Editor) -> MutexGuard<'_, BTreeMap<PaneId, (u16, u16)>> {
-    editor.sizes.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&editor.sizes)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A path as Neovim takes it: bytes, which need not be UTF-8.

@@ -224,8 +224,8 @@ impl Engine {
     }
 
     /// Gives the stream a picture of the screen, when it has all output until this place.
-    pub fn show(&self, from: Place, stream: Arc<Stream>) {
-        self.give(stream.terminal.clone(), Job::Show(from, stream));
+    pub fn show(&self, terminal: Terminal, from: Place, stream: Arc<Stream>) {
+        self.give(terminal, Job::Show(from, stream));
     }
 
     pub fn close(&self, terminal: Terminal) {

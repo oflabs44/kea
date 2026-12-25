@@ -93,6 +93,8 @@ pub enum Reason {
     TimeLimit = 117,
     /// The editor has text that is not saved, and this would lose it.
     Unsaved = 118,
+    /// The pane has no editor.
+    NoEditor = 119,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -101,7 +103,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 37] = [
+    const ALL: [Reason; 38] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -139,6 +141,7 @@ impl Reason {
         Reason::OwnPane,
         Reason::TimeLimit,
         Reason::Unsaved,
+        Reason::NoEditor,
     ];
 
     fn from_code(code: i64) -> Reason {

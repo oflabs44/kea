@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use kea_protocol::client::PaneName;
+use kea_protocol::client::{EditorRoom, PaneName};
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
@@ -29,7 +29,10 @@ use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
-use crate::registry::{Answer, Argument, Keys, Registry, Rows, Time, choices, fields};
+use crate::nvim::Nvim;
+use crate::registry::{
+    Answer, Argument, EditorPicture, Keys, Registry, Rows, Time, choices, fields,
+};
 use crate::{editor, ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
@@ -433,6 +436,8 @@ fields! {
         lines: Option<u64>,
         /// Join the rows of a line that was too long for one
         unwrap: Option<bool>,
+        /// Only for an editor: also all that its window draws from: each floating window and where it stands, the messages, the cursor, what gets the keys, and the meaning of each highlight
+        layers: Option<bool>,
     }
 
     struct Captured {
@@ -462,6 +467,8 @@ fields! {
         mode: Option<String>,
         /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one
         waits: Option<Rows>,
+        /// All that a window draws an editor from, when `layers` asks for it
+        layers: Option<EditorPicture>,
     }
 }
 
@@ -675,6 +682,13 @@ pub fn is_possible(size: Size) -> bool {
     size.cols.get() <= MOST_COLS && size.rows.get() <= MOST_ROWS
 }
 
+/// The same for an editor and the area of its tab.
+pub fn is_possible_room(room: EditorRoom) -> bool {
+    [room.size, room.area]
+        .iter()
+        .all(|cells| cells.cols.get() <= MOST_COLS && cells.rows.get() <= MOST_ROWS)
+}
+
 fn is_starting(content: &Content) -> bool {
     match content {
         Content::Terminal(terminal) => terminal.state == Life::Starting,
@@ -732,6 +746,18 @@ pub fn to_show(
     })
 }
 
+/// The Neovim of a pane, for a client that wants to show it.
+pub async fn editor_to_show(
+    core: &Core,
+    pane: &PaneName,
+) -> Result<(PaneId, editor::Editor, Nvim), Refusal> {
+    let Some((pane, editor)) = editor_of(core, &named(pane)?).await? else {
+        return refuse(Reason::NoEditor, "the pane has no editor");
+    };
+    let nvim = editor.to_show().await?;
+    Ok((pane, editor, nvim))
+}
+
 fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
     let read = match pane {
         PaneName::Id(id) => Some(PaneRef::Id(*id)),
@@ -756,7 +782,12 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
             let why = "an editor has no `lines` and no `unwrap`: scroll in it, or read the file";
             return refuse(Reason::InvalidParams, why);
         }
-        return captured(editor.capture(pane).await?);
+        let picture = editor.capture(pane, args.layers == Some(true)).await?;
+        return captured(picture);
+    }
+    if args.layers.is_some() {
+        let why = "only an editor has `layers`";
+        return refuse(Reason::InvalidParams, why);
     }
     let how = engine::How {
         before: args.lines.map_or(0, |lines| lines as usize),
@@ -806,6 +837,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         lines_hidden: hidden.then_some(true),
         mode: None,
         waits: None,
+        layers: None,
     };
     Ok(Answer { result, notices })
 }
@@ -821,7 +853,8 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
     // What it says while it waits is there twice, also as a notice.
     let room =
         |rows: &mut dyn Iterator<Item = &String>| rows.map(|row| room_of(row)).sum::<usize>();
-    if room(&mut picture.rows.iter()) + 2 * room(&mut waiting.into_iter()) > MOST_TEXT {
+    let layers = (picture.layers.as_ref()).map_or(0, |layers| layers.to_string().len());
+    if room(&mut picture.rows.iter()) + 2 * room(&mut waiting.into_iter()) + layers > MOST_TEXT {
         return refuse(Reason::NoRoom, "the text of the screen is too long");
     }
     let waits = "Neovim waits for a key, so the screen can be an old one";
@@ -848,6 +881,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         lines_hidden: None,
         mode: Some(picture.mode),
         waits: picture.waits.map(Rows),
+        layers: picture.layers.map(EditorPicture),
     };
     Ok(Answer { result, notices })
 }

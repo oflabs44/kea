@@ -1,5 +1,6 @@
-//! The terminals that clients show. A stream has what one client gets of one terminal: a picture of
-//! its screen, and then its output, as far as the client takes it.
+//! What clients show: terminals here, and editors in [`crate::nvim`], which gives its bytes to the same
+//! kind of stream. A stream has what one client gets of one pane: a picture of its screen, and then
+//! its output, as far as the client takes it.
 //!
 //! Nothing here waits. The task of a worker gives the output to each stream before the engine gets
 //! it. The connection of a client takes from its streams what the window of each allows. A stream
@@ -17,7 +18,8 @@ use kea_protocol::worker::{Exit, Place, Size};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::engine::{Engine, Terminal};
+use crate::editor::Shows;
+use crate::engine::Terminal;
 use crate::model::Refusal;
 
 /// The most output that waits for one client, in bytes. More of it would be old when it comes.
@@ -188,6 +190,8 @@ struct Inner {
     passed_told: u64,
     /// The bytes that did not reach the program, by reason, and that the client does not know of.
     dropped: Vec<(Reason, u64)>,
+    /// What has nothing to do with the order of the output, such as a copied text.
+    beside: VecDeque<Event>,
     /// Not before this moment comes the next picture.
     rests: Instant,
 }
@@ -200,9 +204,15 @@ impl Inner {
     }
 }
 
+/// What a stream shows.
+pub enum Source {
+    Terminal(Terminal),
+    Editor(Shows),
+}
+
 pub struct Stream {
     pub id: StreamId,
-    pub terminal: Terminal,
+    pub source: Source,
     inner: Mutex<Inner>,
     /// Wakes the connection of the client.
     wake: Arc<Notify>,
@@ -211,6 +221,8 @@ pub struct Stream {
 /// What the connection does next with a stream.
 pub enum Next {
     Frame(Result<Vec<u8>, TooLong>),
+    /// It needs a picture that has the output until this place.
+    Picture(Place),
     /// There is nothing until something wakes the connection, or until this moment.
     Nothing(Option<Instant>),
     /// Nothing comes any more.
@@ -218,7 +230,7 @@ pub enum Next {
 }
 
 impl Stream {
-    pub fn new(id: StreamId, terminal: Terminal, size: Option<Size>, wake: Arc<Notify>) -> Stream {
+    pub fn new(id: StreamId, source: Source, size: Option<Size>, wake: Arc<Notify>) -> Stream {
         let inner = Inner {
             view: View::Over,
             size,
@@ -229,11 +241,12 @@ impl Stream {
             passed: 0,
             passed_told: 0,
             dropped: Vec::new(),
+            beside: VecDeque::new(),
             rests: Instant::now(),
         };
         Stream {
             id,
-            terminal,
+            source,
             inner: Mutex::new(inner),
             wake,
         }
@@ -245,7 +258,7 @@ impl Stream {
 
     // ---- From the connection ----
 
-    pub fn next(self: &Arc<Self>, engine: &Engine) -> Next {
+    pub fn next(&self) -> Next {
         let stream = self.id;
         let inner = &mut *self.inner();
         // News about its input need not wait for output.
@@ -256,6 +269,9 @@ impl Stream {
                 reason,
             };
             return Next::Frame(dropped.encode());
+        }
+        if let Some(event) = inner.beside.pop_front() {
+            return Next::Frame(event.encode());
         }
         if inner.passed - inner.passed_told >= TELL_AFTER {
             return inner.tells_passed(stream);
@@ -275,9 +291,9 @@ impl Stream {
                 if let Some(exit) = ended.take() {
                     kept.push(Item::Ended(exit));
                 }
-                engine.show(*seen, self.clone());
-                inner.view = View::Waits { seen: *seen, kept };
-                return Next::Nothing(None);
+                let seen = *seen;
+                inner.view = View::Waits { seen, kept };
+                return Next::Picture(seen);
             }
             View::Ends(kept, _) if kept.items.is_empty() => {
                 let View::Ends(_, refusal) = std::mem::replace(&mut inner.view, View::Over) else {
@@ -377,6 +393,31 @@ impl Stream {
         self.wake.notify_one();
     }
 
+    /// Output that begins at `at`.
+    pub fn output(&self, at: Place, bytes: Vec<u8>) {
+        self.hear(Item::Output { at, bytes });
+    }
+
+    /// Something for the client beside the output. Of two that it did not take yet and that are for the
+    /// same, only the last one counts.
+    pub fn say(&self, event: Event) {
+        let mut inner = self.inner();
+        if let Event::Copied { register, .. } = &event {
+            let is_older = |said: &Event| matches!(said, Event::Copied { register: other, .. } if other == register);
+            inner.beside.retain(|said| !is_older(said));
+        }
+        inner.beside.push_back(event);
+        drop(inner);
+        self.wake.notify_one();
+    }
+
+    /// It begins, with a picture that has all until `seen`.
+    pub fn begin(&self, seen: Place, ended: Option<Exit>) {
+        let rest = Kept::default();
+        self.inner().view = View::Behind { rest, seen, ended };
+        self.wake.notify_one();
+    }
+
     fn hear(&self, item: Item) {
         let mut inner = self.inner();
         if let Item::Size(size) = item {
@@ -407,12 +448,12 @@ impl Stream {
         self.wake.notify_one();
     }
 
-    fn end(&self, refusal: Refusal) {
+    pub fn end(&self, refusal: Refusal) {
         self.inner().end(refusal);
         self.wake.notify_one();
     }
 
-    fn miss(&self, until: Place) {
+    pub fn miss(&self, until: Place) {
         self.inner().fall_behind(until);
         self.wake.notify_one();
     }
@@ -628,31 +669,33 @@ impl Streams {
     /// `ended`: the program ended before.
     pub fn attach(
         &self,
+        terminal: &Terminal,
         stream: &Arc<Stream>,
         ended: Option<Exit>,
     ) -> Result<Option<Size>, Refusal> {
-        let attached = self.with(&stream.terminal, |shown| {
-            stream.inner().view = View::Behind {
-                rest: Kept::default(),
-                seen: shown.end,
-                ended,
-            };
+        let attached = self.with(terminal, |shown| {
+            stream.begin(shown.end, ended);
             shown.streams.push(stream.clone());
             shown.wanted()
         });
         attached.ok_or_else(no_screen)
     }
 
-    pub fn detach(&self, stream: &Arc<Stream>) -> Option<Size> {
-        self.with(&stream.terminal, |shown| {
+    pub fn detach(&self, terminal: &Terminal, stream: &Arc<Stream>) -> Option<Size> {
+        self.with(terminal, |shown| {
             shown.streams.retain(|one| !Arc::ptr_eq(one, stream));
             shown.wanted()
         })?
     }
 
     /// The client typed, or has a new size.
-    pub fn used(&self, stream: &Arc<Stream>, size: Option<Size>) -> Option<Size> {
-        self.with(&stream.terminal, |shown| {
+    pub fn used(
+        &self,
+        terminal: &Terminal,
+        stream: &Arc<Stream>,
+        size: Option<Size>,
+    ) -> Option<Size> {
+        self.with(terminal, |shown| {
             if size.is_some() {
                 stream.inner().size = size;
             }
@@ -669,8 +712,8 @@ impl Streams {
     }
 
     /// The client wants the whole screen again.
-    pub fn show(&self, stream: &Arc<Stream>) {
-        self.with(&stream.terminal, |shown| stream.miss(shown.end));
+    pub fn show(&self, terminal: &Terminal, stream: &Arc<Stream>) {
+        self.with(terminal, |shown| stream.miss(shown.end));
     }
 
     /// A command set this size. It counts until a client uses the terminal.
@@ -698,7 +741,8 @@ mod tests {
     fn output_that_is_in_a_picture_does_not_come_again() {
         let worker = "00000001".to_owned().try_into().unwrap();
         let terminal = (worker, kea_protocol::worker::ProgramId(1));
-        let stream = Stream::new(StreamId(1), terminal, None, Arc::default());
+        let source = Source::Terminal(terminal);
+        let stream = Stream::new(StreamId(1), source, None, Arc::default());
         let output = |at, bytes: &[u8]| Item::Output {
             at: Place(at),
             bytes: bytes.to_vec(),

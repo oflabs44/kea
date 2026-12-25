@@ -165,7 +165,7 @@ profile = "dev"
 | `commands.list`, `.describe`, `.call` | Every action |
 | `state.get` | The whole state, with a revision number |
 | `events.subscribe` | Changes after a revision |
-| `stream.attach` | The content of a pane: terminal bytes, or the editor's grids |
+| `stream.attach`, `editor.attach` | The content of a pane: terminal bytes, or the editor's grids |
 
 **Reconnecting is normal.** After sleep or lost Wi-Fi, a client says the last revision it saw. It gets the changes since then, or the whole state again. A terminal comes back as its full state, then live output. An editor comes back as its full grids from the server, then the changes. Neither SSH nor TCP notices a lost network quickly. So both sides check that the other one is alive, and give up after about 5 seconds.
 
@@ -285,6 +285,7 @@ Neovim runs in the background, and Kea draws its text, cursor, command line, mes
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
 - Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
+- **Floats:** a float on Neovim's whole screen, such as a picker, stands over the whole tab, and one on a window or the cursor over its pane. So Neovim's screen, which nobody sees, has the size of the tab's area in the window that used this Neovim last. A smaller window clips the float.
 - It is the Neovim of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.
 - Neovim draws only its current tab page. So the server asks it to draw a hidden one when an agent reads it, and on a timer only while a client shows that tab. When Neovim cannot draw now, because it waits for a key, the answer has a field that says the picture is an old one.
 

@@ -958,6 +958,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Number => "number".to_owned(),
         Kind::Flag => "true|false".to_owned(),
         Kind::Rows => "rows".to_owned(),
+        Kind::EditorPicture => "layers".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
@@ -1010,6 +1011,11 @@ fn list(commands: &[&Command]) -> String {
 fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
     if command.result.iter().any(|field| field.kind == Kind::Rows) {
         *text += &rows(command, &result);
+        for field in &command.result {
+            if let (Kind::EditorPicture, Some(picture)) = (&field.kind, result.get(&field.name)) {
+                *text += &layers(picture);
+            }
+        }
         return;
     }
     for Field { name, kind, .. } in &command.result {
@@ -1037,6 +1043,58 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
         }
     }
     show_fields(text, 0, &result);
+}
+
+/// What an editor shows over its text, each with a line before it that says where it stands. The numbers count
+/// from 0. The highlights are only in the JSON.
+fn layers(picture: &Value) -> String {
+    let word = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        value => value.to_string(),
+    };
+    let mut text = format!(
+        "-- keys go to: {}, mode: {}, waits for a key: {}\n",
+        word(&picture["keys_go_to"]),
+        word(&picture["mode"]),
+        word(&picture["waits"])
+    );
+    let cursor = &picture["cursor"];
+    text += &format!(
+        "-- cursor: grid {}, row {}, column {}, {}\n",
+        cursor["grid"],
+        cursor["row"],
+        cursor["col"],
+        word(&cursor["shape"])
+    );
+    for layer in picture["layers"].as_array().into_iter().flatten() {
+        text += &format!(
+            "-- {} grid {}: {}x{}",
+            word(&layer["kind"]),
+            layer["grid"],
+            layer["cols"],
+            layer["rows"]
+        );
+        if let Some(over) = layer["over"].as_str() {
+            text += &format!(", over the {over} from row {}", layer["row"]);
+        }
+        if layer["kind"] == "float" {
+            text += &format!(", column {}, zindex {}", layer["col"], layer["zindex"]);
+        }
+        text.push('\n');
+        // The rows of the pane are above.
+        if layer["kind"] != "pane" {
+            for row in layer["screen"].as_array().into_iter().flatten() {
+                text.extend(
+                    row.as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|c| !c.is_control()),
+                );
+                text.push('\n');
+            }
+        }
+    }
+    text
 }
 
 /// The rows of a terminal as they are, so that they can go into a file or another program. Without

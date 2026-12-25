@@ -114,7 +114,7 @@ enum Job {
     /// The engine is done with everything of a program before this place.
     Took(ProgramId, Place),
     /// What a client typed.
-    Type(Vec<u8>, Arc<Stream>),
+    Type(ProgramId, Vec<u8>, Arc<Stream>),
     /// Input whose sender waits until the worker took it, or did not.
     Send(ProgramId, Vec<u8>, Reply<()>),
 }
@@ -167,7 +167,7 @@ impl Job {
             Job::Ask(_, reply) | Job::Resize(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::Reset(_, reply) | Job::Send(_, _, reply) => drop(reply.send(Err(trouble))),
             Job::List(reply) => drop(reply.send(Err(trouble))),
-            Job::Type(bytes, stream) => {
+            Job::Type(_, bytes, stream) => {
                 let Refusal { reason, .. } = trouble.into();
                 stream.passed(bytes.len(), Some(reason));
             }
@@ -255,8 +255,9 @@ impl Link {
         }
     }
 
-    pub fn types(&self, bytes: Vec<u8>, stream: Arc<Stream>) {
-        if let Err(mpsc::error::SendError(job)) = self.jobs.send(Job::Type(bytes, stream)) {
+    pub fn types(&self, program: ProgramId, bytes: Vec<u8>, stream: Arc<Stream>) {
+        let job = Job::Type(program, bytes, stream);
+        if let Err(mpsc::error::SendError(job)) = self.jobs.send(job) {
             job.fail(Trouble::Gone);
         }
     }
@@ -789,7 +790,7 @@ impl Talk<'_> {
                 core.learn(|model| model.program_reports(id, program, reported));
                 return Ok(());
             }
-            Job::Type(bytes, stream) => return self.types(&bytes, &stream).await,
+            Job::Type(program, bytes, stream) => return self.types(program, &bytes, &stream).await,
             Job::Send(program, bytes, reply) => {
                 let input = Input {
                     program,
@@ -905,9 +906,14 @@ impl Talk<'_> {
         Ok(())
     }
 
-    async fn types(&mut self, bytes: &[u8], stream: &Stream) -> Result<(), End> {
+    async fn types(
+        &mut self,
+        program: ProgramId,
+        bytes: &[u8],
+        stream: &Stream,
+    ) -> Result<(), End> {
         let input = Input {
-            program: stream.terminal.1,
+            program,
             // It answers nothing.
             answers: Place(0),
             bytes,

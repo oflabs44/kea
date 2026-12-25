@@ -4,6 +4,7 @@
 //! each one means and why it is so.
 
 use std::fmt;
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -43,6 +44,26 @@ pub const ALIVE_MISSED: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct StreamId(pub u64);
+
+/// A size in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cells {
+    pub cols: NonZeroU16,
+    pub rows: NonZeroU16,
+}
+
+/// The room that a client has for an editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorRoom {
+    /// Of the pane.
+    pub size: Cells,
+    /// Of the whole tab in the window. What Neovim places on its whole screen, such as a picker, stands
+    /// over that.
+    pub area: Cells,
+}
+
+/// The most text that goes to a clipboard or comes from one, in bytes.
+pub const MOST_COPIED: usize = 1 << 20;
 
 /// How a client names a pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +178,16 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    /// Shows an editor: a picture of its pane, and then what changes, as Neovim's own events. It is a
+    /// stream like that of a terminal. Answer: [`crate::worker::Done`].
+    #[serde(rename = "editor.attach")]
+    AttachEditor {
+        stream: StreamId,
+        pane: PaneName,
+        /// Without it, the client only looks, and never gives the size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<EditorRoom>,
+    },
     /// A method from a newer client.
     #[serde(other)]
     Unknown,
@@ -170,6 +201,17 @@ pub enum Tell {
     /// The client has a new size.
     #[serde(rename = "stream.resize")]
     Resize { stream: StreamId, size: Size },
+    /// The client has a new size for an editor.
+    #[serde(rename = "editor.resize")]
+    ResizeEditor { stream: StreamId, room: EditorRoom },
+    /// What the clipboard has, for [`Event::PasteWanted`].
+    #[serde(rename = "editor.pasted")]
+    Pasted {
+        stream: StreamId,
+        paste: u64,
+        /// Empty when it has no text, or the client does not give it.
+        text: String,
+    },
     /// The client wants the whole screen again.
     #[serde(rename = "stream.show")]
     Show { stream: StreamId },
@@ -259,6 +301,21 @@ pub enum Event {
         bytes: u64,
         reason: Reason,
     },
+    /// Neovim copied this, so it goes to the clipboard of the person.
+    #[serde(rename = "editor.copied")]
+    Copied {
+        stream: StreamId,
+        register: Register,
+        text: String,
+    },
+    /// Neovim waits for the clipboard of the person. Answer soon with [`Tell::Pasted`].
+    #[serde(rename = "editor.paste_wanted")]
+    PasteWanted {
+        stream: StreamId,
+        /// The answer repeats it.
+        paste: u64,
+        register: Register,
+    },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]
     Over {
@@ -273,6 +330,16 @@ pub enum Event {
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
+}
+
+/// Which clipboard a register of Neovim is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Register {
+    /// `+`
+    Clipboard,
+    /// `*`: what is selected, on Linux. Elsewhere it is the clipboard.
+    Selection,
 }
 
 /// What the state is now, for a client that has an older one. It says what is, not each step.
@@ -368,6 +435,9 @@ pub enum Kind {
     Environment,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
+    /// The whole picture of an editor: its windows that float, the messages, the highlights, and the
+    /// cursor.
+    EditorPicture,
     /// Rows of a terminal: a list of texts. For a person, they are the whole result.
     Rows,
     /// Keys to press, one word for each: `enter`, `ctrl+c`, `a`.

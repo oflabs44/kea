@@ -1,0 +1,593 @@
+//! Clients that show an editor pane, with each real Neovim that this machine has: they must have the
+//! same picture as the server, whatever happens, and what they type, click, and copy must arrive.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use kea_client::{
+    Cells, Clipboard, Connection, EditorRoom, EditorStream, Input, News, Output, PaneId, PaneName,
+    Reason, Register, Wish,
+};
+use kea_nvim::feed::Mouse;
+use kea_nvim::input::Input as Typed;
+use kea_nvim::screen::{KeysGoTo, Over, Placed, Screen};
+use kea_nvim::view::Follower;
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::client::eventually;
+use crate::editor::{Editors, SETUP, neovims, rows};
+use crate::streams::{block_on, open};
+
+/// `Float` opens one of each kind.
+const FLOATS: &str = "
+lua << EOF
+function Float(relative, more)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { relative })
+  local config = { relative = relative, width = 12, height = 3, row = 1, col = 2 }
+  return vim.api.nvim_open_win(buf, false, vim.tbl_extend('force', config, more or {}))
+end
+EOF
+";
+
+fn room(size: (u16, u16), area: (u16, u16)) -> EditorRoom {
+    let cells = |(cols, rows): (u16, u16)| Cells {
+        cols: cols.try_into().unwrap(),
+        rows: rows.try_into().unwrap(),
+    };
+    EditorRoom {
+        size: cells(size),
+        area: cells(area),
+    }
+}
+
+struct Window {
+    output: Output,
+    input: Input,
+    clipboard: Clipboard,
+    follower: Follower,
+    begins: usize,
+}
+
+impl Window {
+    async fn attach(connection: &Connection, pane: &str, room: Option<EditorRoom>) -> Window {
+        let pane = PaneName::Id(PaneId(pane.parse().unwrap()));
+        let stream = connection.attach_editor(pane, room).await.unwrap();
+        let EditorStream {
+            output,
+            input,
+            clipboard,
+        } = stream;
+        let mut window = Window {
+            output,
+            input,
+            clipboard,
+            follower: Follower::default(),
+            begins: 0,
+        };
+        window.until("the first picture", |_| true).await;
+        window
+    }
+
+    fn screen(&self) -> &Screen {
+        self.follower.screen()
+    }
+
+    /// Takes the next news. `true`: the picture is whole.
+    async fn next(&mut self) -> bool {
+        match self.output.next().await.unwrap() {
+            News::Screen { .. } => {
+                self.follower.begin();
+                self.begins += 1;
+                false
+            }
+            News::Output(bytes) => self.follower.push(&bytes).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn until(&mut self, what: &str, so: impl Fn(&Screen) -> bool) {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let news = tokio::time::timeout_at(until, self.next()).await;
+            match news {
+                Ok(is_whole) if is_whole && so(self.screen()) => return,
+                Ok(_) => {}
+                Err(_) => panic!("never: {what}. {:#?}", self.text()),
+            }
+        }
+    }
+
+    /// Takes all that comes until nothing more does.
+    async fn settle(&mut self) {
+        while timeout(Duration::from_millis(300), self.next())
+            .await
+            .is_ok()
+        {}
+    }
+
+    async fn ends(&mut self) -> Reason {
+        loop {
+            if let News::Over { reason, .. } = self.output.next().await.unwrap() {
+                return reason;
+            }
+        }
+    }
+
+    fn text(&self) -> Vec<String> {
+        let own = self.screen().pane().grid;
+        own.and_then(|own| self.screen().grid(own))
+            .map(|grid| grid.text())
+            .unwrap_or_default()
+    }
+
+    async fn press(&mut self, keys: &[&str]) {
+        let keys = keys.iter().map(|&key| key.to_owned()).collect();
+        self.input.send_whole(Typed::Keys(keys).encode()).await;
+    }
+
+    async fn command(&mut self, command: &str) {
+        let keys: Vec<_> = command.chars().map(String::from).collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        self.press(&[&["escape", ":"], &keys[..], &["enter"]].concat())
+            .await;
+    }
+
+    async fn mouse(&mut self, button: &str, action: &str, grid: u64, row: u16, col: u16) {
+        let mouse = Typed::Mouse(Mouse {
+            button: button.to_owned(),
+            action: action.to_owned(),
+            modifier: String::new(),
+            grid,
+            row,
+            col,
+        });
+        self.input.send_whole(mouse.encode()).await;
+    }
+
+    /// The same cells, highlights, floats, and cursor as the server has.
+    fn is_the_same_as(&self, captured: &Value) {
+        let screen = self.screen();
+        let layers = &captured["layers"];
+        let mut grids = BTreeSet::new();
+        for layer in layers["layers"].as_array().unwrap() {
+            let id = layer["grid"].as_u64().unwrap();
+            grids.insert(id);
+            let grid = screen.grid(id).expect("the client has the grid");
+            // Of the messages, only the rows that are shown.
+            let shown = layer["screen"].as_array().unwrap().len();
+            assert_eq!(json!(grid.text()[..shown]), layer["screen"], "grid {id}");
+            let marks: Vec<Vec<_>> = (grid.rows()[..shown].iter())
+                .map(|row| {
+                    let mut col = 0;
+                    let same = row.chunk_by(|a, b| a.highlight == b.highlight);
+                    let marks = same.map(|same| {
+                        col += same.len();
+                        (col - same.len(), col, same[0].highlight)
+                    });
+                    marks.filter(|(.., highlight)| *highlight != 0).collect()
+                })
+                .collect();
+            assert_eq!(json!(marks), layer["marks"], "the highlights of grid {id}");
+        }
+        let floats: Vec<_> = screen.floats().iter().map(|(id, _)| *id).collect();
+        assert!(
+            floats.iter().all(|id| grids.contains(id)),
+            "{floats:?}, {grids:?}"
+        );
+        let cursor = screen.cursor();
+        assert_eq!(
+            json!([cursor.grid, cursor.row, cursor.col]),
+            json!([
+                layers["cursor"]["grid"],
+                layers["cursor"]["row"],
+                layers["cursor"]["col"]
+            ])
+        );
+        assert_eq!(layers["mode"], screen.mode());
+    }
+}
+
+fn layers(editors: &Editors, pane: &str) -> Value {
+    let out = editors.home.kea(&["capture", pane, "--layers", "--json"]);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn with_floats(folder: &Path) -> Editors {
+    let editors = Editors::new(folder);
+    let init = editors.home.path.join("config/nvim/init.vim");
+    fs::write(init, format!("{SETUP}{FLOATS}")).unwrap();
+    editors
+}
+
+#[test]
+fn every_client_has_the_picture_of_the_server() {
+    for folder in neovims() {
+        let mut editors = with_floats(&folder);
+        let code: String = (1..400)
+            .map(|n| {
+                format!(
+                    "fn f{n}() {{ let ü{n} = \"漢字 {n}\"; }} // {}\n",
+                    "x".repeat(n % 90)
+                )
+            })
+            .collect();
+        fs::write(editors.home.path.join("shop/a.rs"), code).unwrap();
+        let pane = editors.edit("shop/a.rs", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut one = Window::attach(&connection, &pane, Some(room((90, 30), (120, 40)))).await;
+            let mut looks = Window::attach(&open(&editors.home).await, &pane, None).await;
+            // It takes nothing until the end.
+            let mut slow = Window::attach(&open(&editors.home).await, &pane, None).await;
+            let steps: [&[&str]; 14] = [
+                &["ctrl+d"],
+                &["ctrl+u"],
+                &["j"],
+                &["G"],
+                &["g", "g"],
+                &["d", "d"],
+                &["p"],
+                &["u"],
+                &["o", "漢", "ü", "<", "escape"],
+                &["V", "j", "escape"],
+                &["z", "t"],
+                &["ctrl+e"],
+                &["w"],
+                &["x"],
+            ];
+            // Always the same numbers, so that a failure comes again.
+            let mut seed: u32 = 7;
+            let mut dice = move |sides: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) % sides
+            };
+            for step in 0..500 {
+                match dice(25) {
+                    0 => {
+                        let size = (40 + dice(120) as u16, 5 + dice(50) as u16);
+                        one.input
+                            .resize_editor(room(size, (size.0 + 20, size.1 + 3)));
+                    }
+                    1 => {
+                        let float = "lua F = F and vim.api.nvim_win_close(F, true) or not F and Float('cursor') or nil";
+                        one.command(float).await;
+                    }
+                    _ => one.press(steps[dice(steps.len() as u32) as usize]).await,
+                }
+                if step % 100 == 99 {
+                    one.settle().await;
+                    looks.settle().await;
+                }
+            }
+            one.settle().await;
+            looks.settle().await;
+            let captured = layers(&editors, &pane);
+            for window in [&mut one, &mut looks, &mut slow] {
+                window.settle().await;
+                window.is_the_same_as(&captured);
+            }
+            assert!(one.input.is_taken());
+            assert_eq!(one.begins, 1);
+            assert!(slow.begins > 1, "it got a new picture for the old changes");
+
+            // The connection goes, and the server too.
+            drop((one, looks, slow, connection));
+            editors.kill_server();
+            editors.serve(env!("CARGO_BIN_EXE_kea"));
+            let mut again = Window::attach(&open(&editors.home).await, &pane, None).await;
+            again.settle().await;
+            again.is_the_same_as(&layers(&editors, &pane));
+            assert!(again.text().iter().any(|row| row.contains("fn f")));
+        });
+    }
+}
+
+#[test]
+fn each_float_says_where_it_stands() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            // The pane has more rows than Neovim's own screen.
+            let own = room((60, 50), (100, 30));
+            let mut window = Window::attach(&open(&editors.home).await, &pane, Some(own)).await;
+            window.press(&["4", "5", "G"]).await;
+            window
+                .until("its size", |screen| {
+                    screen.cursor().row == 44
+                        && (screen.pane().grid)
+                            .and_then(|id| screen.grid(id))
+                            .is_some_and(|grid| (grid.cols(), grid.rows().len()) == (60, 50))
+                })
+                .await;
+            let grid = window.screen().pane().grid.unwrap();
+            let kinds = [
+                ("editor", "{ row = 5, col = 80 }", Over::Area, (5.0, 80.0)),
+                // Neovim keeps it on its screen, whose last row is that of the messages.
+                ("editor", "{ row = 90, col = 95 }", Over::Area, (26.0, 88.0)),
+                (
+                    "win",
+                    "{ row = 40, col = 30 }",
+                    Over::Window(grid),
+                    (40.0, 30.0),
+                ),
+                (
+                    "win",
+                    "{ anchor = 'SE', row = 40, col = 30 }",
+                    Over::Window(grid),
+                    (37.0, 18.0),
+                ),
+                (
+                    "cursor",
+                    "{ row = 1, col = 0 }",
+                    Over::Window(grid),
+                    (45.0, 6.0),
+                ),
+            ];
+            for (relative, more, over, (row, col)) in kinds {
+                window
+                    .command(&format!("lua F = Float('{relative}', {more})"))
+                    .await;
+                window
+                    .until(more, |screen| {
+                        let floats = screen.floats();
+                        let float = floats.iter().find(|(_, float)| float.zindex == 50);
+                        float.is_some_and(|(id, _)| {
+                            screen.placed(*id) == Some(Placed { over, row, col })
+                                && screen.grid(*id).unwrap().text()[0].ends_with(relative)
+                        })
+                    })
+                    .await;
+                window.command("lua vim.api.nvim_win_close(F, true)").await;
+                window
+                    .until("no float", |screen| screen.floats().is_empty())
+                    .await;
+            }
+
+            // A window with another size types: Neovim's screen follows it, and goes back.
+            let columns = || layers(&editors, &pane)["layers"]["area"]["cols"].clone();
+            let smaller = Some(room((30, 20), (50, 22)));
+            let mut other = Window::attach(&open(&editors.home).await, &pane, smaller).await;
+            eventually("the area of the second window", || columns() == 50);
+            window.press(&["j"]).await;
+            window.settle().await;
+            eventually("the area of the first one", || columns() == 100);
+            other.press(&["j"]).await;
+            other.settle().await;
+            eventually("the second one again", || columns() == 50);
+            drop(other);
+            window.settle().await;
+            eventually("it is gone", || columns() == 100);
+        });
+    }
+}
+
+#[test]
+fn a_client_knows_what_gets_its_keys() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        let second = editors.edit("shop/b.txt", &[]);
+        block_on(async {
+            let own = Some(room((60, 20), (100, 30)));
+            let mut window = Window::attach(&open(&editors.home).await, &pane, own).await;
+            let goes = |to: fn(KeysGoTo) -> bool| move |screen: &Screen| to(screen.keys_go_to());
+            let pane_has = goes(|to| to == KeysGoTo::Pane);
+            window.press(&["j"]).await;
+            window.until("its pane", pane_has).await;
+            window.press(&[":", "e"]).await;
+            window
+                .until("the command line", |screen| {
+                    screen.keys_go_to() == KeysGoTo::CommandLine
+                        && screen.messages().iter().any(|row| row == ":e")
+                })
+                .await;
+            window
+                .command("lua vim.api.nvim_set_current_win(Float('editor'))")
+                .await;
+            window
+                .until("a float", goes(|to| matches!(to, KeysGoTo::Float(_))))
+                .await;
+            window.command("quit").await;
+            window.until("the pane again", pane_has).await;
+            window.press(&["g"]).await;
+            window.until("it waits", |screen| screen.pane().waits).await;
+            window.press(&["escape"]).await;
+            window
+                .until("it does not wait", |screen| !screen.pane().waits)
+                .await;
+            window.command("call confirm('Really?')").await;
+            window
+                .until("the question", |screen| {
+                    // Neovim answers it on its command line.
+                    screen.keys_go_to() == KeysGoTo::CommandLine
+                        && screen.messages().iter().any(|row| row.contains("Really?"))
+                })
+                .await;
+            window.press(&["enter"]).await;
+            window.until("answered", pane_has).await;
+            editors.press(&second, &["j"]);
+            window
+                .until("the other pane", goes(|to| to == KeysGoTo::Elsewhere))
+                .await;
+        });
+    }
+}
+
+#[test]
+fn a_click_and_a_wheel_reach_the_window_under_them() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        let second = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let own = Some(room((60, 50), (100, 20)));
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, own).await;
+            let mut other = Window::attach(&connection, &second, own).await;
+            window.settle().await;
+            let grid = window.screen().pane().grid.unwrap();
+            // Below the last row of Neovim's own screen.
+            window.mouse("left", "press", grid, 45, 8).await;
+            window.mouse("left", "release", grid, 45, 8).await;
+            let at = |row| {
+                move |screen: &Screen| screen.cursor().grid == grid && screen.cursor().row == row
+            };
+            window.until("the clicked row", at(45)).await;
+            assert_eq!(window.screen().keys_go_to(), KeysGoTo::Pane);
+            // Neovim forgets the place of an event when the next one comes too early.
+            for _ in 0..10 {
+                window.mouse("left", "press", grid, 2, 6).await;
+                window.mouse("left", "drag", grid, 4, 8).await;
+                window.mouse("left", "release", grid, 4, 8).await;
+                window
+                    .until("a selection", |screen| {
+                        screen.mode() == "visual" && screen.cursor().row == 4
+                    })
+                    .await;
+                window.press(&["escape"]).await;
+                window
+                    .until("no selection", |screen| screen.mode() == "normal")
+                    .await;
+            }
+
+            // The wheel scrolls the pane under it, and the keys stay where they were.
+            other.settle().await;
+            let below = other.screen().pane().grid.unwrap();
+            other.mouse("wheel", "down", below, 3, 3).await;
+            let scrolled = |screen: &Screen| {
+                let first = &screen.grid(below).unwrap().text()[0];
+                !first.ends_with(" line 1")
+            };
+            other.until("it scrolled", scrolled).await;
+            assert!(!other.screen().pane().is_current);
+            assert!(window.text()[0].ends_with(" line 1"));
+
+            // What makes no sense is dropped, and the client hears it.
+            window.input.send_whole(b"nonsense".to_vec()).await;
+            loop {
+                if let News::InputDropped { bytes, reason } = window.output.next().await.unwrap() {
+                    assert_eq!((bytes, reason), (8, Reason::InvalidParams));
+                    break;
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn the_clipboard_is_the_one_of_the_client() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let init = editors.home.path.join("config/nvim/init.vim");
+        fs::write(init, format!("{SETUP}set clipboard=unnamedplus\n")).unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        // Nobody is there: a paste has what was copied last.
+        editors.press(&pane, &["y", "y", "p"]);
+        let first = |n: usize| {
+            let captured = editors.home.kea(&["capture", &pane, "--json"]);
+            let captured: Value = serde_json::from_slice(&captured.stdout).unwrap();
+            rows(&captured)[n].trim_start().to_owned()
+        };
+        assert!(first(1).ends_with("line 1"));
+        block_on(async {
+            let own = Some(room((60, 20), (100, 30)));
+            let mut window = Window::attach(&open(&editors.home).await, &pane, own).await;
+            window.press(&["G", "y", "y"]).await;
+            let copied = window.clipboard.next().await.unwrap();
+            let register = Register::Clipboard;
+            let text = "line 100\n".to_owned();
+            assert_eq!(copied, Wish::Copy { register, text });
+
+            window.press(&["g", "g", "P"]).await;
+            let Some(Wish::Paste { paste, register }) = window.clipboard.next().await else {
+                panic!("it wants no paste");
+            };
+            assert_eq!(register, Register::Clipboard);
+            window.clipboard.give(paste, "from the Mac\r\nü".to_owned());
+            window
+                .until("the paste", |screen| {
+                    let own = screen.grid(screen.pane().grid.unwrap()).unwrap().text();
+                    own[0].ends_with("from the Mac") && own[1].ends_with("üline 1")
+                })
+                .await;
+
+            // A client that does not answer holds nothing up for long, and pastes nothing.
+            let begun = Instant::now();
+            window.press(&["P", "x"]).await;
+            let wanted = window.clipboard.next().await.unwrap();
+            assert!(matches!(wanted, Wish::Paste { .. }));
+            while !window.input.is_taken() {
+                window.settle().await;
+            }
+            eventually("Neovim goes on", || first(0).ends_with("rom the Mac"));
+            assert!(begun.elapsed() < Duration::from_secs(8));
+            sleep(Duration::from_millis(100)).await;
+        });
+    }
+}
+
+#[test]
+fn a_long_paste_goes_in_pieces_and_arrives_once() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/b.txt", &[]);
+        let file = editors.home.path.join("shop/b.txt");
+        block_on(async {
+            let own = Some(room((60, 20), (100, 30)));
+            let mut window = Window::attach(&open(&editors.home).await, &pane, own).await;
+            let text: String = (0..20_000).map(|n| format!("row {n}\n")).collect();
+            let mut pieces = text.as_bytes().chunks(16 << 10).peekable();
+            while let Some(piece) = pieces.next() {
+                let text = String::from_utf8(piece.to_vec()).unwrap();
+                let is_last = pieces.peek().is_none();
+                (window
+                    .input
+                    .send_whole(Typed::Paste { text, is_last }.encode()))
+                .await;
+            }
+            window.command("write").await;
+            while !window.input.is_taken() {
+                window.settle().await;
+            }
+            eventually("the file has it", || {
+                fs::read_to_string(&file).is_ok_and(|now| now == format!("o{text}ther\n"))
+            });
+        });
+    }
+}
+
+#[test]
+fn a_client_hears_when_its_pane_or_its_neovim_goes() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        let second = editors.edit("shop/b.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut one = Window::attach(&connection, &pane, None).await;
+            let mut two = Window::attach(&connection, &second, None).await;
+            editors.home.call(&["pane", "close", &pane]);
+            assert_eq!(one.ends().await, Reason::NoSuchPane);
+            let empty = PaneName::Id(PaneId(editors.first.parse().unwrap()));
+            assert!(connection.attach_editor(empty, None).await.is_err());
+            // The other one goes on.
+            editors.press(&second, &["x"]);
+            two.until("the change", |screen| {
+                let own = screen.pane().grid.and_then(|id| screen.grid(id));
+                own.is_some_and(|grid| grid.text()[0].ends_with(" ther"))
+            })
+            .await;
+            editors.type_text(&second, ":q!");
+            editors.press(&second, &["enter"]);
+            assert!(matches!(
+                two.ends().await,
+                Reason::Ended | Reason::NoSuchPane
+            ));
+        });
+    }
+}

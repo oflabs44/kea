@@ -16,12 +16,12 @@ use crate::client::{Home, Server, Way, eventually};
 
 /// What makes a row hard to draw again: numbers that change with the cursor, signs, and a line of
 /// the cursor with a background of its own.
-const SETUP: &str = "set number relativenumber cursorline signcolumn=yes\n\
+pub const SETUP: &str = "set number relativenumber cursorline signcolumn=yes\n\
                      let g:clients = len(nvim_list_uis())\n";
 
 /// The folder of each Neovim that is new enough, one for each version. A machine without one fails,
 /// unless somebody says so, so that nobody thinks that it was tested.
-fn neovims() -> Vec<PathBuf> {
+pub fn neovims() -> Vec<PathBuf> {
     const SKIP: &str = "KEA_TEST_NO_NEOVIM";
     if std::env::var_os(SKIP).is_some_and(|no| no == "1") {
         // Not `eprintln!`, which the test harness keeps to itself.
@@ -59,15 +59,15 @@ fn neovims() -> Vec<PathBuf> {
 
 /// A server whose login shell finds the Neovim in `folder`, and only the setup of this test. What the
 /// login shell sets is what Neovim gets, so no folder of the person is in it.
-struct Editors {
-    home: Home,
-    server: Option<Server>,
+pub struct Editors {
+    pub home: Home,
+    pub server: Option<Server>,
     /// The empty pane beside which files open.
-    first: String,
+    pub first: String,
 }
 
 impl Editors {
-    fn new(folder: &Path) -> Editors {
+    pub fn new(folder: &Path) -> Editors {
         let home = Home::with_workers(Way::Session);
         let at = home.path.display();
         let shell = home.path.join("login");
@@ -99,27 +99,27 @@ impl Editors {
         editors
     }
 
-    fn serve(&mut self, binary: impl AsRef<std::ffi::OsStr>) {
+    pub fn serve(&mut self, binary: impl AsRef<std::ffi::OsStr>) {
         let mut kea = self.home.command(binary);
         kea.arg("serve").env("SHELL", self.home.path.join("login"));
         self.server = Some(Server::start(kea, self.home.socket()));
     }
 
-    fn kill_server(&mut self) {
+    pub fn kill_server(&mut self) {
         self.server.take().unwrap().kill();
     }
 
-    fn edit(&self, file: &str, more: &[&str]) -> String {
+    pub fn edit(&self, file: &str, more: &[&str]) -> String {
         let args = [&["edit", &self.first, file], more].concat();
         self.home.call(&args)["pane"].to_string()
     }
 
-    fn press(&self, pane: &str, keys: &[&str]) {
+    pub fn press(&self, pane: &str, keys: &[&str]) {
         self.home.call(&[&["pane", "press", pane], keys].concat());
     }
 
     /// Presses the keys of a text one by one.
-    fn type_text(&self, pane: &str, text: &str) {
+    pub fn type_text(&self, pane: &str, text: &str) {
         let keys: Vec<_> = (text.chars())
             .map(|key| match key {
                 ' ' => "space".to_owned(),
@@ -187,7 +187,7 @@ impl Editors {
     }
 }
 
-fn rows(captured: &Value) -> Vec<&str> {
+pub fn rows(captured: &Value) -> Vec<&str> {
     let rows = captured["screen"].as_array().unwrap();
     rows.iter().map(|row| row.as_str().unwrap()).collect()
 }

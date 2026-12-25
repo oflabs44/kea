@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use kea_protocol::client::{StreamId, TELL_AFTER, Tell, WINDOW};
+use kea_protocol::client::{EditorRoom, Register, StreamId, TELL_AFTER, Tell, WINDOW};
 use kea_protocol::rpc::Reason;
 use kea_protocol::worker::{Exit, Size};
 use tokio::sync::{mpsc, watch};
@@ -16,6 +16,47 @@ use crate::task::{Job, Shared};
 pub struct Stream {
     pub output: Output,
     pub input: Input,
+}
+
+/// An editor that this client shows. Its output is the picture as `kea_nvim::view::Follower` reads it:
+/// each [`News::Screen`] begins a new one. Each input is one `kea_nvim::input::Input`, sent with
+/// [`Input::send_whole`].
+pub struct EditorStream {
+    pub output: Output,
+    pub input: Input,
+    pub clipboard: Clipboard,
+}
+
+/// What Neovim wants of the clipboard of the person.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Put this there.
+    Copy { register: Register, text: String },
+    /// Say what is there, with [`Clipboard::give`]. Neovim waits for it, for 2 seconds at most.
+    Paste { paste: u64, register: Register },
+}
+
+pub struct Clipboard {
+    open: Arc<Open>,
+    wishes: mpsc::UnboundedReceiver<Wish>,
+}
+
+impl Clipboard {
+    /// `None`: the stream is over.
+    pub async fn next(&mut self) -> Option<Wish> {
+        self.wishes.recv().await
+    }
+
+    /// The answer to [`Wish::Paste`]. Empty when there is no text, or the person does not give it.
+    pub fn give(&self, paste: u64, text: String) {
+        let stream = self.open.id;
+        let pasted = Tell::Pasted {
+            stream,
+            paste,
+            text,
+        };
+        let _ = self.open.jobs.send(Job::Tell(pasted));
+    }
 }
 
 /// What comes from a terminal, in this order.
@@ -98,6 +139,21 @@ impl Stream {
     }
 }
 
+impl EditorStream {
+    pub(crate) fn new(stream: Stream, wishes: mpsc::UnboundedReceiver<Wish>) -> EditorStream {
+        let Stream { output, input } = stream;
+        let clipboard = Clipboard {
+            open: input.open.clone(),
+            wishes,
+        };
+        EditorStream {
+            output,
+            input,
+            clipboard,
+        }
+    }
+}
+
 impl Output {
     /// The next news. Whoever asks for it is done with the output before, so the server can send
     /// more. It can be dropped at any moment without losing anything.
@@ -143,6 +199,25 @@ impl Input {
             self.sent += now.len() as u64;
             bytes = later;
         }
+    }
+
+    /// Sends one input of an editor, in one frame. It waits until the server has room for all of it, so it
+    /// must be shorter than the window: cut a long paste into pieces.
+    pub async fn send_whole(&mut self, bytes: Vec<u8>) {
+        let (sent, len) = (self.sent, bytes.len() as u64);
+        let has_room = |taken: &u64| sent + len - taken.min(&sent) <= WINDOW;
+        if self.taken.wait_for(has_room).await.is_err() {
+            // The stream is over, which the other half tells.
+            return;
+        }
+        let _ = self.open.jobs.send(Job::Input(self.open.id, bytes));
+        self.sent += len;
+    }
+
+    /// The client has a new size for an editor.
+    pub fn resize_editor(&self, room: EditorRoom) {
+        let stream = self.open.id;
+        let _ = (self.open.jobs).send(Job::Tell(Tell::ResizeEditor { stream, room }));
     }
 
     /// Whether the server took all that was sent. When the connection ends before that, nobody knows if

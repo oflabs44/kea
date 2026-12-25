@@ -7,6 +7,7 @@
 -- - `w:kea_swap`: the swap file that was there when its file opened.
 -- - `w:kea_file`: the name by which its file was opened, its buffer, and the name of that buffer.
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
+-- - `kea_kept.copied`: what was copied last, by register: its lines and its type.
 -- - `kea_kept.sizes`: the columns and rows of each pane, which Neovim's own layout does not change.
 --
 -- A pane shows one window: of those that belong to it, the one that was entered last. A window that
@@ -18,6 +19,7 @@ local api = vim.api
 _G.kea_kept = _G.kea_kept or { turn = 0 }
 local kept = _G.kea_kept
 kept.sizes = kept.sizes or {}
+kept.copied = kept.copied or {}
 local M = {}
 _G.kea_editor = M
 
@@ -329,6 +331,51 @@ end
 function M.grow(win)
   vim.cmd('redraw')
   api.nvim_set_option_value('statuscolumn', before.column, { win = win, scope = 'local' })
+end
+
+-- The clipboard is the one of the person at the window, on whatever machine that is. The server gives a copy
+-- to the client that used this Neovim last, and asks it for a paste.
+local function copy(register)
+  return function(lines, kind)
+    kept.copied[register] = { lines, kind }
+    local text = table.concat(lines, '\n')
+    if #text > 1048576 then
+      vim.notify('Kea: this text is too long for the clipboard. A paste in this editor has it.', vim.log.levels.WARN)
+    else
+      -- Between two servers nobody listens.
+      pcall(vim.rpcnotify, channel, 'kea_copy', register, text)
+    end
+  end
+end
+local function paste(register)
+  return function()
+    local mine = kept.copied[register] or { {}, 'v' }
+    local ok, text = pcall(vim.rpcrequest, channel, 'kea_paste', register)
+    if not ok or text == vim.NIL or text == nil then
+      -- No window is there, such as when an agent types.
+      return mine
+    elseif text == false then
+      vim.schedule(function()
+        vim.notify('Kea: the window did not give its clipboard, so nothing was pasted.', vim.log.levels.WARN)
+      end)
+      return { {}, 'v' }
+    elseif text == table.concat(mine[1], '\n') then
+      -- It also knows whether this was a block.
+      return mine
+    end
+    return vim.split(text, '\r?\n')
+  end
+end
+-- Without a server (`0`), what is there stays.
+if channel ~= 0 then
+  vim.g.clipboard = {
+    name = 'Kea',
+    copy = { ['+'] = copy('+'), ['*'] = copy('*') },
+    paste = { ['+'] = paste('+'), ['*'] = paste('*') },
+  }
+  -- The setup can have used another one already (`:help provider-reload`).
+  vim.g.loaded_clipboard_provider = nil
+  vim.cmd('runtime autoload/provider/clipboard.vim')
 end
 
 -- The first list says that all of this is there. It comes only after the setup of the person.

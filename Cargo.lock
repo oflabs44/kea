@@ -309,6 +309,7 @@ name = "kea"
 version = "0.1.0"
 dependencies = [
  "kea-client",
+ "kea-nvim",
  "kea-protocol",
  "kea-server",
  "kea-term",

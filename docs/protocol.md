@@ -527,8 +527,9 @@ A connection to a server of the same machine does not come back: there, a lost s
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
+| `editor.attach` | `stream`, `pane`, and `room`, optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -592,7 +593,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - **Its setup waits for the server**, for at most 10 seconds, so that it runs with a window attached. A setup that asks a question leaves the pane there and is refused with `no_answer`: `pane.capture` shows the question in `waits`, and `pane.press` answers it.
 - **When the file has a swap file**, `notices` says so. Neovim does not ask.
 - **`pane.press` and `pane.send`** go into Neovim in one order, and answer when it took them. `pane.send` is a paste. Before the input goes to another pane of the same Neovim, the mode in the pane before it ends (Escape). While Neovim waits for a key, `pane.send` is refused with `no_answer`, because the text would land in the middle of a command. When Neovim does not answer for 5 seconds, both are refused with `no_answer`. It can still get the keys later.
-- **`pane.capture`** gives the window at its own size, 80 by 24 until `pane.set-size`, and its cursor. `mode` is Neovim's name for the mode. The optional `waits` is there while Neovim waits for a key: then `screen` can be an old picture, and `waits` has the rows that Neovim shows meanwhile. The command line, messages, menus, and floating windows are not in `screen`. `lines` and `unwrap` are refused.
+- **`pane.capture`** gives the window at its own size, 80 by 24 until `pane.set-size`, and its cursor. `mode` is Neovim's name for the mode. The optional `waits` is there while Neovim waits for a key: then `screen` can be an old picture, and `waits` has the rows that Neovim shows meanwhile. The command line, messages, menus, and floating windows are not in `screen`. `lines` and `unwrap` are refused. With `layers`, the result also has `layers`: all that [a client that shows the editor](#streams-of-editors) gets, as JSON. `kea capture 5 --layers` prints it, and with `--json` it has the highlights too.
 - **`pane.close` and `tab.close`** never end text that is not saved. They hide the pane when its file has such text, when a program runs in a terminal of that Neovim's own, or when Neovim does not answer. Closing the last pane of a Neovim ends it by its own `:qall`, and looks at all its files first. In every other case the window closes.
 - **`pane.end`** does the same, but where the others hide the pane, it is refused, with `unsaved` or `no_answer`.
 - **A window that Neovim opens itself** (`:split`, `:help`) covers its pane for now, and when it closes, the one before is there again. A pane goes with its last window, and all of them go when somebody leaves Neovim.
@@ -782,6 +783,56 @@ The output has the questions that a program asks its terminal, such as the place
 - When the program does not read, the worker drops what does not fit, and `input_dropped` says so, with the [reason](#reasons) of the worker. When several clients type into one pane, it goes to the one that used it last, because the worker does not know whose it was.
 - **When the connection ends, nobody knows if the last input arrived.** Do not send it again.
 
+#### Streams of editors
+
+**`editor.attach` begins one,** with `stream`, `pane`, and `room`. It is a stream as above: the same kinds of frames, windows, and `stream.taken`, and the same rules for a slow client. It has a method of its own, because `stream.attach` promises the bytes of a terminal. `room` is what the client has for it, in cells: `size` of the pane, and `area` of the whole tab, each with `cols` and `rows`. Without it, the client only looks. A pane without an editor is refused with `no_editor`. An older server refuses the method with `unknown_message`.
+
+| From the client | `params` | What |
+| --- | --- | --- |
+| `editor.resize` | `stream`, `room` | The client has a new room |
+| `editor.pasted` | `stream`, `paste`, `text` | What its clipboard has. Empty when there is no text, or the client does not give it. |
+| `stream.show`, `stream.taken`, `stream.detach` | | As for a terminal |
+
+| From the server | `params` | What |
+| --- | --- | --- |
+| `stream.screen` | | **An empty picture begins here**, in the place of all before |
+| `editor.copied` | `stream`, `register`, `text` | Neovim copied this |
+| `editor.paste_wanted` | `stream`, `paste`, `register` | Neovim waits for the clipboard. Answer with `editor.pasted` and the same `paste`. |
+| `stream.taken`, `stream.input_dropped`, `stream.over` | | As for a terminal. `ended`: Neovim has ended. `no_such_pane`: the pane is gone. |
+
+**The output is Neovim's own `redraw` messages** ([MessagePack-RPC](https://neovim.io/doc/user/api-ui-events/), `ext_linegrid`, `ext_multigrid`, `ext_hlstate`), cut into frames anywhere. The whole picture is written as the same events, so one reader is enough: `kea_nvim::view::Follower`. Draw at each `flush`, and only then.
+
+- **It has what this pane shows:** the grid of its own window, the grid of the messages, and each float that stands on Neovim's whole screen or on this window. The windows of other panes are not in it. Of grid 1, the whole screen, only the size comes, because nobody sees its text. A grid that the pane does not show any more gets `grid_destroy`.
+- **One event is Kea's own:** `kea_pane` with `[grid, is_current, waits]`. `grid` is the one of the pane's own window, or nil when it has none yet. `is_current`: this pane has the keys of its Neovim. `waits`: Neovim waits for a key, and draws nothing until it comes.
+- **A highlight comes with its meaning** (`hl_attr_define`, its `info`, and `hl_group_set`), and the server decides no colour.
+- **The other `ext_` options are off:** the command line, the messages, and the menu of a completion come as Neovim draws them. The menu is a float with the window 0.
+- **Skip an event that you do not know**, also one with `kea_`.
+
+**Where a float stands** (`Screen::placed`): one on grid 1 stands over the area, at the place on the whole screen that `win_float_pos` gives in its last two numbers, where Neovim keeps it inside. One on the grid of a window stands over that pane, by its anchor. Neovim's place on the screen is wrong there, because the pane has another size and place than Neovim thinks. One on another float stands on that one. The order is `zindex`, and then the number after it.
+
+**What gets the next key** (`Screen::keys_go_to`): the pane, a float, the command line, or something that this picture does not have. That is where the cursor is, and the mode.
+
+**Neovim has one screen, and one size for it.** So it has the area of the client that used this Neovim last, in any of its panes: attached, typed, or changed its room. It is at least 40 by 10, because plugins fail to open their windows on a smaller one, and Neovim keeps it as large as its windows need. A client with a smaller area gets the floats as they are, and clips them. A pane has the `size` of the client that used that pane last, as a terminal. Until a client gives an area, the screen has 240 by 80.
+
+**Input is one MessagePack value in each frame** (kind 7), at most 64 KiB, and all of it goes to Neovim in one order:
+
+| Value | What |
+| --- | --- |
+| `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
+| `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 512 KiB. |
+| `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
+
+- **`stream.taken` counts an input when Neovim took it.** For a piece of a paste that is not the last, when the server has it: a paste that lost its end is not pasted at all.
+- **`stream.input_dropped`** says why it did not: `invalid_params` makes no sense, `no_room` is too long a paste, `no_answer` says that Neovim is busy or that a paste came while it waits for a key. After `no_answer`, it can still get the keys.
+- When the connection ends, what was not counted can have arrived or not. So do not send it again.
+
+**The clipboard is the one of the person,** on whatever machine they sit. Kea sets `g:clipboard` in each Neovim, after the setup, so also in the place of one that the setup chose. A copy goes to the client that used this Neovim last and gave a room, and a paste asks the same one. `register` is `clipboard` (`+`) or `selection` (`*`).
+
+- Neovim does nothing else while it waits for a paste. After 2 seconds, it pastes nothing and says so.
+- While no client is there, such as when an agent types, a paste has what was copied last in this Neovim. So it also has a text that is too long for a client, above 1 MiB.
+- Of two copies that a slow client did not take yet, it gets only the last one.
+- **A plugin can ask for a paste at any time,** and gets what the client gives. A client can refuse with an empty text, such as while the pane does not have its focus.
+
 #### `kea attach`
 
 Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`) and small enough to read as an example.
@@ -864,6 +915,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 116 | `own_pane` | A pane cannot be shown inside itself |
 | 117 | `time_limit` | What the client waited for did not come in the time that it gave |
 | 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
+| 119 | `no_editor` | The pane has no editor |
 
 ### Choices that can grow
 
