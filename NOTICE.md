@@ -18,6 +18,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/editor/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
 | `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
+| `crates/kea-server/src/person.rs` | Kea v1: `src/editor_state.rs`, its rule, changed |
 | `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
 ## Kea v1

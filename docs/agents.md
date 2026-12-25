@@ -32,6 +32,16 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 - **Codex:** `codex -c 'developer_instructions=…'` with the same sentence. This takes the place of `developer_instructions` in your own Codex settings, and Codex calls `-c` deprecated. It is not tried.
 
+## What an agent sees of your editor
+
+Say "this function", "here", or "the selected code": the guide tells the agent to ask what you see.
+
+- `kea editor show`: the file, your cursor, the lines on your screen, and what you selected with its text. It is the editor pane that had your keys last, also while you type to the agent in a terminal.
+- `kea editor read`: the text as it is now, also what you did not save. `--first` and `--last` choose lines, `--file` another file that is open.
+- `kea events`: a line when you go to another file or select something, once it rests.
+
+It moves nothing for you. In the middle of a command, or at a question of Neovim, the agent hears that it must try again. Details: [the protocol](protocol.md#what-agents-see-of-an-editor).
+
 ## Variables for every pane
 
 They are in `settings.toml` of the profile, on the machine where the panes are. `kea server show` names the file. Kea does not know what they are for.
