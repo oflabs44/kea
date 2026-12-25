@@ -4,6 +4,7 @@ mod agent;
 mod choice;
 mod command;
 mod draw;
+mod earlier;
 mod editor;
 mod files;
 mod footer;

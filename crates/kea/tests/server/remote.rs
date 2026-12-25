@@ -4,7 +4,9 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -13,8 +15,8 @@ use kea_client::{Connection, Role};
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, eventually};
-use crate::screens::{capture, home, signal};
-use crate::streams::{View, block_on, open, size};
+use crate::screens::{capture, home, shows, signal};
+use crate::streams::{View, block_on, earlier, numbers, open, size};
 use crate::workers::tab;
 
 /// `$2` is the address and `$3` the command, after the options. A file with the name of the address says
@@ -522,6 +524,36 @@ fn neither_direction_waits_for_the_other() {
         .matches(r#""jsonrpc""#)
         .count();
     assert_eq!(answers, 24);
+}
+
+/// As the window has it: a stream over `ssh`, and the rows of before in parts.
+#[test]
+fn the_rows_from_before_a_picture_come_from_another_machine() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let pane = tab(&far, "seq 3000; exec sleep 1000");
+    shows(&far, pane, "3000");
+    let path = far.path.join("bridge");
+    let listener = UnixListener::bind(&path).unwrap();
+    let mut ssh = near.command("ssh");
+    let connect = format!(
+        "exec ~/.local/bin/kea connect --profile {} --no-start",
+        far.profile()
+    );
+    ssh.args(["--", "pc", &connect]);
+    let bridge = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        ssh.stdin(OwnedFd::from(socket.try_clone().unwrap()));
+        ssh.stdout(OwnedFd::from(socket));
+        ssh.spawn().unwrap().wait().unwrap()
+    });
+    block_on(async {
+        let connection = Connection::open(&path, Role::App).await.unwrap();
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("3000").await;
+        assert!(earlier(&view).await == numbers(1..=2977));
+    });
+    bridge.join().unwrap();
 }
 
 // ---- A connection that is lost ----
