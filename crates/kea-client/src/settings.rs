@@ -1,11 +1,14 @@
-//! The settings file of a profile, as far as it is about other machines. The person writes it, so
+//! The settings file of a profile: the other machines, and the variables for every pane. The person writes it, so
 //! everything in it is checked here, and nothing that makes no sense is skipped.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
+use kea_protocol::text::{Environment, Text};
 use serde::Deserialize;
 
 use crate::Profile;
@@ -16,6 +19,28 @@ use crate::machine::{From, Machine};
 struct Settings {
     #[serde(default)]
     machines: BTreeMap<String, Entry>,
+    #[serde(default)]
+    env: Table,
+}
+
+/// Variables by their names. Kea does not know what they are for.
+type Table = BTreeMap<String, Variable>;
+
+#[derive(Clone, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a variable is a text, or { add = \"a folder\" }"
+)]
+enum Variable {
+    Is(String),
+    Adds(Adds),
+}
+
+/// One more entry at the end of a list with `:`, such as `PATH`.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Adds {
+    add: String,
 }
 
 #[derive(Deserialize)]
@@ -28,14 +53,82 @@ struct Entry {
 
 /// Every machine of the settings, by its name. An error is for a person, and names the file.
 pub fn machines(profile: &Profile) -> Result<Vec<Machine>, String> {
+    let known = profile.folder()?.join("machines");
+    of_file(profile, |text| read(text, profile, &known))
+}
+
+/// An error names the file. One that is not there is an empty one.
+fn of_file<T>(
+    profile: &Profile,
+    read: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
     let path = profile.settings()?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let known = profile.folder()?.join("machines");
-    read(&text, profile, &known).map_err(|why| format!("{}: {why}", path.display()))
+    read(&text).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// What the person wants in the environment of every pane, from `[env]`.
+pub struct Variables {
+    profile: Profile,
+    /// The last good ones.
+    good: Mutex<Table>,
+}
+
+impl Variables {
+    pub fn new(profile: Profile) -> Variables {
+        let good = Mutex::default();
+        Variables { profile, good }
+    }
+
+    /// Reads the file each time, so a change applies to the next program. When it is wrong, the last good
+    /// variables stay, and the text says why.
+    pub fn add_to(&self, base: &Environment) -> (Environment, Option<String>) {
+        let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrong = match of_file(&self.profile, table) {
+            Ok(table) => {
+                *good = table;
+                None
+            }
+            Err(why) => Some(format!(
+                "the variables for every pane did not change: {why}"
+            )),
+        };
+        (added(base, &good), wrong)
+    }
+}
+
+fn table(text: &str) -> Result<Table, String> {
+    let Settings { env, .. } = toml::from_str(text).map_err(|e| e.to_string())?;
+    for (name, variable) in &env {
+        let (Variable::Is(value) | Variable::Adds(Adds { add: value })) = variable;
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return Err(format!("env.{name:?}: no program can have such a variable"));
+        }
+    }
+    Ok(env)
+}
+
+fn added(base: &Environment, table: &Table) -> Environment {
+    let mut all = base.0.clone();
+    for (name, variable) in table {
+        let is_it = |has: &Text| matches!(has, Text::Utf8(has) if has == name);
+        let old = all.iter().position(|(has, _)| is_it(has));
+        let old = old.map(|at| OsString::from(all.remove(at).1));
+        let value = match (variable, old.filter(|old| !old.is_empty())) {
+            (Variable::Adds(Adds { add }), Some(mut list)) => {
+                list.push(":");
+                list.push(add);
+                list
+            }
+            (Variable::Is(value) | Variable::Adds(Adds { add: value }), _) => value.into(),
+        };
+        all.push((Text::Utf8(name.clone()), value.into()));
+    }
+    Environment(all)
 }
 
 /// A machine that is not in the settings: its name goes to `ssh` as the one address, so any name

@@ -419,14 +419,13 @@ mod tests {
         let [claude, pi, terminal] = &keys.opens[..] else {
             panic!("{:?}", keys.opens);
         };
-        for (entry, key, program) in [(claude, 'c', "claude"), (pi, 'p', "pi")] {
-            assert_eq!(entry.key, key);
-            let [first, option, hello] = &entry.command.as_ref().unwrap()[..] else {
-                panic!("{entry:?}");
-            };
-            assert_eq!([&**first, &**option], [program, "--append-system-prompt"]);
-            assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
-        }
+        assert_eq!((claude.key, pi.key), ('c', 'p'));
+        assert_eq!(claude.command.as_ref().unwrap(), &["claude"]);
+        let [first, option, hello] = &pi.command.as_ref().unwrap()[..] else {
+            panic!("{pi:?}");
+        };
+        assert_eq!([&**first, &**option], ["pi", "--append-system-prompt"]);
+        assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
         assert_eq!((terminal.key, &terminal.command), ('t', &None));
     }
 

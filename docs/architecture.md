@@ -420,7 +420,7 @@ command = ["claude"]
 | Group | Lives on | Has |
 | --- | --- | --- |
 | **Yours** | The machine you sit at | Theme, fonts, keys |
-| **The server's** | Each machine | Shell, Neovim, plugins and their settings |
+| **The server's** | Each machine | Shell, Neovim, plugins and their settings, variables for every pane |
 
 Agents can change settings with a command. They cannot grant access.
 

@@ -7,31 +7,42 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 | Variable | Meaning |
 | --- | --- |
 | `KEA_BIN` | The path of the `kea` that belongs to the server of this pane, on the machine of the pane |
+| `KEA_GUIDE` | The command that prints the guide for agents, as a shell takes it: `/…/bin/kea guide` |
 | `KEA_PANE` | The pane and its worker, such as `5@3fa9c1d2`. A command without a pane takes this one. A Neovim has none, because several panes can share it |
 | `KEA_PROFILE` | The profile of the server |
 | `PATH` | That of your login shell, with the folder of `KEA_BIN` first. It has only `kea` in it |
 | `TERM`, `COLORTERM`, `TERM_PROGRAM` | `xterm-256color`, `truecolor`, and `kea` |
 
 - **`"$KEA_BIN"` is the sure way.** The startup files of a shell can put another folder first on the `PATH`, and then a plain `kea` is another program.
-- **When that is another build of this Kea,** it runs the one of the pane in its place. It does not do so when it is asked for another profile (`--profile` or `KEA_PROFILE`), for `serve`, `worker`, and `connect`, or when `KEA_BIN` leads to nothing. So a build that you test, with a profile of its own, stays the one that runs. Kea v1 cannot do this.
 - **After an update,** `KEA_BIN` leads to the new `kea` when the new server has started, also in the panes from before.
 
 ## How an agent learns of it
 
-`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Kea itself does not know agents, so the sentence that sends them to the guide is in your `keys.toml`. A new file has it. Kea never changes a file that exists, so change these two entries there:
+`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself. These are the ways to tell one at its start:
+
+- **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later.
+- **Pi has no such way.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
+
+  ```toml
+  [[new_pane]]
+  key = "p"
+  name = "Pi"
+  command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files.']
+  ```
+
+- **Codex:** `codex -c 'developer_instructions=…'` with the same sentence. This takes the place of `developer_instructions` in your own Codex settings, and Codex calls `-c` deprecated. It is not tried.
+
+## Variables for every pane
+
+They are in `settings.toml` of the profile, on the machine where the panes are. Kea does not know what they are for.
 
 ```toml
-[[new_pane]]
-key = "c"
-name = "Claude"
-command = ["claude", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files.']
-
-[[new_pane]]
-key = "p"
-name = "Pi"
-command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files.']
+[env]
+EDITOR = "nvim"
+CLAUDE_CODE_PLUGIN_DIRS = { add = "~/.local/state/kea-dev/claude-plugin" }
 ```
 
-The sentence is added to the system prompt of this one start. Nothing in your own setup of Claude or Pi changes. An agent that you start by hand in a shell does not get it.
-
-For Codex, the words are `"codex", "-c", 'developer_instructions=...'` with the same sentence. This takes the place of `developer_instructions` in your own Codex settings, and Codex calls `-c` deprecated.
+- A text sets the variable. `{ add = "…" }` puts one more entry at the end of what your login shell has there, with a `:` before it. Kea replaces nothing in the text: Claude Code itself knows the `~`.
+- A change applies to the next program that starts.
+- What belongs to the terminal or to Kea, such as `TERM` or `KEA_PANE`, cannot be set here, and `--env` of a command wins.
+- A startup file of your shell runs after this. One that sets the same variable must keep what is there. An `env` block with the same variable in the settings of Claude Code replaces it for Claude Code (seen with Kea v1).

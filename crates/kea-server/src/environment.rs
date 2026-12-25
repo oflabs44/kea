@@ -14,7 +14,7 @@ use crate::{Begun, sys};
 
 /// What a server needs to find its folder, the user's shell, and the system's tools. Everything
 /// else of whoever starts it is not its business: it lives longer.
-pub const NEEDED: [&str; 10] = [
+pub const NEEDED: [&str; 11] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -23,6 +23,7 @@ pub const NEEDED: [&str; 10] = [
     "LANG",
     "TMPDIR",
     "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
@@ -154,7 +155,8 @@ pub fn for_editor(base: &Environment, starter: &Starter) -> Environment {
 }
 
 /// Tells a program which `kea` belongs to its server, and lets a plain `kea` find it. A shell's startup
-/// files can still put another folder first, so `KEA_BIN` is the sure way.
+/// files can still put another folder first, so `KEA_BIN` is the sure way. `KEA_GUIDE`
+/// is for any agent that looks at its environment.
 fn own_kea(all: &mut Vec<(Text, Text)>, kea: &Path) {
     let is_path = |name: &Text| matches!(name, Text::Utf8(name) if name == "PATH");
     if let Some((_, path)) = all.iter_mut().find(|(name, _)| is_path(name)) {
@@ -165,8 +167,19 @@ fn own_kea(all: &mut Vec<(Text, Text)>, kea: &Path) {
             *path = new.into();
         }
     }
+    let guide = format!("{} guide", quoted(&kea.to_string_lossy()));
+    all.push((Text::Utf8("KEA_GUIDE".to_owned()), Text::Utf8(guide)));
     let kea = kea.as_os_str().to_owned();
     all.push((Text::Utf8("KEA_BIN".to_owned()), kea.into()));
+}
+
+/// As one word for a shell.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    match word.chars().all(plain) {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', r"'\''")),
+    }
 }
 
 /// The shell of the user: `SHELL`, or else the one in the user's record.

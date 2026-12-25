@@ -1109,7 +1109,7 @@ async fn open<R>(
         );
         return refuse(Reason::InvalidParams, why);
     }
-    let (login, failed) = core.login.get().await;
+    let (login, mut notices) = core.login.get().await;
     let env = environment::with(&login, env);
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
@@ -1129,14 +1129,7 @@ async fn open<R>(
         core.settled().await;
         match give(&core, pane, &worker, &command, &args, &env).await {
             Ok(()) => {
-                let short = failed.map(|why| {
-                    format!(
-                        "the login environment could not be read ({why}), so this program has a \
-                         short one. Kea tries again, for programs that start later"
-                    )
-                });
-                let lingering = lingering_notice(&core).await;
-                let notices = short.into_iter().chain(lingering).collect();
+                notices.extend(lingering_notice(&core).await);
                 return Ok(Answer {
                     result: new,
                     notices,

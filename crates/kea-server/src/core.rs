@@ -109,7 +109,7 @@ enum Limit {
 }
 
 impl Core {
-    pub fn new(loaded: Loaded, starter: Starter, home: PathBuf, begun: Begun) -> io::Result<Core> {
+    pub fn new(loaded: Loaded, starter: Starter, login: Login) -> io::Result<Core> {
         let Loaded {
             revision,
             saved,
@@ -123,15 +123,15 @@ impl Core {
             saver,
             machine: starter.machine.clone(),
             registry: commands::all(),
-            begun,
-            login: Arc::new(Login::new(home.clone(), begun)),
+            begun: login.begun,
+            home: login.home.clone(),
+            login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
             starter,
             told_lingering: AtomicBool::new(false),
             ends: broadcast::Sender::new(256),
             phase: watch::Sender::new(Phase::Serving),
-            home,
             run: file::random()?,
             revision: watch::Sender::new(revision),
             current: Mutex::new(Current {

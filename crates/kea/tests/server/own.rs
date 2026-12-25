@@ -19,9 +19,6 @@ fn other(home: &Home) -> String {
         .args([env!("CARGO_BIN_EXE_kea").as_ref(), folder.as_os_str()])
         .status();
     assert!(copied.unwrap().success());
-    // macOS can look at a new program for a while before its first run.
-    let first = home.command(folder.join("kea")).arg("--version").status();
-    assert!(first.unwrap().success());
     folder.to_str().unwrap().to_owned()
 }
 
@@ -63,18 +60,78 @@ fn a_pane_has_the_kea_of_its_server() {
     assert_eq!(found, kea);
     assert!(list.contains(r#""name":"shop""#), "{list}");
 
-    // `strace` is not everywhere, so the process tells which file it is: it waits in the pane.
-    let program = |name, before: &str| {
-        let script = format!(
-            r#"{before} "$other/kea" events > /dev/null & sleep 1; ps -o command= -p $!; kill $!"#
+    let guide = says(&home, open, "guide", r#"sh -c "$KEA_GUIDE""#);
+    assert!(guide.contains("of the project 'shop'"), "{guide}");
+}
+
+/// Any variable, for any program: the server does not know what they are for.
+#[test]
+fn the_settings_give_every_pane_variables() {
+    let home = Home::with_workers(Way::Session);
+    fs::write(home.path.join(".profile"), "export LIST=/login SET=login\n").unwrap();
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    kea.arg("serve").env("SHELL", "/bin/sh");
+    let _server = crate::client::Server::start(kea, home.socket());
+    home.run(&["project", "new", "shop"]);
+    let folder = home
+        .path
+        .join(".config")
+        .join(format!("kea-{}", home.profile()));
+    fs::create_dir_all(&folder).unwrap();
+    let write = |text: &str| fs::write(folder.join("settings.toml"), text).unwrap();
+    let print = r#"echo "$LIST $SET $NEW $KEA_PROFILE""#;
+    let open = |args: &[&str]| home.run(args);
+
+    write(
+        "[env]\nLIST = { add = '~/more' }\nSET = 'mine'\nNEW = { add = 'one' }\nKEA_PROFILE = 'x'",
+    );
+    let good = format!("/login:~/more mine one {}\n", home.profile());
+    assert_eq!(says(&home, open, "good", print), good);
+
+    // It says which line is wrong, and the program starts with those from before.
+    write("[env]\nLIST = 7");
+    let warned = |args: &[&str]| {
+        let out = home.kea(args);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{said}");
+        assert!(
+            said.contains("settings.toml") && said.contains("line 2"),
+            "{said}"
         );
-        says(&home, open, name, &script)
+        Value::Null
     };
-    let other = home.path.join("other/kea");
-    let other = other.to_str().unwrap();
-    assert!(program("own", "").starts_with(kea));
-    // Nobody can become one that is not there, and one for another profile is meant as it is.
-    assert!(program("gone", "KEA_BIN=/not/there").starts_with(other));
+    assert_eq!(says(&home, warned, "wrong", print), good);
+}
+
+#[test]
+fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
+    let home = Home::with_workers(Way::Session);
+    let settings = home
+        .path
+        .join(".config")
+        .join(format!("kea-{}/settings.toml", home.profile()));
+    let first = home.run(&["guide", "claude"]);
+    assert_eq!(first["add"], Value::Null);
+    let written = fs::read_to_string(&settings).unwrap();
+    let hooks = home.folder().join("claude-plugin/hooks/hooks.json");
+    let hooks: Value = serde_json::from_slice(&fs::read(hooks).unwrap()).unwrap();
+    let hook = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let said = home
+        .command("sh")
+        .args(["-c", hook])
+        .output()
+        .unwrap()
+        .stdout;
+    let said = String::from_utf8(said).unwrap();
+    assert!(said.contains(r#""$KEA_BIN" guide"#), "{said}");
+
+    assert_eq!(home.run(&["guide", "claude"])["add"], Value::Null);
+    fs::write(&settings, "# mine\n").unwrap();
+    let line = home.run(&["guide", "claude"])["add"].clone();
+    assert!(written.contains(line.as_str().unwrap()), "{line}");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "# mine\n");
 }
 
 /// A server of a new build lets the old panes find it.

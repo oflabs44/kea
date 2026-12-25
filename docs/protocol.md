@@ -305,11 +305,12 @@ Why the worker: only it holds the terminal, and it can keep [the process ID](#wh
 
 ### The environment
 
-**The start message has the whole environment, and the worker adds nothing.** It has three layers, and a later one wins:
+**The start message has the whole environment, and the worker adds nothing.** It has four layers, and a later one wins:
 
 1. **The login environment**, for every program, whoever starts it.
-2. **What somebody gives on purpose:** `--env NAME` passes the value that the variable has where the command runs, and `--env NAME=VALUE` sets one. Both can come more than once. The command line sends nothing else of its environment.
-3. **What belongs to the new pane**, such as `TERM`, `KEA_PANE`, and `KEA_BIN`. The folder of `KEA_BIN` goes first on the `PATH`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these: a command that gives one, such as `TERM` or a name that starts with `KEA_`, is refused with `invalid_params` and the name, and nothing starts.
+2. **The variables of the person for every pane**, from `[env]` in the settings file of the server's machine. The server reads it at each start of a program. When it is wrong, the last good ones stay, and a [notice](#methods) says why. [Agents in Kea](agents.md#variables-for-every-pane) has the rules.
+3. **What somebody gives on purpose:** `--env NAME` passes the value that the variable has where the command runs, and `--env NAME=VALUE` sets one. Both can come more than once. The command line sends nothing else of its environment.
+4. **What belongs to the new pane**, such as `TERM`, `KEA_PANE`, `KEA_BIN`, and `KEA_GUIDE`. The folder of `KEA_BIN` goes first on the `PATH`. The server also takes out what belongs to another terminal, editor, or service, such as `TMUX`. So `--env` cannot set these: a command that gives one, such as `TERM` or a name that starts with `KEA_`, is refused with `invalid_params` and the name, and nothing starts.
 
 Why not the environment of the caller: a program that an agent started got all of the agent's variables. One was an API key, and another one makes a new Claude take itself for a child of the first.
 
@@ -320,7 +321,7 @@ Why not the environment of the caller: a program that an agent started got all o
 - The shell is killed after its answer, if it still runs, and what its startup files started stays. When the server ends during the read, the shell and all that it started are killed.
 - When the read takes more than 5 seconds or fails, or there is no `PATH` in the result, programs get what the shell would have started with. The answer to the command that starts such a program says so in a [notice](#methods), with the reason, and `server.show` says why too.
 - After a failure, the next program that starts lets the server read it again, in the background: no program waits for that. A later read may take 30 seconds. It begins 5 seconds after the first failure at the earliest, 30 seconds after the second, and 5 minutes after each other one. The environment variable `KEA_LOGIN_LIMIT` of the server, in milliseconds, makes the first 5 seconds shorter, and the other times in proportion. It is only for tests.
-- The shell starts with only ten variables of whoever started the server, such as `HOME`, `SHELL`, and `XDG_RUNTIME_DIR`. It makes no difference if a command started the server or if you ran `kea serve` by hand. A server in systemd also gives what systemd has for the user's services, such as `WAYLAND_DISPLAY`.
+- The shell starts with only eleven variables of whoever started the server, such as `HOME`, `SHELL`, and `XDG_RUNTIME_DIR`. It makes no difference if a command started the server or if you ran `kea serve` by hand. A server in systemd also gives what systemd has for the user's services, such as `WAYLAND_DISPLAY`.
 
 - **Never log an environment, and never put a value from it in an error.** It can hold secrets. The same is true for input, output, and states.
 

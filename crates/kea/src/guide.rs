@@ -2,21 +2,103 @@
 //! names none that is not there. Adapted from Kea v1 (`src/skill.rs`), which had a skill and a hook.
 
 use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 
-use kea_client::{Command, Layout, Project};
+use kea_client::{Command, Layout, Profile, Project};
+use serde_json::json;
 
-use crate::cli::{Found, clean, find};
+use crate::cli::{Failure, Found, clean, find};
 
 pub const HELP: &str = "\
 Tells an agent how to work with the panes and files of this Kea.
 
 Usage: kea guide [--json]
+       kea guide claude
 
 In a pane of Kea, it also says which pane that is.
+
+'kea guide claude' lets each Claude Code in a pane of this profile know that it
+runs in Kea, also one that you type in a shell. It writes a small plugin for
+Claude Code in the state folder of the profile, and names it in 'settings.toml'
+when you have no such file. Else it says which line to add. Your own setup of
+Claude Code does not change. Run it on each machine.
 ";
 
 /// How an agent calls the `kea` of its pane, in the shell.
 const KEA: &str = "\"$KEA_BIN\"";
+
+/// What an agent hears at its start.
+const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
+                     Run \"$KEA_BIN\" guide before you open panes or files.";
+
+/// Writes a plugin for Claude Code, and the variable that names its folder for every pane. A settings file
+/// that exists is the person's, so then the text says what to add.
+pub fn set_up_claude(profile: &Profile, json: bool) -> Result<String, Failure> {
+    let (folder, settings) = (profile.folder(), profile.settings());
+    let folder = folder.map_err(Failure::Other)?.join("claude-plugin");
+    let settings = settings.map_err(Failure::Other)?;
+    let failed = |path: &std::path::Path| {
+        let path = path.display().to_string();
+        move |e: std::io::Error| Failure::Other(format!("cannot write {path}: {e}"))
+    };
+    let about = "Tells Claude Code in a pane of Kea where it runs";
+    let manifest = json!({ "name": "kea", "description": about });
+    // At each start, also after a compaction. The text has no single quote.
+    let says = json!({ "type": "command", "command": format!("echo '{HELLO}'") });
+    let hooks = json!({ "hooks": { "SessionStart": [{ "hooks": [says] }] } });
+    for (file, text) in [
+        (".claude-plugin/plugin.json", manifest),
+        ("hooks/hooks.json", hooks),
+    ] {
+        let path = folder.join(file);
+        let around = path.parent().expect("it is in the folder");
+        let made = DirBuilder::new().recursive(true).mode(0o700).create(around);
+        made.and_then(|()| fs::write(&path, format!("{text:#}\n")))
+            .map_err(failed(&path))?;
+    }
+    // Claude Code knows `~`, and so the same line is right on each machine.
+    let home = kea_client::home().map_err(Failure::Other)?;
+    let shown = match folder.strip_prefix(home) {
+        Ok(below) => format!("~/{}", below.display()),
+        Err(_) => folder.display().to_string(),
+    };
+    let line = format!("CLAUDE_CODE_PLUGIN_DIRS = {{ add = {shown:?} }}");
+    if let Some(around) = settings.parent() {
+        fs::create_dir_all(around).map_err(failed(around))?;
+    }
+    let is_there = match File::create_new(&settings) {
+        Ok(mut file) => {
+            let text = format!("# Variables for every pane.\n[env]\n{line}\n");
+            file.write_all(text.as_bytes()).map_err(failed(&settings))?;
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let text = fs::read_to_string(&settings).map_err(failed(&settings))?;
+            text.lines().any(|has| has.trim() == line)
+        }
+        Err(e) => return Err(failed(&settings)(e)),
+    };
+    let (plugin, file) = (folder.display(), settings.display());
+    Ok(match (json, is_there) {
+        (true, _) => {
+            let add = (!is_there).then_some(&line);
+            format!(
+                "{}\n",
+                json!({ "plugin": folder, "settings": settings, "add": add })
+            )
+        }
+        (false, true) => format!(
+            "The plugin is in {plugin}, and {file} names it.\n\
+             Each Claude Code that starts in a new pane knows Kea now.\n"
+        ),
+        (false, false) => format!(
+            "The plugin is in {plugin}.\n\
+             One step is yours. Add this to {file}, below [env]:\n\n[env]\n{line}\n"
+        ),
+    })
+}
 
 struct Example {
     about: &'static str,
