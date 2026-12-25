@@ -726,7 +726,7 @@ impl Question {
         };
         let key = key.to_lowercase();
         match &*key {
-            "escape" | "esc" | "ctrl+c" => true,
+            "escape" | "esc" | "ctrl+[" | "ctrl+c" => true,
             // The usual one of `confirm()`.
             "enter" if *none == "escape" && !is_replace => true,
             "ctrl+e" | "ctrl+y" if *is_replace => true,
