@@ -257,6 +257,54 @@ fn plain(text: &str) -> &str {
     }
 }
 
+/// The words of an error, and after them the file and the line where it was. Neovim says those first, with the whole
+/// path, and a list of calls at the end.
+fn fault(text: &str) -> String {
+    let text = text.split("\nstack traceback:").next().unwrap_or(text);
+    let mut lines = text.trim().lines();
+    let mut place = None;
+    let mut says = Vec::new();
+    if let Some(first) = lines.clone().next()
+        && let Some(whole) = first.strip_prefix("Error in ")
+        && let Some(whole) = whole.strip_suffix(':')
+    {
+        lines.next();
+        place = Some((whole, None));
+    }
+    for line in lines {
+        let number = line.strip_prefix("line ").and_then(|n| n.strip_suffix(':'));
+        if let (Some(n), Some((_, at @ None))) = (number, &mut place) {
+            *at = n.trim().parse::<u32>().ok();
+            continue;
+        }
+        let mut line = plain(line);
+        line = line.strip_prefix("Lua chunk: ").unwrap_or(line);
+        // `/home/me/init.lua:2: `, or `...me/init.lua:2: `.
+        if says.is_empty()
+            && line.starts_with(['/', '.', '~'])
+            && let Some((before, rest)) = line.split_once(": ")
+            && let Some((file, n)) = before.rsplit_once(':')
+            && let Ok(n) = n.parse()
+        {
+            (place, line) = (Some((file, Some(n))), rest);
+        }
+        says.push(line.to_owned());
+    }
+    if let Some((file, at)) = place {
+        let file = file.rsplit('/').next().unwrap_or(file);
+        let place = match at {
+            Some(at) => format!("{file}, line {at}"),
+            None => file.to_owned(),
+        };
+        match says.first_mut() {
+            // The place is on the row that a note always shows.
+            Some(first) => *first = format!("{first} ({place})"),
+            None => says.push(place),
+        }
+    }
+    says.join("\n")
+}
+
 impl Talk {
     /// `level`: that of a highlight. `true`: the event is one of the messages.
     pub(crate) fn event(
@@ -338,6 +386,7 @@ impl Talk {
             Shows::Nothing => {}
             Shows::Asks => self.asked = pieces,
             Shows::Found => self.foot.found = found(&text),
+            Shows::Note(Level::Error) => self.note(Level::Error, &fault(&text), id.clone()),
             Shows::Note(level) => self.note(level, plain(&text), id.clone()),
             Shows::Output => {
                 if !goes_on && !self.output.is_empty() {
@@ -827,5 +876,10 @@ mod tests {
         );
         assert_eq!(plain("E5108: Lua: [string \":lua\"]:1: boom"), "boom");
         assert_eq!(plain("Error: no such host"), "Error: no such host");
+        let lua = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
+        assert_eq!(fault(lua), "boom (init.lua, line 2)");
+        let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
+        assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
+        assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");
     }
 }

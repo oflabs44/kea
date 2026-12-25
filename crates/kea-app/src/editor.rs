@@ -1050,8 +1050,11 @@ impl Drawn {
         let foot = screen.foot();
         // With a selection, Neovim has its size there, and the `:` of a command line that one sees anyway.
         let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
-        let is_seen =
-            self.command.is_some() || self.asks || selects && foot.keys.bytes().all(is_size);
+        // Neovim leaves the `:` there when a command waits for a key.
+        let is_seen = foot.keys == ":"
+            || self.command.is_some()
+            || self.asks
+            || selects && foot.keys.bytes().all(is_size);
         self.foot = Foot {
             records: pane.records,
             found: (foot.found.as_ref()).map(|(this, all)| {

@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(said.look(false, 3.9), (false, Some(4.0)));
         // A question covers it.
         assert_eq!(said.look(true, 3.95), (false, None));
-        assert_eq!(said.look(false, 5.9).0, false);
+        assert!(!said.look(false, 5.9).0);
         said.hover(true, 5.9);
         assert_eq!(said.look(false, 60.0), (false, None));
         said.hover(false, 60.0);
