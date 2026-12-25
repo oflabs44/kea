@@ -365,19 +365,14 @@ impl Screen {
         let Some(last) = before.checked_sub(1) else {
             return Ok(Mark::Nothing);
         };
-        // The last of them and not the first row of the screen, which the program can still move.
-        let (x, y) = (cols - 1, last as u32);
-        let coordinate = ffi::PointCoordinate { x, y };
-        let point = ffi::Point {
-            tag: ffi::PointTag::HISTORY,
-            value: ffi::PointValue { coordinate },
-        };
-        let mut tracked = ptr::null_mut();
-        // SAFETY: The terminal and the pointer to write to are valid.
-        check("ghostty_terminal_grid_ref_track", unsafe {
-            ffi::ghostty_terminal_grid_ref_track(terminal.0, point, &raw mut tracked)
-        })?;
-        Ok(Mark::After(Tracked(tracked)))
+        // The last of them and not the first row of the screen, which the program can still move. And its last cell
+        // with something in it: at a narrower size, a mark in the blanks would stay behind the end of its line.
+        let y = last as u32;
+        let mut x = cols - 1;
+        while x > 0 && terminal.is_blank(ffi::PointTag::HISTORY, x, y)? {
+            x -= 1;
+        }
+        Ok(Mark::After(terminal.track(ffi::PointTag::HISTORY, x, y)?))
     }
 
     /// The newest `rows` rows before the mark, without the `skip` nearest to it. Fewer when they have more than
@@ -824,6 +819,38 @@ impl Handle {
             (last, has_text) = self.width_and_text(tag, cols - 2, y)?;
         }
         Ok(next_has_text && (has_text || last == SPACER_TAIL))
+    }
+
+    fn track(&self, tag: ffi::PointTag::Type, x: u16, y: u32) -> Result<Tracked, Error> {
+        let coordinate = ffi::PointCoordinate { x, y };
+        let point = ffi::Point {
+            tag,
+            value: ffi::PointValue { coordinate },
+        };
+        let mut tracked = ptr::null_mut();
+        // SAFETY: The terminal and the pointer to write to are valid.
+        check("ghostty_terminal_grid_ref_track", unsafe {
+            ffi::ghostty_terminal_grid_ref_track(self.0, point, &raw mut tracked)
+        })?;
+        Ok(Tracked(tracked))
+    }
+
+    /// It has no character and no colour of its own.
+    fn is_blank(&self, tag: ffi::PointTag::Type, x: u16, y: u32) -> Result<bool, Error> {
+        let (at, mut cell) = (self.cell(tag, x, y)?, 0);
+        let (mut has_text, mut content) = (false, ffi::CellContentTag::CODEPOINT);
+        // SAFETY: The reference is of now, HAS_TEXT is a `bool`, and CONTENT_TAG a `GhosttyCellContentTag`.
+        unsafe {
+            let got = ffi::ghostty_grid_ref_cell(&raw const at, &raw mut cell);
+            check("ghostty_grid_ref_cell", got)?;
+            let to = (&raw mut has_text).cast();
+            let got = ffi::ghostty_cell_get(cell, ffi::CellData::HAS_TEXT, to);
+            check("ghostty_cell_get", got)?;
+            let to = (&raw mut content).cast();
+            let got = ffi::ghostty_cell_get(cell, ffi::CellData::CONTENT_TAG, to);
+            check("ghostty_cell_get", got)?;
+        }
+        Ok(!has_text && content == ffi::CellContentTag::CODEPOINT)
     }
 
     /// How a cell belongs to a wide character, and whether it has a character. A space is one, an
@@ -1534,6 +1561,12 @@ mod tests {
             assert_eq!(rows[0], "first");
             assert_eq!(rows[1..].join("") + &on_screen, text, "{cols}");
         }
+        // The last line before the screen does not fill its row, and it does not fit in a narrower one.
+        let mut screen = Screen::new(20, 2).unwrap();
+        screen.write(b"first\r\nabcdefghijk\r\nx\r\ny");
+        let mark = screen.mark().unwrap();
+        screen.resize(6, 2, (0, 0)).unwrap();
+        assert_eq!(before(&screen, &mark, 3), ["first", "abcdef", "ghijk"]);
     }
 
     #[test]
