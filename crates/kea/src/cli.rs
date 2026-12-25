@@ -11,11 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Editor, EditorView, Error, Exit,
-    Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project,
-    Reason, Refused, Role, ScreenState, Selected, Selection, Start, Status, Terminal, Text, Worker,
-    WorkerState,
+    Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PickRow, Profile, ProgramStatus,
+    Project, Reason, Refused, Role, ScreenState, Selected, Selection, Start, Status, Terminal,
+    Text, Worker, WorkerState,
 };
-use kea_server::{Begun, Outcome};
+use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout_at};
 
@@ -858,6 +858,18 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word, is_far)?;
     }
+    // `kea pick files main` in a pane looks in the project of that pane.
+    let is_somewhere = ["project", "folder", "pane"]
+        .iter()
+        .any(|name| args.contains_key(*name));
+    if command.name.starts_with("pick.")
+        && !is_somewhere
+        && !is_far
+        && let Some(own) = std::env::var_os("KEA_PANE")
+        && let Some(field) = command.args.iter().find(|field| field.name == "pane")
+    {
+        set(&mut args, field, &own, is_far)?;
+    }
     // The system limits the length of an argument, on Linux to 128 KiB.
     if command.name == "pane.send"
         && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
@@ -992,6 +1004,7 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
         Kind::WholeProject
         | Kind::WholeWorker
         | Kind::WholeAgent
+        | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
         _ => Ok(json!(text)),
@@ -1060,6 +1073,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
         Kind::WholeAgent => "agent".to_owned(),
+        Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
@@ -1147,6 +1161,14 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             }
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
                 serde_json::from_value(value.clone()).ok().map(agents)
+            }
+            (Kind::List(kind), Some(value)) if **kind == Kind::PickRow => {
+                // The rows are the whole result, for another program. A notice says what is missing.
+                if let Ok(rows) = serde_json::from_value(value.clone()) {
+                    *text += &picked(rows);
+                    return;
+                }
+                None
             }
             _ => None,
         };
@@ -1367,6 +1389,20 @@ fn agents(agents: Vec<Agent>) -> String {
     columns(&rows, [Left, Right, Right, Left, Left, Left])
 }
 
+/// One line for each: the path of a file, or `path:line:column: text`.
+fn picked(rows: Vec<PickRow>) -> String {
+    let line = |row: PickRow| {
+        let file = folder(row.file);
+        match (row.line, row.column) {
+            (Some(line), Some(column)) => {
+                format!("{file}:{line}:{column}: {}\n", clean(&row.text))
+            }
+            _ => format!("{file}\n"),
+        }
+    };
+    rows.into_iter().map(line).collect()
+}
+
 /// Such as `blocked, permission`.
 pub fn status(status: ProgramStatus) -> String {
     let text = match status {
@@ -1536,16 +1572,6 @@ pub fn clean(text: &str) -> String {
 /// The same for a text of several lines, such as a help or an error. Another machine can have written it.
 pub fn clean_lines(text: &str) -> String {
     text.split('\n').map(clean).collect::<Vec<_>>().join("\n")
-}
-
-/// The Unicode characters for the direction of text, those without a width, and the two that end a
-/// line. They also join some emoji and some letters, which then come apart. That is better than
-/// a name that looks like another one.
-fn turns_or_hides(c: char) -> bool {
-    matches!(
-        c,
-        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-    )
 }
 
 /// Any result, by its shape alone. A field without a value is left out: a word for it could also

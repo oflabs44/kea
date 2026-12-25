@@ -15,6 +15,7 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, Worker};
+use crate::text::Text;
 use crate::worker::{Exit, Size};
 
 /// The versions of this build, for the link between a client and a server. Other links count
@@ -73,6 +74,38 @@ pub enum Draws {
     #[serde(other)]
     Unknown,
 }
+
+/// What a person can pick from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickSource {
+    /// The files of a project, by a few letters of their names.
+    Files,
+    /// The lines of these files that have a text.
+    Text,
+    /// From a newer client.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the field of the picker has, and which rows its window shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Query {
+    /// Chosen by the client, another one each time. [`Event::Picked`] repeats it.
+    pub number: u64,
+    pub text: String,
+    /// The first row, from 0, and how many.
+    pub first: u64,
+    pub rows: u64,
+}
+
+/// The most rows that a window gets at once, and about the most bytes of them: like [`EARLIER_BYTES`], so that
+/// nothing else waits long behind them.
+pub const PICK_ROWS: u64 = 200;
+pub const PICK_BYTES: usize = 64 << 10;
+
+/// The most text to search for, in bytes. What is longer is cut there.
+pub const PICK_TEXT: usize = 256;
 
 /// The most text that goes to a clipboard or comes from one, in bytes.
 pub const MOST_COPIED: usize = 1 << 20;
@@ -215,6 +248,16 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         draws: Vec<Draws>,
     },
+    /// Begins a search in the folders of a project, in the place of the one that this client had. It
+    /// shows nothing before the first [`Tell::Query`]. Answer: [`crate::worker::Done`].
+    #[serde(rename = "pick.open")]
+    OpenPick {
+        source: PickSource,
+        project: ProjectId,
+        /// Also hidden files, and those that `.gitignore` and its like name.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
     /// A method from a newer client.
     #[serde(other)]
     Unknown,
@@ -271,6 +314,12 @@ pub enum Tell {
     },
     #[serde(rename = "stream.detach")]
     Detach { stream: StreamId },
+    /// Somebody typed or scrolled in the picker. Another text stops the search before it.
+    #[serde(rename = "pick.query")]
+    Query(Query),
+    /// The picker is closed, and its search ends.
+    #[serde(rename = "pick.close")]
+    ClosePick {},
     /// The client is still there. From the first one on, the server says the same, and expects more.
     #[serde(rename = "connection.alive")]
     Alive {},
@@ -383,12 +432,63 @@ pub enum Event {
         /// For a person.
         why: String,
     },
+    /// The rows of a picker, in the place of those before. While a search runs, more can come.
+    #[serde(rename = "pick.rows")]
+    Picked(Picked),
     /// The server is still there.
     #[serde(rename = "connection.alive")]
     Alive {},
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
+}
+
+/// What a [`Query`] found until now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picked {
+    /// Of the query. Skip those of an older one.
+    pub number: u64,
+    pub state: PickState,
+    /// All that was found, also what is not in `rows`.
+    pub total: u64,
+    /// Those that the query wanted, the best first. Fewer when there are no more, or they are very long.
+    pub rows: Vec<PickRow>,
+    /// Folders of the project that are not there, or that nobody may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Text>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickState {
+    /// More can come.
+    Runs,
+    /// This is all.
+    Done,
+    /// It stopped at a limit, so there can be more.
+    Cut,
+    /// It broke. Another query does not help, but a new search can.
+    Failed,
+}
+
+/// Something to pick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickRow {
+    /// To show: the name of a file from its folder on, or a line without its indent. It is cut when it
+    /// is long. A character that would move or hide others is `\u{fffd}`.
+    pub text: String,
+    /// The letters of `text` that matched: from the first to before the second, in characters, from 0.
+    pub marks: Vec<(u32, u32)>,
+    /// To show beside it: the file of a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// To open: a whole path.
+    pub file: Text,
+    /// Where in the file. Both count from 1, the column in characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u64>,
 }
 
 /// Which clipboard a register of Neovim is.
@@ -495,6 +595,8 @@ pub enum Kind {
     Program,
     /// The environment of a program: pairs of name and value. A command line gives its own.
     Environment,
+    /// A row of a picker: [`PickRow`].
+    PickRow,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

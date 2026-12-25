@@ -44,6 +44,12 @@ impl Person {
         self.shown.retain(|pane, _| is_there(*pane));
     }
 
+    /// The files of the editor panes, the last one that had the keys first.
+    pub fn files(&self) -> impl Iterator<Item = &Text> {
+        let panes = self.typed_in.iter().rev();
+        panes.filter_map(|pane| self.shown.get(pane)?.file.as_ref())
+    }
+
     /// The editor that agents see. `can_see`: the pane is in a tab, and its Neovim runs.
     pub fn sees(&self, can_see: impl Fn(PaneId) -> bool) -> Option<Seen> {
         let panes = self.typed_in.iter().rev().filter(|pane| can_see(**pane));

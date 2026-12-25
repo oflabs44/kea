@@ -177,3 +177,18 @@ fn setsid() -> i32 {
     // SAFETY: It takes nothing, and changes only this process.
     unsafe { libc::setsid() }
 }
+
+/// Lets this thread, and those that it starts, work only when no other one has something to do.
+pub fn be_nice() {
+    // An error only means that it stays as it was.
+    #[cfg(target_os = "linux")]
+    // SAFETY: It takes numbers. On Linux, 0 is this thread alone, and new threads get it from it.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: It changes only the class of this thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}

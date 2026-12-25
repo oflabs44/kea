@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
-    FromClient, PaneName, Piece, RequestId, StreamId, Tell, encode_answer,
+    FromClient, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId, Tell,
+    encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position};
+use kea_protocol::state::{PaneId, Position, ProjectId};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,8 +30,9 @@ use crate::commands;
 use crate::core::{Core, Phase, Takes};
 use crate::editor::Editor;
 use crate::engine::Terminal;
-use crate::model::Refusal;
+use crate::model::{ProjectRef, Refusal};
 use crate::nvim::Nvim;
+use crate::pick::{self, Pick};
 use crate::streams::{Next, Source, Stream};
 
 /// How long a client has for its hello.
@@ -83,6 +85,8 @@ struct Connection {
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
     streams: Shows,
+    /// The picker that is open. Its rows wake the connection as a stream does.
+    pick: Option<Pick>,
     alive: Alive,
 }
 
@@ -225,6 +229,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         stage: Stage::Talks,
         subscription: Subscription::None,
         streams: Shows::default(),
+        pick: None,
         alive: Alive::default(),
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
@@ -268,6 +273,11 @@ impl Connection {
     async fn talk(&mut self) -> io::Result<()> {
         loop {
             // Answers never wait for the output of a terminal, except for one frame.
+            if self.out.waits() == 0
+                && let Some(picked) = self.pick.as_ref().and_then(Pick::take)
+            {
+                self.write(Event::Picked(picked).encode())?;
+            }
             let pause = match self.out.waits() {
                 0 => self.take_turns()?,
                 _ => None,
@@ -348,6 +358,7 @@ impl Connection {
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     self.stage = Stage::OnlyListens;
                     self.subscription = Subscription::None;
+                    self.pick = None;
                     self.detach_all();
                     // Most likely nobody is there any more.
                     self.waits = JoinSet::new();
@@ -466,6 +477,12 @@ impl Connection {
                 }
             }
             Tell::Detach { stream } => self.detach(stream),
+            Tell::Query(query) => {
+                if let Some(pick) = &self.pick {
+                    pick.ask(query);
+                }
+            }
+            Tell::ClosePick {} => self.pick = None,
             Tell::Alive {} => self.alive.begin(),
             Tell::Unknown => {}
         }
@@ -551,6 +568,39 @@ impl Connection {
         }
         self.streams.turns.push_back(stream);
         Done {}
+    }
+
+    fn open_pick(
+        &mut self,
+        source: PickSource,
+        project: ProjectId,
+        all: bool,
+    ) -> Result<Done, Refusal> {
+        // First, because it takes one of the places.
+        self.pick = None;
+        let source = match source {
+            PickSource::Files => pick::Source::Files,
+            PickSource::Text => pick::Source::Text,
+            PickSource::Unknown => {
+                let why = "this server has no such source";
+                return Err(Refusal::new(Reason::InvalidParams, why));
+            }
+        };
+        let (folders, open_files) = self.core.look(|model| {
+            let folders = model.folders(&ProjectRef::Id(project))?;
+            Ok::<_, Refusal>((folders, model.open_files()))
+        })?;
+        let wanted = pick::Wanted {
+            source,
+            folders,
+            open_files,
+            all,
+            rows: PICK_ROWS,
+            bytes: PICK_BYTES,
+        };
+        let wake = self.streams.wake.clone();
+        self.pick = Some(Pick::open(wanted, &self.core.picks, wake)?);
+        Ok(Done {})
     }
 
     /// Whether a stream with this number can begin.
@@ -707,6 +757,14 @@ impl Connection {
                     let _ = tell.send(attach).await;
                 });
                 Ok(())
+            }
+            Ask::OpenPick {
+                source,
+                project,
+                all,
+            } => {
+                let opened = self.open_pick(source, project, all);
+                self.done(id, opened)
             }
             Ask::Unknown => {
                 let why = "this server does not know this method";

@@ -1,0 +1,445 @@
+//! The search behind the picker: rows from a source, for a window or for a command.
+//!
+//! Each open picker has a thread of its own, which nobody waits for. It lists the files once, and then
+//! answers the last query. A new text stops the search before it, and dropping the [`Pick`] stops all.
+//! `docs/decisions/11-the-picker.md` says why it is so.
+
+mod names;
+mod text;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kea_protocol::client::{PICK_TEXT, PickRow, PickState, Picked, Query};
+use kea_protocol::rpc::Reason;
+use kea_protocol::text::Text;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+
+use crate::model::{Refusal, refuse};
+use crate::sys;
+use names::{File, Folder};
+
+/// So many pickers can be open at once in one server. Each has a list of files, and its threads.
+pub const MOST_OPEN: usize = 32;
+
+/// The list of files stops after this time, and so does each search for a text. What they found counts.
+const TIME: Duration = Duration::from_secs(10);
+
+/// A window sees the first rows of a long list after this time, then after twice as long, and so on.
+const FIRST_LOOK: Duration = Duration::from_millis(10);
+
+/// The threads of one search: half of the cores, so that the terminals have the others.
+fn threads() -> usize {
+    let cores = thread::available_parallelism().map_or(2, |cores| cores.get());
+    (cores / 2).clamp(1, 12)
+}
+
+/// Where rows come from. A new source is a new line here, and what makes its rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// All rows are there at the start, and each query picks some by their letters.
+    Files,
+    /// Each query is a new search in the files.
+    Text,
+}
+
+pub struct Wanted {
+    pub source: Source,
+    pub folders: Vec<Text>,
+    /// These come first.
+    pub open_files: Vec<Text>,
+    /// Also hidden and ignored files.
+    pub all: bool,
+    /// The most rows of one answer, and about the most bytes.
+    pub rows: u64,
+    pub bytes: usize,
+}
+
+/// A picker that is open. It closes when this is dropped.
+pub struct Pick(Arc<Desk>);
+
+/// Where the thread of a picker and its client meet.
+struct Desk {
+    now: Mutex<Now>,
+    /// Something of `now` is new for the thread.
+    changed: Condvar,
+    /// Counts the texts that were asked for, and is [`CLOSED`] at the end. A search looks at it all the time.
+    turn: AtomicU64,
+    /// The rows that the client did not take yet. A newer answer takes their place.
+    answer: Mutex<Option<Picked>>,
+    /// The client has an answer to take.
+    wake: Arc<Notify>,
+}
+
+const CLOSED: u64 = u64::MAX;
+
+struct Now {
+    asked: Asked,
+    listing: Listing,
+}
+
+enum Asked {
+    Nothing,
+    Query(Query),
+    Closed,
+}
+
+/// How far the list of files is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Runs,
+    Done,
+    /// It stopped at a limit.
+    Cut,
+}
+
+/// Says to a search when to stop.
+struct Stop<'a> {
+    desk: &'a Desk,
+    turn: u64,
+    until: Instant,
+}
+
+impl Stop<'_> {
+    /// Nobody wants the result any more.
+    fn is_old(&self) -> bool {
+        self.desk.turn.load(SeqCst) != self.turn
+    }
+
+    fn is_now(&self) -> bool {
+        self.is_old() || Instant::now() >= self.until
+    }
+}
+
+impl Pick {
+    pub fn open(
+        wanted: Wanted,
+        places: &Arc<Semaphore>,
+        wake: Arc<Notify>,
+    ) -> Result<Pick, Refusal> {
+        if wanted.folders.is_empty() {
+            return refuse(Reason::Folder, "the project has no folder to search in");
+        }
+        let Ok(place) = places.clone().try_acquire_owned() else {
+            let why = format!("{MOST_OPEN} searches are open already. Try again soon");
+            return refuse(Reason::NoRoom, why);
+        };
+        let desk = Arc::new(Desk {
+            now: Mutex::new(Now {
+                asked: Asked::Nothing,
+                listing: Listing::Runs,
+            }),
+            changed: Condvar::new(),
+            turn: AtomicU64::new(0),
+            answer: Mutex::new(None),
+            wake,
+        });
+        let own = desk.clone();
+        let thread = thread::Builder::new().name("pick".to_owned());
+        let started = thread.spawn(move || work(&own, &wanted, place));
+        match started {
+            Ok(_) => Ok(Pick(desk)),
+            Err(e) => refuse(Reason::System, format!("cannot start a search: {e}")),
+        }
+    }
+
+    pub fn ask(&self, mut query: Query) {
+        query
+            .text
+            .truncate(query.text.floor_char_boundary(PICK_TEXT));
+        let mut now = lock(&self.0.now);
+        let is_same = matches!(&now.asked, Asked::Query(before) if before.text == query.text);
+        if !is_same {
+            self.0.turn.fetch_add(1, SeqCst);
+        }
+        now.asked = Asked::Query(query);
+        self.0.changed.notify_all();
+    }
+
+    /// The last answer, once.
+    pub fn take(&self) -> Option<Picked> {
+        lock(&self.0.answer).take()
+    }
+}
+
+impl Drop for Pick {
+    fn drop(&mut self) {
+        lock(&self.0.now).asked = Asked::Closed;
+        self.0.turn.store(CLOSED, SeqCst);
+        self.0.changed.notify_all();
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The thread of a picker. `_place` is given back when really nothing of it runs any more.
+fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
+    // The threads of the search get this from here.
+    sys::be_nice();
+    if catch_unwind(AssertUnwindSafe(|| search(desk, wanted))).is_err() {
+        let number = match &lock(&desk.now).asked {
+            Asked::Query(query) => query.number,
+            Asked::Nothing | Asked::Closed => return,
+        };
+        desk.answer(Picked {
+            number,
+            state: PickState::Failed,
+            total: 0,
+            rows: Vec::new(),
+            missing: Vec::new(),
+        });
+    }
+}
+
+fn search(desk: &Desk, wanted: &Wanted) {
+    let (folders, missing) = Folder::find(&wanted.folders);
+    let show = Show {
+        desk,
+        wanted,
+        missing,
+    };
+    let found = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + TIME;
+            let stops = || desk.turn.load(SeqCst) == CLOSED || Instant::now() >= until;
+            let list = || names::list(&folders, wanted.all, stops, &found);
+            let listing = catch_unwind(AssertUnwindSafe(list)).unwrap_or(Listing::Cut);
+            lock(&desk.now).listing = listing;
+            desk.changed.notify_all();
+        });
+        let mut list = names::List::new(&folders, &wanted.open_files);
+        let mut answered = None;
+        let mut look = FIRST_LOOK;
+        // The last text, with what it found.
+        let mut last: Option<(u64, Found)> = None;
+        while let Some((query, turn, listing)) = desk.next(answered.as_ref(), look) {
+            if listing == Listing::Runs {
+                look *= 2;
+            }
+            let is_new = list.add(std::mem::take(&mut *lock(&found)));
+            let same = last.take().filter(|(before, _)| *before == turn && !is_new);
+            let stop = Stop {
+                desk,
+                turn,
+                until: Instant::now() + TIME,
+            };
+            let made = match (same, wanted.source) {
+                (Some((_, found)), _) => Some(found),
+                (None, Source::Files) => {
+                    names::search(&list.files, &query.text, &stop).map(Found::Names)
+                }
+                // It needs the order of the whole list.
+                (None, Source::Text) if listing == Listing::Runs => {
+                    Some(Found::Lines(text::Lines::default()))
+                }
+                (None, Source::Text) => text::search(&list.files, &query.text, &stop, |lines| {
+                    show.lines(turn, PickState::Runs, &list.files, lines);
+                })
+                .map(Found::Lines),
+            };
+            // Without it, a newer query waits already.
+            if let Some(made) = made {
+                match &made {
+                    Found::Names(names) => {
+                        show.names(turn, state(listing), &list.files, &query.text, names);
+                    }
+                    Found::Lines(lines) => {
+                        let state = match state(listing) {
+                            PickState::Done if lines.is_cut => PickState::Cut,
+                            state => state,
+                        };
+                        show.lines(turn, state, &list.files, lines);
+                    }
+                }
+                // An empty answer from before the list was there is no result.
+                let is_early = wanted.source == Source::Text && listing == Listing::Runs;
+                last = (!is_early).then_some((turn, made));
+            }
+            answered = Some((query, listing));
+        }
+    });
+}
+
+enum Found {
+    Names(Vec<frizbee::Match>),
+    Lines(text::Lines),
+}
+
+fn state(listing: Listing) -> PickState {
+    match listing {
+        Listing::Runs => PickState::Runs,
+        Listing::Done => PickState::Done,
+        Listing::Cut => PickState::Cut,
+    }
+}
+
+impl Desk {
+    /// Waits for something to do: a query that has no answer yet, or files for the one that has. `None`: the
+    /// picker is closed.
+    fn next(
+        &self,
+        answered: Option<&(Query, Listing)>,
+        look: Duration,
+    ) -> Option<(Query, u64, Listing)> {
+        let until = Instant::now() + look;
+        let mut now = lock(&self.now);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let waits = match (&now.asked, now.listing) {
+                (Asked::Closed, _) => return None,
+                (Asked::Nothing, _) => None,
+                (Asked::Query(query), listing) => {
+                    let has_answer =
+                        answered.is_some_and(|(before, was)| before == query && (*was == listing));
+                    match listing {
+                        Listing::Runs if has_answer && !left.is_zero() => Some(left),
+                        Listing::Done | Listing::Cut if has_answer => None,
+                        _ => return Some((query.clone(), self.turn.load(SeqCst), listing)),
+                    }
+                }
+            };
+            now = match waits {
+                Some(left) => {
+                    let woken = self.changed.wait_timeout(now, left);
+                    woken.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => (self.changed.wait(now)).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+
+    fn answer(&self, picked: Picked) {
+        *lock(&self.answer) = Some(picked);
+        self.wake.notify_one();
+    }
+}
+
+/// Makes the rows that the client shows.
+struct Show<'a> {
+    desk: &'a Desk,
+    wanted: &'a Wanted,
+    missing: Vec<Text>,
+}
+
+impl Show<'_> {
+    fn names(
+        &self,
+        turn: u64,
+        state: PickState,
+        files: &[File],
+        text: &str,
+        found: &[frizbee::Match],
+    ) {
+        let mut marks = names::Marks::of(text);
+        self.rows(turn, state, found.len(), found, |found| {
+            let file = &files[found.index as usize];
+            PickRow {
+                text: file.name.clone(),
+                marks: marks.in_name(&file.name),
+                detail: None,
+                file: file.path(),
+                line: None,
+                column: None,
+            }
+        });
+    }
+
+    fn lines(&self, turn: u64, state: PickState, files: &[File], found: &text::Lines) {
+        self.rows(turn, state, found.total, found.iter(), |(file, line)| {
+            let file = &files[file];
+            PickRow {
+                text: line.text.clone(),
+                marks: line.marks.clone(),
+                detail: Some(file.name.clone()),
+                file: file.path(),
+                line: Some(line.line),
+                column: Some(line.column),
+            }
+        });
+    }
+
+    /// The window can have scrolled since the search began, so this asks again what it shows.
+    fn rows<T>(
+        &self,
+        turn: u64,
+        state: PickState,
+        total: usize,
+        found: impl IntoIterator<Item = T>,
+        row: impl FnMut(T) -> PickRow,
+    ) {
+        let (number, first, rows) = match &lock(&self.desk.now).asked {
+            Asked::Query(query) if self.desk.turn.load(SeqCst) == turn => {
+                (query.number, query.first, query.rows)
+            }
+            _ => return,
+        };
+        let mut left = self.wanted.bytes;
+        let first = usize::try_from(first).unwrap_or(usize::MAX);
+        let rows = (found.into_iter().skip(first))
+            .take(rows.min(self.wanted.rows) as usize)
+            .map(row)
+            .map_while(|row| {
+                left = left.checked_sub(size(&row))?;
+                Some(row)
+            })
+            .collect();
+        self.desk.answer(Picked {
+            number,
+            state,
+            total: total as u64,
+            rows,
+            missing: self.missing.clone(),
+        });
+    }
+}
+
+/// About the most bytes that a row takes in a message.
+fn size(row: &PickRow) -> usize {
+    let file = match &row.file {
+        Text::Utf8(file) => file.len() * 2,
+        // Numbers.
+        Text::Bytes(file) => file.len() * 4,
+    };
+    let detail = row.detail.as_ref().map_or(0, String::len);
+    150 + file + (row.text.len() + detail) * 2 + row.marks.len() * 12
+}
+
+/// A text that is safe to show, with as many characters as before. One that a terminal would obey, or that
+/// turns or hides others, becomes a sign for something unknown.
+fn harmless(text: &str) -> String {
+    let safe = |c: char| match c {
+        '\t' => ' ',
+        c if c.is_control() || turns_or_hides(c) => char::REPLACEMENT_CHARACTER,
+        c => c,
+    };
+    text.chars().map(safe).collect()
+}
+
+/// The Unicode characters for the direction of text, those without a width, and the two that end a
+/// line. They also join some emoji and some letters, which then come apart. That is better than
+/// a name that looks like another one.
+pub fn turns_or_hides(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+    )
+}
+
+/// Characters that come one after the other are one mark. `at` counts from 0, and never goes back.
+fn join(marks: &mut Vec<(u32, u32)>, at: u32) {
+    match marks.last_mut() {
+        Some((_, end)) if *end == at => *end += 1,
+        _ => marks.push((at, at + 1)),
+    }
+}
+
+fn path(text: &Text) -> PathBuf {
+    PathBuf::from(std::ffi::OsString::from(text.clone()))
+}

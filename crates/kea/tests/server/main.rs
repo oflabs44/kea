@@ -13,6 +13,7 @@ mod events;
 #[path = "../common/guard.rs"]
 mod guard;
 mod own;
+mod pick;
 mod pictures;
 mod remote;
 #[path = "../common/room.rs"]

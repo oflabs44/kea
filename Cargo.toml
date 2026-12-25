@@ -29,6 +29,13 @@ kea-protocol.path = "crates/kea-protocol"
 kea-server.path = "crates/kea-server"
 kea-term.path = "crates/kea-term"
 kea-worker.path = "crates/kea-worker"
+# The picker searches with them (`docs/decisions/11-the-picker.md`): ripgrep's own libraries, and a matcher
+# for names that takes typing errors.
+frizbee = "0.13.0"
+grep-matcher = "0.1.10"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
 libc = "0.2.192"
 # Ghostty's terminal, by its C API. `vendored` downloads the source of libghostty-vt 1.1.0 at the
 # first build, checks its SHA-256, and builds it with Zig (`mise.toml`). Zig downloads five more
