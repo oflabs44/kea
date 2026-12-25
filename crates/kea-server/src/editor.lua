@@ -663,12 +663,85 @@ if channel ~= 0 then
   vim.cmd('runtime autoload/provider/clipboard.vim')
 end
 
+-- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the
+-- cursor goes to where the rows that stay would have moved it: when the wheel rests, and before the next key.
+local wheel = { [vim.keycode('<ScrollWheelDown>')] = true, [vim.keycode('<ScrollWheelUp>')] = true }
+-- The cursor of each window, before the first event of the wheel. Neovim does not always say which one is under it.
+local before = {}
+local rests = assert(vim.uv.new_timer())
+
+-- Whether Neovim leaves the cursor in this line of the window, with `scrolloff`.
+local function can_stay(win, line, off)
+  local info = vim.fn.getwininfo(win)[1]
+  local top = info.winrow + info.winbar
+  local first = vim.fn.screenpos(win, line, 1).row
+  local last = vim.fn.screenpos(win, line, math.max(1, vim.fn.col({ line, '$' }, win) - 1)).row
+  return (line == 1 or first >= top + off)
+    and last > 0
+    and (line == api.nvim_buf_line_count(info.bufnr) or last < top + info.height - off)
+end
+
+local function put_back()
+  for win, was in pairs(before) do
+    if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == was.buf then
+      local now = api.nvim_win_get_cursor(win)[1]
+      local off = math.min(vim.wo[win].scrolloff, math.floor((vim.fn.getwininfo(win)[1].height - 1) / 2))
+      -- From its line to where Neovim took it: the first one that is in view.
+      local line = math.max(vim.fn.line('w0', win), math.min(was.at[1], vim.fn.line('w$', win)))
+      local step = now > line and 1 or -1
+      while line ~= now and not can_stay(win, line, off) do
+        line = line + step
+      end
+      if now ~= line and now ~= was.at[1] then
+        api.nvim_win_set_cursor(win, { line, was.at[2] })
+      end
+    end
+  end
+end
+
+vim.on_key(function(key)
+  if not wheel[key] then
+    if next(before) then
+      rests:stop()
+      put_back()
+      before = {}
+    end
+    return
+  end
+  if not next(before) then
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      if api.nvim_win_get_config(win).relative == '' then
+        before[win] = { buf = api.nvim_win_get_buf(win), at = api.nvim_win_get_cursor(win) }
+      end
+    end
+  end
+  -- Over a slow link, the window gives the rows back later. So it is done again, until nothing came for a second.
+  local count = 0
+  rests:start(150, 150, vim.schedule_wrap(function()
+    count = count + 1
+    put_back()
+    if count >= 7 then
+      rests:stop()
+      before = {}
+    end
+  end))
+end, api.nvim_create_namespace('kea_wheel'))
+
 -- The first list says that all of this is there. It comes only after the setup of the person.
 local function begin()
   -- The footer has the mode and what is recorded.
   vim.o.showmode = false
-  -- One row or column for each event of the wheel: the window asks for each one when the text needs it.
-  vim.o.mousescroll = 'ver:1,hor:1'
+  -- One row or column for each event of the wheel: the window asks for each one when the text needs it. With another
+  -- number, or with a wrapped line that moves in one piece, it would not find the row where the hand left the text.
+  local function by_rows()
+    vim.o.mousescroll = 'ver:1,hor:1'
+    for _, win in ipairs(api.nvim_list_wins()) do
+      vim.wo[win].smoothscroll = true
+    end
+    vim.go.smoothscroll = true
+  end
+  by_rows()
+  api.nvim_create_autocmd('OptionSet', { group = group, pattern = { 'mousescroll', 'smoothscroll' }, callback = by_rows })
   vim.opt.shortmess:append('q')
   keep_names()
   no_text()

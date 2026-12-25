@@ -439,6 +439,8 @@ impl<R> Glide<R> {
             }
         };
         let goal = self.goal();
+        // The even time of the frame can be a little later, and the gesture is over for both or for none.
+        let now = now.max(self.beat.time);
         let to = match self.motion {
             Motion::Resting | Motion::Stopping => return 0,
             Motion::Moving { left, .. } => whole(self.wanted() + left) as i64,
@@ -475,14 +477,26 @@ impl<R> Glide<R> {
         rows
     }
 
-    /// The grid moved the text up by `lines` (down when negative), and `out` left it, from top to bottom. False:
-    /// nobody moves the text here, so it is there at once.
-    pub fn scrolled(&mut self, lines: i64, out: Vec<R>, now: f64) -> bool {
+    /// The grid moved the text up by `lines` (down when negative), and `out` left it, from top to bottom. `asks`: this
+    /// pane asks for its rows, and does not go along with another one. False: the wheel did not do this, so the text is
+    /// there at once.
+    pub fn scrolled(&mut self, lines: i64, out: Vec<R>, asks: bool, now: f64) -> bool {
         if self.motion == Motion::Resting {
             self.land();
             return false;
         }
         let n = lines.unsigned_abs() as usize;
+        let is_jump = out.len() != n || self.asked.is_empty();
+        if asks && is_jump && self.motion != Motion::Stopping {
+            // Such as a key of another client. The hand goes on from there, and nothing takes the text back.
+            self.above.clear();
+            self.below.clear();
+            self.asked.clear();
+            self.limits = (i64::MIN, i64::MAX);
+            self.at = self.grid as f64;
+            self.start(now - STEP, BEHIND, now);
+            return false;
+        }
         self.heard = now;
         let from = self.grid;
         self.grid += lines;
@@ -591,9 +605,10 @@ impl<R> Glide<R> {
             } if self.motion != Motion::Stopping => LATE,
             _ => (self.slowest * LATE_AT_END.0).clamp(LATE_AT_END.1, LATE),
         };
-        // Another pane can move the grid, and then nothing was asked for here.
+        // Another pane can move the grid, or leave it where it is. Then nothing was asked for here.
         let waits = |glide: &Self| {
-            !glide.asked.is_empty() || (glide.is_over(now) && glide.is_there() && !glide.is_back())
+            !glide.asked.is_empty()
+                || (glide.is_over(now) && !(glide.is_there() && glide.is_back()))
         };
         self.heard = self.heard.min(now);
         let since = |glide: &Self| match glide.asked.front() {
@@ -817,7 +832,7 @@ mod tests {
                 };
                 self.top = top;
                 if moved != 0 {
-                    self.glide.scrolled(moved, out.collect(), self.now);
+                    self.glide.scrolled(moved, out.collect(), true, self.now);
                 }
                 self.glide.shows(Ends {
                     top: top == 0,
@@ -969,6 +984,50 @@ mod tests {
             let run = &steps[from.unwrap() + 12..150];
             assert!(run.windows(2).all(|two| two[1] <= two[0] + 0.5), "{run:?}");
         }
+    }
+
+    /// A finger moves the text by `rows` rows, and lifts. `moves`: the first row that the grid shows after so many events
+    /// of the wheel. Where the grid was at last, and whether the text rests.
+    fn by_hand(rows: f32, asks: bool, jump: i64, moves: impl Fn(i64, i64) -> i64) -> (i64, bool) {
+        let mut glide = Glide::from_afar(0.03);
+        let (mut now, mut top, mut came) = (1.0, 0, 0);
+        for frame in 0..300 {
+            now += FRAME;
+            drawn();
+            for (by, is_there) in [(came, came != 0), (jump, jump != 0 && frame == 10)] {
+                if is_there {
+                    let to = if by == came { moves(top, by) } else { top + by };
+                    let lines = std::mem::replace(&mut top, to);
+                    let count = (to - lines).unsigned_abs().min(ROWS as u64);
+                    glide.scrolled(to - lines, vec![0; count as usize], asks, now);
+                    glide.shows(Ends::default());
+                }
+            }
+            glide.step(now);
+            let mut event = WheelEvent::default();
+            (event.time, event.precise) = (Some(now), true);
+            let is_down = frame < 30;
+            event.phase = [Ended, Moved, Began][usize::from(is_down) + usize::from(frame == 0)];
+            event.dy = if is_down { -rows * H / 30.0 } else { 0.0 };
+            if frame <= 30 {
+                glide.moved(&event, H, false, now);
+                glide.step(now);
+            }
+            came = if asks { glide.asks(now, 39) } else { 0 };
+        }
+        (top, glide.rests())
+    }
+
+    #[test]
+    fn a_pane_that_does_not_go_along_rests_too() {
+        assert_eq!(by_hand(10.0, false, 0, |top, _| top), (0, true));
+    }
+
+    #[test]
+    fn a_jump_of_another_client_stays() {
+        // Not back by a thousand rows. The hand goes on from there.
+        let (top, rests) = by_hand(10.0, true, 1000, |top, count| top + count);
+        assert!(rests && (1000..=1020).contains(&top), "{top}");
     }
 
     #[test]

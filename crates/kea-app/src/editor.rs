@@ -400,7 +400,7 @@ impl Editor {
             #[cfg(feature = "timing")]
             crate::timing::wheel::came(scrolled.values().sum());
             let drawn = self.drawn.get_mut();
-            drawn.scroll(screen, theme, &scrolled, now);
+            drawn.scroll(screen, theme, &scrolled, self.under.is_some(), now);
             drawn.take(
                 screen,
                 theme,
@@ -557,13 +557,19 @@ impl Editor {
         let at = spot.at(event.x, event.y - self.shifted(spot));
         let (w, h) = spot.cell;
         let ticks = |ticks: Option<f32>| ticks.filter(|_| !event.precise);
-        // Neovim can have another meaning for it with one of these keys.
-        let slides = self.own() == Some(spot.grid) && !event.mods.ctrl && !event.mods.alt;
+        // With one of these keys, Neovim goes by a page or does what a mapping says, so it gets one for each notch.
+        let has_key = event.mods.ctrl || event.mods.alt || event.mods.shift;
+        let slides = self.own() == Some(spot.grid) && !has_key;
+        let notch = if has_key {
+            (COLUMNS, NOTCH)
+        } else {
+            (1.0, 1.0)
+        };
         // Above 0 moves the text down or to the right, so what is before it comes.
-        let side = ticks(event.ticks_x).map_or(event.dx / w, |ticks| ticks * COLUMNS);
+        let side = ticks(event.ticks_x).map_or(event.dx / w, |ticks| ticks * COLUMNS) / notch.0;
         let up = match slides {
             true => 0.0,
-            false => ticks(event.ticks).map_or(event.dy / h, |ticks| ticks * NOTCH),
+            false => ticks(event.ticks).map_or(event.dy / h, |ticks| ticks * NOTCH) / notch.1,
         };
         for (axis, cells, [before, after]) in
             [(0, side, ["left", "right"]), (1, up, ["up", "down"])]
@@ -902,7 +908,15 @@ impl Drawn {
     }
 
     /// Before it takes the picture: what leaves the window is still here.
-    fn scroll(&mut self, screen: &Screen, theme: &Theme, scrolled: &BTreeMap<u64, i64>, now: f64) {
+    /// `asks`: the wheel is over this pane.
+    fn scroll(
+        &mut self,
+        screen: &Screen,
+        theme: &Theme,
+        scrolled: &BTreeMap<u64, i64>,
+        asks: bool,
+        now: f64,
+    ) {
         let own = screen.pane().grid;
         let grid = own.and_then(|own| screen.grid(own));
         let lines = own.and_then(|own| scrolled.get(&own)).copied().unwrap_or(0);
@@ -932,7 +946,10 @@ impl Drawn {
             true => Vec::new(),
             false => (out.iter().map(|row| row.left(&self.looks, screen, theme))).collect(),
         };
-        self.glide.scrolled(lines, out, now);
+        if !self.glide.scrolled(lines, out, asks, now) {
+            // The line with the cursor is not where it was.
+            self.kept = Kept::default();
+        }
         let height = rows.len() as f32 * cell(theme.text).1;
         if let Some(port) = own.and_then(|own| screen.viewport(own)) {
             let [before, end, all] =
@@ -1772,7 +1789,7 @@ mod tests {
         drawn.moved(&down, 20.0, false, 1.0);
         // The next row came. Neovim keeps its cursor in the first row of its window, so it is one line on.
         assert_eq!(drawn.glide.asks(1.0, 5), 2);
-        drawn.scroll(&screen, &theme, &BTreeMap::from([(2, 1)]), 1.01);
+        drawn.scroll(&screen, &theme, &BTreeMap::from([(2, 1)]), true, 1.01);
         drawn.take(&screen, &theme, None);
         let Body::Text(sheet) = &drawn.body else {
             panic!("no text")
