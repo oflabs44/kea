@@ -57,7 +57,7 @@ impl Place {
         Place {
             width,
             list,
-            preview: Some(inner - list),
+            preview: Some(inner - list + ROOM),
         }
     }
 }
@@ -134,7 +134,10 @@ impl Search {
         let most = room - 2.0 * ROOM - FIELD;
         let note = if says.is_some() { LINE_HEIGHT } else { 0.0 };
         let rows = |count: usize| count as f32 * LINE_HEIGHT;
-        let height = match place.preview {
+        // Without a row there is nothing to look at beside the list. The width stays, so the field never moves, and old
+        // rows stay until new ones come: the card changes its height only when the first row comes or the last one goes.
+        let preview = place.preview.filter(|_| self.total > 0);
+        let height = match preview {
             Some(_) => rows(TALL).min(most),
             None => rows(self.total.min(MOST)).min(most - note) + note,
         };
@@ -148,7 +151,7 @@ impl Search {
             .w_full()
             .h(list.min(all))
             .scroll(ScrollSpec::default())
-            .child(self.rows(match place.preview {
+            .child(self.rows(match preview {
                 Some(_) => place.list - ROOM,
                 None => place.list,
             }));
@@ -162,16 +165,16 @@ impl Search {
                 .items_center()
                 .child(says)
         });
-        let list = col()
-            .w(place.list)
-            .h(height)
+        let list = match preview {
             // The chosen row does not touch the line.
-            .pr(if place.preview.is_some() { ROOM } else { 0.0 })
+            Some(_) => col().w(place.list).pr(ROOM),
+            None => col().w_full(),
+        };
+        let list = list
+            .h(height)
             .children((self.total > 0).then_some(found))
             .children(says);
-        let preview = place
-            .preview
-            .map(|width| self.preview(width, height, theme));
+        let preview = preview.map(|width| self.preview(width, height, theme));
         row().w_full().child(list).children(preview)
     }
 
@@ -208,10 +211,10 @@ impl Search {
             .w(width)
             .min_w(0.0)
             .h(height)
-            // A long line goes on, and does not end here.
-            .clip_fade(0.0, 0.0, 2.0 * MARGIN, 0.0)
+            // Up to the edge of the card, so that the chosen line goes from one edge to the other.
+            .mr(-ROOM)
             .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
-        let Some((at, preview)) = self.preview.as_ref().filter(|_| self.total > 0) else {
+        let Some((at, preview)) = &self.preview else {
             return card;
         };
         // The rows are of the text from before for a moment, and so is the preview.
@@ -259,7 +262,13 @@ impl Search {
                 .px(MARGIN)
                 .gap(MARGIN)
                 .child(self::row().w(numbers).justify_end().child(number))
-                .child(line.nowrap());
+                .child(
+                    // A long line goes on, and does not end here. Only its text fades.
+                    el().grow(1.0)
+                        .min_w(0.0)
+                        .clip_fade_x_edges(0.0, 2.0 * MARGIN)
+                        .child(line.nowrap()),
+                );
             match is_chosen {
                 true => whole.fill(rgb(theme.selected)),
                 false => whole,

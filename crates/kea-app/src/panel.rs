@@ -417,6 +417,8 @@ impl Panel {
             .w_full()
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
+            // As in the command line of an editor: one always sees where one types.
+            .caret_blink(false)
             .selection_color(rgb(theme.selected))
             .placeholder(asks, rgb(theme.quiet))
             .no_focus_ring()
