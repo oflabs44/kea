@@ -26,6 +26,7 @@ pub struct Theme {
     /// The 16 colours that programs name: black, red, green, yellow, blue, magenta, cyan, white, and
     /// the same brighter.
     pub ansi: [Rgb; 16],
+    pub code: Code,
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
@@ -33,6 +34,18 @@ pub struct Theme {
     pub medium: TextStyle,
     /// For terminals.
     pub mono: TextStyle,
+    /// For editors: the same with more room between the rows.
+    pub text: TextStyle,
+}
+
+/// The colours of code that are not of the window. Its other ones are made from those of the window
+/// (`editor/look.rs`).
+pub struct Code {
+    pub keyword: Rgb,
+    pub function: Rgb,
+    pub kind: Rgb,
+    pub string: Rgb,
+    pub constant: Rgb,
 }
 
 /// The fonts of the design come with the app (see `NOTICE.md`).
@@ -59,6 +72,14 @@ impl Default for Theme {
             line_height: 18.0,
             ..TextStyle::new(13.0, 400.0).family(Family::Named("Instrument Sans"))
         };
+        // Without ligatures: a character stays in its cell.
+        let mono = |line_height| {
+            TextStyle {
+                line_height,
+                ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
+            }
+            .features("'liga' 0, 'calt' 0")
+        };
         Theme {
             surface: hex(0x1b1f18),
             selected: hex(0x33392c),
@@ -76,6 +97,14 @@ impl Default for Theme {
                 0x72776a, 0xff9e96, 0xb5e09e, 0xead793, 0x9dc9f7, 0xe6b9e8, 0x9de3e6, 0xf5f6f0,
             ]
             .map(hex),
+            // The design has no colour for numbers and other fixed values. It is the magenta of above.
+            code: Code {
+                keyword: hex(0xd6c480),
+                function: hex(0x7cced2),
+                kind: hex(0x98be84),
+                string: hex(0x98be84),
+                constant: hex(0xcf9ed1),
+            },
             font,
             strong: TextStyle {
                 weight: 600.0,
@@ -85,12 +114,8 @@ impl Default for Theme {
                 weight: 500.0,
                 ..font
             },
-            // Without ligatures: a character stays in its cell.
-            mono: TextStyle {
-                line_height: 20.0,
-                ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
-            }
-            .features("'liga' 0, 'calt' 0"),
+            mono: mono(20.0),
+            text: mono(21.0),
         }
     }
 }

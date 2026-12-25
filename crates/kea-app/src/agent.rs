@@ -1,10 +1,11 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
-use kea_client::{Content, Need, ProgramStatus, Reported, Terminal};
+use kea_client::{Content, Editor, Need, ProgramStatus, Reported, Terminal};
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
+use crate::files::File;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
@@ -46,7 +47,17 @@ pub fn title(content: &Content, agent: Option<&Reported>) -> String {
             name.to_string_lossy().into_owned()
         }
         Content::Empty => crate::choice::NAME.to_owned(),
-        Content::Editor(_) | Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+        Content::Editor(editor) => file(editor),
+        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+    }
+}
+
+/// The name of the file, without its folder.
+fn file(editor: &Editor) -> String {
+    let path = std::ffi::OsString::from(editor.file.clone());
+    match std::path::Path::new(&path).file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => "No name".to_owned(),
     }
 }
 
@@ -80,13 +91,17 @@ pub enum Sign {
     Terminal,
     Agent,
     Pi,
+    File(File),
 }
 
 impl Sign {
     pub fn of(content: &Content, agent: Option<&Reported>) -> Self {
         match agent.map(|agent| agent.app.as_deref()) {
-            None if matches!(content, Content::Empty) => Self::Empty,
-            None => Self::Terminal,
+            None => match content {
+                Content::Empty => Self::Empty,
+                Content::Editor(editor) => Self::File(File::of(&file(editor))),
+                Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
+            },
             Some(Some("pi")) => Self::Pi,
             Some(_) => Self::Agent,
         }
@@ -120,6 +135,7 @@ impl Sign {
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask.
             Self::Pi => icon(&PI, 12.0),
+            Self::File(file) => icon(file.icon(), 16.0),
         };
         el().size(20.0, 20.0).center().child(sign)
     }

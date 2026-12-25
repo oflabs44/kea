@@ -80,6 +80,8 @@ Neovim, drawn natively, one per folder, with Kea's layout. The shared leader wit
 
 From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
+Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. The command line, messages, and menus still come as Neovim draws them, on a card.
+
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
 **Done when:** your own Neovim setup works in it, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.

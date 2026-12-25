@@ -324,6 +324,7 @@ name = "kea-app"
 version = "0.1.0"
 dependencies = [
  "kea-client",
+ "kea-nvim",
  "kea-term",
  "rune",
  "rune-objc",

@@ -35,10 +35,10 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     (passed / 60, 60 - passed % 60)
 }
 
-/// The right end. `cursor`: its row and column, from 1.
-pub fn says(agent: Option<&Reported>, cursor: Option<(u16, u16)>, time: u64) -> Option<String> {
+/// The right end. `cursor`: where it is, for a pane without an agent.
+pub fn says(agent: Option<&Reported>, cursor: Option<String>, time: u64) -> Option<String> {
     let Some(agent) = agent else {
-        return cursor.map(|(row, col)| format!("{row}:{col}"));
+        return cursor;
     };
     let does = match agent.status {
         ProgramStatus::Working => "Working",
@@ -204,7 +204,7 @@ mod tests {
     fn it_says_how_long_an_agent_works_or_waits_and_else_where_the_cursor_is() {
         let says = |agent: Value, time| {
             let agent: Reported = serde_json::from_value(agent).unwrap();
-            says(Some(&agent), Some((3, 7)), time).unwrap_or_default()
+            says(Some(&agent), Some("3:7".to_owned()), time).unwrap_or_default()
         };
         let works = |time| says(json!({ "state": "working", "since": 1000 }), time);
         assert_eq!(works(1059), "Working for less than a minute");
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
         let ended = |state| says(json!({ "state": state, "since": 1000 }), 1130);
         assert_eq!(["idle", "done", "error"].map(ended), ["", "Done", "Failed"]);
-        assert_eq!(super::says(None, Some((3, 7)), 0).unwrap(), "3:7");
+        assert_eq!(super::says(None, Some("3:7".to_owned()), 0).unwrap(), "3:7");
         assert_eq!(super::says(None, None, 0), None);
     }
 

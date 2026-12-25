@@ -1,54 +1,31 @@
 //! One terminal as the window shows it: a copy of its rows, drawn, and what goes to its program.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kea_client::{PaneId, ProgramId, Size};
+use kea_client::Size;
 use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
-use rune::{El, GridRow, el, grid, text};
+use rune::{El, GridRow, TextStyle, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
-use crate::machine::On;
+use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Tell};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
 const MOST_ARROWS: usize = 10;
-/// The pane says that it waits only after this time, in seconds. Mostly it is over before.
-const SLOW: f64 = 0.3;
 
 pub struct Terminal {
-    pub id: On<PaneId>,
-    /// An empty pane can get one after another.
-    pub program: ProgramId,
     pane: Pane,
     /// That fits in its place.
     size: Option<Size>,
-    contact: Contact,
-    trouble: Option<String>,
     /// As its program reported it, or empty.
     folder: String,
-    waits: Waits,
-    /// Since when, on the clock of the window.
-    since: f64,
-    /// It has been waiting for [`SLOW`].
-    is_slow: bool,
     /// The part of a row that the wheel moved and that did not scroll yet.
     wheel: f32,
     drawn: RefCell<Drawn>,
-}
-
-/// For what the pane waits.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Waits {
-    Nothing,
-    /// The first screen.
-    Screen,
-    /// The end of its programs.
-    End,
 }
 
 /// The terminal as it was last drawn.
@@ -71,7 +48,7 @@ struct Row {
 pub struct Shows<'a> {
     pub theme: &'a Theme,
     pub cell: (f32, f32),
-    /// Its keys go to the program, and the window has the focus of the system.
+    /// Its keys go to the program, and the window has the focus of the system. Not while its connection is lost.
     pub has_keys: bool,
     /// A cursor that blinks is on.
     pub is_lit: bool,
@@ -82,55 +59,30 @@ pub struct Shows<'a> {
 }
 
 impl Terminal {
-    pub fn new(id: On<PaneId>, program: ProgramId, pane: Pane, now: f64) -> Terminal {
+    pub fn new(pane: Pane) -> Terminal {
         Terminal {
-            id,
-            program,
             pane,
             size: None,
-            contact: Contact::Connecting,
-            trouble: None,
             folder: String::new(),
-            waits: Waits::Screen,
-            since: now,
-            is_slow: false,
             wheel: 0.0,
             drawn: RefCell::default(),
         }
     }
 
-    /// Takes what is new, and says if there was something.
-    pub fn take(&mut self) -> bool {
+    /// Takes what is new.
+    pub fn take(&mut self) -> Option<(Contact, Option<String>)> {
         let mut shown = self.pane.shown();
         if !std::mem::take(&mut shown.is_new) {
-            return false;
+            return None;
         }
-        self.contact = shown.contact.clone();
-        self.trouble.clone_from(&shown.trouble);
+        let new = (shown.contact.clone(), shown.trouble.clone());
         self.folder = shown.screen.folder().unwrap_or_default();
         let copied = (shown.picture()).and_then(|view| copy(view, self.drawn.get_mut()));
         drop(shown);
         if let Err(e) = copied {
             self.pane.tell(Tell::Failed(e.to_string()));
         }
-        true
-    }
-
-    /// Whether what it says about its waiting changed, and when that changes next.
-    pub fn wait(&mut self, is_ending: bool, now: f64) -> (bool, Option<f64>) {
-        let waits = match self.contact {
-            _ if is_ending => Waits::End,
-            Contact::Connecting => Waits::Screen,
-            Contact::Showing | Contact::Lost(_) | Contact::Over(_) => Waits::Nothing,
-        };
-        if waits != self.waits {
-            (self.waits, self.since) = (waits, now);
-        }
-        let due = self.since + SLOW;
-        let is_slow = waits != Waits::Nothing && now >= due;
-        let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
-        let next = (waits != Waits::Nothing && !is_slow).then_some(due);
-        (is_slow != was_slow, next)
+        Some(new)
     }
 
     /// What [`Screen::folder`] says.
@@ -160,8 +112,20 @@ impl Terminal {
         }
     }
 
-    /// Sends what somebody typed.
-    pub fn send(&mut self, input: Encode) {
+    /// Sends what somebody typed. `is_showing`: the pane has its connection.
+    pub fn send(&mut self, did: Did, is_showing: bool) {
+        self.input(
+            match did {
+                Did::Text(text) => Box::new(|_| Ok(text.into_bytes())),
+                Did::Paste(text) => Box::new(move |screen| screen.paste(&text)),
+                Did::Key(key) => Box::new(move |screen| screen.press(&[key])),
+                Did::Chose(_) => return,
+            },
+            is_showing,
+        );
+    }
+
+    fn input(&mut self, input: Encode, is_showing: bool) {
         let mut shown = self.pane.shown();
         // One types at the end, so it has to show.
         shown.is_new |= shown.screen.scroll_to_end().is_ok();
@@ -170,7 +134,7 @@ impl Terminal {
         // Another client can have given the pane its size. Who types gets it back.
         let has = self.drawn.get_mut().size;
         if let Some(size) = self.size
-            && self.contact == Contact::Showing
+            && is_showing
             && has != (size.cols.get(), size.rows.get())
         {
             self.pane.resize(size);
@@ -179,7 +143,7 @@ impl Terminal {
     }
 
     /// Scrolls by so many rows. Down is more than 0. False: not by a whole row yet.
-    pub fn scroll(&mut self, rows: f32) -> bool {
+    pub fn scroll(&mut self, rows: f32, is_showing: bool) -> bool {
         self.wheel += rows;
         let rows = self.wheel.trunc();
         self.wheel -= rows;
@@ -197,7 +161,10 @@ impl Terminal {
                 let name = if rows > 0.0 { "up" } else { "down" };
                 let count = (rows.abs() as usize).min(MOST_ARROWS);
                 if let Ok(key) = name.parse::<kea_term::Key>() {
-                    self.send(Box::new(move |screen| screen.press(&vec![key; count])));
+                    self.input(
+                        Box::new(move |screen| screen.press(&vec![key; count])),
+                        is_showing,
+                    );
                 }
             }
             // Programs do not get the mouse yet.
@@ -209,29 +176,6 @@ impl Terminal {
     /// The colour behind the rows, which a program can choose.
     pub fn background(&self) -> Rgb {
         self.drawn.borrow().background
-    }
-
-    /// What went wrong last.
-    #[cfg(test)]
-    pub fn says(&self) -> Option<&str> {
-        self.trouble.as_deref()
-    }
-
-    /// What Kea says at the bottom of the pane.
-    pub fn notice(&self) -> Option<Cow<'_, str>> {
-        let says = match (&self.contact, self.waits) {
-            // Nothing else: how its program ended would only flash before the pane goes.
-            (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
-            (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
-            (Contact::Lost(why) | Contact::Over(why), _) => {
-                return Some(match &self.trouble {
-                    Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
-                    None => why.into(),
-                });
-            }
-            _ => self.trouble.as_deref(),
-        };
-        says.map(Cow::from)
     }
 
     /// The rows, in a pane whose title is above them.
@@ -246,7 +190,7 @@ impl Terminal {
         let (w, h) = look.cell;
         let cursor = drawn.cursor;
         let (cols, _) = drawn.size;
-        let is_full = shows.has_keys && self.contact == Contact::Showing;
+        let is_full = shows.has_keys;
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (drawn.rows.iter_mut().zip(0..)).map(|(row, y)| {
             let cursor = cursor.filter(|c| c.row == y && is_lit).map(|c| Cursor {
@@ -273,23 +217,12 @@ impl Terminal {
         if let Some(c) = cursor.filter(|_| shows.has_keys) {
             // The window of the input method goes there.
             cells = cells.grid_caret(c.col, c.row).ime_cursor();
-            if !shows.composed.is_empty() {
-                let at = (f32::from(c.col) * w, f32::from(c.row) * h);
-                let unfinished = text(shows.composed.to_owned())
-                    .font(theme.mono)
-                    .color(rgb(look.behind))
-                    .fill(rgb(theme.cursor));
-                composed = Some(unfinished.absolute(left + at.0, top + at.1));
-            }
+            composed = unfinished(shows, look.font, (c.col, c.row), (left, top));
         }
         el().w_full()
             .h_full()
             .child(cells.absolute(left, top))
             .children(composed)
-    }
-
-    pub fn contact(&self) -> &Contact {
-        &self.contact
     }
 
     /// What the first cell shows.
@@ -298,6 +231,20 @@ impl Terminal {
         let drawn = self.drawn.borrow();
         Some(drawn.rows.first()?.cells.first()?.text.clone())
     }
+}
+
+/// The text that an input method has not finished, over the cell of the cursor. `from`: where the first cell is.
+pub fn unfinished(
+    shows: &Shows,
+    font: TextStyle,
+    (col, row): (u16, u16),
+    (x, y): (f32, f32),
+) -> Option<El> {
+    let (w, h) = shows.cell;
+    let says = (!shows.composed.is_empty()).then(|| text(shows.composed.to_owned()))?;
+    let says = says.font(font).color(rgb(shows.theme.surface));
+    let says = says.fill(rgb(shows.theme.cursor));
+    Some(says.absolute(x + f32::from(col) * w, y + f32::from(row) * h))
 }
 
 fn copy(view: &mut View, to: &mut Drawn) -> Result<(), kea_term::Error> {

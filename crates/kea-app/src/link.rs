@@ -13,8 +13,9 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
+use crate::editor::stream as editor;
 use crate::footer;
-use crate::pane::Reader;
+use crate::pane::{self, Half, Reader};
 
 /// Tells the window that there is something to draw.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -128,6 +129,8 @@ pub enum Line {
 /// What the window wants from the server.
 pub enum Want {
     Show(PaneId, Box<Reader>),
+    /// The same for a pane with an editor.
+    Edit(PaneId, Box<editor::Reader>),
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
         command: &'static str,
@@ -294,15 +297,16 @@ impl Follower {
                 want = self.wanted.recv() => match want {
                     None => return Err(Closed),
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
+                    Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Call { .. }) => (self.wake)(),
                 },
             }
         }
     }
 
-    fn show(&mut self, pane: PaneId, reader: Reader) {
+    fn show(&mut self, pane: PaneId, reader: impl Half) {
         let (line, wake) = (self.line.subscribe(), self.wake.clone());
-        self.readers.spawn(reader.run(line, pane, wake));
+        self.readers.spawn(pane::keep(reader, line, pane, wake));
     }
 
     fn says(&self, now: Server) {
@@ -351,6 +355,7 @@ impl Follower {
                 want = self.wanted.recv() => match want {
                     None => return Err(Closed),
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
+                    Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Call { command, args, failed, done }) => {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();

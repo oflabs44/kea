@@ -1,6 +1,7 @@
 //! Keys and pasted text, as the bytes that a program expects from its terminal now.
 
 use std::ffi::c_void;
+use std::fmt;
 use std::ptr;
 use std::str::FromStr;
 
@@ -89,6 +90,35 @@ impl FromStr for Key {
                 text: None,
             }),
             _ => Err(()),
+        }
+    }
+}
+
+/// The name that it is read from.
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // "A" and "?" have the Shift in them.
+        if let Some(text) = self.types().filter(|c| *c != ' ')
+            && (self.modifiers == 0 || text.is_ascii_uppercase())
+        {
+            return write!(f, "{text}");
+        }
+        for (modifier, name) in [
+            (ffi::MODS_CTRL, "ctrl+"),
+            (ffi::MODS_ALT, "alt+"),
+            (ffi::MODS_SHIFT, "shift+"),
+            (ffi::MODS_SUPER, "super+"),
+        ] {
+            if self.modifiers & modifier != 0 {
+                f.write_str(name)?;
+            }
+        }
+        if let Some((name, _)) = NAMED.iter().find(|(_, code)| *code == self.code) {
+            return f.write_str(name);
+        }
+        match self.text {
+            Some(text) => write!(f, "{}", text.to_ascii_lowercase()),
+            None => write!(f, "f{}", self.code - ffi::Key::F1 + 1),
         }
     }
 }
@@ -319,6 +349,32 @@ mod tests {
         let keys = keys.split(' ').map(|key| key.parse().expect(key));
         let bytes = screen.press(&keys.collect::<Vec<Key>>()).unwrap();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_key_has_a_name_that_gives_the_same_key() {
+        for name in [
+            "a",
+            "A",
+            "?",
+            "ä",
+            "+",
+            "space",
+            "enter",
+            "escape",
+            "ctrl+c",
+            "ctrl++",
+            "alt+shift+a",
+            "ctrl+shift+a",
+            "shift+tab",
+            "shift+space",
+            "shift+2",
+            "ctrl+alt+f12",
+            "super+right",
+        ] {
+            let key: Key = name.parse().unwrap();
+            assert_eq!(key.to_string(), name);
+        }
     }
 
     #[test]

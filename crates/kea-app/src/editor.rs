@@ -1,0 +1,826 @@
+//! One editor as the window shows it: the grid of its pane, what floats over it, and what goes to Neovim.
+//! Kea draws all of it in its own look, and Neovim only says what each part means ([`look`]).
+//!
+//! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
+
+pub mod look;
+pub mod stream;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use kea_client::EditorRoom;
+use kea_nvim::feed::Mouse;
+use kea_nvim::field;
+use kea_nvim::input::Input;
+use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
+use kea_term::{Cell, CursorShape, Width};
+use rune::{Drag, El, GridRow, Mods, Phase, WheelEvent, col, el, grid, text};
+
+use crate::draw::{self, Cursor, Look, rgb};
+use crate::layout::{LINE, ROOM, Rect};
+use crate::order::Did;
+use crate::pane::Contact;
+use crate::terminal::{Shows, unfinished};
+use crate::theme::Theme;
+use look::Look as Meaning;
+use stream::{Asks, Pane};
+
+/// A piece of a paste, in bytes. One frame has room for twice as much.
+const PIECE: usize = 32 << 10;
+/// The lines for one notch of a wheel: what Neovim scrolls for each event (`:help 'mousescroll'`).
+const NOTCH: f32 = 3.0;
+/// The most events for one move of the wheel, so that a flick does not flood Neovim.
+const MOST_NOTCHES: usize = 10;
+
+/// The room around the text of a float that brings no border: at its sides, and above and below.
+const PAD: (f32, f32) = (8.0, 4.0);
+/// What floats is this round, as the hints are, and a row in it this much.
+const ROUND: f32 = 10.0;
+const ROUND_ROW: f32 = 6.0;
+/// The command line and the messages stand so far from the edges of the tab. With the room in it, its text
+/// begins where that of a pane does.
+const MARGIN: f32 = 6.0;
+
+pub struct Editor {
+    pane: Pane,
+    room: Option<EditorRoom>,
+    /// The part of a notch that the wheel moved and that did not scroll yet.
+    wheel: f32,
+    /// The grid and the cell where the button went down, and where the mouse was last.
+    held: Option<(u64, (u16, u16))>,
+    drawn: RefCell<Drawn>,
+    /// What Neovim wants of the clipboard. The window takes it.
+    pub asks: Vec<Asks>,
+}
+
+/// The picture as it was last taken.
+#[derive(Default)]
+struct Drawn {
+    looks: HashMap<u64, Meaning>,
+    body: Body,
+    /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
+    /// each is there once.
+    floats: Vec<Float>,
+    /// The command line and the messages.
+    messages: Option<Sheet>,
+    cursor: Option<At>,
+    keys: Option<KeysGoTo>,
+    /// The mode, the line, and the column, for the footer.
+    says: Option<String>,
+}
+
+/// What is in the pane.
+#[derive(Default)]
+enum Body {
+    #[default]
+    Nothing,
+    Text(Sheet),
+    /// Neovim cannot draw before somebody ends what it waits for. It says this.
+    Waits(String),
+}
+
+struct Float {
+    placed: Placed,
+    sheet: Sheet,
+    /// Neovim left a cell on each side for a border. Kea draws its own around it.
+    has_ring: bool,
+}
+
+/// A grid.
+struct Sheet {
+    grid: u64,
+    cols: u16,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    /// As Neovim gave it.
+    from: Vec<screen::Cell>,
+    cells: Vec<Cell>,
+    /// Behind the whole row, from one edge to the other.
+    band: Option<kea_term::Rgb>,
+    /// Rune does not shape a row again while it is the same one.
+    drawn: Option<(Option<Cursor>, Rc<GridRow>)>,
+}
+
+/// The cursor, and where.
+#[derive(Clone, Copy, PartialEq)]
+struct At {
+    grid: u64,
+    row: u16,
+    col: u16,
+    shape: CursorShape,
+    blinks: bool,
+}
+
+/// A grid under the mouse.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    grid: u64,
+    size: (u16, u16),
+    /// Where its first cell is in the element that hears the mouse.
+    from: (f32, f32),
+    cell: (f32, f32),
+}
+
+impl Spot {
+    /// The row and the column. Beside the grid it is the nearest one, as for a drag that leaves it.
+    fn at(&self, x: f32, y: f32) -> (u16, u16) {
+        let count = |at: f32, from: f32, one: f32, all: u16| {
+            // As a cast stops at the limits of the type.
+            (((at - from) / one) as u16).min(all.saturating_sub(1))
+        };
+        (
+            count(y, self.from.1, self.cell.1, self.size.1),
+            count(x, self.from.0, self.cell.0, self.size.0),
+        )
+    }
+}
+
+impl Editor {
+    pub fn new(pane: Pane) -> Editor {
+        Editor {
+            pane,
+            room: None,
+            wheel: 0.0,
+            held: None,
+            drawn: RefCell::default(),
+            asks: Vec::new(),
+        }
+    }
+
+    /// Takes what is new.
+    pub fn take(&mut self, theme: &Theme) -> Option<(Contact, Option<String>)> {
+        let mut shown = self.pane.shown();
+        if !std::mem::take(&mut shown.is_new) {
+            return None;
+        }
+        self.asks.append(&mut shown.asks);
+        if let Some(screen) = shown.picture() {
+            self.drawn.get_mut().take(screen, theme);
+        }
+        Some((shown.contact.clone(), shown.trouble.clone()))
+    }
+
+    pub fn trouble(&self) -> impl FnOnce(String) + Send + use<> {
+        self.pane.trouble()
+    }
+
+    pub fn blinks(&mut self) -> bool {
+        self.drawn.get_mut().cursor.is_some_and(|c| c.blinks)
+    }
+
+    /// For the footer.
+    pub fn says(&self) -> Option<String> {
+        self.drawn.borrow().says.clone()
+    }
+
+    /// The keys go to something that is not in the picture.
+    pub fn is_elsewhere(&self) -> bool {
+        self.drawn.borrow().keys == Some(KeysGoTo::Elsewhere)
+    }
+
+    /// The pane and the tab have this room.
+    pub fn fit(&mut self, room: EditorRoom) {
+        if self.room != Some(room) {
+            self.room = Some(room);
+            self.pane.resize(room);
+        }
+    }
+
+    /// Sends what somebody typed.
+    pub fn send(&mut self, did: Did) {
+        let mut shown = self.pane.shown();
+        shown.is_new |= shown.trouble.take().is_some();
+        drop(shown);
+        match did {
+            Did::Text(text) => {
+                let keys = text.chars().map(String::from);
+                self.pane.send(Input::Keys(keys.collect()));
+            }
+            Did::Key(key) => self.pane.send(Input::Keys(vec![key.to_string()])),
+            Did::Paste(text) => {
+                let mut pieces = pieces(&text).peekable();
+                while let Some(piece) = pieces.next() {
+                    self.pane.send(Input::Paste {
+                        text: piece.to_owned(),
+                        is_last: pieces.peek().is_none(),
+                    });
+                }
+            }
+            Did::Chose(_) => {}
+        }
+        // Another client can have given the pane its size. Who types gets it back.
+        if let (Some(room), Body::Text(sheet)) = (self.room, &self.drawn.get_mut().body) {
+            let has = (usize::from(sheet.cols), sheet.rows.len());
+            if has != (room.size.cols.get().into(), room.size.rows.get().into()) {
+                self.pane.resize(room);
+            }
+        }
+    }
+
+    /// The left button. `is_there`: the press gave the keys to this pane, so Neovim gets it too.
+    pub fn drag(&mut self, spot: Spot, drag: &Drag, is_there: bool) {
+        let at = spot.at(drag.x, drag.y);
+        let action = match (drag.phase, self.held) {
+            (Phase::Down, _) if is_there => "press",
+            (Phase::Move, Some((grid, before))) if grid == spot.grid && before != at => "drag",
+            (Phase::Up, Some(_)) => "release",
+            _ => return,
+        };
+        self.held = match drag.phase {
+            Phase::Up => None,
+            _ => Some((spot.grid, at)),
+        };
+        self.mouse("left", action, spot.grid, at, drag.press_mods);
+    }
+
+    /// False: not by a whole notch yet.
+    pub fn wheel(&mut self, spot: Spot, event: &WheelEvent) -> bool {
+        self.wheel += match event.ticks {
+            Some(notches) if !event.precise => notches,
+            _ => event.dy / spot.cell.1 / NOTCH,
+        };
+        let notches = self.wheel.trunc();
+        self.wheel -= notches;
+        // Above 0 moves the text down, so what is before it comes.
+        let action = if notches > 0.0 { "up" } else { "down" };
+        let at = spot.at(event.x, event.y);
+        let count = (notches.abs() as usize).min(MOST_NOTCHES);
+        for _ in 0..count {
+            self.mouse("wheel", action, spot.grid, at, event.mods);
+        }
+        count > 0
+    }
+
+    fn mouse(&self, button: &str, action: &str, grid: u64, at: (u16, u16), held: Mods) {
+        let modifiers = [(held.shift, 'S'), (held.ctrl, 'C'), (held.alt, 'A')];
+        let modifiers = modifiers.iter().filter(|(is_held, _)| *is_held);
+        self.pane.send(Input::Mouse(Mouse {
+            button: button.to_owned(),
+            action: action.to_owned(),
+            modifier: modifiers.map(|(_, letter)| letter).collect(),
+            grid,
+            row: at.0,
+            col: at.1,
+        }));
+    }
+
+    /// The text of the pane, and its grid for the mouse.
+    pub fn view(&self, shows: &Shows) -> (El, Option<Spot>) {
+        let theme = shows.theme;
+        let mut drawn = self.drawn.borrow_mut();
+        let cursor = drawn.cursor;
+        let all = el().w_full().h_full();
+        let sheet = match &mut drawn.body {
+            Body::Nothing => return (all, None),
+            Body::Waits(says) => {
+                let line = |says: String, color| text(says).font(theme.font).color(rgb(color));
+                let why = "There is no picture yet. Neovim waits for a key.".to_owned();
+                let said = (!says.is_empty()).then(|| {
+                    let says = text(says.clone()).font(theme.text);
+                    says.color(rgb(theme.ink)).mt(8.0)
+                });
+                let hint = "Esc or Enter mostly ends that.".to_owned();
+                let lines = col().items_center().px(24.0).child(line(why, theme.ink));
+                let lines = lines.children(said);
+                let lines = lines.child(line(hint, theme.quiet).mt(8.0));
+                return (all.center().child(lines), None);
+            }
+            Body::Text(sheet) => sheet,
+        };
+        let [top, _, _, left] = ROOM;
+        let spot = sheet.spot((left, top), shows.cell);
+        let view = all.children(sheet.view((left, top), None, cursor, shows));
+        (view, Some(spot))
+    }
+
+    /// What is over the panes, from the lowest to the highest, each with its grid. `own`: where the pane is, when it
+    /// shows. `area`: that of the tab, which it is all placed in.
+    pub fn over(&self, own: Option<Rect>, area: Rect, shows: &Shows) -> Vec<(El, u64, Spot)> {
+        let own = own.map(|own| Rect {
+            x: own.x - area.x,
+            y: own.y - area.y,
+            ..own
+        });
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            ..area
+        };
+        let mut drawn = self.drawn.borrow_mut();
+        let Drawn {
+            floats,
+            messages,
+            cursor,
+            ..
+        } = &mut *drawn;
+        let theme = shows.theme;
+        let mut over = Vec::new();
+        for float in floats {
+            let pad = if float.has_ring { (0.0, 0.0) } else { PAD };
+            let size = (float.sheet.cols, float.sheet.rows.len() as u16);
+            let Some(place) = place(float.placed, size, pad, own, area, shows.cell) else {
+                continue;
+            };
+            let view =
+                card(place, theme).children(float.sheet.view(pad, Some(4.0), *cursor, shows));
+            over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
+        }
+        if let Some(sheet) = messages {
+            let from = (ROOM[3] - MARGIN, 8.0);
+            let height = sheet.rows.len() as f32 * shows.cell.1 + 2.0 * from.1;
+            let place = Rect {
+                x: area.x + MARGIN,
+                y: area.y + area.h - MARGIN - height,
+                w: area.w - 2.0 * MARGIN,
+                h: height,
+            };
+            let view = card(place, theme).children(sheet.view(from, None, *cursor, shows));
+            over.push((view, sheet.grid, sheet.spot(from, shows.cell)));
+        }
+        over
+    }
+
+    /// The text of the first row.
+    #[cfg(feature = "timing")]
+    pub fn first(&self) -> Option<String> {
+        match &self.drawn.borrow().body {
+            Body::Text(sheet) => Some(sheet.rows.first()?.text()),
+            Body::Nothing | Body::Waits(_) => None,
+        }
+    }
+}
+
+/// What floats, as the hints and the panel do.
+fn card(place: Rect, theme: &Theme) -> El {
+    el().absolute(place.x, place.y)
+        .size(place.w, place.h)
+        .radius(ROUND)
+        .clip_x()
+        .clip_y()
+        .fill(rgb(theme.surface))
+        .border(LINE, rgb(theme.line))
+        .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
+}
+
+/// Where a float is in the window. It stays in the area where it fits, and else begins at its left upper corner.
+/// `own`: the place of the pane. `None`: what it stands on does not show.
+fn place(
+    placed: Placed,
+    (cols, rows): (u16, u16),
+    pad: (f32, f32),
+    own: Option<Rect>,
+    area: Rect,
+    (w, h): (f32, f32),
+) -> Option<Rect> {
+    let [top, _, _, left] = ROOM;
+    let (x, y) = match placed.over {
+        Over::Area => (area.x, area.y),
+        Over::Window(_) => own.map(|own| (own.x, own.y + crate::layout::TITLE))?,
+    };
+    let size = (
+        f32::from(cols) * w + 2.0 * pad.0,
+        f32::from(rows) * h + 2.0 * pad.1,
+    );
+    let inside = |at: f32, size: f32, start: f32, room: f32| at.min(start + room - size).max(start);
+    Some(Rect {
+        x: inside(
+            x + left + placed.col as f32 * w - pad.0,
+            size.0,
+            area.x,
+            area.w,
+        ),
+        y: inside(
+            y + top + placed.row as f32 * h - pad.1,
+            size.1,
+            area.y,
+            area.h,
+        ),
+        w: size.0,
+        h: size.1,
+    })
+}
+
+/// Cut between two characters.
+fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let end = text.floor_char_boundary(PIECE);
+        let piece;
+        (piece, text) = text.split_at(end);
+        (!piece.is_empty()).then_some(piece)
+    })
+}
+
+impl Drawn {
+    fn take(&mut self, screen: &Screen, theme: &Theme) {
+        let pane = screen.pane();
+        let own = pane.grid.and_then(|id| Some((id, screen.grid(id)?)));
+        let floats = match pane.is_current {
+            true => screen.floats(),
+            false => Vec::new(),
+        };
+        let floats: Vec<_> = (floats.into_iter())
+            .filter_map(|(id, _)| Some((id, screen.placed(id)?, screen.grid(id)?)))
+            .collect();
+        let messages = (screen.message_rows().filter(|_| pane.is_current)).and_then(|messages| {
+            let all = screen.grid(screen::WHOLE)?.rows().len();
+            Some((
+                messages.grid,
+                screen.grid(messages.grid)?,
+                all - messages.row,
+            ))
+        });
+
+        // The same number can mean something else now, such as after another colour scheme.
+        let grids = (own.iter().map(|(_, grid)| *grid))
+            .chain(floats.iter().map(|(.., grid)| *grid))
+            .chain(messages.iter().map(|(_, grid, _)| *grid));
+        let mut looks = HashMap::new();
+        for cells in grids.flat_map(Grid::rows) {
+            for same in cells.chunk_by(|a, b| a.highlight == b.highlight) {
+                let id = same[0].highlight;
+                looks
+                    .entry(id)
+                    .or_insert_with(|| Meaning::of(id, screen, theme));
+            }
+        }
+        let is_same = |(id, look)| self.looks.get(id).is_none_or(|before| before == look);
+        let mut old: Vec<Sheet> = Vec::new();
+        if looks.iter().all(is_same) {
+            if let Body::Text(sheet) = std::mem::take(&mut self.body) {
+                old.push(sheet);
+            }
+            old.extend(self.floats.drain(..).map(|float| float.sheet));
+            old.extend(self.messages.take());
+        }
+        self.looks = looks;
+        let mut sheet = |id, grid: &Grid, count, has_ring| {
+            let at = old.iter().position(|sheet| sheet.grid == id);
+            let old = at.map(|at| old.swap_remove(at));
+            Sheet::new(id, grid, count, has_ring, old, &self.looks, theme)
+        };
+
+        self.body = match own {
+            Some((id, grid)) => Body::Text(sheet(id, grid, grid.rows().len(), false)),
+            None if pane.waits => Body::Waits(screen.messages().join("\n")),
+            None => Body::Nothing,
+        };
+        let is_command = screen.mode().starts_with("cmdline");
+        self.messages = messages.and_then(|(id, grid, count)| {
+            let sheet = sheet(id, grid, count, false);
+            (is_command || !sheet.says_nothing()).then_some(sheet)
+        });
+        self.floats = (floats.into_iter())
+            .filter_map(|(id, placed, grid)| {
+                let has_ring = has_ring(grid, &self.looks);
+                let is_veil = |cell: &screen::Cell| {
+                    cell.text.trim().is_empty() && self.looks[&cell.highlight].is_veil
+                };
+                if grid.rows().iter().flatten().all(is_veil) {
+                    return None;
+                }
+                Some(Float {
+                    placed,
+                    sheet: sheet(id, grid, grid.rows().len(), has_ring),
+                    has_ring,
+                })
+            })
+            .collect();
+        self.cursor = cursor(screen);
+        self.keys = Some(screen.keys_go_to());
+        self.says = says(screen);
+    }
+}
+
+/// Whether the cells at the edge are for a border: those of the upper row or the left column are its lines.
+fn has_ring(grid: &Grid, looks: &HashMap<u64, Meaning>) -> bool {
+    let is_frame = |cell: Option<&screen::Cell>| cell.is_some_and(|c| looks[&c.highlight].is_frame);
+    let rows = grid.rows();
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return false;
+    };
+    rows.len() > 2
+        && is_frame(first.first())
+        && is_frame(first.last())
+        && is_frame(last.first())
+        && is_frame(last.last())
+}
+
+/// `None`: Neovim shows none now.
+fn cursor(screen: &Screen) -> Option<At> {
+    if screen.is_busy() || !screen.pane().is_current {
+        return None;
+    }
+    let form = screen.cursor_form();
+    let number = |key| {
+        let value = form.and_then(|form| field(form, key)?.as_u64());
+        value.unwrap_or(0)
+    };
+    let shape = form.and_then(|form| field(form, "cursor_shape")?.as_str());
+    let screen::Cursor { grid, row, col } = screen.cursor();
+    Some(At {
+        grid,
+        row: u16::try_from(row).ok()?,
+        col: u16::try_from(col).ok()?,
+        shape: match shape {
+            Some("vertical") => CursorShape::Bar,
+            Some("horizontal") => CursorShape::Underline,
+            _ => CursorShape::Block,
+        },
+        blinks: number("blinkon") > 0 && number("blinkoff") > 0,
+    })
+}
+
+/// For the footer, as in the design: the mode, and the line and the column from 1.
+fn says(screen: &Screen) -> Option<String> {
+    let place = screen.viewport(screen.pane().grid?)?;
+    let count = |at: usize| Some(place.get(at)?.as_u64()? + 1);
+    let place = format!("{}:{}", count(4)?, count(5)?);
+    if !screen.pane().is_current {
+        return Some(place);
+    }
+    let mode = match screen.mode() {
+        mode if mode.starts_with("insert") || mode == "showmatch" => "Insert",
+        mode if mode.starts_with("visual") => "Visual",
+        mode if mode.starts_with("cmdline") => "Command",
+        "replace" => "Replace",
+        "terminal" => "Terminal",
+        _ => "Normal",
+    };
+    Some(format!("{mode}   {place}"))
+}
+
+impl Sheet {
+    /// The first `count` rows of a grid. What did not change keeps its drawing, also in another row.
+    fn new(
+        id: u64,
+        from: &Grid,
+        count: usize,
+        has_ring: bool,
+        old: Option<Sheet>,
+        looks: &HashMap<u64, Meaning>,
+        theme: &Theme,
+    ) -> Sheet {
+        let mut old: Vec<_> =
+            old.map_or(Vec::new(), |old| old.rows.into_iter().map(Some).collect());
+        let last = from.rows().len().saturating_sub(1);
+        let rows = from.rows().iter().take(count).enumerate();
+        let rows = rows.map(|(y, cells)| {
+            // A row of a border is not like the others.
+            let is_edge = has_ring && (y == 0 || y == last);
+            let is_it = |row: &Option<Row>| row.as_ref().is_some_and(|row| row.from == *cells);
+            let at = match old.get(y) {
+                Some(row) if is_it(row) => Some(y),
+                _ if is_edge => None,
+                _ => old.iter().position(is_it),
+            };
+            match at.and_then(|at| old[at].take()) {
+                Some(row) => row,
+                None => Row::new(cells, has_ring.then_some(is_edge), looks, theme),
+            }
+        });
+        let rows = rows.collect();
+        Sheet {
+            grid: id,
+            cols: u16::try_from(from.cols()).unwrap_or(u16::MAX),
+            rows,
+        }
+    }
+
+    /// Nothing that a person needs to read: the footer has the mode.
+    fn says_nothing(&self) -> bool {
+        self.rows.iter().all(|row| {
+            let says = row.text();
+            let says = says.trim();
+            says.is_empty() || (says.starts_with("-- ") && says.ends_with(" --"))
+        })
+    }
+
+    fn spot(&self, from: (f32, f32), cell: (f32, f32)) -> Spot {
+        Spot {
+            grid: self.grid,
+            size: (self.cols, self.rows.len() as u16),
+            from,
+            cell,
+        }
+    }
+
+    /// `inset`: a row with a colour behind all of it is round, and so far from the edges.
+    fn view(
+        &mut self,
+        (x, y): (f32, f32),
+        inset: Option<f32>,
+        cursor: Option<At>,
+        shows: &Shows,
+    ) -> Vec<El> {
+        let theme = shows.theme;
+        let look = Look {
+            font: theme.text,
+            cell: shows.cell,
+            behind: theme.surface,
+        };
+        let (w, h) = look.cell;
+        let bands = (self.rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let top = y + f32::from(at) * h;
+            let band = el()
+                .absolute(0.0, top)
+                .w_full()
+                .h(h)
+                .px(inset.unwrap_or(0.0));
+            let round = if inset.is_some() { ROUND_ROW } else { 0.0 };
+            let fill = el().w_full().h_full().radius(round).fill(rgb(row.band?));
+            Some(band.child(fill))
+        });
+        let mut all: Vec<El> = bands.collect();
+        let cursor = cursor.filter(|c| c.grid == self.grid);
+        let is_lit = shows.is_lit || !shows.has_keys;
+        let rows = (self.rows.iter_mut().zip(0..)).map(|(row, at)| {
+            let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
+                col: c.col,
+                shape: match shows.has_keys {
+                    true => c.shape,
+                    false => CursorShape::Hollow,
+                },
+                color: theme.cursor,
+            });
+            match &row.drawn {
+                Some((before, drawn)) if *before == cursor => drawn.clone(),
+                _ => {
+                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look));
+                    row.drawn = Some((cursor, drawn.clone()));
+                    drawn
+                }
+            }
+        });
+        let mut cells = grid(self.cols, w, h, rows.collect()).color(rgb(theme.ink));
+        let mut composed = None;
+        if let Some(c) = cursor.filter(|_| shows.has_keys) {
+            // The window of the input method goes there.
+            cells = cells.grid_caret(c.col, c.row).ime_cursor();
+            composed = unfinished(shows, look.font, (c.col, c.row), (x, y));
+        }
+        all.push(cells.absolute(x, y));
+        all.extend(composed);
+        all
+    }
+}
+
+impl Row {
+    /// `ring`: in a grid with a border, whether this is its first or last row.
+    fn new(
+        from: &[screen::Cell],
+        ring: Option<bool>,
+        looks: &HashMap<u64, Meaning>,
+        theme: &Theme,
+    ) -> Row {
+        let look = |cell: &screen::Cell| looks[&cell.highlight];
+        let mut banded = from.iter().filter(|cell| look(cell).is_band);
+        let band = match banded.clone().count() * 2 > from.len() {
+            true => banded.next_back().and_then(|cell| look(cell).background),
+            false => None,
+        };
+        let last = from.len().saturating_sub(1);
+        let cells = from.iter().enumerate().map(|(at, cell)| {
+            let look = look(cell);
+            let is_line = ring.is_some_and(|is_edge| is_edge || at == 0 || at == last)
+                && look.is_frame
+                && cell
+                    .text
+                    .chars()
+                    .all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
+            Cell {
+                text: if is_line {
+                    String::new()
+                } else {
+                    cell.text.clone()
+                },
+                width: match from.get(at + 1) {
+                    Some(next) if next.text.is_empty() => Width::Wide,
+                    _ => Width::Narrow,
+                },
+                color: look.color.unwrap_or(theme.ink),
+                background: match look.background {
+                    Some(color) if band != Some(color) => color,
+                    _ => theme.surface,
+                },
+                line_color: look.line_color,
+                bold: look.is_bold(),
+                italic: look.is_italic(),
+                faint: false,
+                inverse: false,
+                invisible: false,
+                strikethrough: look.underline.through,
+                underline: look.underline.under,
+            }
+        });
+        Row {
+            cells: cells.collect(),
+            from: from.to_vec(),
+            band,
+            drawn: None,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.from.iter().map(|cell| cell.text.as_str()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::{Typed, typed};
+    use rune::{Key, KeyEvent};
+
+    #[test]
+    fn neovim_gets_the_keys_of_every_layout_in_its_notation() {
+        let text = |text: &str| Key::Text(text.to_owned());
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::NONE
+        };
+        let altgr = ctrl | Mods::ALT;
+        for (key, mods, notation) in [
+            (text("a"), Mods::NONE, "a"),
+            (text("A"), Mods::SHIFT, "A"),
+            (text("?"), Mods::SHIFT, "?"),
+            (text("<"), Mods::NONE, "<lt>"),
+            (text(" "), Mods::NONE, "<Space>"),
+            (text("ü"), Mods::NONE, "ü"),
+            (text("Ä"), Mods::SHIFT, "Ä"),
+            (text("ß"), Mods::NONE, "ß"),
+            // A German keyboard has them there.
+            (text("/"), Mods::SHIFT, "/"),
+            (text("{"), altgr, "{"),
+            (text("|"), altgr, "|"),
+            (text("€"), altgr, "€"),
+            (Key::Command('w'), ctrl, "<C-w>"),
+            (Key::Command('r'), ctrl | Mods::SHIFT, "<C-S-r>"),
+            (Key::Escape, Mods::NONE, "<Esc>"),
+            (Key::Tab, Mods::SHIFT, "<S-Tab>"),
+            (Key::Right, ctrl, "<C-Right>"),
+            (Key::Function(5), Mods::NONE, "<F5>"),
+        ] {
+            let (pane, mut reader) = stream::halves();
+            Editor::new(pane).send(match typed(&KeyEvent { key, mods }) {
+                Some(Typed::Key(key)) => Did::Key(key),
+                Some(Typed::Text(text)) => Did::Text(text),
+                other => panic!("{notation}: {other:?}"),
+            });
+            let heard = reader.heard();
+            let [Input::Keys(names)] = &heard[..] else {
+                panic!("{heard:?}")
+            };
+            let keys: String = (names.iter())
+                .map(|name| kea_nvim::keys::named(name))
+                .collect();
+            assert_eq!(keys, notation);
+        }
+    }
+
+    #[test]
+    fn a_long_paste_goes_in_pieces_that_make_the_same_text() {
+        // The end of a piece would be in the middle of a character.
+        let text = "ä€".repeat(PIECE);
+        let pieces: Vec<_> = pieces(&text).collect();
+        assert!(pieces.iter().all(|piece| piece.len() <= PIECE));
+        assert_eq!(pieces.concat(), text);
+    }
+
+    #[test]
+    fn a_float_stands_where_the_server_says_and_inside_of_the_tab() {
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 600.0,
+        };
+        let own = Rect {
+            x: 500.0,
+            w: 500.0,
+            ..area
+        };
+        let at = |over, row, col, size, own| {
+            let placed = Placed { over, row, col };
+            place(placed, size, (0.0, 0.0), own, area, (8.0, 20.0))
+        };
+        let corner = |place: Option<Rect>| place.map(|place| (place.x, place.y));
+        let window = Over::Window(2);
+        // One on the pane is below its title. One on the whole screen does not know the pane.
+        let place = at(window, 1.0, 2.0, (10, 5), Some(own));
+        assert_eq!(corner(place), Some((530.0, 68.0)));
+        let place = at(Over::Area, 1.0, 2.0, (10, 5), Some(own));
+        assert_eq!(corner(place), Some((30.0, 30.0)));
+        // At the edge it moves inside. One that is too large begins at the corner, and is cut at the end.
+        let place = at(window, 27.0, 50.0, (20, 5), Some(own));
+        assert_eq!(corner(place), Some((840.0, 500.0)));
+        let place = at(window, 3.0, 0.0, (200, 50), Some(own));
+        assert_eq!(corner(place), Some((0.0, 0.0)));
+        // The pane is behind a zoomed one.
+        assert_eq!(at(window, 1.0, 1.0, (5, 5), None), None);
+        assert!(at(Over::Area, 1.0, 1.0, (5, 5), None).is_some());
+    }
+}
