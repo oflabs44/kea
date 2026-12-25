@@ -15,8 +15,8 @@ use kea_client::{
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
-    Phase, PointerButton, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon,
-    row, spacer, text,
+    Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
+    col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -40,7 +40,7 @@ use crate::panel::{Choice, Lists, Panel};
 use crate::running::{Running, What};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
-use crate::terminal::{Shows, Terminal};
+use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, ROUND_ROW, Theme};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
@@ -1766,9 +1766,16 @@ impl Window {
         }
     }
 
-    /// The left button on a terminal.
-    fn select(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
-        if drag.phase == Phase::Down {
+    /// A button on a terminal. All but the left one are only for a program that asked for the mouse.
+    fn press(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
+        let mouse = Mouse::new(drag, tx.button(), tx.mods());
+        let is_heard = match self.what(pane) {
+            Some(What::Terminal(terminal)) => {
+                mouse.button == PointerButton::Primary || terminal.gives_mouse(mouse.has_shift)
+            }
+            _ => false,
+        };
+        if drag.phase == Phase::Down && is_heard {
             self.stop();
             if let Some(tab) = self.at() {
                 self.click(tab, Some(pane), tx);
@@ -1779,7 +1786,7 @@ impl Window {
         let Some(What::Terminal(terminal)) = self.what(pane) else {
             return;
         };
-        let (step, text) = terminal.drag(&drag.into(), cell, now);
+        let (step, text) = terminal.drag(&mouse, cell, now);
         if let Some(text) = text {
             // Where the system has such a clipboard, as on Linux. The middle button pastes it.
             tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -1790,6 +1797,17 @@ impl Window {
         if !step.changed {
             tx.live_only();
         }
+    }
+
+    /// The mouse moved over a terminal, without a button.
+    fn hover(&mut self, pane: On<PaneId>, event: PointerEvent, tx: &mut Tx) {
+        let cell = cell(self.theme.mono);
+        if !event.pressing
+            && let Some(What::Terminal(terminal)) = self.what(pane)
+        {
+            terminal.hover((event.x, event.y), tx.mods(), cell);
+        }
+        tx.live_only();
     }
 
     /// Copies what is selected in the pane that has the keys.
@@ -2020,13 +2038,22 @@ impl Window {
             match &running.what {
                 What::Terminal(terminal) => {
                     let is_calm = shows.is_calm;
-                    let body = match terminal.has_mouse() {
-                        true => body.cursor(Cursor::Text),
-                        false => body,
+                    let body = match terminal.gives_mouse(false) {
+                        true => body.on_pointer_move_local(move |s: &mut Window, event, tx| {
+                            s.hover(id, event, tx)
+                        }),
+                        false => body.cursor(Cursor::Text),
                     };
                     body.key("text")
                         .fill(rgb(terminal.background()))
-                        .on_drag(move |s: &mut Window, drag, tx| s.select(id, drag, tx))
+                        .pointer_buttons([
+                            PointerButton::Primary,
+                            PointerButton::Middle,
+                            PointerButton::Secondary,
+                            PointerButton::Back,
+                            PointerButton::Forward,
+                        ])
+                        .on_drag(move |s: &mut Window, drag, tx| s.press(id, drag, tx))
                         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
                             s.wheel(id, None, &event, is_calm, tx)
                         })

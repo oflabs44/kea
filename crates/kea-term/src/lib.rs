@@ -8,6 +8,7 @@
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
 mod keys;
+mod mouse;
 mod select;
 mod view;
 
@@ -18,6 +19,7 @@ use std::ptr;
 use libghostty_vt_sys as ffi;
 
 pub use keys::{Key, without_keys};
+pub use mouse::{MouseAction, MouseButton, MouseEvent};
 pub use view::{Cell, Colors, Cursor, CursorShape, Rgb, Underline, View, WheelTo, Width};
 
 /// The most rows that are kept from before the screen. The library drops a whole page at once, so
@@ -600,6 +602,12 @@ impl Modes {
                 b"[?2027h" | b"[?2027l" => &mut before,
                 // The alternate screen is entered on its own, and 1048 would save the cursor.
                 b"[?47h" | b"[?1047h" | b"[?1048h" | b"[?1049h" => continue,
+                // Of the forms for the mouse, the last one counts. The library gives them by their number, but
+                // programs that ask for both this one and 1006 want 1006.
+                b"[?1015h" => {
+                    after.splice(0..0, *b"\x1b[?1015h");
+                    continue;
+                }
                 _ => &mut after,
             };
             to.push(0x1b);

@@ -4,8 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kea_client::Size;
-use kea_term::{Cell, CursorShape, Rgb, WheelTo};
-use rune::{Drag, El, GridRow, Phase, Shape, TextStyle, WheelEvent, el, grid, text};
+use kea_term::{Cell, CursorShape, MouseAction, MouseButton, MouseEvent, Rgb, WheelTo};
+use rune::{
+    Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, el,
+    grid, text,
+};
 
 use crate::draw::{self, Cursor, Look, Selected, rgb};
 use crate::glide::{Glide, NOTCH, Step};
@@ -17,8 +20,11 @@ use crate::select::{Place, Unit};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
-/// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
-const MOST_ARROWS: usize = 10;
+/// The most arrow keys, or steps of the wheel, for one event, so that a flick does not flood a program.
+const MOST_STEPS: usize = 10;
+/// After so many seconds without an event, the next one of a trackpad is a new gesture, also where the system does not
+/// say that it began.
+const PAUSE: f64 = 0.2;
 /// A press that moves less than this, in points, is a click.
 const CLICK: f32 = 4.0;
 /// The rows in a second when a drag is one row over the edge, and the most. Further out it is more than evenly
@@ -32,14 +38,58 @@ pub struct Terminal {
     size: Option<Size>,
     /// As its program reported it, or empty.
     folder: String,
-    /// The part of an arrow key that the wheel moved and that was not sent yet.
-    wheel: f32,
-    /// The program wants the mouse.
-    takes_mouse: bool,
+    wheel: Wheel,
+    button: Button,
+    /// The cell where the program heard last of the mouse: the column and the row.
+    pointed: (f32, f32),
     /// The size of a cell when the mouse was last here.
     cell: (f32, f32),
     drawn: RefCell<Drawn>,
     bar: ScrollBar,
+}
+
+/// A button of the mouse that went down in the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    /// None, or it is for Kea, which selects with it ([`Shown::held`]).
+    Kea,
+    /// It is down, and the program heard of it. So it hears of all until it is up, also outside the pane.
+    Program(MouseButton),
+}
+
+/// The wheel or the trackpad over the pane.
+struct Wheel {
+    /// Who has the gesture. `None`: it was for somebody who does not take it any more, so its rest is for nobody.
+    to: Option<WheelTo>,
+    /// The time of the last event.
+    at: f64,
+    /// The parts of a step that were not sent yet: to the side, and up.
+    rest: [f32; 2],
+}
+
+impl Wheel {
+    /// Whether this event is for `to`, who would get a new gesture now.
+    fn turns(&mut self, event: &WheelEvent, to: WheelTo, now: f64) -> bool {
+        let begins = event.phase == GesturePhase::Began && !event.momentum;
+        let is_new = !event.precise || begins || now - self.at > PAUSE;
+        self.at = now;
+        if self.to != Some(to) {
+            self.rest = [0.0; 2];
+            self.to = is_new.then_some(to);
+        }
+        self.to.is_some()
+    }
+
+    /// The whole steps to the side and up, with these.
+    fn steps(&mut self, more: [f32; 2]) -> [f32; 2] {
+        let mut steps = [0.0; 2];
+        for ((rest, more), steps) in self.rest.iter_mut().zip(more).zip(&mut steps) {
+            *rest += more;
+            *steps = rest.trunc();
+            *rest -= *steps;
+        }
+        steps
+    }
 }
 
 /// The terminal as it was last drawn.
@@ -65,9 +115,12 @@ struct Row {
 
 type Marks = (Option<Cursor>, Option<Selected>);
 
-/// The left button on the pane, in points from its corner.
+/// A button on the pane, in points from its corner.
 pub struct Mouse {
     pub phase: Phase,
+    pub button: PointerButton,
+    /// The keys that are held now.
+    pub mods: Mods,
     pub at: (f32, f32),
     /// Where the button went down.
     pub from: (f32, f32),
@@ -76,10 +129,12 @@ pub struct Mouse {
     pub has_shift: bool,
 }
 
-impl From<&Drag> for Mouse {
-    fn from(drag: &Drag) -> Mouse {
+impl Mouse {
+    pub fn new(drag: &Drag, button: PointerButton, mods: Mods) -> Mouse {
         Mouse {
             phase: drag.phase,
+            button,
+            mods,
             at: (drag.x, drag.y),
             from: (drag.x - drag.dx, drag.y - drag.dy),
             clicks: drag.clicks,
@@ -110,8 +165,13 @@ impl Terminal {
             pane,
             size: None,
             folder: String::new(),
-            wheel: 0.0,
-            takes_mouse: false,
+            wheel: Wheel {
+                to: None,
+                at: 0.0,
+                rest: [0.0; 2],
+            },
+            button: Button::Kea,
+            pointed: (0.0, 0.0),
             cell: (1.0, 1.0),
             drawn: RefCell::default(),
             bar: ScrollBar::default(),
@@ -129,7 +189,6 @@ impl Terminal {
         }
         let new = (shown.contact.clone(), shown.trouble.clone());
         self.folder = shown.screen.folder().unwrap_or_default();
-        self.takes_mouse = shown.screen.wheel_to() == Ok(WheelTo::Mouse);
         let drawn = self.drawn.get_mut();
         let size = drawn.size;
         if drawn.glide.rests() {
@@ -219,14 +278,104 @@ impl Terminal {
         self.pane.shown().selected().ok().flatten()
     }
 
-    /// The mouse is for Kea, and not for the program.
-    pub fn has_mouse(&self) -> bool {
-        !self.takes_mouse
+    /// The mouse is for the program, which asked for it. Not with Shift, and not while one reads earlier rows, which
+    /// the program does not know.
+    pub fn gives_mouse(&self, has_shift: bool) -> bool {
+        let shown = self.pane.shown();
+        !has_shift
+            && shown.contact == Contact::Showing
+            && shown.screen.wheel_to() == Ok(WheelTo::Mouse)
+            && shown.is_at_end()
     }
 
-    /// The left button. `cell`: the size of one. Also gives what somebody selected, when the button is up.
+    /// Tells the program what the mouse did here, in points from the corner of the pane.
+    fn report(&mut self, actions: Vec<MouseAction>, (x, y): (f32, f32), held: Mods) {
+        if self.pane.shown().contact != Contact::Showing {
+            return;
+        }
+        let [top, _, _, left] = ROOM;
+        let (w, h) = self.cell;
+        let at = (
+            (x - left) / w,
+            (y - top) / h - self.drawn.get_mut().up as f32,
+        );
+        let cell = (at.0.floor(), at.1.floor());
+        let is_there = std::mem::replace(&mut self.pointed, cell) == cell;
+        if is_there && matches!(actions[..], [MouseAction::Move(_)]) {
+            return;
+        }
+        let event = |action| MouseEvent {
+            action,
+            at,
+            shift: held.shift,
+            ctrl: held.ctrl,
+            alt: held.alt,
+        };
+        self.pane.mouse(actions.into_iter().map(event).collect());
+    }
+
+    /// The mouse moved here without a button.
+    pub fn hover(&mut self, at: (f32, f32), held: Mods, cell: (f32, f32)) {
+        self.cell = cell;
+        if self.gives_mouse(held.shift) {
+            self.report(vec![MouseAction::Move(None)], at, held);
+        }
+    }
+
+    /// The point is on the screen of the program, or in the room around it. Not where a smaller window on the same
+    /// pane leaves the rest of this one empty.
+    fn is_on_screen(&mut self, (x, y): (f32, f32)) -> bool {
+        let (cols, rows) = self.drawn.get_mut().size;
+        let [top, right, bottom, left] = ROOM;
+        let (w, h) = self.cell;
+        x < left + f32::from(cols + 1) * w + right && y < top + f32::from(rows + 1) * h + bottom
+    }
+
+    /// A button for the program. False: it is for Kea.
+    fn give(&mut self, mouse: &Mouse) -> bool {
+        let action = match (mouse.phase, self.button) {
+            (Phase::Down, _) => {
+                self.button = Button::Kea;
+                let Some(button) = button(mouse.button) else {
+                    return false;
+                };
+                if !self.gives_mouse(mouse.has_shift) {
+                    return false;
+                }
+                self.pane.shown().unselect();
+                if !self.is_on_screen(mouse.at) {
+                    return true;
+                }
+                self.button = Button::Program(button);
+                MouseAction::Press(button)
+            }
+            (_, Button::Kea) => return false,
+            (Phase::Move, Button::Program(button)) => MouseAction::Move(Some(button)),
+            (Phase::Up, Button::Program(button)) => {
+                self.button = Button::Kea;
+                MouseAction::Release(button)
+            }
+        };
+        self.report(vec![action], mouse.at, mouse.mods);
+        true
+    }
+
+    /// A button. `cell`: the size of one. Also gives what somebody selected, when the button is up.
     pub fn drag(&mut self, mouse: &Mouse, cell: (f32, f32), now: f64) -> (Step, Option<String>) {
         self.cell = cell;
+        if self.give(mouse) {
+            let changed = mouse.phase == Phase::Down;
+            return (
+                Step {
+                    changed,
+                    ..Step::default()
+                },
+                None,
+            );
+        }
+        if mouse.button != PointerButton::Primary {
+            return (Step::default(), None);
+        }
         let [top, _, _, left] = ROOM;
         let [at, from] = [mouse.at, mouse.from].map(|(x, y)| (x - left, y - top));
         let did = match mouse.phase {
@@ -265,12 +414,8 @@ impl Terminal {
     fn press(&mut self, mouse: &Mouse, at: (f32, f32)) -> Result<(), kea_term::Error> {
         let place = self.under(at);
         let mut shown = self.pane.shown();
-        if self.takes_mouse && !mouse.has_shift {
-            shown.unselect();
-            return Ok(());
-        }
         // With a program that has the mouse, Shift only says that this is for Kea.
-        let extends = mouse.has_shift && !self.takes_mouse;
+        let extends = mouse.has_shift && shown.screen.wheel_to() != Ok(WheelTo::Mouse);
         shown.press(place, Unit::of(mouse.clicks), extends, at)
     }
 
@@ -317,20 +462,33 @@ impl Terminal {
         is_showing: bool,
         now: f64,
     ) -> Step {
-        let to = self.pane.shown().screen.wheel_to();
+        let Ok(mut to) = self.pane.shown().screen.wheel_to() else {
+            return Step::default();
+        };
+        let mut event = *event;
+        if to == WheelTo::Mouse && !self.gives_mouse(event.mods.shift) {
+            to = WheelTo::Rows;
+            // With Shift, the system turns the wheel to the side.
+            if event.mods.shift && event.dy == 0.0 {
+                event.dy = event.unrouted_dy.unwrap_or(event.dx);
+                event.ticks = event.ticks.filter(|ticks| *ticks != 0.0).or(event.ticks_x);
+            }
+        }
+        if !self.wheel.turns(&event, to, now) {
+            return Step::default();
+        }
+        let ticks = |ticks: Option<f32>| ticks.filter(|_| !event.precise);
         match to {
-            Ok(WheelTo::Rows) => {
+            WheelTo::Rows => {
                 let glide = &mut self.drawn.get_mut().glide;
-                glide.moved(event, height, is_calm, now);
+                glide.moved(&event, height, is_calm, now);
                 return self.glide_on(now);
             }
-            Ok(WheelTo::Arrows) => {
-                let ticks = event.ticks.filter(|_| !event.precise);
-                self.wheel += ticks.map_or(event.dy / height, |ticks| ticks * NOTCH);
-                let rows = self.wheel.trunc();
-                self.wheel -= rows;
+            WheelTo::Arrows => {
+                let up = ticks(event.ticks).map_or(event.dy / height, |ticks| ticks * NOTCH);
+                let [_, rows] = self.wheel.steps([0.0, up]);
                 let name = if rows > 0.0 { "up" } else { "down" };
-                let count = (rows.abs() as usize).min(MOST_ARROWS);
+                let count = (rows.abs() as usize).min(MOST_STEPS);
                 if count > 0
                     && let Ok(key) = name.parse::<kea_term::Key>()
                 {
@@ -340,8 +498,24 @@ impl Terminal {
                     );
                 }
             }
-            // Programs do not get the mouse yet.
-            Ok(WheelTo::Mouse) | Err(_) => {}
+            // A notch is one step, and so is the height of a row on a trackpad, both ways.
+            WheelTo::Mouse => {
+                let side = ticks(event.ticks_x).unwrap_or(event.dx / height);
+                let up = ticks(event.ticks).unwrap_or(event.dy / height);
+                let [side, up] = self.wheel.steps([side, up]);
+                let mut steps = Vec::new();
+                for (count, before, after) in [
+                    (side, MouseButton::WheelLeft, MouseButton::WheelRight),
+                    (up, MouseButton::WheelUp, MouseButton::WheelDown),
+                ] {
+                    let button = if count > 0.0 { before } else { after };
+                    let count = (count.abs() as usize).min(MOST_STEPS);
+                    steps.extend(vec![MouseAction::Press(button); count]);
+                }
+                if !steps.is_empty() {
+                    self.report(steps, (event.x, event.y), event.mods);
+                }
+            }
         }
         Step::default()
     }
@@ -548,6 +722,17 @@ pub fn unfinished(
     Some(says.absolute(x + f32::from(col) * w, y + f32::from(row) * h))
 }
 
+fn button(button: PointerButton) -> Option<MouseButton> {
+    Some(match button {
+        PointerButton::Primary => MouseButton::Left,
+        PointerButton::Middle => MouseButton::Middle,
+        PointerButton::Secondary => MouseButton::Right,
+        PointerButton::Back => MouseButton::Back,
+        PointerButton::Forward => MouseButton::Forward,
+        _ => return None,
+    })
+}
+
 /// The columns of this row between two places.
 fn columns((from, to): (Place, Place), row: i64, cols: u16) -> Option<(u16, u16)> {
     let start = Place { row, col: 0 }.max(from);
@@ -621,7 +806,7 @@ mod tests {
     /// has the ones before.
     struct Back {
         terminal: Terminal,
-        _reader: crate::pane::Reader,
+        reader: crate::pane::Reader,
         now: f64,
         /// The number of the first line on the screen.
         first: usize,
@@ -643,7 +828,7 @@ mod tests {
             terminal.take();
             Back {
                 terminal,
-                _reader: reader,
+                reader,
                 now: 1.0,
                 first,
                 late,
@@ -661,6 +846,7 @@ mod tests {
             let mut event = WheelEvent::default();
             (event.dy, event.precise) = (down, true);
             (event.phase, event.time) = (phase, Some(self.now));
+            (event.x, event.y) = (ROOM[3], ROOM[0]);
             self.terminal.wheel(&event, HEIGHT, false, true, self.now);
         }
 
@@ -895,6 +1081,8 @@ mod tests {
         };
         let mouse = Mouse {
             phase,
+            button: PointerButton::Primary,
+            mods: Mods::default(),
             at,
             from,
             clicks,
@@ -1020,13 +1208,136 @@ mod tests {
     #[test]
     fn shift_selects_when_a_program_has_the_mouse() {
         let mut back = says("one two\x1b[?1000h\x1b[?1006h");
-        assert!(!back.terminal.has_mouse());
+        assert!(back.terminal.gives_mouse(false));
         assert_eq!(drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, false), None);
         let one = drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, true);
         assert_eq!(one.as_deref(), Some("one"));
         // Again: a new one, and not more of the one before.
         let two = drags(&mut back, (0.5, 4.0), (0.5, 7.0), 1, true);
         assert_eq!(two.as_deref(), Some("two"));
+    }
+
+    const ASKS: &str = "\x1b[?1003h\x1b[?1006h";
+
+    fn heard(back: &mut Back) -> String {
+        back.reader.heard().1.replace('\x1b', "")
+    }
+
+    /// The mouse without a button, in a cell.
+    fn hovers(back: &mut Back, row: f32, col: f32) {
+        let [top, _, _, left] = ROOM;
+        let at = (left + col * 10.0, top + row * HEIGHT);
+        back.terminal.hover(at, Mods::default(), (10.0, HEIGHT));
+    }
+
+    #[test]
+    fn a_program_that_asks_gets_the_button_until_it_is_up() {
+        let mut back = says(&format!("one two{ASKS}"));
+        let one = drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, true);
+        assert_eq!((one.as_deref(), &*heard(&mut back)), (Some("one"), ""));
+        // Its press ends the selection. The release is far outside.
+        button(&mut back, Phase::Down, (1.5, 2.5), 1, false);
+        assert_eq!(back.terminal.selected(), None);
+        button(&mut back, Phase::Move, (1.6, 2.6), 1, false);
+        button(&mut back, Phase::Move, (1.5, 3.5), 1, false);
+        assert_eq!(heard(&mut back), "[<0;3;2M[<32;4;2M");
+        button(&mut back, Phase::Up, (90.0, -20.0), 1, false);
+        assert_eq!(heard(&mut back), "[<0;1;24m");
+        // In the room beside the text, it is the nearest cell. Where this terminal ends, there is nobody.
+        button(&mut back, Phase::Down, (-0.3, -1.0), 1, false);
+        button(&mut back, Phase::Up, (-0.3, -1.0), 1, false);
+        assert_eq!(heard(&mut back), "[<0;1;1M[<0;1;1m");
+        drags(&mut back, (40.0, 90.0), (3.5, 3.5), 1, false);
+        assert_eq!(heard(&mut back), "");
+        // It gives the mouse back during a drag: Kea does not begin in the middle of it.
+        button(&mut back, Phase::Down, (0.5, 0.0), 1, false);
+        heard(&mut back);
+        back.writes("\x1b[?1003l");
+        button(&mut back, Phase::Move, (0.5, 5.0), 1, false);
+        assert_eq!(button(&mut back, Phase::Up, (0.5, 5.0), 1, false), None);
+        assert_eq!(heard(&mut back), "");
+        assert!(drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, false).is_some());
+    }
+
+    #[test]
+    fn movement_that_waits_is_only_the_newest_and_stays_in_its_order() {
+        let mut back = says(ASKS);
+        for col in 1..50 {
+            hovers(&mut back, 0.5, col as f32);
+        }
+        button(&mut back, Phase::Down, (0.5, 50.0), 1, false);
+        for col in 51..60 {
+            button(&mut back, Phase::Move, (0.5, col as f32), 1, false);
+        }
+        button(&mut back, Phase::Up, (0.5, 60.0), 1, false);
+        hovers(&mut back, 0.5, 61.0);
+        let all = "[<35;50;1M[<0;51;1M[<32;60;1M[<0;61;1m[<35;62;1M";
+        assert_eq!(heard(&mut back), all);
+        hovers(&mut back, 0.5, 62.0);
+        assert_eq!(heard(&mut back), "[<35;63;1M");
+    }
+
+    fn notch(back: &mut Back, ticks: f32, shift: bool) {
+        let mut event = WheelEvent::default();
+        (event.x, event.y) = (ROOM[3], ROOM[0]);
+        event.ticks = Some(ticks);
+        match shift {
+            true => (event.dx, event.unrouted_dy) = (ticks * 40.0, Some(ticks * 40.0)),
+            false => event.dy = ticks * 40.0,
+        }
+        event.mods.shift = shift;
+        (back.terminal).wheel(&event, HEIGHT, false, true, back.now);
+    }
+
+    #[test]
+    fn the_wheel_goes_to_the_program_in_whole_steps() {
+        let mut back = says(ASKS);
+        notch(&mut back, 1.0, false);
+        notch(&mut back, -2.0, false);
+        assert_eq!(heard(&mut back), "[<64;1;1M[<65;1;1M[<65;1;1M");
+        // A quarter of a row each time.
+        back.finger(0.0, GesturePhase::Began);
+        for _ in 0..12 {
+            back.finger(HEIGHT / 4.0, GesturePhase::Moved);
+        }
+        assert_eq!(heard(&mut back), "[<64;1;1M".repeat(3));
+        back.finger(HEIGHT * 1000.0, GesturePhase::Moved);
+        assert_eq!(heard(&mut back), "[<64;1;1M".repeat(MOST_STEPS));
+    }
+
+    #[test]
+    fn the_rest_of_a_flick_is_for_nobody_else() {
+        let mut back = says("\x1b[?1049h");
+        back.finger(0.0, GesturePhase::Began);
+        back.finger(HEIGHT, GesturePhase::Moved);
+        assert_eq!(heard(&mut back), "[A");
+        // The program ends, and the next one asks for the mouse.
+        for next in ["\x1b[?1049l", ASKS] {
+            back.writes(next);
+            back.finger(HEIGHT, GesturePhase::Moved);
+            assert_eq!(heard(&mut back), "");
+            assert!(back.terminal.drawn.get_mut().glide.rests());
+        }
+        back.finger(0.0, GesturePhase::Began);
+        back.finger(HEIGHT, GesturePhase::Moved);
+        assert_eq!(heard(&mut back), "[<64;1;1M");
+    }
+
+    #[test]
+    fn with_shift_the_wheel_scrolls_back_and_the_program_waits_until_the_end() {
+        let mut back = Back::new(1000, 1);
+        back.writes(ASKS);
+        notch(&mut back, 1.0, true);
+        while back.frame().1 {}
+        assert!(back.frame().0 < 1000.0);
+        // Kea has the mouse, for text that the program does not know.
+        assert!(!back.terminal.gives_mouse(false));
+        assert!(drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, false).is_some());
+        notch(&mut back, -1.0, false);
+        while back.frame().1 {}
+        assert_eq!((back.frame().0, &*heard(&mut back)), (1000.0, ""));
+        notch(&mut back, -1.0, false);
+        assert_eq!(heard(&mut back), "[<65;1;1M");
     }
 
     #[test]

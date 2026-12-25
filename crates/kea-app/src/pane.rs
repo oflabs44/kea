@@ -12,7 +12,7 @@ use std::time::Duration;
 use kea_client::{
     Before, Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream,
 };
-use kea_term::{Colors, Screen, View};
+use kea_term::{Colors, MouseAction, MouseEvent, Screen, View};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -340,7 +340,7 @@ impl Shown {
         }
     }
 
-    fn is_at_end(&self) -> bool {
+    pub fn is_at_end(&self) -> bool {
         let is_at_end = |[above, shown, all]: [u64; 3]| above + shown >= all;
         self.place().is_ok_and(is_at_end)
     }
@@ -423,11 +423,31 @@ fn parts(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// has marks around it only for a program that knows them, and without them a shell runs each line.
 pub type Encode = Box<dyn FnOnce(&Screen) -> Result<Vec<u8>, kea_term::Error> + Send>;
 
+/// Where the mouse was last. Until it is sent, a newer place takes its place, so that movement does not pile up
+/// on a slow link.
+type Moved = Arc<Mutex<Option<MouseEvent>>>;
+
+/// So many bytes can be on their way before a movement waits.
+const MOVES_AHEAD: u64 = 256;
+
 /// What the window tells the pane.
 pub enum Tell {
     Input(Encode),
+    /// The mouse moved over the program.
+    Moved(Moved),
     /// The window cannot draw it, for this reason. This ends the stream.
     Failed(String),
+}
+
+impl Tell {
+    /// What the program gets.
+    fn bytes(self, screen: &Screen) -> Result<Vec<u8>, kea_term::Error> {
+        match self {
+            Tell::Input(encode) => encode(screen),
+            Tell::Moved(moved) => screen.mouse(lock(&moved).take().as_slice()),
+            Tell::Failed(_) => Ok(Vec::new()),
+        }
+    }
 }
 
 /// The half of the window. With it, the stream ends.
@@ -436,6 +456,7 @@ pub struct Pane {
     /// Somebody scrolls back, and needs earlier rows. Or the picture lacks some.
     asks: Arc<Notify>,
     tell: mpsc::UnboundedSender<Tell>,
+    moved: Moved,
     size: watch::Sender<Option<Size>>,
 }
 
@@ -469,6 +490,7 @@ impl Pane {
             shown,
             asks,
             tell,
+            moved: Moved::default(),
             size,
         };
         Ok((pane, reader))
@@ -504,6 +526,23 @@ impl Pane {
         let _ = self.tell.send(what);
     }
 
+    /// What the mouse did over the program.
+    pub fn mouse(&mut self, events: Vec<MouseEvent>) {
+        if let [event] = events[..]
+            && let MouseAction::Move(_) = event.action
+        {
+            let waits = lock(&self.moved).replace(event).is_some();
+            // Nobody else has it when the connection was lost before it was sent.
+            if !waits || Arc::strong_count(&self.moved) == 1 {
+                self.tell(Tell::Moved(self.moved.clone()));
+            }
+            return;
+        }
+        // A movement after this must not come before it.
+        self.moved = Moved::default();
+        self.tell(Tell::Input(Box::new(move |screen| screen.mouse(&events))));
+    }
+
     /// Shows in the pane what went wrong.
     pub fn trouble(&self) -> impl FnOnce(String) + Send + use<> {
         let shown = self.shown.clone();
@@ -520,7 +559,7 @@ impl Pane {
     }
 }
 
-fn lock(shown: &Mutex<Shown>) -> MutexGuard<'_, Shown> {
+fn lock<T>(shown: &Mutex<T>) -> MutexGuard<'_, T> {
     shown.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -530,8 +569,9 @@ impl Reader {
     pub fn heard(&mut self) -> (Option<(u16, u16)>, String) {
         let size = (*self.size.borrow()).map(|size| (size.cols.get(), size.rows.get()));
         let mut typed = Vec::new();
-        while let Ok(Tell::Input(encode)) = self.told.try_recv() {
-            typed.extend(encode(&lock(&self.shown).screen).unwrap());
+        while let Ok(tell) = self.told.try_recv() {
+            let shown = lock(&self.shown);
+            typed.extend(tell.bytes(&shown.screen).unwrap());
         }
         (size, String::from_utf8(typed).unwrap())
     }
@@ -547,7 +587,7 @@ impl Half for Reader {
             match self.told.recv().await {
                 Some(Tell::Input(_)) => return true,
                 // The next screen can be drawn again.
-                Some(Tell::Failed(_)) => {}
+                Some(Tell::Moved(_) | Tell::Failed(_)) => {}
                 None => return false,
             }
         }
@@ -881,18 +921,21 @@ async fn send(
                 next = Instant::now() + SIZES;
             }
             tell = told.recv() => match tell {
-                Some(Tell::Input(encode)) => {
-                    holds.store(true, Ordering::Relaxed);
+                Some(Tell::Failed(why)) => return why,
+                Some(tell) => {
+                    match tell {
+                        Tell::Moved(_) => input.all_but(MOVES_AHEAD).await,
+                        _ => holds.store(true, Ordering::Relaxed),
+                    }
                     // Before that, nobody knows what the program asked for.
                     let _ = is_whole.wait_for(|is_whole| *is_whole).await;
-                    let bytes = encode(&lock(shown).screen);
+                    let bytes = tell.bytes(&lock(shown).screen);
                     // Else there was no memory for it.
                     if let Ok(bytes) = bytes {
                         input.send(&bytes).await;
                     }
                     holds.store(false, Ordering::Relaxed);
                 }
-                Some(Tell::Failed(why)) => return why,
                 None => return String::new(),
             },
         }
