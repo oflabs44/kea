@@ -8,7 +8,7 @@ use rmpv::Value;
 /// from its start again with each piece of it, so a limit is also one for that work.
 const MOST: usize = 4 << 20;
 
-/// What Neovim sends. It also could send requests, and nothing in Kea makes it do so.
+/// What Neovim sends.
 #[derive(Debug, PartialEq)]
 pub enum Message {
     Answer {
@@ -19,7 +19,18 @@ pub enum Message {
         name: String,
         args: Vec<Value>,
     },
+    /// It waits until [`answer`] comes. Only `editor.lua` asks, for the clipboard.
+    Request {
+        id: u32,
+        name: String,
+        args: Vec<Value>,
+    },
     Other,
+}
+
+/// The answer to a request of Neovim.
+pub fn answer(id: u32, result: Value) -> Vec<u8> {
+    encode(vec![1.into(), id.into(), Value::Nil, result])
 }
 
 pub fn request(id: u32, method: &str, params: Vec<Value>) -> Vec<u8> {
@@ -84,6 +95,17 @@ fn message(value: Value) -> Message {
     let mut parts = parts.into_iter();
     let mut next = || parts.next().unwrap_or(Value::Nil);
     match next().as_u64() {
+        Some(0) => {
+            let id = next().as_u64().and_then(|id| u32::try_from(id).ok());
+            match (id, next(), next()) {
+                (Some(id), Value::String(name), Value::Array(args)) => Message::Request {
+                    id,
+                    name: name.into_str().unwrap_or_default(),
+                    args,
+                },
+                _ => Message::Other,
+            }
+        }
         Some(1) => {
             let id = next().as_u64().and_then(|id| u32::try_from(id).ok());
             let (error, result) = (next(), next());
