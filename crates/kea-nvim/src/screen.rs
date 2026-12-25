@@ -116,6 +116,8 @@ pub struct Pane {
     pub is_current: bool,
     /// Neovim waits for a key, and can draw nothing until it comes.
     pub waits: bool,
+    /// The register that Neovim records the keys into.
+    pub records: Option<char>,
 }
 
 /// What gets the next key.
@@ -419,6 +421,7 @@ impl Screen {
                     grid: args.first().and_then(Value::as_u64),
                     is_current: args.get(1).and_then(Value::as_bool) == Some(true),
                     waits: args.get(2).and_then(Value::as_bool) == Some(true),
+                    records: text(args.get(3)).chars().next(),
                 };
             }
             _ => {}
@@ -524,7 +527,15 @@ pub(crate) const PANE: &str = "kea_pane";
 impl Pane {
     pub(crate) fn event(self) -> Value {
         let grid = self.grid.map_or(Value::Nil, Value::from);
-        event(PANE, vec![grid, self.is_current.into(), self.waits.into()])
+        event(
+            PANE,
+            vec![
+                grid,
+                self.is_current.into(),
+                self.waits.into(),
+                self.records.map(String::from).unwrap_or_default().into(),
+            ],
+        )
     }
 }
 

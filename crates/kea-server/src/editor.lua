@@ -93,7 +93,7 @@ local function tell()
     table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane] })
   end
   -- Between two servers nobody listens.
-  pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0)
+  pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
 end
 
 local waits = false
@@ -125,7 +125,7 @@ api.nvim_create_autocmd('WinEnter', {
     tell_soon()
   end,
 })
-api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost' }, {
+api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost', 'RecordingEnter', 'RecordingLeave' }, {
   group = group,
   callback = tell_soon,
 })
@@ -142,6 +142,49 @@ if vim.fn.exists('##BufModifiedSet') == 1 then
   -- Neovim 0.12. It says nothing of a buffer that is not the current one, so this also looks when it is idle.
   api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
+
+-- A pane has a title of Kea's own, so its window has no `winbar`: it would be a row of text there, and take one of
+-- the rows that the server counts on. An option that an autocommand sets has no `OptionSet`.
+local function no_winbar()
+  if vim.go.winbar ~= '' then
+    vim.go.winbar = ''
+  end
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if is_real(win) and vim.wo[win].winbar ~= '' then
+      vim.wo[win][0].winbar = ''
+    end
+  end
+end
+api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'winbar', callback = no_winbar })
+api.nvim_create_autocmd('SafeState', { group = group, callback = no_winbar })
+
+-- Neovim names a highlight by the end of its chain of links, so a doc comment and a brace of Lua are both
+-- `Special`. These groups mean something else for Kea than the one that they link to (`look.rs` of the app). Each
+-- gets a copy of what it resolves to: it looks the same in Neovim, and arrives by its own name. From Kea v1
+-- (`src/chrome.lua`).
+local own_names = vim.split(
+  'Macro StorageClass Character SpecialComment SpecialKey Tag @attribute @character @constructor @constructor.lua '
+    .. '@function.builtin @type.builtin @module.builtin @variable.builtin @punctuation.special @string.special.url '
+    .. '@tag @tag.builtin @tag.delimiter @markup @markup.quote @markup.raw @markup.link '
+    .. 'DiagnosticSignError DiagnosticSignWarn DiagnosticSignInfo DiagnosticSignHint '
+    .. 'LspReferenceText LspReferenceRead LspReferenceWrite LspReferenceTarget LspSignatureActiveParameter '
+    .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive',
+  ' '
+)
+local function keep_names()
+  for _, name in ipairs(own_names) do
+    local own = api.nvim_get_hl(0, { name = name })
+    if own.link or next(own) == nil then
+      local resolved = api.nvim_get_hl(0, { name = name, link = false })
+      -- One without a look would not arrive at all.
+      if next(resolved) ~= nil then
+        api.nvim_set_hl(0, name, resolved)
+      end
+    end
+  end
+end
+-- A colour scheme begins with `:hi clear`, which brings the links back.
+api.nvim_create_autocmd('ColorScheme', { group = group, callback = keep_names })
 
 function M.has_unsaved()
   return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
@@ -488,10 +531,20 @@ end
 -- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
 -- agent, so it has the clipboard of this Neovim alone.
 local key_mode = ''
+local rests = true
+api.nvim_create_autocmd('SafeState', {
+  group = group,
+  callback = function()
+    rests = true
+  end,
+})
 vim.on_key(function(_, typed)
   key_mode = vim.fn.mode(1)
   -- A message goes with the next key. Neovim would leave it there, and says nothing when the same one comes again.
-  if typed and typed ~= '' and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
+  -- Not in the middle of a command: that would also take away its first keys (`2d`), which the footer shows.
+  local begins = rests and typed and typed ~= ''
+  rests = rests and not begins
+  if begins and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
     api.nvim_echo({ { '' } }, false, {})
   end
   if not key_runs then
@@ -567,8 +620,16 @@ if channel ~= 0 then
 end
 
 -- The first list says that all of this is there. It comes only after the setup of the person.
-if vim.v.vim_did_enter == 1 then
+local function begin()
+  -- The footer has the mode and what is recorded.
+  vim.o.showmode = false
+  vim.opt.shortmess:append('q')
+  keep_names()
+  no_winbar()
   tell()
+end
+if vim.v.vim_did_enter == 1 then
+  begin()
 else
-  api.nvim_create_autocmd('VimEnter', { group = group, once = true, callback = vim.schedule_wrap(tell) })
+  api.nvim_create_autocmd('VimEnter', { group = group, once = true, callback = vim.schedule_wrap(begin) })
 end

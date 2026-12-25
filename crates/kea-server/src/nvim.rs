@@ -579,6 +579,8 @@ impl Drawn {
                 None => true,
             },
             waits: self.waits || self.rows == Rows::Held,
+            records: (said.get(2).and_then(Value::as_str))
+                .and_then(|register| register.chars().next()),
         }
     }
 

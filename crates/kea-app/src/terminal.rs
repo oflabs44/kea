@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use kea_client::Size;
 use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
-use rune::{El, GridRow, TextStyle, el, grid, text};
+use rune::{El, GridRow, Shape, TextStyle, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
@@ -205,7 +205,7 @@ impl Terminal {
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
-                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look));
+                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look, Shape::new()));
                     row.drawn = Some((cursor, drawn.clone()));
                     drawn
                 }

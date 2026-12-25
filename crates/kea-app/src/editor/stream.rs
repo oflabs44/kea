@@ -130,6 +130,7 @@ impl Reader {
             grid: None,
             is_current,
             waits: false,
+            records: None,
         };
         let picture = kea_nvim::view::View::new(1).picture(&Screen::default(), pane);
         let mut shown = lock(&self.shown);

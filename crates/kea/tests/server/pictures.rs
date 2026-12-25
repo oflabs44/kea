@@ -629,6 +629,65 @@ fn a_message_goes_with_the_next_key_and_comes_again() {
 }
 
 #[test]
+fn the_window_has_what_the_app_draws_itself() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, None).await;
+            // The keys of a command that is not whole stay, also while Neovim records.
+            window.press(&["q", "a"]).await;
+            let records = |screen: &Screen| screen.pane().records == Some('a');
+            window.until("the register", records).await;
+            window.press(&["2", "d"]).await;
+            let has = |keys: &'static str| {
+                move |screen: &Screen| screen.messages().iter().any(|row| row.trim() == keys)
+            };
+            window.until("the keys", has("2d")).await;
+            window.settle().await;
+            assert!(
+                has("2d")(window.screen()),
+                "{:?}",
+                window.screen().messages()
+            );
+            window.press(&["escape", "q"]).await;
+            let is_over = |screen: &Screen| screen.pane().records.is_none();
+            window.until("the end of it", is_over).await;
+
+            // A bar of the person, set for all windows, for one, and where Neovim says nothing of it.
+            let first = window.text()[0].clone();
+            for command in [
+                "set winbar=BAR",
+                "setlocal winbar=BAR",
+                "autocmd CursorHold,CursorMoved * let &winbar = 'BAR'",
+            ] {
+                window.command(command).await;
+                window.press(&["l", "h"]).await;
+                window.settle().await;
+                assert_eq!(window.text()[0], first, "{command}");
+            }
+
+            // A sign has its own name, and not that of the group it links to.
+            let sign = "lua vim.diagnostic.set(vim.api.nvim_create_namespace('d'), 0, \
+                        {{ lnum = 0, col = 0, message = 'no' }})";
+            window.command(sign).await;
+            let has_name = |screen: &Screen| {
+                let own = screen.pane().grid.and_then(|grid| screen.grid(grid));
+                let mut cells = own
+                    .into_iter()
+                    .flat_map(|grid| grid.rows().iter().flatten());
+                cells.any(|cell| {
+                    let info = screen.highlight(cell.highlight).map(|(_, info)| info);
+                    info.is_some_and(|info| info.to_string().contains("DiagnosticSignError"))
+                })
+            };
+            window.until("the sign", has_name).await;
+        });
+    }
+}
+
+#[test]
 fn a_long_paste_goes_in_pieces_and_arrives_once() {
     for folder in neovims() {
         let editors = with_floats(&folder);

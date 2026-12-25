@@ -1213,7 +1213,7 @@ impl Window {
                 if !link.want(Want::Edit(pane.id, Box::new(reader))) {
                     half.shown().contact = Contact::Over("Not connected.".to_owned());
                 }
-                let editor = What::Editor(Editor::new(half));
+                let editor = What::Editor(Box::new(Editor::new(half)));
                 self.running.push(Running::new(pane, program, editor, now));
                 continue;
             }

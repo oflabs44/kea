@@ -8,6 +8,7 @@ use kea_nvim::screen::Screen;
 use kea_nvim::{Value, field};
 use kea_term::{Rgb, Underline};
 
+use super::gutter::{Part, Sign};
 use crate::theme::Theme;
 
 /// What a group is for.
@@ -33,6 +34,10 @@ pub enum Role {
     /// After the end of the file. Kea leaves it empty.
     Beyond,
     ThisLine,
+    /// A word that is the same as the one under the cursor.
+    Same,
+    /// The parts of a text, such as Markdown. How strong it is comes from Neovim.
+    Markup,
     Selection,
     Match,
     ThisMatch,
@@ -89,7 +94,13 @@ pub struct Look {
     pub is_beyond: bool,
     /// Neovim mixes it with what is below, as a plugin does that makes the rest of the window dark.
     pub is_veil: bool,
+    /// `None`: it is the text.
+    pub part: Option<Part>,
+    pub sign: Option<Sign>,
 }
+
+/// The least contrast of text on what is behind it, as in WCAG.
+const CONTRAST: f32 = 4.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lines {
@@ -115,8 +126,9 @@ impl Look {
         self.italic == Some(true)
     }
 
-    /// The look of the highlight with this ID. 0 is plain text.
-    pub fn of(id: u64, screen: &Screen, theme: &Theme) -> Look {
+    /// The look of the highlight with this ID. 0 is plain text. `selects`: text is selected, and then the line with
+    /// the cursor has no colour of its own.
+    pub fn of(id: u64, screen: &Screen, theme: &Theme, selects: bool) -> Look {
         let Some((attributes, info)) = screen.highlight(id) else {
             return Look::default();
         };
@@ -132,16 +144,25 @@ impl Look {
                 let name = |key| field(item, key).and_then(Value::as_str);
                 // First what a part of Neovim's own screen is, and then what the setup made of it.
                 let role = (name("ui_name").and_then(role)).or_else(|| role(name("hi_name")?));
+                let part = name("ui_name").and_then(part);
                 let own = field(item, "id").and_then(Value::as_u64).unwrap_or(id);
                 let look = match role {
+                    Some(Role::ThisLine) if selects => Look::default(),
                     Some(role) if name("kind") != Some("terminal") => role.look(theme),
                     _ => given(own).unwrap_or_default(),
                 };
-                look.over(below)
+                let sign = name("hi_name").and_then(Sign::of);
+                Look { part, sign, ..look }.over(below)
             }),
         };
         let has = |key| field(attributes, key).and_then(Value::as_bool) == Some(true);
         Look {
+            color: match look.background {
+                Some(behind) if matches!(look.part, None | Some(Part::Mark)) => {
+                    Some(readable(look.color.unwrap_or(theme.ink), behind, theme.ink))
+                }
+                _ => look.color,
+            },
             underline: lines(attributes),
             bold: look.bold.or(Some(has("bold"))),
             italic: look.italic.or(Some(has("italic"))),
@@ -161,6 +182,8 @@ impl Look {
             is_band: self.is_band || (below.is_band && !covers),
             is_frame: self.is_frame || below.is_frame,
             is_beyond: self.is_beyond || below.is_beyond,
+            part: self.part.or(below.part),
+            sign: self.sign.or(below.sign),
             ..self
         }
     }
@@ -221,6 +244,44 @@ pub fn mix(color: Rgb, on: Rgb, share: f32) -> Rgb {
     })
 }
 
+/// The colour, or one nearer to `ink` that one can read there.
+fn readable(color: Rgb, behind: Rgb, ink: Rgb) -> Rgb {
+    let steps = (0u8..=10).map(|step| mix(ink, color, f32::from(step) / 10.0));
+    let is_clear = |color: &Rgb| contrast(*color, behind) >= CONTRAST;
+    match steps.clone().find(is_clear) {
+        Some(clear) => clear,
+        // On a light colour, such as that of a match, the ink is no better.
+        None => color,
+    }
+}
+
+/// As WCAG has it: from 1, for the same colour, to 21.
+fn contrast(one: Rgb, other: Rgb) -> f32 {
+    let light = |color: Rgb| {
+        let [r, g, b] = color.map(|part| {
+            let part = f32::from(part) / 255.0;
+            match part <= 0.04045 {
+                true => part / 12.92,
+                false => ((part + 0.055) / 1.055).powf(2.4),
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (one, other) = (light(one), light(other));
+    one.max(other) / one.min(other)
+}
+
+/// Of a part of Neovim's own screen.
+fn part(name: &str) -> Option<Part> {
+    Some(match name {
+        "SignColumn" | "CursorLineSign" => Part::Sign,
+        "LineNr" | "LineNrAbove" | "LineNrBelow" | "CursorLineNr" => Part::Number,
+        "FoldColumn" | "CursorLineFold" => Part::Fold,
+        "NonText" => Part::Mark,
+        _ => return None,
+    })
+}
+
 impl Role {
     fn look(self, theme: &Theme) -> Look {
         let code = &theme.code;
@@ -261,8 +322,10 @@ impl Role {
                 is_band: true,
                 ..behind(theme.selected)
             },
-            Role::Selection => tint(theme.active, 0.35),
-            Role::Match => tint(code.keyword, 0.3),
+            Role::Same => tint(theme.ink, 0.12),
+            Role::Markup => Look::default(),
+            Role::Selection => tint(theme.active, 0.25),
+            Role::Match => tint(code.keyword, 0.22),
             Role::ThisMatch => Look {
                 background: Some(code.keyword),
                 ..text(theme.surface)
@@ -296,7 +359,7 @@ impl Role {
             Role::BehindAdded => tint(theme.done, 0.16),
             Role::BehindChanged => tint(code.keyword, 0.12),
             Role::BehindRemoved => tint(theme.failed, 0.16),
-            Role::BehindChange => tint(code.keyword, 0.3),
+            Role::BehindChange => tint(code.keyword, 0.25),
             Role::Frame => Look {
                 is_frame: true,
                 ..text(theme.quiet)
@@ -348,12 +411,11 @@ fn known(name: &str) -> Option<Role> {
         }
         "String" | "Character" | "@string" | "@character" | "@markup.raw" => Role::String,
         "Constant" | "Number" | "Boolean" | "Float" | "SpecialChar" | "Debug" | "@constant"
-        | "@number" | "@boolean" | "@string.escape" | "@string.regexp" | "@string.special"
-        | "@character.special" | "@enumMember" => Role::Constant,
-        // Neovim says only where a chain of links ends, and many end at `Special`: braces of Lua and
-        // doc comments of Rust. So it is quiet.
-        "Special" | "Operator" | "Delimiter" | "@operator" | "@punctuation"
-        | "@constructor.lua" | "@tag.delimiter" => Role::Punctuation,
+        | "Special" | "@number" | "@boolean" | "@string.escape" | "@string.regexp"
+        | "@string.special" | "@character.special" | "@enumMember" => Role::Constant,
+        "@markup" => Role::Markup,
+        "Operator" | "Delimiter" | "@operator" | "@punctuation" | "@constructor.lua"
+        | "@tag.delimiter" => Role::Punctuation,
         "Title" | "FloatTitle" | "@markup.heading" => Role::Heading,
         "Underlined" | "@markup.link" | "@string.special.url" => Role::Link,
         "LineNr" | "LineNrAbove" | "LineNrBelow" | "FoldColumn" | "CursorLineFold" => {
@@ -365,12 +427,17 @@ fn known(name: &str) -> Option<Role> {
             Role::Faint
         }
         "CursorLine" => Role::ThisLine,
+        "LspReferenceText" | "LspReferenceRead" | "LspReferenceWrite" | "LspReferenceTarget" => {
+            Role::Same
+        }
+        "LspInlayHint" | "LspCodeLens" | "LspCodeLensSeparator" | "ComplMatchIns" => Role::Comment,
+        "SnippetTabstop" | "SnippetTabstopActive" => Role::Folded,
         "Visual" | "VisualNOS" => Role::Selection,
         "Search" | "Substitute" => Role::Match,
         "IncSearch" | "CurSearch" => Role::ThisMatch,
         "MatchParen" => Role::Pair,
         "Folded" | "ColorColumn" | "CursorColumn" => Role::Folded,
-        "Error" | "ErrorMsg" | "@comment.error" => Role::Error,
+        "Error" | "ErrorMsg" | "StderrMsg" | "@comment.error" => Role::Error,
         "Todo" | "WarningMsg" | "@comment.warning" | "@comment.todo" => Role::Warning,
         "@comment.note" => Role::Information,
         "MoreMsg" | "Question" | "OkMsg" => Role::Good,
@@ -388,7 +455,7 @@ fn known(name: &str) -> Option<Role> {
         "FloatBorder" | "PmenuBorder" => Role::Frame,
         "FloatFooter" => Role::Comment,
         "PmenuSel" | "PmenuKindSel" | "PmenuExtraSel" | "WildMenu" | "QuickFixLine" => Role::Chosen,
-        "PmenuMatch" | "PmenuMatchSel" => Role::Typed,
+        "PmenuMatch" | "PmenuMatchSel" | "LspSignatureActiveParameter" => Role::Typed,
         "PmenuThumb" => Role::Thumb,
         _ => return None,
     })
@@ -437,19 +504,24 @@ mod tests {
         let map = |fields: Vec<(&str, Value)>| {
             Value::Map(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
         };
-        let item = map(info.iter().map(|(k, v)| (*k, (*v).into())).collect());
+        let item = |(k, v): &(&str, &str)| map(vec![(*k, (*v).into())]);
+        // Those with a kind are of one item.
+        let items = match info[0].0 {
+            "kind" => vec![map(info.iter().map(|(k, v)| (*k, (*v).into())).collect())],
+            _ => info.iter().map(item).collect(),
+        };
         let define = Value::Array(vec![
             "hl_attr_define".into(),
             Value::Array(vec![
                 1.into(),
                 map(gives.to_vec()),
                 map(Vec::new()),
-                Value::Array(vec![item]),
+                Value::Array(items),
             ]),
         ]);
         let mut screen = Screen::default();
         screen.redraw(&[define]);
-        Look::of(1, &screen, theme)
+        Look::of(1, &screen, theme, false)
     }
 
     #[test]
@@ -464,6 +536,8 @@ mod tests {
             ("DiagnosticUnderlineError", Some(Role::Under(Mark::Error))),
             ("GitSignsAdd", Some(Role::Added)),
             ("DevIconRs", None),
+            ("@markup.strong", Some(Role::Markup)),
+            ("@constructor.lua", Some(Role::Punctuation)),
             // It ends like a known one, and is a group of a plugin.
             ("Plugin.Comment", None),
         ] {
@@ -492,6 +566,10 @@ mod tests {
         // What runs in a terminal of Neovim has its own colours.
         let info = [("kind", "terminal"), ("hi_name", "Comment")];
         assert_eq!(look(&info, &red, &theme).color, Some([255, 0, 0]));
+        // Neovim alone says what is bold in Markdown.
+        let strong = [("bold", true.into())];
+        let strong = look(&[("hi_name", "@markup.strong")], &strong, &theme);
+        assert_eq!((strong.color, strong.is_bold()), (None, true));
         // Turned round, a colour that is not set is still one.
         let reverse = [("reverse", true.into())];
         let turned = look(&[("hi_name", "Mine")], &reverse, &theme);
@@ -499,5 +577,49 @@ mod tests {
             (turned.color, turned.background),
             (Some(theme.surface), Some(theme.ink))
         );
+    }
+
+    #[test]
+    fn one_can_read_every_colour_of_code_on_every_background() {
+        let theme = Theme::default();
+        let words = [
+            "Comment",
+            "Keyword",
+            "Function",
+            "Type",
+            "String",
+            "Constant",
+            "Delimiter",
+            "ErrorMsg",
+            "WarningMsg",
+            "DiagnosticInfo",
+            "DiagnosticHint",
+            "Added",
+            "NonText",
+        ];
+        let behind = [
+            "CursorLine",
+            "Visual",
+            "Search",
+            "CurSearch",
+            "MatchParen",
+            "DiffAdd",
+            "DiffChange",
+            "DiffDelete",
+            "DiffText",
+            "LspReferenceText",
+            "PmenuSel",
+            "Folded",
+        ];
+        for word in words {
+            for behind in behind {
+                let look = look(&[("hi_name", word), ("hi_name", behind)], &[], &theme);
+                let (color, on) = (look.color.unwrap(), look.background.unwrap());
+                assert!(contrast(color, on) >= CONTRAST, "{word} on {behind}");
+            }
+        }
+        let number = |name| look(&[("ui_name", name)], &[], &theme).color.unwrap();
+        assert!(contrast(number("LineNr"), theme.surface) >= 3.0);
+        assert!(contrast(number("CursorLineNr"), theme.selected) >= CONTRAST);
     }
 }

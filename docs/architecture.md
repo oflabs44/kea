@@ -283,6 +283,8 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 Neovim runs in the background, and Kea draws its text, cursor, command line, messages, and menus. It never shows a terminal grid look.
 
+**A stand-in, until step 4 of the editor:** the command line and the messages are still Neovim's own rows, on a card of Kea (`Messages` in `crates/kea-app/src/editor.rs`). Native ones take its place.
+
 - **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them. A file outside the project's folders opens in the Neovim that asked for it, or else in one Neovim for the project's loose files, where each pane has the folder of its file.
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
 - Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.

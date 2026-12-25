@@ -31,7 +31,7 @@ pub struct Running {
 
 pub enum What {
     Terminal(Terminal),
-    Editor(Editor),
+    Editor(Box<Editor>),
 }
 
 /// For what the pane waits.
@@ -74,7 +74,7 @@ impl Running {
         is_new
     }
 
-    /// Whether what it says about its waiting changed, and when that changes next.
+    /// Whether what it says beside its picture changed, and when that changes next.
     pub fn wait(&mut self, is_ending: bool, now: f64) -> (bool, Option<f64>) {
         let waits = match (&self.contact, &self.what) {
             _ if is_ending => Waits::End,
@@ -89,7 +89,12 @@ impl Running {
         let is_slow = waits != Waits::Nothing && now >= due;
         let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
         let next = (waits != Waits::Nothing && !is_slow).then_some(due);
-        (is_slow != was_slow, next)
+        let (changed, other) = match &mut self.what {
+            What::Editor(editor) => editor.look(now),
+            What::Terminal(_) => (false, None),
+        };
+        let next = next.into_iter().chain(other).reduce(f64::min);
+        (changed || is_slow != was_slow, next)
     }
 
     pub fn contact(&self) -> &Contact {

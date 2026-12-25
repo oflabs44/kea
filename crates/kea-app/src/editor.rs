@@ -3,6 +3,7 @@
 //!
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
+mod gutter;
 pub mod look;
 pub mod stream;
 
@@ -16,7 +17,7 @@ use kea_nvim::field;
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_term::{Cell, CursorShape, Width};
-use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, WheelEvent, col, el, grid, text};
+use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::{self, LINE, ROOM, Rect};
@@ -24,6 +25,7 @@ use crate::order::Did;
 use crate::pane::Contact;
 use crate::terminal::{Shows, unfinished};
 use crate::theme::Theme;
+use gutter::{Change, Gutter, Line, Part};
 use look::Look as Meaning;
 use stream::{Asks, Pane};
 
@@ -35,6 +37,11 @@ const TOO_LONG: &str = "This text is too long to paste. An editor takes 1 MB.";
 const NOTCH: f32 = 3.0;
 /// The most events for one move of the wheel, so that a flick does not flood Neovim.
 const MOST_NOTCHES: usize = 10;
+
+/// The footer has the keys of a command only when they stay for so long, in seconds.
+const STAYS: f64 = 0.12;
+/// So many cells of a line fade before its cut.
+const FADE: usize = 12;
 
 /// The room around the text of a float that brings no border: at its sides, and above and below.
 const PAD: (f32, f32) = (8.0, 4.0);
@@ -55,6 +62,17 @@ pub struct Editor {
     drawn: RefCell<Drawn>,
     /// What Neovim wants of the clipboard. The window takes it.
     pub asks: Vec<Asks>,
+    half: Half,
+}
+
+/// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
+#[derive(Default)]
+struct Half {
+    keys: String,
+    /// On the clock of the window.
+    since: f64,
+    /// For [`STAYS`].
+    shows: bool,
 }
 
 /// The picture as it was last taken.
@@ -66,6 +84,7 @@ struct Drawn {
     /// each is there once.
     floats: Vec<Float>,
     messages: Messages,
+    foot: Foot,
     cursor: Option<At>,
     keys: Keys,
     mode: Mode,
@@ -107,15 +126,44 @@ impl Messages {
     }
 }
 
-/// Nothing, or a command that ran, or what the footer has: the mode, and that keys are recorded.
+/// What Neovim writes beside its messages, and the footer of Kea has.
+#[derive(Debug, Default, PartialEq)]
+struct Foot {
+    /// Which match this is, and of how many: `1 of 45`.
+    found: Option<String>,
+    /// The keys of a command that is not whole.
+    keys: String,
+    /// The register that the keys go into.
+    records: Option<char>,
+}
+
+/// The number at the end of what one searched, `/word      [1/45]`.
+fn found(says: &str) -> Option<String> {
+    let (_, count) = says.trim_end().strip_suffix(']')?.rsplit_once('[')?;
+    let (this, all) = count.split_once('/')?;
+    let is_number = |n: &str| {
+        let digits = n.trim_start_matches('>');
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    (says.starts_with(['/', '?']) && is_number(this) && is_number(all))
+        .then(|| format!("{this} of {all}"))
+}
+
+/// Nothing, or a command that ran.
 fn is_no_message(says: &str) -> bool {
     let says = says.trim();
-    let after = match says.strip_prefix("-- ") {
-        Some(mode) => mode.rsplit_once(" --").map_or("", |(_, after)| after),
-        None => says,
-    };
-    let is_command = says.starts_with(':') && !says.contains('\n');
-    after.is_empty() || after.starts_with("recording @") || is_command
+    says.is_empty() || (says.starts_with(':') && !says.contains('\n'))
+}
+
+/// Where the row ends when the rest of its line does not fit into the window. Neovim says it with `@@@` there, and
+/// Kea lets the text fade.
+fn cut(cells: &[screen::Cell], looks: &HashMap<u64, Meaning>) -> usize {
+    let is_mark =
+        |cell: &&screen::Cell| cell.text == "@" && looks[&cell.highlight].part == Some(Part::Mark);
+    match cells.iter().rev().take_while(is_mark).count() {
+        3 => cells.len() - 3,
+        _ => cells.len(),
+    }
 }
 
 /// How much of a row of messages is a message. Neovim writes the keys of an unfinished command and the
@@ -211,7 +259,10 @@ struct Sheet {
 struct Row {
     /// As Neovim gave it.
     from: Vec<screen::Cell>,
+    line: Line,
     cells: Vec<Cell>,
+    /// What stands before the text.
+    gutter: Vec<gutter::Drawn>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
@@ -261,7 +312,25 @@ impl Editor {
             held: None,
             drawn: RefCell::default(),
             asks: Vec::new(),
+            half: Half::default(),
         }
+    }
+
+    /// Whether the footer changed, and when it changes next.
+    pub fn look(&mut self, now: f64) -> (bool, Option<f64>) {
+        let keys = &self.drawn.get_mut().foot.keys;
+        let half = &mut self.half;
+        if half.keys != *keys {
+            // One more key of the same command shows at once.
+            if half.keys.is_empty() || !keys.starts_with(&half.keys) {
+                half.since = now;
+            }
+            half.keys.clone_from(keys);
+        }
+        let due = half.since + STAYS;
+        let shows = !half.keys.is_empty() && now >= due;
+        let changed = std::mem::replace(&mut half.shows, shows) != shows;
+        (changed, (!half.keys.is_empty() && !shows).then_some(due))
     }
 
     /// Takes what is new.
@@ -290,10 +359,18 @@ impl Editor {
         let drawn = self.drawn.borrow();
         let (row, col) = drawn.at?;
         let place = format!("{row}:{col}");
-        Some(match drawn.keys {
-            Keys::To(_) => format!("{}   {place}", drawn.mode.word()),
-            Keys::Other => place,
-        })
+        let Foot { found, records, .. } = &drawn.foot;
+        if drawn.keys == Keys::Other {
+            return Some(place);
+        }
+        let parts = [
+            records.map(|register| format!("Recording @{register}")),
+            found.clone(),
+            self.half.shows.then(|| self.half.keys.clone()),
+            Some(drawn.mode.word().to_owned()),
+            Some(place),
+        ];
+        Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
     }
 
     /// The keys go to something that is not in the picture.
@@ -603,6 +680,8 @@ impl Drawn {
             ))
         });
 
+        let mode = Mode::of(screen.mode());
+        let selects = pane.is_current && matches!(mode, Mode::Visual | Mode::Select);
         // The same number can mean something else now, such as after another colour scheme.
         let grids = (own.iter().map(|(_, grid)| *grid))
             .chain(floats.iter().map(|(.., grid)| *grid))
@@ -613,7 +692,7 @@ impl Drawn {
                 let id = same[0].highlight;
                 looks
                     .entry(id)
-                    .or_insert_with(|| Meaning::of(id, screen, theme));
+                    .or_insert_with(|| Meaning::of(id, screen, theme, selects));
             }
         }
         let is_same = |(id, look)| self.looks.get(id).is_none_or(|before| before == look);
@@ -625,10 +704,13 @@ impl Drawn {
             old.extend(self.floats.drain(..).map(|float| float.sheet));
         }
         self.looks = looks;
+        self.cursor = cursor(screen);
         let mut sheet = |id, grid: &Grid, count, has_ring| {
             let at = old.iter().position(|sheet| sheet.grid == id);
             let old = at.map(|at| old.swap_remove(at));
-            Sheet::new(id, grid, count, has_ring, old, &self.looks, theme)
+            let this = self.cursor.filter(|cursor| cursor.grid == id);
+            let this = this.map(|cursor| usize::from(cursor.row));
+            Sheet::new(id, grid, count, has_ring, this, old, &self.looks, theme)
         };
 
         self.body = match own {
@@ -637,17 +719,38 @@ impl Drawn {
             None => Body::Nothing,
         };
         let on = screen.cursor().grid;
+        self.foot = Foot {
+            records: pane.records,
+            ..Foot::default()
+        };
         self.messages = match messages {
             Some((id, grid, count)) => {
                 let has_cursor = on == id || screen.mode().starts_with("cmdline");
                 let mut sheet = sheet(id, grid, count, false);
                 if let ([row], false) = (&mut sheet.rows[..], has_cursor) {
                     let end = message(&row.from);
+                    let text = |cells: &[screen::Cell]| {
+                        cells
+                            .iter()
+                            .map(|cell| cell.text.as_str())
+                            .collect::<String>()
+                    };
+                    self.foot.found = found(&text(&row.from[..end]));
+                    let rest = text(&row.from[end..]);
+                    let keys = rest.get(..11).unwrap_or(&rest).trim();
+                    // With a selection, Neovim has its size there.
+                    let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
+                    if !(selects && keys.bytes().all(is_size)) {
+                        self.foot.keys = keys.to_owned();
+                    }
                     row.cells[end..]
                         .iter_mut()
                         .for_each(|cell| cell.text.clear());
                 }
-                Messages::of(sheet, has_cursor)
+                match self.foot.found {
+                    Some(_) => Messages::Nothing,
+                    None => Messages::of(sheet, has_cursor),
+                }
             }
             None => Messages::Nothing,
         };
@@ -667,12 +770,11 @@ impl Drawn {
                 })
             })
             .collect();
-        self.cursor = cursor(screen);
         self.keys = match pane.is_current {
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
         };
-        self.mode = Mode::of(screen.mode());
+        self.mode = mode;
         let place = pane.grid.and_then(|grid| screen.viewport(grid));
         let place = |at: usize| place?.get(at)?.as_u64();
         self.at = place(4).zip(place(5)).map(|(row, col)| (row + 1, col + 1));
@@ -733,12 +835,15 @@ fn cursor(screen: &Screen) -> Option<At> {
 }
 
 impl Sheet {
-    /// The first `count` rows of a grid. What did not change keeps its drawing, also in another row.
+    /// The first `count` rows of a grid. What did not change keeps its drawing, also in another row. `this`: the row
+    /// with the cursor.
+    #[expect(clippy::too_many_arguments, reason = "all of it is one picture")]
     fn new(
         id: u64,
         from: &Grid,
         count: usize,
         has_ring: bool,
+        this: Option<usize>,
         old: Option<Sheet>,
         looks: &HashMap<u64, Meaning>,
         theme: &Theme,
@@ -746,11 +851,14 @@ impl Sheet {
         let mut old: Vec<_> =
             old.map_or(Vec::new(), |old| old.rows.into_iter().map(Some).collect());
         let last = from.rows().len().saturating_sub(1);
-        let rows = from.rows().iter().take(count).enumerate();
-        let rows = rows.map(|(y, cells)| {
+        let lines = lines(from.rows(), this, looks);
+        let rows = from.rows().iter().take(count).zip(lines).enumerate();
+        let rows = rows.map(|(y, (cells, line))| {
             // A row of a border is not like the others.
             let is_edge = has_ring && (y == 0 || y == last);
-            let is_it = |row: &Option<Row>| row.as_ref().is_some_and(|row| row.from == *cells);
+            let is_it = |row: &Option<Row>| {
+                (row.as_ref()).is_some_and(|row| row.line == line && row.from == *cells)
+            };
             let at = match old.get(y) {
                 Some(row) if is_it(row) => Some(y),
                 _ if is_edge => None,
@@ -758,7 +866,7 @@ impl Sheet {
             };
             match at.and_then(|at| old[at].take()) {
                 Some(row) => row,
-                None => Row::new(cells, has_ring.then_some(is_edge), looks, theme),
+                None => Row::new(cells, line, has_ring.then_some(is_edge), looks, theme),
             }
         });
         let rows = rows.collect();
@@ -828,7 +936,7 @@ impl Sheet {
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
-                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look));
+                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look, row.shape(look.cell)));
                     row.drawn = Some((cursor, drawn.clone()));
                     drawn
                 }
@@ -847,10 +955,42 @@ impl Sheet {
     }
 }
 
+/// What each row has from the line of the file that it is a part of.
+fn lines(
+    rows: &[Vec<screen::Cell>],
+    this: Option<usize>,
+    looks: &HashMap<u64, Meaning>,
+) -> Vec<Line> {
+    // Where each line begins.
+    let mut firsts = Vec::with_capacity(rows.len());
+    for (at, cells) in rows.iter().enumerate() {
+        let first = match firsts.last() {
+            Some(first) if gutter::goes_on(cells, looks) => *first,
+            _ => at,
+        };
+        firsts.push(first);
+    }
+    let this = this.and_then(|this| firsts.get(this).copied());
+    let line = |(at, first): (usize, usize)| Line {
+        is_this: this == Some(first),
+        change: match at == first {
+            true => None,
+            // Lines that are gone are below the first row alone.
+            false => gutter::change(&rows[first], looks).filter(|(is, _)| *is != Change::Removed),
+        },
+    };
+    firsts.iter().copied().enumerate().map(line).collect()
+}
+
 impl Row {
+    fn shape(&self, cell: (f32, f32)) -> Shape {
+        (self.gutter.iter()).fold(Shape::new(), |shape, drawn| drawn.draw(shape, cell))
+    }
+
     /// `ring`: in a grid with a border, whether this is its first or last row.
     fn new(
         from: &[screen::Cell],
+        line: Line,
         ring: Option<bool>,
         looks: &HashMap<u64, Meaning>,
         theme: &Theme,
@@ -861,6 +1001,8 @@ impl Row {
             true => banded.next_back().and_then(|cell| look(cell).background),
             false => None,
         };
+        let mut gutter = Gutter::read(from, line, looks);
+        let cut = cut(from, looks);
         let last = from.len().saturating_sub(1);
         let cells = from.iter().enumerate().map(|(at, cell)| {
             let look = look(cell);
@@ -871,8 +1013,10 @@ impl Row {
                     .chars()
                     .all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
             Cell {
-                text: if is_line || look.is_beyond {
+                text: if is_line || look.is_beyond || at >= cut {
                     String::new()
+                } else if let Some(text) = gutter.texts.remove(&at) {
+                    text
                 } else {
                     cell.text.clone()
                 },
@@ -880,7 +1024,22 @@ impl Row {
                     Some(next) if next.text.is_empty() => Width::Wide,
                     _ => Width::Narrow,
                 },
-                color: look.color.unwrap_or(theme.ink),
+                color: match look.part {
+                    Some(Part::Number) if line.is_this => theme.ink,
+                    _ => {
+                        let color = look.color.unwrap_or(theme.ink);
+                        // The text goes away before the cut.
+                        let left = (cut < from.len()).then(|| cut.saturating_sub(at));
+                        match left.filter(|left| *left < FADE) {
+                            Some(left) => look::mix(
+                                color,
+                                theme.surface,
+                                (left + 1) as f32 / (FADE + 1) as f32,
+                            ),
+                            None => color,
+                        }
+                    }
+                },
                 background: match look.background {
                     Some(color) if band != Some(color) => color,
                     _ => theme.surface,
@@ -898,6 +1057,8 @@ impl Row {
         Row {
             cells: cells.collect(),
             from: from.to_vec(),
+            line,
+            gutter: gutter.drawn,
             band,
             drawn: None,
         }
@@ -958,6 +1119,15 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_has_the_number_of_a_match() {
+        assert_eq!(found("/pub      [1/45]  ").as_deref(), Some("1 of 45"));
+        assert_eq!(found("?a[0]     W [2/>99]").as_deref(), Some("2 of >99"));
+        for no in ["/a[1/b]", "see [1/45]", "/pub"] {
+            assert_eq!(found(no), None);
+        }
+    }
+
+    #[test]
     fn a_long_paste_goes_in_pieces_that_make_the_same_text() {
         // The end of a piece would be in the middle of a character.
         let text = "ä€".repeat(PIECE);
@@ -975,11 +1145,11 @@ mod tests {
                 highlight: 0,
             };
             let from: Vec<_> = says.chars().map(cell).collect();
-            let looks = HashMap::from([(0, Meaning::of(0, &Screen::default(), &theme))]);
+            let looks = HashMap::from([(0, Meaning::of(0, &Screen::default(), &theme, false))]);
             Sheet {
                 grid: 3,
                 cols: 80,
-                rows: vec![Row::new(&from, None, &looks, &theme)],
+                rows: vec![Row::new(&from, Line::default(), None, &looks, &theme)],
             }
         };
         let shows = |says, has_cursor| {
@@ -990,9 +1160,6 @@ mod tests {
         // It ran. Neovim leaves it there until it has a message.
         assert_eq!(shows(":w", false), None);
         assert_eq!(shows("3L written", false).as_deref(), Some("3L written"));
-        assert_eq!(shows("-- INSERT --", false), None);
-        assert_eq!(shows("-- INSERT --recording @q", false), None);
-        assert_eq!(shows("recording @q", false), None);
     }
 
     /// A window of 4 rows with the lines 11 to 14 of a file, with the cursor in this line, and a float on the

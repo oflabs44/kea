@@ -93,13 +93,13 @@ pub fn rgb([r, g, b]: Rgb) -> Color {
 }
 
 /// One row. Its line has one byte for each column: ASCII, and a space under every other character,
-/// which is pinned to its column so that it cannot move those after it.
-pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look) -> GridRow {
+/// which is pinned to its column so that it cannot move those after it. `shape`: what else is drawn on it.
+pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) -> GridRow {
     let (w, h) = look.cell;
     let mut line = String::with_capacity(cells.len());
     let mut runs: Vec<(usize, usize, Style)> = Vec::new();
     let mut pinned = Vec::new();
-    let (mut shape, mut blocks) = (Shape::new(), Blocks::default());
+    let (mut shape, mut blocks) = (shape, Blocks::default());
     let mut over = None;
     let mut col = 0;
     while col < cells.len() {
@@ -363,7 +363,7 @@ mod tests {
             behind: BEHIND,
         };
         let mut first = None;
-        view.changed(|_, cells| first = Some(row(cells, cursor, &look)))
+        view.changed(|_, cells| first = Some(row(cells, cursor, &look, Shape::new())))
             .unwrap();
         first.unwrap()
     }

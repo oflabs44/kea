@@ -188,6 +188,7 @@ mod tests {
             grid: Some(2),
             is_current: true,
             waits: false,
+            records: None,
         };
         let (mut view, mut client) = (View::new(20), Follower::default());
         let picture = view.picture(&screen, pane);
