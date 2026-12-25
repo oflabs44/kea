@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use kea_client::look::CurrentLine;
 use kea_client::{EditorRoom, MOST_COPIED};
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input;
@@ -18,7 +19,10 @@ use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
 use rune::text::advance;
-use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
+use rune::{
+    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
+    text,
+};
 use tokio::sync::oneshot;
 
 use crate::draw::{self, Cursor, Look, rgb};
@@ -315,7 +319,6 @@ struct At {
     row: u16,
     col: u16,
     shape: CursorShape,
-    blinks: bool,
 }
 
 /// A grid under the mouse.
@@ -408,6 +411,15 @@ impl Editor {
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
 
+    /// The look is another one, so the picture is taken again and nothing of the old one stays.
+    pub fn renew(&mut self) {
+        let drawn = self.drawn.get_mut();
+        drawn.glide.land();
+        (drawn.body, drawn.messages) = (Body::Nothing, Messages::Nothing);
+        drawn.floats.clear();
+        self.pane.shown().is_new = true;
+    }
+
     pub fn trouble(&self) -> impl FnOnce(String) + Send + use<> {
         self.pane.trouble()
     }
@@ -422,7 +434,7 @@ impl Editor {
     }
 
     pub fn blinks(&mut self) -> bool {
-        self.drawn.get_mut().cursor.is_some_and(|c| c.blinks)
+        self.drawn.get_mut().cursor.is_some()
     }
 
     /// For the footer.
@@ -1215,10 +1227,6 @@ fn cursor(screen: &Screen, looks: &HashMap<u64, Meaning>) -> Option<At> {
         return None;
     }
     let form = screen.cursor_form();
-    let number = |key| {
-        let value = form.and_then(|form| field(form, key)?.as_u64());
-        value.unwrap_or(0)
-    };
     let shape = form.and_then(|form| field(form, "cursor_shape")?.as_str());
     Some(At {
         grid,
@@ -1229,7 +1237,6 @@ fn cursor(screen: &Screen, looks: &HashMap<u64, Meaning>) -> Option<At> {
             Some("horizontal") => CursorShape::Underline,
             _ => CursorShape::Block,
         },
-        blinks: number("blinkon") > 0 && number("blinkoff") > 0,
     })
 }
 
@@ -1320,6 +1327,7 @@ impl Sheet {
             font: theme.text,
             cell: shows.cell,
             behind: theme.surface,
+            block: theme.block,
         };
         let (w, h) = look.cell;
         let Slid {
@@ -1378,7 +1386,11 @@ impl Sheet {
                 1 => "1 line".to_owned(),
                 lines => format!("{lines} lines"),
             };
-            let font = theme.font;
+            // In a low row, the words are smaller too.
+            let font = TextStyle {
+                size: theme.font.size.min(h * 0.6),
+                ..theme.font
+            };
             let width = advance(&says, font) + 2.0 * CHIP;
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;
@@ -1472,6 +1484,11 @@ fn lines(
     firsts.iter().copied().enumerate().map(line).collect()
 }
 
+/// Whether the number of the line with the cursor is not like the others.
+fn marks_number(current_line: CurrentLine) -> bool {
+    matches!(current_line, CurrentLine::Gutter | CurrentLine::All)
+}
+
 impl Row {
     /// As it leaves the window: the cursor is in another line now. `looks`: those that it was made with.
     fn left(&self, looks: &HashMap<u64, Meaning>, screen: &Screen, theme: &Theme) -> Row {
@@ -1531,7 +1548,9 @@ impl Row {
                     _ => Width::Narrow,
                 },
                 color: match look.part {
-                    Some(Part::Number) if line.is_this => theme.ink,
+                    Some(Part::Number) if line.is_this && marks_number(theme.current_line) => {
+                        theme.ink
+                    }
                     _ => {
                         let color = look.color.unwrap_or(theme.ink);
                         // The text goes away before the cut.

@@ -146,6 +146,15 @@ impl Terminal {
         Some(new)
     }
 
+    /// The look is another one, so every row is drawn again, and the text is in its place.
+    pub fn renew(&mut self) {
+        let drawn = self.drawn.get_mut();
+        drawn.glide.land();
+        for row in &mut drawn.rows {
+            row.drawn = None;
+        }
+    }
+
     /// What [`Screen::folder`] says.
     pub fn folder(&self) -> &str {
         &self.folder
@@ -448,6 +457,7 @@ impl Terminal {
             font: theme.mono,
             cell: shows.cell,
             behind: drawn.background,
+            block: theme.block,
         };
         let (w, h) = look.cell;
         let cursor = drawn.cursor;

@@ -3,13 +3,14 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, Profile, ProgramStatus, Project,
-    Reason, Register, Reported, Size, Tab, TabId,
+    Reason, Register, Reported, Settings, Size, Tab, TabId, look::ReduceMotion,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -26,17 +27,18 @@ use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::stream::{self, Asks};
 use crate::editor::{Editor, Spot};
+use crate::follow::{self, Kept};
 use crate::footer;
 use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
-use crate::machine::{self, At, HERE, Machine, On, works};
+use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{Choice, Lists, Panel};
 use crate::running::{Running, What};
-use crate::shortcuts::{self, Read, Shortcuts};
+use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, ROUND_ROW, Theme};
@@ -70,6 +72,7 @@ const ORDER: WakeKey = WakeKey::new(2);
 pub struct Window {
     /// This one first.
     machines: Vec<Machine>,
+    others: Others,
     theme: Theme,
     shown: Shown,
     pub folded: Folded,
@@ -81,9 +84,9 @@ pub struct Window {
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
-    shortcuts: Shortcuts,
-    /// The keys file, each time that it changed.
-    reads: mpsc::Receiver<Read>,
+    shortcuts: Kept<Keys>,
+    settings: Kept<Settings>,
+    changes: Changes,
     hears: Hears,
     clicked: Clicked,
     order: Order,
@@ -105,6 +108,12 @@ pub struct Window {
     is_lit: bool,
     /// A machine that still connects has done so for [`SLOW`].
     is_slow: bool,
+}
+
+/// The files of the person, each time that one changed.
+struct Changes {
+    keys: mpsc::Receiver<Read>,
+    settings: mpsc::Receiver<Result<Settings, String>>,
 }
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
@@ -263,9 +272,18 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let wake: Wake = Arc::new(move || {
         handle.update_urgent(|_, _| {});
     });
-    let (read, reads) = shortcuts::follow(&profile, wake.clone())?;
-    let shortcuts = Shortcuts::new(read);
-    let machines = machine::open(profile, &wake)?;
+    let (read, keys) = shortcuts::follow(&profile, wake.clone())?;
+    let shortcuts = Kept::new(read, shortcuts::start);
+    let of = profile.clone();
+    let read = move |path: &Path| read_settings(path, &of);
+    let (read, settings) = follow::follow(profile.settings()?, read, wake.clone());
+    let changes = Changes { keys, settings };
+    let settings = Kept::new(read, Settings::default);
+    if machine.is_some() {
+        // Else a file that is wrong would look like one without this machine.
+        kea_client::Machine::all(&profile)?;
+    }
+    let (machines, others) = machine::open(profile, &wake)?;
     let at = match machine {
         None => HERE,
         Some(name) => {
@@ -276,10 +294,11 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         }
     };
     let window = Window::new(
-        machines,
+        (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
-        reads,
+        settings,
+        changes,
     );
     #[cfg(not(feature = "timing"))]
     let app = app.on_frame_drawn(|_| crate::glide::drawn());
@@ -307,6 +326,17 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     Ok(())
 }
 
+/// A file that is not there is an empty one.
+fn read_settings(path: &Path, profile: &Profile) -> Result<Settings, String> {
+    let name = path.file_name().unwrap_or_default().display();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Cannot read {name}: {e}")),
+    };
+    Settings::read(&text, profile).map_err(|why| format!("{name}, {why}"))
+}
+
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
 /// frame.
 fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
@@ -315,8 +345,12 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     let shown = s.shown;
     let ended = s.order.settle(now);
     let mut is_new = s.settle() || ended.is_some();
-    while let Ok(read) = s.reads.try_recv() {
+    while let Ok(read) = s.changes.keys.try_recv() {
         s.take_keys(read);
+        is_new = true;
+    }
+    while let Ok(read) = s.changes.settings.try_recv() {
+        s.take_settings(read);
         is_new = true;
     }
     for at in (0..s.machines.len()).map(At) {
@@ -362,7 +396,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     });
     s.answer(tx);
     s.enter();
-    let blinks = s.focused().is_some_and(Running::blinks);
+    let may_blink = s.settings.now.cursor.blink;
+    let blinks = may_blink && s.focused().is_some_and(Running::blinks);
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
@@ -419,8 +454,8 @@ fn at(place: Rect) -> El {
 }
 
 /// The place of the panes in a window of this size: above the footer, and beside the sidebar, where there
-/// is room for it.
-fn beside((w, h): (f32, f32), has_sidebar: bool) -> Rect {
+/// is room for it. `footer`: its height.
+fn beside((w, h): (f32, f32), has_sidebar: bool, footer: f32) -> Rect {
     let x = match has_sidebar && w >= LEAST.0 {
         true => sidebar::WIDTH,
         false => 0.0,
@@ -429,7 +464,7 @@ fn beside((w, h): (f32, f32), has_sidebar: bool) -> Rect {
         x,
         y: 0.0,
         w: w - x,
-        h: (h - footer::HEIGHT).max(0.0),
+        h: (h - footer).max(0.0),
     }
 }
 
@@ -479,6 +514,11 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
 
 fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let theme = &s.theme;
+    match s.settings.now.reduce_motion {
+        ReduceMotion::System => {}
+        ReduceMotion::On => cx.reduced_motion(true),
+        ReduceMotion::Off => cx.reduced_motion(false),
+    }
     // On a Mac, the system draws it.
     cx.help_look(
         HelpLook::system(true)
@@ -491,7 +531,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
-    let area = beside((w, h), s.has_sidebar);
+    let footer_height = s.footer_height();
+    let area = beside((w, h), s.has_sidebar, footer_height);
     // The buttons of the window, where the app has to leave room for them.
     let buttons = cx.chrome_insets();
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
@@ -513,11 +554,11 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         x: 0.0,
         y: area.h,
         w,
-        h: footer::HEIGHT,
+        h: footer_height,
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
-            Some(leader::hints(&s.shortcuts.keys, before, (w, h), theme))
+            Some(leader::hints(&s.shortcuts.now, before, (w, h), theme))
         }
         Hears::Leader(Leader::Off | Leader::Ended) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
@@ -533,7 +574,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .fill(rgb(theme.surface))
         .on_layout_tx(fit)
         .children(sidebar)
-        .child(at(footer).child(s.footer().w_full().h_full()));
+        .children((footer.h > 0.0).then(|| at(footer).child(s.footer().w_full().h_full())));
     // What the window's own buttons take of a title here.
     let taken = |place: &Rect| {
         let taken = |is_there, buttons| {
@@ -635,7 +676,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Hears::Panel(_) => Leader::Off,
     };
-    let (leader, then) = leader.press(press, &s.shortcuts.keys);
+    let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field.
     if matches!(s.hears, Hears::Panel(_)) && then == Then::Program {
         return false;
@@ -689,19 +730,22 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
 
 impl Window {
     fn new(
-        machines: Vec<Machine>,
+        (machines, others): (Vec<Machine>, Others),
         shown: Shown,
-        shortcuts: Shortcuts,
-        reads: mpsc::Receiver<Read>,
+        shortcuts: Kept<Keys>,
+        settings: Kept<Settings>,
+        changes: Changes,
     ) -> Window {
         Window {
             shortcuts,
-            reads,
+            changes,
             machines,
-            theme: Theme::default(),
+            others,
+            theme: Theme::new(&settings.now),
             shown,
             folded: Folded::default(),
-            has_sidebar: true,
+            has_sidebar: settings.now.sidebar.show,
+            settings,
             zooms: HashMap::new(),
             time: footer::time(),
             home: std::env::home_dir(),
@@ -793,7 +837,7 @@ impl Window {
         let cursor = terminal.and_then(Running::says);
         let says = footer::says(self.agent(focus), cursor, self.time);
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
-        footer::view(other, folder, says, self.shortcuts.trouble(), &self.theme)
+        footer::view(other, folder, says, self.trouble(), &self.theme)
     }
 
     /// What the window says in the place of a tab.
@@ -819,7 +863,7 @@ impl Window {
                 "There is no project. Make one with 'kea project new <name>'.".to_owned()
             }
             Shown::First | Shown::FirstOf(_) | Shown::Tab(_) => {
-                match &self.shortcuts.keys.ways(Action::NewTab)[..] {
+                match &self.shortcuts.now.ways(Action::NewTab)[..] {
                     "" => "There is no tab. Open one with 'kea tab new <project>'.".to_owned(),
                     keys => format!("There is no tab. Open one with {keys}."),
                 }
@@ -840,11 +884,48 @@ impl Window {
         }
     }
 
+    /// What is wrong with a file of the person.
+    fn trouble(&self) -> Option<String> {
+        let settings = || {
+            let wrong = self.settings.trouble("settings");
+            let has_more = wrong.is_some() || self.settings.now.has_machines();
+            let missing = (self.others == Others::Unknown && has_more)
+                .then(|| "Your other machines show when you open the window again.".to_owned());
+            let says: Vec<_> = wrong.into_iter().chain(missing).collect();
+            (!says.is_empty()).then(|| says.join(" "))
+        };
+        self.shortcuts.trouble("keys").or_else(settings)
+    }
+
+    /// Without the status bar, nothing else would say what is wrong with a file.
+    fn footer_height(&self) -> f32 {
+        match self.settings.now.status_bar.show || self.trouble().is_some() {
+            true => footer::HEIGHT,
+            false => 0.0,
+        }
+    }
+
+    /// The person changed the settings file.
+    fn take_settings(&mut self, read: Result<Settings, String>) {
+        let had_sidebar = self.settings.now.sidebar.show;
+        self.settings.take(read);
+        let settings = &self.settings.now;
+        // Else a sidebar that the person took away would come back with another change.
+        if settings.sidebar.show != had_sidebar {
+            self.has_sidebar = settings.sidebar.show;
+        }
+        self.theme = Theme::new(settings);
+        self.running.iter_mut().for_each(Running::renew);
+        self.resize();
+    }
+
     /// The person changed the keys file.
     fn take_keys(&mut self, read: Read) {
         self.shortcuts.take(read);
+        // The footer can come or go.
+        self.resize();
         match &mut self.hears {
-            Hears::Panel(panel) => panel.has_keys(&self.shortcuts.keys),
+            Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
             Hears::Leader(Leader::Off | Leader::Ended) => {}
@@ -945,7 +1026,7 @@ impl Window {
 
     /// Starts the entry with this letter in the empty pane, if that has the keys.
     fn open(&mut self, pane: On<PaneId>, key: char, tx: &mut Tx) {
-        let mut entries = self.shortcuts.keys.opens.iter();
+        let mut entries = self.shortcuts.now.opens.iter();
         let Some(entry) = entries.find(|entry| entry.key == key) else {
             return;
         };
@@ -1066,7 +1147,7 @@ impl Window {
                 }
                 Does::Taken { .. } => self.empty = None,
                 _ => {
-                    if let Some(key) = does.hears(&did, &self.shortcuts.keys.opens, now) {
+                    if let Some(key) = does.hears(&did, &self.shortcuts.now.opens, now) {
                         self.open(pane, key, tx);
                     }
                     return;
@@ -1113,7 +1194,7 @@ impl Window {
             _ => None,
         });
         if let Some((pane, key)) = starts {
-            let mut entries = self.shortcuts.keys.opens.iter();
+            let mut entries = self.shortcuts.now.opens.iter();
             let entry = entries.find(|entry| entry.key == key);
             let elsewhere = (pane.machine != HERE).then(|| &self.machines[pane.machine.0].name[..]);
             let is_taken =
@@ -1330,7 +1411,7 @@ impl Window {
     /// Without the sidebar and the footer, and the pixels of a point.
     fn area(&self) -> Option<(Rect, f32)> {
         let (size, scale) = self.size?;
-        Some((beside(size, self.has_sidebar), scale))
+        Some((beside(size, self.has_sidebar, self.footer_height()), scale))
     }
 
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
@@ -1353,7 +1434,7 @@ impl Window {
         if works(&self.machines).next().is_some() {
             // It belongs to the pane below.
             self.composed.clear();
-            let panel = Panel::new(&self.machines, lists, &self.shortcuts.keys);
+            let panel = Panel::new(&self.machines, lists, &self.shortcuts.now);
             self.hears = Hears::Panel(Box::new(panel));
         }
     }
@@ -1724,6 +1805,21 @@ impl Window {
         }
     }
 
+    /// As far as the person wants the wheel to go. With a key held it can be a mapping, and that runs once for a notch.
+    fn scaled(&self, event: &WheelEvent) -> WheelEvent {
+        let held = event.mods;
+        if held.ctrl || held.alt || held.shift {
+            return *event;
+        }
+        let by = self.settings.now.scroll.sensitivity as f32;
+        let mut event = *event;
+        event.dx *= by;
+        event.dy *= by;
+        event.ticks = event.ticks.map(|ticks| ticks * by);
+        event.ticks_x = event.ticks_x.map(|ticks| ticks * by);
+        event
+    }
+
     /// The wheel or the trackpad over a pane. `spot`: in an editor.
     fn wheel(
         &mut self,
@@ -1736,6 +1832,7 @@ impl Window {
         let now = tx.clock();
         #[cfg(feature = "timing")]
         crate::timing::wheel::heard(event, tx.input_time());
+        let event = &self.scaled(event);
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -1875,7 +1972,7 @@ impl Window {
                     is_active: does.is_some_and(|does| !matches!(does, Does::Unasked)),
                     close,
                     zoomed: zoomed.map(|(_, says)| says_zoomed(says)),
-                    opens: &self.shortcuts.keys.opens,
+                    opens: &self.shortcuts.now.opens,
                     chosen: match does {
                         Some(Does::Starts { key }) => Some(*key),
                         _ => None,
@@ -2150,10 +2247,14 @@ pub mod tests {
             let machines = machines.map(|(name, link)| Machine::new(name.to_owned(), link));
             let machines = machines.into_iter().take(count).collect();
             let window = Window::new(
-                machines,
+                (machines, Others::Open),
                 Shown::First,
-                Shortcuts::new(Keys::read(START).map_err(|wrong| wrong.why)),
-                std::sync::mpsc::channel().1,
+                Kept::new(Ok(shortcuts::start()), shortcuts::start),
+                Kept::new(Ok(Settings::default()), Settings::default),
+                Changes {
+                    keys: std::sync::mpsc::channel().1,
+                    settings: std::sync::mpsc::channel().1,
+                },
             );
             let env = rune::Env::new(true, 1.0);
             Fake {
@@ -2497,6 +2598,37 @@ pub mod tests {
         // A pane that goes gives its space away, and the others hear of it.
         fake.shows(1, split(Axis::Row, [(6000, pane(1)), (4000, pane(2))]));
         assert_eq!(sizes(&mut fake)[1], fits(400.0, 660.0));
+    }
+
+    #[test]
+    fn new_settings_reach_every_pane_and_a_wrong_file_changes_nothing() {
+        let mut fake = Fake::new(1, split(Axis::Row, [(5000, pane(1)), (5000, pane(2))]));
+        let sizes = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            heard.map(|(_, size, _)| size).collect::<Vec<_>>()
+        };
+        let before = sizes(&mut fake);
+        let read = |text: &str| Settings::read(text, &Profile::choose(None).unwrap());
+        let window = &mut fake.window.state;
+        window.take_settings(read("status_bar.show = false\nfont.size = 28"));
+        assert_eq!(window.footer_height(), 0.0);
+        let after = sizes(&mut fake);
+        assert_eq!(after.len(), 2);
+        for (before, after) in before.iter().zip(&after) {
+            assert!(after.0 <= before.0 / 2 && after.1 < before.1, "{after:?}");
+        }
+        // The footer comes back to say it, and the font stays.
+        let window = &mut fake.window.state;
+        window.take_settings(read("font.size = 5"));
+        assert!(window.trouble().unwrap().contains("line 1"));
+        assert_eq!(window.footer_height(), footer::HEIGHT);
+        assert_eq!(window.theme.mono.size, 28.0);
+        // A window that opened with a wrong file has no other machines, also when the file is right again.
+        window.others = Others::Unknown;
+        window.take_settings(read("[machines.pc]\naddresses = ['pc']"));
+        assert!(window.trouble().unwrap().contains("open the window again"));
+        window.take_settings(read(""));
+        assert_eq!(window.trouble(), None);
     }
 
     #[test]

@@ -1,0 +1,71 @@
+# The settings of the window
+
+They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `dev` until Kea is ready for daily work. The file is yours: Kea never writes it by itself. Without it, everything has its default.
+
+- **A change applies about a second after you save the file**, in the whole window.
+- **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
+- **The keys** are in `keys.toml`, beside it. The other machines (`[machines]`, see `kea machine --help`) and [the variables for every pane](agents.md#variables-for-every-pane) (`[env]`) are in this file too. A change of the machines counts when the window opens again. The server of the machine reads the variables from the same file.
+
+From the command line, for you and for agents:
+
+```sh
+kea settings list                 # each one, its value, its default, and what it can be
+kea settings get font.size
+kea settings set font.size 15     # the comments and all else in the file stay as they are
+```
+
+These use the file of the machine where you run them. In a pane of another machine, that is not the file of the window that shows the pane.
+
+## All of them, with their defaults
+
+```toml
+# A row of an editor, as so many times the size of its font (1 to 3), cut to whole points.
+line_height = 1.618
+
+# What marks the line with the cursor in an editor, when Neovim's 'cursorline' is on: "none", "gutter" (its
+# number), "line" (the band across the pane), or "all".
+current_line = "all"
+
+# Less motion: "system" (as the system says), "on", or "off". With less motion, a notch of the
+# wheel moves the text at once. On a trackpad, the text follows the fingers either way.
+reduce_motion = "system"
+
+[font]
+# For code and terminals: a font, or several with commas between them, as in CSS. The first one that is installed
+# counts. After yours come JetBrains Mono, which is in Kea, and the Nerd Fonts that have the icons of prompts.
+family = "JetBrains Mono"
+# In points (6 to 72).
+size = 14
+# 100 to 900.
+weight = 400
+
+[ui_font]
+# For the sidebar, the titles, and the status bar. This one is in Kea.
+family = "Instrument Sans"
+# In points (6 to 18). The rows of the sidebar and the bars keep their height, so more does not fit.
+size = 12.5
+
+[terminal]
+# A row of a terminal, as so many times the size of its font (1 to 3), cut to whole points. Full-screen programs show
+# more with less.
+line_height = 1.4
+
+[cursor]
+# A cursor that is a block: "solid", "outline", "soft", or "underline".
+style = "solid"
+# Whether the cursor may blink. In an editor it then does, and in a terminal when the program asks for it. It never
+# blinks while you type.
+blink = false
+
+[sidebar]
+# When the window opens. A key shows and hides it too.
+show = true
+
+[status_bar]
+show = true
+
+[scroll]
+# How far the wheel and the trackpad scroll, as so many times the usual (0.1 to 10).
+# Not with Ctrl, Alt, or Shift held: there, one notch stays one.
+sensitivity = 1
+```

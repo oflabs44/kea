@@ -3,20 +3,17 @@
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use kea_client::{KeysFile, NewPane, Placed, Profile, Wrong};
 use kea_term::Key;
 
 use crate::command::{self, Action, Command};
+use crate::follow;
 use crate::link::Wake;
 
 pub const START: &str = include_str!("keys.toml");
-/// Between two looks at the file.
-const LOOK: Duration = Duration::from_secs(1);
 
 /// What a right file says.
 pub struct Keys {
@@ -247,101 +244,22 @@ fn open(entry: NewPane) -> Result<Opens, Wrong> {
     })
 }
 
-/// The keys that work now, and what is wrong with the file.
-pub struct Shortcuts {
-    pub keys: Keys,
-    file: State,
-}
-
-/// A right file makes it `Right`. With a wrong one, `Right` becomes `Before`, and the other two stay.
-enum State {
-    Right,
-    /// The keys from before the fault still work.
-    Before(String),
-    /// The file was wrong from the start, so the starting keys work.
-    Start(String),
-}
-
 /// The keys of the file, or why they cannot be used.
 pub type Read = Result<Keys, String>;
 
-impl Shortcuts {
-    pub fn new(read: Read) -> Shortcuts {
-        match read {
-            Ok(keys) => Shortcuts {
-                keys,
-                file: State::Right,
-            },
-            Err(why) => Shortcuts {
-                keys: Keys::read(START).expect("a test reads the starting file"),
-                file: State::Start(why),
-            },
-        }
-    }
-
-    pub fn take(&mut self, read: Read) {
-        self.file = match (read, &self.file) {
-            (Ok(keys), _) => {
-                self.keys = keys;
-                State::Right
-            }
-            (Err(why), State::Start(_)) => State::Start(why),
-            (Err(why), State::Right | State::Before(_)) => State::Before(why),
-        };
-    }
-
-    /// For the person, until the file is right.
-    pub fn trouble(&self) -> Option<String> {
-        match &self.file {
-            State::Right => None,
-            State::Before(why) => Some(format!("{why}. The keys from before still work.")),
-            State::Start(why) => Some(format!("{why}. Until it is right, the starting keys work.")),
-        }
-    }
-}
-
-/// Reads the file, and again after each change, on a thread of its own.
+/// Reads the file, and again after each change.
 pub fn follow(profile: &Profile, wake: Wake) -> Result<(Read, mpsc::Receiver<Read>), String> {
     let path = profile.keys()?;
-    let mut before = seen(&path);
-    if before.is_none() {
+    if !path.exists() {
         // When that fails, reading it says why.
         let _ = write(&path);
-        before = seen(&path);
     }
-    let first = read(&path);
-    let (tell, reads) = mpsc::channel();
-    std::thread::spawn(move || {
-        // How many looks found no file, or a link to nothing.
-        let mut gone = 0_u32;
-        loop {
-            std::thread::sleep(LOOK);
-            let now = seen(&path);
-            gone = match now {
-                Some(_) => 0,
-                None => gone.saturating_add(1),
-            };
-            // An editor can take the file away for a moment while it saves. So it must be gone twice
-            // before the window says so. Kea writes no new one now: the person may be moving it.
-            // Before the reading: what changes during it is seen the next time.
-            let is_new = (now.is_some() && now != before) || gone == 2;
-            before = now;
-            if is_new {
-                if tell.send(read(&path)).is_err() {
-                    return;
-                }
-                wake();
-            }
-        }
-    });
-    Ok((first, reads))
+    Ok(follow::follow(path, read, wake))
 }
 
-/// Which file it is, and when it last changed. That time also changes with who may read it, and when an
-/// older file takes its place. `None`: there is no file.
-fn seen(path: &Path) -> Option<(u64, i64, i64)> {
-    let about = fs::metadata(path).ok()?;
-    Some((about.ino(), about.ctime(), about.ctime_nsec()))
+/// For the time until there is a right file.
+pub fn start() -> Keys {
+    Keys::read(START).expect("a test reads the starting file")
 }
 
 fn read(path: &Path) -> Read {
@@ -365,6 +283,7 @@ fn write(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::follow::Kept;
 
     #[test]
     fn the_starting_file_is_never_written_over_a_file_of_the_person() {
@@ -524,18 +443,18 @@ mod tests {
             let text = format!("leader_anywhere = 'ctrl+a'\n[leader_map]\n'{key}' = 'pane.zoom'");
             Ok(Keys::read(&text).unwrap())
         };
-        let mut all = Shortcuts::new(zoom_on("y"));
-        assert_eq!(all.trouble(), None);
+        let mut all = Kept::new(zoom_on("y"), start);
+        assert_eq!(all.trouble("keys"), None);
         all.take(Err("line 1".to_owned()));
-        assert_eq!(all.keys.ways(Action::Zoom), "ctrl+a y");
-        assert!(all.trouble().unwrap().contains("line 1"));
+        assert_eq!(all.now.ways(Action::Zoom), "ctrl+a y");
+        assert!(all.trouble("keys").unwrap().contains("line 1"));
         all.take(zoom_on("w"));
-        assert_eq!(all.keys.ways(Action::Zoom), "ctrl+a w");
-        assert_eq!(all.trouble(), None);
+        assert_eq!(all.now.ways(Action::Zoom), "ctrl+a w");
+        assert_eq!(all.trouble("keys"), None);
         // From the start: then there are no good ones.
-        let mut all = Shortcuts::new(Err("line 1".to_owned()));
-        assert_eq!(all.keys.ways(Action::Zoom), "ctrl+b z");
+        let mut all = Kept::new(Err("line 1".to_owned()), start);
+        assert_eq!(all.now.ways(Action::Zoom), "ctrl+b z");
         all.take(Err("line 2".to_owned()));
-        assert!(all.trouble().unwrap().contains("starting keys"));
+        assert!(all.trouble("keys").unwrap().contains("starting keys"));
     }
 }

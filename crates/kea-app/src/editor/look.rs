@@ -4,6 +4,7 @@
 //!
 //! Adapted from Kea v1 (`src/theme.rs` and `src/cells.rs`, see `NOTICE.md`).
 
+use kea_client::look::CurrentLine;
 use kea_nvim::screen::Screen;
 use kea_nvim::{Value, field};
 use kea_term::{Rgb, Underline};
@@ -369,7 +370,13 @@ impl Role {
                 is_beyond: true,
                 ..text(quieter)
             },
+            Role::ThisLineNumber if !super::marks_number(theme.current_line) => text(quieter),
             Role::ThisLineNumber => text(theme.ink),
+            Role::ThisLine
+                if matches!(theme.current_line, CurrentLine::None | CurrentLine::Gutter) =>
+            {
+                Look::default()
+            }
             Role::ThisLine | Role::Chosen => Look {
                 is_band: true,
                 ..behind(theme.selected)

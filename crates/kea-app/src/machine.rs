@@ -49,9 +49,20 @@ impl Machine {
     }
 }
 
+/// Whether the window has the other machines of the settings. It opens them once.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Others {
+    Open,
+    /// The file was wrong when the window opened. The footer says it, else their panes would look lost.
+    Unknown,
+}
+
 /// The machines of a profile, this one first. An error is for the person.
-pub fn open(profile: Profile, wake: &Wake) -> Result<Vec<Machine>, String> {
-    let others = kea_client::Machine::all(&profile)?;
+pub fn open(profile: Profile, wake: &Wake) -> Result<(Vec<Machine>, Others), String> {
+    let (others, are) = match kea_client::Machine::all(&profile) {
+        Ok(others) => (others, Others::Open),
+        Err(_) => (Vec::new(), Others::Unknown),
+    };
     let link = Link::open(Way::Here(profile), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {
@@ -65,7 +76,7 @@ pub fn open(profile: Profile, wake: &Wake) -> Result<Vec<Machine>, String> {
         machine.hosts.extend(hosts);
         machines.push(machine);
     }
-    Ok(machines)
+    Ok((machines, are))
 }
 
 /// The short name in an address for `ssh`, such as `ssh://me@pc.example.org:2222`.
