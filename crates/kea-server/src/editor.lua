@@ -1011,6 +1011,8 @@ end
 local BUDGET = 25e6
 -- In bytes, and in nanoseconds. Code needs about 1 ms for one.
 local PIECE, SLOW_PIECE = 4096, 15e6
+-- Code has about 1000 in a preview. Deep nesting has one for each line of each level, and the answer must stay small.
+local MOST_MARKS = 20000
 -- The languages that it had a text of. With the first one, it also loads the parsers of those inside of it.
 local met = {}
 local function colours(name, text, first, count)
@@ -1090,6 +1092,9 @@ local function colours(name, text, first, count)
     for line = math.max(row, first), math.min(end_row, last - 1) do
       local from, to = line == row and col or 0, line == end_row and end_col or #lines[line + 1]
       if from < to then
+        if #marks == MOST_MARKS then
+          return nil
+        end
         marks[#marks + 1] = { line - first, from, to, number }
       end
     end
