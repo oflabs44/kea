@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kea_protocol::client::{Ask, RequestId};
-use kea_protocol::state::{Content, Life};
+use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
@@ -742,4 +742,134 @@ fn a_folder_with_two_names_has_one_neovim() {
         }
         assert_eq!(editor(&by_link).file, Text::Utf8(path("link/a.txt")));
     }
+}
+
+/// Counts what Neovim tells the server of its panes.
+const COUNTS: &str = "lua << E
+local notify = vim.rpcnotify
+Told = 0
+vim.rpcnotify = function(channel, name, ...)
+  Told = Told + (name == 'kea_panes' and 1 or 0)
+  return notify(channel, name, ...)
+end
+E
+set autoread
+";
+
+#[test]
+fn the_state_says_when_a_pane_has_unsaved_text() {
+    std::thread::scope(|all| {
+        for folder in neovims() {
+            all.spawn(move || {
+                let mut editors = Editors::new(&folder);
+                let init = editors.home.path.join("config/nvim/init.vim");
+                fs::write(init, format!("{SETUP}{COUNTS}")).unwrap();
+                let pane = editors.edit("shop/a.txt", &[]);
+                let same = editors.edit("shop/a.txt", &[]);
+                let other = editors.edit("shop/b.txt", &[]);
+                let unsaved = |editors: &Editors, pane: &str| {
+                    let id = PaneId(pane.parse().unwrap());
+                    let project = &editors.home.client().state().projects[0];
+                    let panes = super::panes(&project.tabs[0].layout, None);
+                    let found = panes.into_iter().find(|pane| pane.id == id).unwrap();
+                    match &found.content {
+                        Content::Editor(editor) => editor.unsaved,
+                        other => panic!("{other:?}"),
+                    }
+                };
+                let flips = |editors: &Editors, what: &str, to: bool| {
+                    eventually(what, || unsaved(editors, &pane) == to);
+                    assert_eq!(unsaved(editors, &same), to, "{what}: the other pane");
+                    let captured = editors.capture(&pane);
+                    assert_eq!(captured["unsaved"] == true, to, "{what}: {captured}");
+                };
+                let told = |editors: &Editors| {
+                    let file = editors.home.path.join("told");
+                    let _ = fs::remove_file(&file);
+                    editors.type_text(
+                        &pane,
+                        ":call writefile([luaeval('Told'), ''], $HOME .. '/told')",
+                    );
+                    editors.press(&pane, &["enter"]);
+                    eventually("the count", || {
+                        fs::read_to_string(&file).is_ok_and(|text| text.ends_with("\n\n"))
+                    });
+                    fs::read_to_string(file)
+                        .unwrap()
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap()
+                };
+                let command = |editors: &Editors, pane: &str, command: &str| {
+                    editors.type_text(pane, &format!(":{command}"));
+                    editors.press(pane, &["enter"]);
+                };
+
+                editors.press(&pane, &["j"]);
+                flips(&editors, "nothing typed", false);
+                let before = (
+                    told(&editors),
+                    editors.home.client().state().position.revision,
+                );
+                editors.press(&pane, &["i"]);
+                for key in ["a", "b", "c", "d", "e", "f"] {
+                    editors.press(&pane, &[key]);
+                }
+                flips(&editors, "typed", true);
+                editors.press(&pane, &["escape", "x", "x"]);
+                assert!(!unsaved(&editors, &other));
+                let after = (
+                    told(&editors),
+                    editors.home.client().state().position.revision,
+                );
+                assert_eq!(after, (before.0 + 1, before.1 + 1), "it is said once");
+                let shown = editors.home.kea(&["project", "show", "shop"]);
+                let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+                assert_eq!(shown.matches("running, not saved").count(), 2, "{shown}");
+
+                command(&editors, &pane, "w");
+                flips(&editors, "written", false);
+                editors.press(&pane, &["d", "d"]);
+                flips(&editors, "a line is gone", true);
+                editors.press(&pane, &["u"]);
+                flips(&editors, "undone", false);
+
+                // From another pane, which is not the one with the keys.
+                command(&editors, &other, "call setbufline('a.txt', 1, 'new')");
+                flips(&editors, "changed from elsewhere", true);
+                command(&editors, &other, "wall");
+                flips(&editors, "all written", false);
+
+                // The pane shows another file, and comes back.
+                editors.press(&pane, &["x"]);
+                flips(&editors, "changed", true);
+                command(&editors, &pane, "set hidden");
+                command(&editors, &pane, "edit c.txt");
+                eventually("another file", || !unsaved(&editors, &pane));
+                assert!(unsaved(&editors, &same));
+                command(&editors, &pane, "buffer a.txt");
+                flips(&editors, "the first file again", true);
+
+                editors.kill_server();
+                editors.serve(env!("CARGO_BIN_EXE_kea"));
+                editors.capture(&pane);
+                flips(&editors, "another server", true);
+                // It changes while no server is there.
+                command(&editors, &pane, "sleep 2 | write");
+                editors.kill_server();
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                editors.serve(env!("CARGO_BIN_EXE_kea"));
+                editors.capture(&pane);
+                flips(&editors, "written without a server", false);
+
+                // Somebody else changes the file, and Neovim reads it again.
+                let file = editors.home.path.join("shop/a.txt");
+                editors.press(&pane, &["x"]);
+                flips(&editors, "changed again", true);
+                fs::write(&file, "from outside, and longer\n").unwrap();
+                command(&editors, &pane, "edit!");
+                flips(&editors, "read again", false);
+            });
+        }
+    });
 }

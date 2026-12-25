@@ -45,6 +45,12 @@ local function pane_of(win)
   return vim.w[win].kea_pane
 end
 
+-- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
+local function is_unsaved(buf)
+  local kind = vim.bo[buf].buftype
+  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
+end
+
 -- The window that each pane shows.
 local function shown()
   local found = {}
@@ -74,13 +80,17 @@ local function name_of(win)
   return given and given.buf == buf and given.name == name and given.file or name
 end
 
+-- What the server heard last of each pane: whether its file has text that is not saved.
+local told = {}
+
 -- Tells the server which pane shows which window, always all of them: so a lost message does no harm.
 local function tell()
   local panes = {}
   for pane, win in pairs(shown()) do
     -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
-    table.insert(panes, { pane, win, name_of(win), size[1], size[2] })
+    told[pane] = is_unsaved(api.nvim_win_get_buf(win))
+    table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane] })
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0)
@@ -119,11 +129,18 @@ api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost' },
   group = group,
   callback = tell_soon,
 })
-
--- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
-local function is_unsaved(buf)
-  local kind = vim.bo[buf].buftype
-  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
+-- It comes only when a file gets its first change, or has none any more, and not at each key.
+local function tell_unsaved()
+  for pane, win in pairs(shown()) do
+    if is_unsaved(api.nvim_win_get_buf(win)) ~= told[pane] then
+      return tell_soon()
+    end
+  end
+end
+api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'modified', callback = tell_unsaved })
+if vim.fn.exists('##BufModifiedSet') == 1 then
+  -- Neovim 0.12. It says nothing of a buffer that is not the current one, so this also looks when it is idle.
+  api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
 
 function M.has_unsaved()

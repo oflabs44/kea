@@ -323,6 +323,8 @@ pub struct Picture {
     /// Neovim waits for a key and cannot draw now, so the picture can be an old one. It has what
     /// Neovim shows meanwhile, such as a question.
     pub waits: Option<Vec<String>>,
+    /// Its file has text that is not saved.
+    pub unsaved: bool,
     /// All that a client gets of it, when somebody asked for that.
     pub layers: Option<serde_json::Value>,
 }
@@ -539,7 +541,7 @@ impl Editor {
     fn learn(&self, nvim: &Nvim) {
         let shown = shown(nvim)
             .into_iter()
-            .map(|shown| (shown.pane, shown.file))
+            .map(|shown| (shown.pane, (shown.file, shown.unsaved)))
             .collect();
         let (worker, program) = (&self.worker, self.program);
         (self.core).learn(|model| model.editors_show(worker, program, &shown));
@@ -707,6 +709,7 @@ impl Editor {
                     cursor: None,
                     mode: screen.mode().to_owned(),
                     waits: Some(screen.messages()),
+                    unsaved: false,
                     layers: None,
                 }))
                 .map(|picture| Picture {
@@ -726,6 +729,7 @@ impl Editor {
                 .find(|shown| shown.pane == pane)
                 .map(|shown| shown.window),
         };
+        let unsaved = (shown(&nvim).iter()).any(|shown| shown.pane == pane && shown.unsaved);
         let picture = nvim.screen(|screen| {
             let (id, grid) = screen.grid_of(window?)?;
             let at = screen.cursor();
@@ -736,6 +740,7 @@ impl Editor {
                 cursor: drawn.map_or_else(old, |(_, cursor)| Some(cursor)),
                 mode: screen.mode().to_owned(),
                 waits: drawn.is_none().then(|| screen.messages()),
+                unsaved,
                 layers: None,
             })
         });
@@ -1252,6 +1257,7 @@ struct Shown {
     /// Empty: it has no file.
     file: Text,
     size: (u16, u16),
+    unsaved: bool,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -1270,6 +1276,7 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             window: number(1)?,
             file: file.into(),
             size: (cells(3)?, cells(4)?),
+            unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()

@@ -361,6 +361,7 @@ impl Model {
         let editor = match like {
             Some(like) => Editor {
                 file,
+                unsaved: false,
                 window,
                 ..like
             },
@@ -370,6 +371,7 @@ impl Model {
                 root,
                 state: Life::Starting,
                 file,
+                unsaved: false,
                 window,
             },
         };
@@ -458,7 +460,7 @@ impl Model {
         &mut self,
         worker: &WorkerId,
         program: ProgramId,
-        shown: &BTreeMap<PaneId, Text>,
+        shown: &BTreeMap<PaneId, (Text, bool)>,
     ) {
         // One without windows is ending, and says so by its end.
         if shown.is_empty() {
@@ -466,8 +468,9 @@ impl Model {
         }
         for (id, editor) in self.editors(worker, program) {
             match (shown.get(&id), editor.window) {
-                (Some(file), _) => self.change_editor(id, |editor| {
+                (Some((file, unsaved)), _) => self.change_editor(id, |editor| {
                     editor.window = Window::Open;
+                    editor.unsaved = *unsaved;
                     if *file != Text::Utf8(String::new()) {
                         editor.file = file.clone();
                     }

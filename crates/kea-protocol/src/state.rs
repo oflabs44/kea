@@ -214,6 +214,9 @@ pub struct Editor {
     pub state: Life,
     /// What the window shows. It changes when somebody opens another file there.
     pub file: Text,
+    /// The file has text that is not saved. Not there: it has none, or an older server does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
     pub window: Window,
 }
 

@@ -465,6 +465,8 @@ fields! {
         lines_hidden: Option<bool>,
         /// The mode of an editor, such as `normal` or `insert`
         mode: Option<String>,
+        /// There when the file of an editor has text that is not saved
+        unsaved: Option<bool>,
         /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one. Without rows, Kea has no picture yet
         waits: Option<Rows>,
         /// All that a window draws an editor from, when `layers` asks for it
@@ -836,6 +838,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         left_out: left_out as u64,
         lines_hidden: hidden.then_some(true),
         mode: None,
+        unsaved: None,
         waits: None,
         layers: None,
     };
@@ -883,6 +886,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         left_out: 0,
         lines_hidden: None,
         mode: Some(picture.mode),
+        unsaved: picture.unsaved.then_some(true),
         waits: picture.waits.map(Rows),
         layers: picture.layers.map(EditorPicture),
     };
