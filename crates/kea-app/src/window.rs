@@ -12,6 +12,7 @@ use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, Profile, ProgramStatus, Project,
     Reason, Register, Reported, Settings, Size, Tab, TabId, look::ReduceMotion,
 };
+use kea_nvim::command::CommandLine;
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
@@ -25,6 +26,7 @@ use crate::agent::{self, Files, Sign};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
+use crate::editor::command;
 use crate::editor::stream::{self, Asks};
 use crate::editor::{Editor, Spot};
 use crate::follow::{self, Kept};
@@ -36,7 +38,7 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{Choice, Lists, Panel};
+use crate::panel::{Choice, Lists, Owner, Panel, named};
 use crate::running::{Running, What};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
@@ -221,7 +223,7 @@ impl Zoom {
     }
 }
 
-/// What hears a key before the program does. The leader opens the panel, and a choice there, Esc, or a
+/// What hears a key before the program does. A command line of Neovim is not here: its keys go to the program. The leader opens the panel, and a choice there, Esc, or a
 /// click elsewhere leads back.
 enum Hears {
     Leader(Leader),
@@ -556,12 +558,26 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         w,
         h: footer_height,
     };
+    let shows = Shows {
+        theme,
+        cell: cell(theme.mono),
+        // Else an input method would still write into the terminal.
+        has_keys: cx.window_focused()
+            && matches!(s.hears, Hears::Leader(Leader::Off | Leader::Ended)),
+        is_lit: s.is_lit,
+        composed: &s.composed,
+        shimmer,
+        is_calm: cx.is_reduced_motion(),
+    };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
             Some(leader::hints(&s.shortcuts.now, before, (w, h), theme))
         }
-        Hears::Leader(Leader::Off | Leader::Ended) => None,
-        Hears::Panel(panel) => Some(panel.view((w, h), theme)),
+        Hears::Leader(Leader::Off | Leader::Ended) => s.command(&shows).map(|(line, shows)| {
+            let owner = Owner::Neovim(line);
+            owner.view((w, h), &shows)
+        }),
+        Hears::Panel(panel) => Some(Owner::Kea(panel).view((w, h), &shows)),
     };
     let window = el()
         .w_full()
@@ -604,16 +620,6 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .children(over);
     };
     let places = s.zoomed(place(&layout, area), area);
-    let shows = Shows {
-        theme,
-        cell: cell(theme.mono),
-        // Else an input method would still write into the terminal.
-        has_keys: cx.window_focused() && over.is_none(),
-        is_lit: s.is_lit,
-        composed: &s.composed,
-        shimmer,
-        is_calm: cx.is_reduced_motion(),
-    };
     // They have their places in the window, and are cut at the edges of the tab.
     let floats = s.floats(&places.panes, area, &shows);
     let panes = places.panes.iter();
@@ -669,9 +675,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
-        Hears::Panel(panel)
-            if press.is_repeat && panel.is_empty() && matches!(event.key, rune::Key::Text(_)) =>
-        {
+        Hears::Panel(panel) if panel.ignores(&event.key, press.is_repeat, tx.clock()) => {
             return true;
         }
         Hears::Panel(_) => Leader::Off,
@@ -1159,7 +1163,19 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
-                Choice::Close(pane) => self.close(pane, tx),
+                Choice::Close(pane) => self.close(pane, [], tx),
+                Choice::CloseWith(panes, buffers, unsaved) => {
+                    if let [pane, others @ ..] = &panes[..] {
+                        let with: Vec<_> = others.iter().map(|pane| pane.id).collect();
+                        let more = [
+                            ("unsaved".to_owned(), json!(unsaved)),
+                            ("buffers".to_owned(), json!(buffers)),
+                            ("with".to_owned(), json!(with)),
+                        ];
+                        self.close(*pane, more, tx);
+                    }
+                }
+                Choice::Keep => {}
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
@@ -1200,7 +1216,7 @@ impl Window {
             let is_taken =
                 matches!(&end, End::Refused(refused) if refused.reason == Reason::NotEmpty);
             let why = match (&end, entry) {
-                (End::Goes(..), _) => None,
+                (End::Goes(..) | End::AsksAgain(..), _) => None,
                 (End::Refused(_), _) if is_taken => {
                     Some("Something else was started here first.".to_owned())
                 }
@@ -1224,6 +1240,15 @@ impl Window {
                 // A terminal says it already.
                 if self.empty.is_some() || !kept.is_empty() {
                     self.complain(&clean(&refused.why), now);
+                }
+                return;
+            }
+            End::AsksAgain(machine, panes, files, buffers) => {
+                if !kept.is_empty() {
+                    self.complain(INPUT_DROPPED, now);
+                }
+                if let Some(pane) = panes.first().map(|id| machine.on(*id)) {
+                    self.ask_unsaved(pane, panes, files, buffers, now);
                 }
                 return;
             }
@@ -1457,6 +1482,62 @@ impl Window {
         self.does(Did::Chose(choice), tx);
     }
 
+    /// The command line of the active pane, when the panel shows it, and what draws it.
+    fn command<'a>(&self, shows: &Shows<'a>) -> Option<(CommandLine, Shows<'a>)> {
+        let focus = self.focus()?;
+        let running = self.running.iter().find(|t| t.id == focus)?;
+        let What::Editor(editor) = &running.what else {
+            return None;
+        };
+        // Without its connection nobody could close it.
+        let is_there = *running.contact() == Contact::Showing;
+        let line = editor.command().filter(|_| is_there)?;
+        command::is_in_panel(&line).then(|| (line, self.shows(running, true, shows)))
+    }
+
+    /// Somebody clicked beside the command line.
+    pub fn leave_command(&mut self) {
+        if let Some(What::Editor(editor)) = self.focus().and_then(|pane| self.what(pane)) {
+            editor.send(Did::Key("escape".parse().expect("the name of a key")));
+        }
+    }
+
+    /// Goes so many rows down in the list of the command line, or up.
+    pub fn step_command(&mut self, steps: isize, tx: &mut Tx) {
+        let key = if steps < 0 { "up" } else { "down" };
+        for _ in 0..steps.unsigned_abs() {
+            self.does(Did::Key(key.parse().expect("the name of a key")), tx);
+        }
+    }
+
+    /// Neovim has text that is not saved in these files, and somebody closes the panes with it.
+    fn ask_unsaved(
+        &mut self,
+        pane: On<PaneId>,
+        panes: Vec<PaneId>,
+        files: Vec<String>,
+        buffers: Vec<u64>,
+        now: f64,
+    ) {
+        let is_free = matches!(self.hears, Hears::Leader(_)) && !self.order.waits();
+        if self.focus() == Some(pane) && is_free {
+            let mut panes: Vec<_> = panes.into_iter().map(|id| pane.machine.on(id)).collect();
+            // The keys wait for the answer, which is for the first one.
+            panes.sort_by_key(|id| *id != pane);
+            let since = now;
+            self.find(Lists::Unsaved {
+                panes,
+                files,
+                buffers,
+                since,
+            });
+        } else if let Some(What::Editor(editor)) = self.what(pane) {
+            // The person is elsewhere, and a question there would take the keys.
+            let is = if files.len() == 1 { "is" } else { "are" };
+            editor.trouble()(format!("Not closed: {} {is} not saved.", named(&files)));
+        }
+    }
+
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         let answer = self.call("pane.show", pane.machine, self.focus(), about(pane.id));
         self.wait(To::Back(pane.id), pane.machine, answer, tx);
@@ -1467,12 +1548,20 @@ impl Window {
         self.hears = Hears::Leader(Leader::Off);
         match self.starts_in(pane) {
             true => self.does(Did::Chose(Choice::Close(pane)), tx),
-            false => self.close(pane, tx),
+            false => self.close(pane, [], tx),
         }
     }
 
-    fn close(&mut self, pane: On<PaneId>, tx: &mut Tx) {
-        let answer = self.call("pane.close", pane.machine, Some(pane), about(pane.id));
+    /// `more`: the arguments that say what becomes of text that is not saved.
+    fn close(
+        &mut self,
+        pane: On<PaneId>,
+        more: impl IntoIterator<Item = (String, Value)>,
+        tx: &mut Tx,
+    ) {
+        let mut args = about(pane.id);
+        args.extend(more);
+        let answer = self.call("pane.close", pane.machine, Some(pane), args);
         if self.focus() == Some(pane) {
             self.wait(To::Next, pane.machine, answer, tx);
         }
@@ -1518,7 +1607,7 @@ impl Window {
             }
             Action::Close => {
                 if let Some(pane) = focus {
-                    self.close(pane, tx);
+                    self.close(pane, [], tx);
                 }
             }
             Action::NewTab => {
@@ -1733,6 +1822,11 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
+                Asks::Close {
+                    panes,
+                    files,
+                    buffers,
+                } => self.ask_unsaved(pane, panes, files, buffers, tx.clock()),
                 Asks::Copy(Register::Clipboard, text) => tx.copy(text),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -2094,7 +2188,24 @@ impl Window {
                         .truncate(),
                 )
         });
-        frame.child(bar).children(body).children(notice)
+        // Else the panel has it.
+        let command = terminal.and_then(|running| {
+            let What::Editor(editor) = &running.what else {
+                return None;
+            };
+            let line = editor.command()?;
+            let is_small = !is_active || !command::is_in_panel(&line);
+            let right = 8.0 + 24.0 + 6.0 + buttons.1;
+            is_small.then(|| {
+                let shows = self.shows(running, is_active, shows);
+                command::small(&line, size.0, right, &shows)
+            })
+        });
+        frame
+            .child(bar)
+            .children(body)
+            .children(notice)
+            .children(command)
     }
 
     /// What a pane needs to draw itself. `shows`: that of the window.
@@ -3028,6 +3139,41 @@ pub mod tests {
         }
         fake.frame();
         assert!(text.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_question_about_unsaved_text_takes_keys_only_from_its_own_pane() {
+        // The person can be elsewhere by the time the question comes.
+        for focus in [1, 2] {
+            let mut fake = fake_shop();
+            fake.has_editor(shop(&[], &[]), 1);
+            fake.window.update(|s, _| s.choose(HERE.on(PaneId(focus))));
+            fake.called();
+            fake.editors[0].1.wants_to_close(&[1], "a.rs");
+            fake.window.update(|s, tx| {
+                poll(s, 0.0, tx);
+            });
+            let chosen = fake.window.state.panel().map(|panel| {
+                // The one of the `:q` can still be held, and a second one can come before anybody reads.
+                let enter = |is_repeat, at| panel.ignores(&rune::Key::Enter, is_repeat, at);
+                assert!(enter(true, 9.0) && enter(false, 0.2) && !enter(false, 9.0));
+                panel.chosen().unwrap()
+            });
+            assert_eq!(chosen.is_some(), focus == 1);
+            let Some(chosen) = chosen else { continue };
+            fake.window.update(|s, tx| s.pick(chosen, tx));
+            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7], "with": [] });
+            assert_eq!(fake.called(), [("pane.close", args)]);
+            assert!(fake.window.state.panel().is_none());
+
+            // There is more text now, so it asks again, about all of it.
+            let files = ["a.rs", "b.rs"];
+            fake.did(json!({ "closed": "kept", "panes": [1], "files": files, "buffers": [7, 9] }));
+            let chosen = fake.window.state.panel().and_then(|panel| panel.chosen());
+            fake.window.update(|s, tx| s.pick(chosen.unwrap(), tx));
+            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7, 9], "with": [] });
+            assert_eq!(fake.called(), [("pane.close", args)]);
+        }
     }
 
     #[test]

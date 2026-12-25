@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Cells, Changed, Command, Commands, EARLIER_ROWS, Earlier, EditorRoom, Field, Kind,
-    MOST_COPIED, PaneName, Register, Role,
+    Ask, Called, Cells, Changed, Command, Commands, Draws, EARLIER_ROWS, Earlier, EditorRoom,
+    Field, Kind, MOST_COPIED, PaneName, Register, Role,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -261,13 +261,20 @@ impl Connection {
         Ok(stream)
     }
 
-    /// Shows the editor of a pane. `room`: that of this client, or nothing for one that only looks.
+    /// Shows the editor of a pane. `room`: that of this client, or nothing for one that only looks. `draws`: what it
+    /// draws itself.
     pub async fn attach_editor(
         &self,
         pane: PaneName,
         room: Option<EditorRoom>,
+        draws: Vec<Draws>,
     ) -> Result<EditorStream, Error> {
-        let ask = move |stream| Ask::AttachEditor { stream, pane, room };
+        let ask = move |stream| Ask::AttachEditor {
+            stream,
+            pane,
+            room,
+            draws,
+        };
         let (stream, wishes) = self.open_stream(Box::new(ask)).await?;
         Ok(EditorStream::new(stream, wishes))
     }

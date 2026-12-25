@@ -74,6 +74,7 @@ pub fn read(screen: &Screen) -> Json {
         "waits": pane.waits,
         "busy": screen.is_busy(),
         "mode": screen.mode(),
+        "command_line": screen.command_line().map(|line| line.whole()),
         "cursor": {
             "grid": cursor.grid,
             "row": cursor.row,

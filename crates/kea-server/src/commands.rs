@@ -26,7 +26,7 @@ use crate::Begun;
 use crate::claude::Claude;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
-use crate::editor::{NotOpen, Passage, Which};
+use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -214,6 +214,20 @@ enum EnvironmentIs {
     Own,
 }
 
+/// What `pane.close` did.
+enum PaneClosed {
+    Ended,
+    Hidden,
+    /// Nothing closed, and somebody has to be asked again.
+    Kept,
+}
+
+/// What becomes of text in an editor that is not saved.
+enum UnsavedText {
+    Save,
+    Drop,
+}
+
 /// The live link of Claude Code.
 enum ClaudeLink {
     On,
@@ -225,7 +239,8 @@ choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
-    Closed { Ended = "ended", Hidden = "hidden" }
+    UnsavedText { Save = "save", Drop = "drop" }
+    PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
     Begun { ByHand = "by_hand", Systemd = "systemd", Launchd = "launchd", Session = "session" }
     WorkersAre { Systemd = "systemd", Launchd = "launchd", Session = "session", Unknown = "unknown" }
     Lingering { On = "on", Off = "off", NotNeeded = "not_needed", Unknown = "unknown" }
@@ -372,11 +387,23 @@ fields! {
     struct PaneClose {
         /// The pane
         pane: PaneRef,
+        /// What becomes of text in an editor that is not saved: `save` it, or `drop` it. Without this, the pane is hidden and keeps it
+        unsaved: Option<UnsavedText>,
+        /// The buffers that `unsaved` is about, from the question that it answers. When there are more, nothing closes, and the result has them all. Without it: what the pane shows, and with more it is refused
+        buffers: Option<Vec<u64>>,
+        /// More panes that close with this one, from the same question
+        with: Option<Vec<PaneId>>,
     }
 
     struct ClosedPane {
-        /// What became of the pane
-        closed: Closed,
+        /// What became of the pane. `kept`: nothing closed, because more text is not saved than `buffers` has. Ask again, with the other fields
+        closed: PaneClosed,
+        /// The panes to close
+        panes: Option<Vec<PaneId>>,
+        /// The files with text that is not saved. An empty one has no name
+        files: Option<Vec<String>>,
+        /// Their buffers
+        buffers: Option<Vec<u64>>,
     }
 
     struct PaneHide {
@@ -566,6 +593,8 @@ fields! {
         mode: Option<String>,
         /// There when the file of an editor has text that is not saved
         unsaved: Option<bool>,
+        /// What is typed so far in the command line of an editor, such as `:w`, or in its search, or a question and its answer. It is not in `screen`
+        command_line: Option<String>,
         /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one. Without rows, Kea has no picture yet
         waits: Option<Rows>,
         /// All that a window draws an editor from, when `layers` asks for it
@@ -936,6 +965,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         lines_hidden: hidden.then_some(true),
         mode: None,
         unsaved: None,
+        command_line: None,
         waits: None,
         layers: None,
     };
@@ -947,6 +977,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
     let picture = editor::Picture {
         rows: clean(picture.rows),
         waits: picture.waits.map(clean),
+        command_line: picture.command_line.map(|line| kea_term::harmless(&line)),
         ..picture
     };
     let waiting = picture.waits.iter().flatten();
@@ -969,7 +1000,12 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
             format!("{waits}. It says: {}", words.join(" "))
         }
     });
-    let notices = notices.collect();
+    let mut notices: Vec<_> = notices.collect();
+    if let (None, Some(line)) = (&picture.waits, &picture.command_line) {
+        notices.push(format!(
+            "The command line is open, and not in this text: {line}"
+        ));
+    }
     let result = Captured {
         lines: Rows(Vec::new()),
         cols: picture.cols as u64,
@@ -984,6 +1020,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         lines_hidden: None,
         mode: Some(picture.mode),
         unsaved: picture.unsaved.then_some(true),
+        command_line: picture.command_line,
         waits: picture.waits.map(Rows),
         layers: picture.layers.map(EditorPicture),
     };
@@ -1593,7 +1630,7 @@ fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
 
 async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<Answer<ClosedTab>, Refusal> {
     let panes = core.look(|model| model.panes_of(args.tab))?;
-    let closed = close(&core, panes).await?;
+    let closed = close(&core, panes, Unsaved::Keep).await?;
     let (ended, hidden): (Vec<_>, Vec<_>) =
         (closed.into_iter()).partition(|(_, closed)| *closed == Closed::Ended);
     let ids = |panes: Vec<(PaneId, Closed)>| panes.into_iter().map(|(id, _)| id).collect();
@@ -1698,7 +1735,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         Err(NotOpen::Ever(refusal)) => {
             // Its Neovim goes too when nothing else is in it.
             if core.look(|model| model.runs_editor(pane)) {
-                let _ = close_editor(&core, pane).await;
+                let _ = close_editor(&core, pane, Unsaved::Keep).await;
             }
             if let Ok(Closed::Hidden) = core.act(|draft| draft.model.give_up(pane)) {
                 let why = format!(
@@ -1803,16 +1840,51 @@ async fn start_neovim(
 
 async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
-    let closed = close(&core, vec![pane]).await?;
-    let closed = closed.first().map_or(Closed::Ended, |(_, closed)| *closed);
-    Ok(ClosedPane { closed }.into())
+    let panes = [vec![pane], args.with.unwrap_or_default()].concat();
+    // Before the first one closes. Neovim looks again at each.
+    if let (Some(_), Some(named)) = (&args.unsaved, &args.buffers)
+        && let Ok(Some((_, editor))) = editor_of(&core, &PaneRef::Id(pane)).await
+        && let Ok(texts) = editor.unsaved(&panes).await
+        && texts.iter().any(|(buffer, _)| !named.contains(buffer))
+    {
+        let (buffers, files) = texts.into_iter().unzip();
+        return Ok(ClosedPane {
+            closed: PaneClosed::Kept,
+            panes: Some(panes),
+            files: Some(files),
+            buffers: Some(buffers),
+        }
+        .into());
+    }
+    let about = args.buffers.map_or(About::Shown, About::Named);
+    let unsaved = match args.unsaved {
+        None => Unsaved::Keep,
+        Some(UnsavedText::Save) => Unsaved::Save(about),
+        Some(UnsavedText::Drop) => Unsaved::Drop(about),
+    };
+    let closed = close(&core, panes, unsaved).await?;
+    let closed = match closed.first() {
+        Some((_, Closed::Hidden)) => PaneClosed::Hidden,
+        Some((_, Closed::Ended)) | None => PaneClosed::Ended,
+    };
+    Ok(ClosedPane {
+        closed,
+        panes: None,
+        files: None,
+        buffers: None,
+    }
+    .into())
 }
 
 /// Closes panes that a tab shows, each by the rule for what is in it: all of them, or none.
-async fn close(core: &Arc<Core>, panes: Vec<PaneId>) -> Result<Vec<(PaneId, Closed)>, Refusal> {
+pub async fn close(
+    core: &Arc<Core>,
+    panes: Vec<PaneId>,
+    unsaved: Unsaved,
+) -> Result<Vec<(PaneId, Closed)>, Refusal> {
     let mut closings = Vec::new();
     for pane in panes {
-        closings.push((pane, closing(core, pane).await?));
+        closings.push((pane, closing(core, pane, unsaved.clone()).await?));
     }
     let closed = closings.iter().map(|(pane, closing)| match closing {
         Closing::Hide => (*pane, Closed::Hidden),
@@ -1850,7 +1922,7 @@ enum Closing {
 
 /// The one rule for what closing a pane does: what is in it decides. A worker that does not answer
 /// in time leaves the pane hidden, because something can run in it.
-async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
+async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing, Refusal> {
     let state = core.look(|model| {
         model.is_shown(pane)?;
         match &model.look(pane)?.0.content {
@@ -1859,13 +1931,17 @@ async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
         }
     })?;
     if let Some(state) = state {
+        let keeps = matches!(unsaved, Unsaved::Keep);
         return Ok(match state {
             Life::Ended(_) | Life::Lost | Life::Ending => Closing::End(Wish::Always),
             Life::Starting => Closing::Hide,
-            Life::Running { .. } => match close_editor(core, pane).await {
+            Life::Running { .. } => match close_editor(core, pane, unsaved).await {
                 Ok(editor::Closing::Closed) => Closing::Gone,
                 // Also when Neovim does not answer: nobody knows then what it has.
-                Ok(editor::Closing::Unsaved | editor::Closing::Runs) | Err(_) => Closing::Hide,
+                Ok(editor::Closing::Unsaved | editor::Closing::Runs) => Closing::Hide,
+                // It could not be saved, and somebody wants to know why.
+                Err(refusal) if !keeps => return Err(refusal),
+                Err(_) => Closing::Hide,
             },
         });
     }
@@ -1904,9 +1980,13 @@ async fn closing(core: &Core, pane: PaneId) -> Result<Closing, Refusal> {
 }
 
 /// Closes the window of an editor that runs, unless that would lose something.
-async fn close_editor(core: &Core, pane: PaneId) -> Result<editor::Closing, Refusal> {
+async fn close_editor(
+    core: &Core,
+    pane: PaneId,
+    unsaved: Unsaved,
+) -> Result<editor::Closing, Refusal> {
     match editor_of(core, &PaneRef::Id(pane)).await? {
-        Some((_, editor)) => editor.close(pane).await,
+        Some((_, editor)) => editor.close(pane, unsaved).await,
         None => refuse(Reason::NoSuchPane, "there is no such pane"),
     }
 }
@@ -1926,7 +2006,7 @@ async fn pane_end(core: Arc<Core>, args: PaneEnd) -> Result<Answer<EndedPane>, R
         return Err(Trouble::NoAnswer.into());
     }
     if core.look(|model| model.runs_editor(pane)) {
-        let why = match close_editor(&core, pane).await? {
+        let why = match close_editor(&core, pane, Unsaved::Keep).await? {
             editor::Closing::Closed => return Ok(EndedPane { left: Vec::new() }.into()),
             editor::Closing::Unsaved => {
                 "the editor has text that is not saved. Save it with ':w', or drop it with ':q!'. \

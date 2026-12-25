@@ -30,7 +30,7 @@ local function plainly(f, ...)
   local ok, result = pcall(f, ...)
   if not ok then
     local message = tostring(result):gsub('^Vim%(%a+%):', ''):gsub('^[^:]*:%d+: ', '')
-    message = message:gsub('^Vim%(%a+%):', '')
+    message = message:gsub('^nvim_exec2%(%), line %d+: ', ''):gsub('^Vim%(%a+%):', '')
     error(message, 0)
   end
   return result
@@ -431,12 +431,45 @@ local function runs(buf)
   return vim.bo[buf].buftype == 'terminal' and vim.fn.jobwait({ vim.bo[buf].channel }, 0)[1] == -1
 end
 
+-- The buffers with text that would be lost when these panes close. What another window still shows is not lost, and
+-- what no window shows stays in Neovim, so that only counts for the last panes.
+local function lost(panes)
+  local mine, others = {}, {}
+  for _, win in ipairs(api.nvim_list_wins()) do
+    if is_real(win) then
+      local bufs = vim.list_contains(panes, pane_of(win)) and mine or others
+      bufs[api.nvim_win_get_buf(win)] = true
+    end
+  end
+  return vim.tbl_filter(function(buf)
+    return is_unsaved(buf) and not others[buf] and (mine[buf] or not next(others))
+  end, api.nvim_list_bufs())
+end
+
+-- The name of its file. Empty: it has none, and `fnamemodify` would give the folder.
+local function file_of(buf, how)
+  local name = api.nvim_buf_get_name(buf)
+  return name ~= '' and vim.fn.fnamemodify(name, how) or ''
+end
+
+-- These buffers, each with the name of its file, as short as it can be.
+function M.unsaved(panes)
+  return vim.tbl_map(function(buf)
+    return { buf, file_of(buf, ':~:.') }
+  end, lost(panes))
+end
+
+-- Kea itself closes windows, and has asked about their text.
+local closes = false
+
 -- Closes the windows of `pane`, or does nothing and says why:
 -- - `closed`: they are gone.
 -- - `quits`: they were the last ones, and Neovim ends now.
 -- - `unsaved`, `runs`: text would be lost, or a program in it would end.
--- Text in a buffer that no window shows stays in Neovim, so it only counts for the last pane.
-function M.close(pane)
+-- `unsaved`: `save` writes such text before, `drop` lets it go, and `keep` closes nothing then.
+-- `about`: the text that this is for, and with more than that, nothing closes: the buffers that a question named,
+-- `shown` for what the pane shows, or `all`.
+function M.close(pane, unsaved, about)
   local mine, others, bufs = {}, false, {}
   for _, win in ipairs(api.nvim_list_wins()) do
     if is_real(win) then
@@ -449,24 +482,71 @@ function M.close(pane)
     end
   end
   for _, buf in ipairs(others and bufs or api.nvim_list_bufs()) do
-    if is_unsaved(buf) then
-      return 'unsaved'
-    elseif runs(buf) then
+    if runs(buf) then
       return 'runs'
     end
   end
+  if unsaved ~= 'keep' and about ~= 'all' then
+    local named = about == 'shown' and bufs or about
+    local more = vim.tbl_filter(function(buf)
+      return not vim.list_contains(named, buf)
+    end, lost({ pane }))
+    if #more > 0 then
+      return vim.tbl_map(function(buf)
+        return file_of(buf, ':~')
+      end, more)
+    end
+  end
+  if unsaved == 'save' then
+    for _, buf in ipairs(lost({ pane })) do
+      local wrote = api.nvim_buf_call(buf, function()
+        return { pcall(plainly, vim.cmd, 'silent write') }
+      end)
+      if not wrote[1] then
+        -- Not in there, where the message gets the place in this code.
+        error(wrote[2], 0)
+      end
+    end
+  end
+  local drops = lost({ pane })
+  if #drops > 0 and unsaved ~= 'drop' then
+    return 'unsaved'
+  end
   if not others then
     vim.schedule(function()
+      for _, buf in ipairs(drops) do
+        vim.bo[buf].modified = false
+      end
       -- Without `!`, so Neovim itself refuses when there is something to lose after all.
       local confirm = vim.o.confirm
       vim.o.confirm = false
+      closes = true
       pcall(vim.cmd, 'qall')
+      -- It is still here, so nothing is dropped.
+      closes = false
       vim.o.confirm = confirm
+      for _, buf in ipairs(drops) do
+        if api.nvim_buf_is_valid(buf) then
+          vim.bo[buf].modified = true
+        end
+      end
     end)
     return 'quits'
   end
-  for _, win in ipairs(mine) do
-    plainly(api.nvim_win_close, win, false)
+  closes = true
+  local ok, why = pcall(function()
+    for _, win in ipairs(mine) do
+      -- `true` only hides text that is not saved, or that another window shows.
+      plainly(api.nvim_win_close, win, true)
+    end
+  end)
+  closes = false
+  if not ok then
+    error(why, 0)
+  end
+  for _, buf in ipairs(drops) do
+    -- Else the file would open again with the text that somebody dropped.
+    plainly(api.nvim_buf_delete, buf, { force = true })
   end
   tell()
   return 'closed'
@@ -494,9 +574,10 @@ end
 local key_runs = false
 
 -- Whether it ran all that somebody typed. For `state()`, a terminal of its own is never idle, and neither is
--- Insert mode with an open completion menu (`a`), which opens by itself as one types.
+-- Insert mode with an open completion menu (`a`), or a command with an open list. Both open by themselves as one types.
 function M.is_idle()
-  return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (vim.fn.state('a') ~= '' and not key_runs)
+  local has_list = vim.fn.state('a') ~= '' or vim.fn.wildmenumode() == 1
+  return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (has_list and not key_runs)
 end
 
 local function mark(id, line, col)
@@ -977,6 +1058,371 @@ if channel ~= 0 then
   -- The setup can have used another one already (`:help provider-reload`).
   vim.g.loaded_clipboard_provider = nil
   vim.cmd('runtime autoload/provider/clipboard.vim')
+end
+
+-- ---- The command line ----
+--
+-- Kea draws it from the events of `ext_cmdline`, and Neovim does the rest. A mapping that types a whole command would
+-- flash there. So the server shows a command line only after `kea_types`: what is scheduled runs when Neovim waits
+-- for the next key, and by then such a command has run.
+
+-- What a person pressed last, before any mapping.
+local pressed = ''
+vim.on_key(function(_, typed)
+  if typed and typed ~= '' then
+    pressed = typed
+  end
+end, api.nvim_create_namespace('kea_command'))
+local function keys(names)
+  local all = {}
+  for _, name in ipairs(names) do
+    all[vim.keycode(name)] = true
+  end
+  return all
+end
+local enters = keys({ '<CR>', '<NL>', '<kEnter>' })
+-- They change the text, but nobody typed it.
+local recalls = keys({ '<Up>', '<Down>', '<S-Up>', '<S-Down>', '<C-n>', '<C-p>', '<PageUp>', '<PageDown>' })
+
+-- `closed` becomes `runs` when a command line opens, and `waits` when Neovim waits for a key in it. There, a slow
+-- completion makes it `quiet`: the list comes only with Tab, until the command ends. `M.history` makes both `history`.
+local line = 'closed'
+-- In `history`: the text that somebody typed, the rows that have it, and which one took its place.
+local recalled
+
+-- In milliseconds. Such as `:e **/` in a large folder, which would hold up each key.
+local SLOW = 100
+
+-- Neovim's own completion, as one types (`:help cmdline-autocompletion`). It inserts nothing before somebody
+-- chooses. With another 'wildmode' it would.
+local function complete()
+  local typed = vim.fn.getcmdline()
+  if line ~= 'waits' or vim.fn.getcmdtype() ~= ':' or typed == '' or recalls[pressed] then
+    return
+  end
+  -- In the pattern of a `:s` there is nothing to offer, and to ask for it there would leave the matches of the live
+  -- preview lit after `Esc`. Neovim says no type either for a command that a plugin completes in Lua.
+  local own = typed:match("^[%d,.$%%'<>+-]*(%u%w*)")
+  if vim.fn.getcmdcompltype() == '' and not (own and vim.fn.exists(':' .. own) == 2) then
+    return
+  end
+  -- The programs of `:!` can be in many folders, and to read them takes too long for each key.
+  if vim.startswith(vim.o.wildmode, 'noselect') and not typed:find('^[^%a]*!') then
+    local began = vim.uv.hrtime()
+    vim.fn.wildtrigger()
+    -- It runs as a key does, and this after it.
+    vim.schedule(function()
+      if line == 'waits' and vim.uv.hrtime() - began > SLOW * 1e6 then
+        line = 'quiet'
+      end
+    end)
+  end
+end
+
+-- What is searched for, without what comes after it, such as `/e`.
+local function pattern(typed, sign)
+  local at = 1
+  while at <= #typed do
+    local c = typed:sub(at, at)
+    if c == sign then
+      return typed:sub(1, at - 1)
+    end
+    -- In brackets, the sign is one of the characters.
+    at = c == '[' and typed:match('^%[%^?%]?[^%]]*%]()', at) or at + (c == '\\' and 2 or 1)
+  end
+  return typed
+end
+-- A large file must not hold up the keys: so many matches, and so many milliseconds. `searchcount()` looks at its own
+-- limit only at a match, so without one it reads the whole file.
+local MOST_MATCHES, COUNTS = 999, 10
+-- How many there are, and whether there are more. Nothing when the time was too short to find one.
+local function count(typed)
+  local ends = vim.uv.hrtime() + COUNTS * 1e6
+  local found, flags = 0, 'cW'
+  vim.fn.cursor(1, 1)
+  while found < MOST_MATCHES do
+    -- 0 would be no limit.
+    local left = math.max(1, math.ceil((ends - vim.uv.hrtime()) / 1e6))
+    if vim.fn.search(typed, flags, 0, left) == 0 then
+      if vim.uv.hrtime() < ends then
+        return found, false
+      end
+      break
+    end
+    found, flags = found + 1, 'W'
+  end
+  if found > 0 then
+    return found, true
+  end
+end
+local counts = false
+local function count_matches()
+  if counts then
+    return
+  end
+  counts = true
+  -- When no other key waits.
+  vim.schedule(function()
+    counts = false
+    local sign = vim.fn.getcmdtype()
+    if sign ~= '/' and sign ~= '?' then
+      return
+    end
+    local typed = pattern(vim.fn.getcmdline(), sign)
+    local ok, found, has_more
+    if typed ~= '' then
+      local view = vim.fn.winsaveview()
+      -- A half pattern can be a wrong one.
+      ok, found, has_more = pcall(count, typed)
+      vim.fn.winrestview(view)
+    end
+    pcall(vim.rpcnotify, channel, 'kea_matches', ok and found or vim.NIL, ok and has_more or false)
+  end)
+end
+
+local function tell_history()
+  pcall(vim.rpcnotify, channel, 'kea_history', recalled.rows, (recalled.at or 0) - 1)
+end
+-- The commands of before that have the typed text, the last one first.
+local function find_history()
+  local kind, typed = vim.fn.getcmdtype(), vim.fn.getcmdline()
+  recalled = { typed = typed, rows = {} }
+  for i = 1, vim.fn.histnr(kind) do
+    local row = vim.fn.histget(kind, -i)
+    if row ~= '' and row:lower():find(typed:lower(), 1, true) then
+      table.insert(recalled.rows, row)
+    end
+    if #recalled.rows == 200 then
+      break
+    end
+  end
+  tell_history()
+end
+function M.history()
+  if (':/?'):find(vim.fn.getcmdtype(), 1, true) then
+    line = 'history'
+    find_history()
+  end
+end
+function M.recall(step)
+  local at = math.max(0, math.min(#recalled.rows, (recalled.at or 0) + step))
+  recalled.at = at > 0 and at or nil
+  vim.fn.setcmdline(recalled.rows[at] or recalled.typed)
+  tell_history()
+end
+
+-- What an arrow key does. In a list, it goes to what one sees above or below. Without one, or above its first row, it
+-- goes through the commands of before, as in Neovim.
+function M.arrow(step)
+  local key = step > 0 and '<Down>' or '<Up>'
+  if line == 'history' and vim.fn.getcmdtype() ~= '=' then
+    return ('<Cmd>lua kea_editor.recall(%d)<CR>'):format(step)
+  elseif vim.fn.getcmdtype() == ':' and vim.fn.wildmenumode() == 1 then
+    if step > 0 then
+      return '<C-n>'
+    end
+    return vim.fn.cmdcomplete_info().selected >= 0 and '<C-p>' or '<C-e>' .. key
+  end
+  return key
+end
+-- Left and right move in the text. Neovim would choose in the list, which is open as soon as somebody types.
+function M.side(key)
+  if vim.fn.getcmdtype() == ':' and vim.fn.wildmenumode() == 1 then
+    return (vim.fn.cmdcomplete_info().selected >= 0 and '<C-y>' or '<C-e>') .. key
+  end
+  return key
+end
+
+local function type_soon()
+  vim.schedule(function()
+    if vim.fn.getcmdtype() == '' then
+      return
+    end
+    if line == 'runs' then
+      line = 'waits'
+      complete()
+    elseif line == 'history' then
+      -- The server drops what comes before Neovim's own event.
+      tell_history()
+    end
+    count_matches()
+    pcall(vim.rpcnotify, channel, 'kea_types')
+  end)
+end
+
+-- What a person means with these is the pane. `all`: every editor pane of its tab that has this Neovim.
+local quits = {
+  quit = {}, wq = { writes = true }, xit = { writes = true }, exit = { writes = true },
+  qall = { all = true }, quitall = { all = true },
+  wqall = { all = true, writes = true }, xall = { all = true, writes = true },
+}
+
+-- Whether Kea does this command, which a person typed, and not Neovim: when it closes panes, and has to ask about text
+-- that is not saved, or closes more than one. A line with more than that is Neovim's, and so is a window that covers
+-- the one of the pane, such as help.
+local function takes(typed)
+  local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
+  local how = ok and quits[cmd.cmd]
+  local win = api.nvim_get_current_win()
+  -- From a float, `:qa` would else end Neovim, with the panes of all tabs.
+  local pane = is_real(win) and pane_of(win) or how and how.all and kept.pane
+  if not how or not pane or cmd.nextcmd ~= '' or #cmd.args > 0 or #(cmd.range or {}) > 0 then
+    return false
+  end
+  if vim.fn.getcmdwintype() ~= '' then
+    return false
+  end
+  if not how.all then
+    local covers = vim.tbl_filter(function(other)
+      return is_real(other) and pane_of(other) == pane
+    end, api.nvim_list_wins())
+    local loses = vim.tbl_filter(function(buf)
+      return not (how.writes and buf == api.nvim_win_get_buf(win))
+    end, lost({ pane }))
+    if #covers > 1 or cmd.bang or #loses == 0 then
+      return false
+    end
+  end
+  vim.schedule(function()
+    if how.writes then
+      local wrote, why = pcall(plainly, vim.cmd, how.all and 'silent wall' or 'silent update')
+      if not wrote then
+        api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+        return
+      end
+    end
+    pcall(vim.rpcnotify, channel, 'kea_quit', pane, how.all or false, cmd.bang)
+  end)
+  return true
+end
+-- For `ZZ` and `ZQ`.
+function M.quit(typed)
+  if not takes(typed) then
+    local ok, why = pcall(plainly, vim.cmd, typed)
+    if not ok then
+      api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+    end
+  end
+end
+-- A `:q` that nobody typed out. In a mapping, only Neovim can tell what it does, so Neovim refuses it, as it does with a
+-- buffer that may not be hidden, and then Kea asks. What runs without a key, such as a timer, is not refused.
+local refuses = false
+api.nvim_create_autocmd('QuitPre', {
+  group = group,
+  callback = function(event)
+    local win = api.nvim_get_current_win()
+    local pane, buf = pane_of(win), api.nvim_win_get_buf(win)
+    if closes or refuses or not pane or not is_real(win) or event.buf ~= buf or not is_typed() then
+      return
+    end
+    local windows = vim.tbl_filter(function(other)
+      return is_real(other) and pane_of(other) == pane
+    end, api.nvim_list_wins())
+    if #windows > 1 or #lost({ pane }) == 0 then
+      return
+    end
+    refuses = true
+    local hides, confirm, messages = vim.bo[buf].bufhidden, vim.o.confirm, vim.o.messagesopt
+    vim.bo[buf].bufhidden = 'unload'
+    vim.o.confirm = false
+    -- The error of a mapping in Lua has more than one row, and Neovim would wait for a key.
+    vim.o.messagesopt = 'wait:0,history:500'
+    vim.v.errmsg = ''
+    local function hides_again()
+      if api.nvim_buf_is_valid(buf) then
+        vim.bo[buf].bufhidden = hides
+      end
+    end
+    -- Only the `:q` itself is refused. With `:wq` it can go, and keeps its undo. What the mapping does next, such as to
+    -- close the window all the same, has to hide the text, and would else unload it.
+    local others = api.nvim_create_autocmd({ 'BufWritePre', 'BufLeave', 'WinClosed' }, {
+      group = group,
+      buffer = buf,
+      callback = hides_again,
+    })
+    -- When Neovim is idle, which is after it showed the error.
+    api.nvim_create_autocmd('SafeState', {
+      group = group,
+      once = true,
+      callback = function()
+        pcall(api.nvim_del_autocmd, others)
+        hides_again()
+        refuses = false
+        vim.o.confirm, vim.o.messagesopt = confirm, messages
+        local why = vim.v.errmsg
+        local is_refused = why == '' or why:find('E37:', 1, true) or why:find('E162:', 1, true)
+        if is_refused and api.nvim_win_is_valid(win) and #lost({ pane }) > 0 then
+          api.nvim_echo({ { '' } }, false, {})
+          vim.cmd.redraw()
+          pcall(vim.rpcnotify, channel, 'kea_quit', pane, false, false)
+        end
+      end,
+    })
+  end,
+})
+-- Whatever else closes the last window of a pane, such as `:close` or a script: Neovim hides the text, and says nothing.
+api.nvim_create_autocmd('WinClosed', {
+  group = group,
+  callback = function(event)
+    local win = tonumber(event.match)
+    if closes or not is_real(win) or not pane_of(win) then
+      return
+    end
+    local pane, buf = pane_of(win), api.nvim_win_get_buf(win)
+    vim.schedule(function()
+      if shown()[pane] or not api.nvim_buf_is_valid(buf) or not is_unsaved(buf) or #vim.fn.win_findbuf(buf) > 0 then
+        return
+      end
+      local file = file_of(buf, ':~:.')
+      local note = "%s is not saved, and no pane shows it now. ':buffer %d' brings it back"
+      api.nvim_echo({ { note:format(file ~= '' and file or 'Text without a file name', buf), 'WarningMsg' } }, true, {})
+    end)
+  end,
+})
+-- Nobody is there to ask, such as after the keys of a command.
+function M.keeps_unsaved()
+  api.nvim_echo({ { 'E37: No write since last change (add ! to override)', 'ErrorMsg' } }, true, {})
+end
+
+api.nvim_create_autocmd('CmdlineEnter', {
+  group = group,
+  callback = function()
+    if vim.v.event.cmdlevel == 1 then
+      line = 'runs'
+    end
+    type_soon()
+  end,
+})
+api.nvim_create_autocmd('CmdlineChanged', {
+  group = group,
+  callback = function()
+    count_matches()
+    if line ~= 'history' then
+      complete()
+    elseif vim.v.event.cmdlevel == 1 and not recalls[pressed] then
+      find_history()
+    end
+  end,
+})
+api.nvim_create_autocmd('CmdlineLeave', {
+  group = group,
+  callback = function()
+    local event = vim.v.event
+    if event.cmdlevel ~= 1 then
+      return
+    end
+    line = 'closed'
+    if event.cmdtype == ':' and not event.abort and enters[pressed] and takes(vim.fn.getcmdline()) then
+      -- `vim.v.event` is only a copy.
+      vim.cmd('let v:event.abort = v:true')
+    end
+  end,
+})
+if vim.fn.getcmdtype() ~= '' then
+  -- Somebody was in the middle of it when the last server ended. Neovim says it again only when it changes.
+  line = 'runs'
+  vim.fn.setcmdline(vim.fn.getcmdline(), vim.fn.getcmdpos())
+  type_soon()
 end
 
 -- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the

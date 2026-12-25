@@ -281,6 +281,9 @@ pub struct EditorView {
     pub unsaved: bool,
     /// `normal`, `insert`, `visual`, and so on.
     pub mode: String,
+    /// What is typed so far after `:`, `/`, or `?`, with that sign, or a question and its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_line: Option<String>,
     pub cursor: Spot,
     /// How many lines the text has.
     pub lines: u64,

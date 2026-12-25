@@ -7,6 +7,7 @@ mod arrange;
 mod attach;
 mod claude;
 mod client;
+mod command;
 mod crashes;
 mod editor;
 mod events;

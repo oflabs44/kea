@@ -17,7 +17,7 @@ For each thing that Neovim has, one of three:
 ## How the old habits keep working
 
 - While the person types a Neovim command, the keys still go to Neovim's own command line, which gives its content as data. Kea draws the panel from that. So ranges, history, Tab completion, and the live preview are Neovim's work, not rebuilt.
-- Neovim's built-in commands cannot be replaced from inside it. So the panel reads the finished line with Neovim's own parser: a split, a new tab, a close, or a quit that the person typed runs as Kea's command. The same from a script or a mapping is Neovim's own and lands inside the pane, plain. Kea's setup gives commands for the person's own mappings, so that a mapping for a split can be Kea's too.
+- Neovim's built-in commands cannot be replaced from inside it. So the panel reads the finished line with Neovim's own parser: a split, a new tab, a close, or a quit that the person typed runs as Kea's command. The same from a script or a mapping is Neovim's own and lands inside the pane, plain. (Since 25 December, a mapping to `:q` asks about unsaved text as the typed one does.) Kea's setup gives commands for the person's own mappings, so that a mapping for a split can be Kea's too.
 - `Ctrl+W` asks Neovim first, because only Neovim knows its windows: when the pane's Neovim has another visible window of its own in that direction, the key goes there, and else to Kea's pane.
 - A mapping of a plugin that types a command must not flash the panel. The panel shows for a colon that the person typed, or when the command line is still open after the mapping ended.
 

@@ -448,6 +448,19 @@ impl Task {
                 paste,
                 register,
             } => self.wish(stream, Wish::Paste { paste, register }),
+            Event::CloseWanted {
+                stream,
+                panes,
+                files,
+                buffers,
+            } => {
+                let wish = Wish::Close {
+                    panes,
+                    files,
+                    buffers,
+                };
+                self.wish(stream, wish);
+            }
             Event::Over {
                 stream,
                 reason,

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Earlier, EditorRoom, Event, FromClient,
-    PaneName, Piece, RequestId, StreamId, Tell, encode_answer,
+    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
+    FromClient, PaneName, Piece, RequestId, StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
@@ -183,6 +183,7 @@ enum Finished {
         id: RequestId,
         stream: StreamId,
         room: Option<EditorRoom>,
+        draws: Vec<Draws>,
         found: Result<(PaneId, Editor, Nvim), Refusal>,
     },
 }
@@ -539,12 +540,13 @@ impl Connection {
         &mut self,
         stream: StreamId,
         room: Option<EditorRoom>,
+        draws: &[Draws],
         (pane, editor, nvim): (PaneId, Editor, Nvim),
     ) -> Done {
         let source = Source::Editor(editor.shows(&nvim, pane));
         let wake = self.streams.wake.clone();
         let stream = Arc::new(Stream::new(stream, source, None, wake));
-        nvim.show(stream.clone(), pane, room);
+        nvim.show(stream.clone(), pane, room, draws);
         if let Source::Editor(shows) = &stream.source {
             shows.used(&stream, None);
         }
@@ -588,10 +590,13 @@ impl Connection {
                 id,
                 stream,
                 room,
+                draws,
                 found,
             } => {
                 let attached = match self.stage {
-                    Stage::Talks => found.map(|found| self.attach_editor(stream, room, found)),
+                    Stage::Talks => {
+                        found.map(|found| self.attach_editor(stream, room, &draws, found))
+                    }
                     Stage::OnlyListens | Stage::Closes => Err(connection_ends()),
                 };
                 self.done(id, attached)
@@ -679,7 +684,12 @@ impl Connection {
                 });
                 Ok(())
             }
-            Ask::AttachEditor { stream, pane, room } => {
+            Ask::AttachEditor {
+                stream,
+                pane,
+                room,
+                draws,
+            } => {
                 let fits = room.is_none_or(commands::is_possible_room);
                 if let Err(refusal) = self.can_attach(stream, fits) {
                     return self.done(id, Err::<Done, _>(refusal));
@@ -692,6 +702,7 @@ impl Connection {
                         id,
                         stream,
                         room,
+                        draws,
                         found,
                     };
                     let _ = tell.send(attach).await;

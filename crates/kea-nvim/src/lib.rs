@@ -2,6 +2,7 @@
 //! same picture, which it gets as a stream ([`view`]). Nothing in here reads or writes a socket, and nothing knows of colours
 //! or panes.
 
+pub mod command;
 pub mod feed;
 pub mod input;
 pub mod keys;

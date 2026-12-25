@@ -62,6 +62,18 @@ pub struct EditorRoom {
     pub area: Cells,
 }
 
+/// A part of an editor that a client can draw from data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Draws {
+    /// The command line and the search. It also asks the person about text that is not saved
+    /// ([`Event::CloseWanted`]).
+    CommandLine,
+    /// From a newer client.
+    #[serde(other)]
+    Unknown,
+}
+
 /// The most text that goes to a clipboard or comes from one, in bytes.
 pub const MOST_COPIED: usize = 1 << 20;
 
@@ -199,6 +211,9 @@ pub enum Ask {
         /// Without it, the client only looks, and never gives the size.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         room: Option<EditorRoom>,
+        /// What the client draws itself. For all else, the server writes rows as Neovim would.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        draws: Vec<Draws>,
     },
     /// A method from a newer client.
     #[serde(other)]
@@ -348,6 +363,17 @@ pub enum Event {
         /// The answer repeats it.
         paste: u64,
         register: Register,
+    },
+    /// The person typed a command that closes these panes, and there is text that is not saved. Ask what becomes of it,
+    /// and then close them with `pane.close` and its `unsaved`.
+    #[serde(rename = "editor.close_wanted")]
+    CloseWanted {
+        stream: StreamId,
+        panes: Vec<PaneId>,
+        /// The files with such text. An empty one has no name yet.
+        files: Vec<String>,
+        /// Their buffers. The answer repeats them, because by then there can be more.
+        buffers: Vec<u64>,
     },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]

@@ -139,7 +139,7 @@ impl Editors {
     }
 
     /// What an expression of Lua gives in the Neovim of a pane, as text.
-    fn lua(&self, pane: &str, expression: &str) -> String {
+    pub fn lua(&self, pane: &str, expression: &str) -> String {
         let out = self.home.path.join("said.txt");
         let _ = fs::remove_file(&out);
         let write = format!(

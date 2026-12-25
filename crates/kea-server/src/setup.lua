@@ -120,6 +120,43 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
+-- The command line. What fits shows as one types, and nothing is inserted before a key chooses it: Tab, Shift+Tab, or
+-- an arrow into the list. Else the arrows go through the commands of before. `editor.lua` has these functions.
+vim.o.wildmode = 'noselect:lastused,full'
+for key, step in pairs({ ['<Down>'] = 1, ['<Up>'] = -1 }) do
+  vim.keymap.set('c', key, function()
+    return kea_editor.arrow(step)
+  end, { expr = true, desc = 'In the list, or a command of before' })
+end
+for _, key in ipairs({ '<Left>', '<Right>' }) do
+  vim.keymap.set('c', key, function()
+    return kea_editor.side(key)
+  end, { expr = true, desc = 'In the text, also with a list' })
+end
+-- Kea lists the commands of before itself, in place of Neovim's window for them (`:help cmdline-window`).
+vim.o.cedit = ''
+vim.keymap.set('c', '<C-f>', '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })
+local function list_history()
+  for _, kind in ipairs({ ':', '/', '?' }) do
+    vim.keymap.set('n', 'q' .. kind, kind .. '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })
+  end
+end
+list_history()
+-- `q` alone ends a recording, and must not wait for a second key then.
+local group = vim.api.nvim_create_augroup('kea_setup_command', {})
+vim.api.nvim_create_autocmd('RecordingEnter', {
+  group = group,
+  callback = function()
+    for _, kind in ipairs({ ':', '/', '?' }) do
+      pcall(vim.keymap.del, 'n', 'q' .. kind)
+    end
+  end,
+})
+vim.api.nvim_create_autocmd('RecordingLeave', { group = group, callback = vim.schedule_wrap(list_history) })
+-- They close the pane, and Kea asks when text is not saved.
+vim.keymap.set('n', 'ZZ', '<Cmd>lua kea_editor.quit("x")<CR>', { desc = 'Save, and close the pane' })
+vim.keymap.set('n', 'ZQ', '<Cmd>lua kea_editor.quit("q!")<CR>', { desc = 'Close the pane without saving' })
+
 -- Neovim starts one only when its program is on the PATH, and says nothing when it is not. The names are
 -- those of nvim-lspconfig, and so are the commands, file types, and places. A list in a list: equal rank.
 local locks = { 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock' }

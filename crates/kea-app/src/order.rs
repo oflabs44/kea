@@ -2,7 +2,7 @@
 //! that pane is there only when the server has answered. What a person types until then is for it.
 
 use kea_client::{PaneId, Refused, TabId};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::command::Action;
 use crate::link::{Answer, Ended};
@@ -72,6 +72,8 @@ pub enum Taken {
 pub enum End {
     /// The keys go to this tab and this pane. Without one, they go to the pane that has the focus.
     Goes(At, Option<On<TabId>>, Option<On<PaneId>>),
+    /// Nothing closed: these panes, files, and buffers have more text that is not saved than the question named.
+    AsksAgain(At, Vec<PaneId>, Vec<String>, Vec<u64>),
     /// The server did not do it, and this is why.
     Refused(Refused),
     /// No answer came.
@@ -205,6 +207,12 @@ impl To {
             To::NewTab => End::Goes(machine, tab, None),
             To::Start(pane) => End::Goes(machine, None, Some(machine.on(pane))),
             To::Back(pane) => End::Goes(machine, tab, Some(machine.on(pane))),
+            To::Next if result.get("closed").is_some_and(|closed| closed == "kept") => {
+                let what = ["panes", "files", "buffers"].map(|name| result.get(name));
+                let (panes, files, buffers) =
+                    serde_json::from_value(json!(what)).unwrap_or_default();
+                End::AsksAgain(machine, panes, files, buffers)
+            }
             To::Next => End::Goes(machine, None, None),
         }
     }
