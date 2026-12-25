@@ -1,6 +1,6 @@
 //! An empty pane: it asks what goes in, and nothing starts before the person has chosen.
 
-use kea_client::{Cause, PaneId, Refused};
+use kea_client::{Cause, PaneId, Reason, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
 use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -173,6 +173,14 @@ pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String 
         (Some(Cause::NotFound), Some([program, ..])) => {
             let machine = elsewhere.unwrap_or("this machine");
             format!("'{program}' was not found on {machine}.")
+        }
+        // An older server cannot start a program in a pane that is already there.
+        _ if refused.reason == Reason::UnknownCommand => {
+            let machine = elsewhere.unwrap_or("this machine");
+            format!(
+                "{} did not start: the Kea on {machine} needs an update.",
+                entry.name
+            )
         }
         _ => format!("{} did not start: {}", entry.name, plain(&refused.why)),
     }
@@ -370,7 +378,6 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kea_client::Reason;
 
     #[test]
     fn a_program_that_is_not_there_is_named_and_any_other_reason_is_said() {

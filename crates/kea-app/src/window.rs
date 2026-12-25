@@ -970,7 +970,7 @@ impl Window {
             does.hears(&did, &[], now);
         }
         self.empty = Some(Empty { pane, does });
-        kept.for_each(|did| self.does(did, tx));
+        self.does_all(kept, tx);
     }
 
     /// The key that was just pressed can still be held, and its repeats are for nobody.
@@ -1052,6 +1052,25 @@ impl Window {
         }
     }
 
+    /// What was kept, in its order. What one typed after a click is for that place only: when it went
+    /// meanwhile, the rest is dropped.
+    fn does_all(&mut self, kept: impl IntoIterator<Item = Did>, tx: &mut Tx) {
+        for did in kept {
+            let to = match did {
+                Did::Chose(Choice::Show(tab, pane)) => Some((tab, pane)),
+                _ => None,
+            };
+            self.does(did, tx);
+            // Kept once more, it is looked at when it happens.
+            if let Some((tab, pane)) = to
+                && !self.order.waits()
+                && (self.at() != Some(tab) || pane.is_some_and(|pane| self.focus() != Some(pane)))
+            {
+                return self.complain(INPUT_DROPPED, tx.clock());
+            }
+        }
+    }
+
     /// The keys wait no longer: they go to where `end` says, and what was kept goes there too. With an
     /// action in it that makes them wait again, the rest waits for that one.
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
@@ -1112,7 +1131,7 @@ impl Window {
             End::Late | End::Lost => false,
         };
         if is_there {
-            kept.into_iter().for_each(|did| self.does(did, tx));
+            self.does_all(kept, tx);
         } else if !kept.is_empty() {
             self.complain(INPUT_DROPPED, now);
         }
@@ -3057,7 +3076,7 @@ pub mod tests {
         focus_is(&mut fake, 3);
         // The rest of the line, with letters of the list, also after a while.
         fake.waits_for(1.0);
-        fake.presses("ho pct");
+        fake.presses("cho pct");
         assert_eq!(fake.called(), []);
         fake.key(ESC);
         fake.presses("t");
@@ -3127,12 +3146,12 @@ pub mod tests {
         fake.presses("trm");
         fake.called();
         filled(&mut fake);
-        let taken = Refused {
+        let taken = || Refused {
             reason: Reason::NotEmpty,
             cause: None,
             ..no()
         };
-        let _ = fake.waits.pop().unwrap().send(Err(taken));
+        let _ = fake.waits.pop().unwrap().send(Err(taken()));
         fake.frame();
         fake.presses(" -r x");
         assert_eq!(typed(&mut fake), []);
@@ -3140,6 +3159,26 @@ pub mod tests {
         fake.waits_for(1.0);
         fake.presses("y");
         assert_eq!(typed(&mut fake), [(3, "y".to_owned())]);
+        // Nor is it closed by a close that was meant for one's own, also while it still starts.
+        let mut fake = asking();
+        fake.presses("t^xa");
+        fake.called();
+        let mut starting = shop(&[3], &[]);
+        starting[0].tabs[0].focus = Some(PaneId(3));
+        let Layout::Split { parts, .. } = &mut starting[0].tabs[0].layout else {
+            unreachable!()
+        };
+        let Layout::Pane(pane) = &mut parts[2].layout else {
+            unreachable!()
+        };
+        pane.content = serde_json::from_value(json!({ "terminal": {
+            "program": 50, "command": "/bin/sh", "state": "starting",
+        }}))
+        .unwrap();
+        fake.has(starting);
+        let _ = fake.waits.pop().unwrap().send(Err(taken()));
+        fake.frame();
+        assert_eq!(fake.called(), []);
         // An agent fills it while one types for the list.
         let mut fake = asking();
         filled(&mut fake);
@@ -3200,6 +3239,16 @@ pub mod tests {
         fake.mouse((50.0, 300.0), (50.0, 300.0));
         fake.presses("b");
         assert_eq!(typed(&mut fake), [(1, "b".to_owned())]);
+        // That one ends before the program runs: what was for it goes nowhere.
+        let mut fake = asking();
+        fake.presses("ta");
+        fake.mouse((50.0, 300.0), (50.0, 300.0));
+        fake.presses("b");
+        let mut left = shop(&[], &[]);
+        left[0].tabs[0] = tab(10, &[3, 2]);
+        fake.has(left);
+        fake.did(json!({}));
+        assert_eq!(typed(&mut fake), [(3, "a".to_owned())]);
     }
 
     #[test]
