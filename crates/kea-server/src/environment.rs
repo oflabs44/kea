@@ -3,16 +3,18 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::path::Path;
 
 use kea_protocol::state::{PaneId, WorkerId};
 use kea_protocol::text::{Environment, Text};
 
 use crate::registry::own_pane;
+use crate::start::Starter;
 use crate::{Begun, sys};
 
 /// What a server needs to find its folder, the user's shell, and the system's tools. Everything
 /// else of whoever starts it is not its business: it lives longer.
-pub const NEEDED: [&str; 10] = [
+pub const NEEDED: [&str; 11] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -21,6 +23,7 @@ pub const NEEDED: [&str; 10] = [
     "LANG",
     "TMPDIR",
     "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
@@ -124,9 +127,31 @@ pub fn not_to_give(given: &Environment) -> Option<&str> {
     })
 }
 
-pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &WorkerId) -> Environment {
+/// Says which variables of the person no program gets, for the same reason. `all`: `base` with them.
+pub fn not_given(base: &Environment, all: &Environment) -> Option<String> {
+    let new = all.0.iter().filter(|new| !base.0.contains(new));
+    let names: Vec<_> = new
+        .filter_map(|(name, _)| match name {
+            Text::Utf8(name) if foreign(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "the settings cannot set what belongs to the terminal or to Kea: {}",
+            names.join(", ")
+        )
+    })
+}
+
+pub fn for_pane(
+    base: &Environment,
+    starter: &Starter,
+    pane: PaneId,
+    worker: &WorkerId,
+) -> Environment {
     let own = Text::Utf8(own_pane(pane, worker));
-    let mut all = for_program(base, profile);
+    let mut all = for_program(base, starter);
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
     all
 }
@@ -134,23 +159,54 @@ pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &Worker
 /// Several panes can share one Neovim, so it has no pane of its own. Its setup, data, state, and cache
 /// are apart from those of the terminal's Neovim, in the folders of the profile (`Profile` in
 /// `kea-client` names them the same).
-pub fn for_editor(base: &Environment, profile: &str) -> Environment {
+pub fn for_editor(base: &Environment, starter: &Starter) -> Environment {
     let name = Text::Utf8("NVIM_APPNAME".to_owned());
-    let folder = Text::Utf8(format!("kea-{profile}/nvim"));
+    let folder = Text::Utf8(format!("kea-{}/nvim", starter.profile));
     let own = Environment(vec![(name, folder)]);
-    with(&for_program(base, profile), own)
+    with(&for_program(base, starter), own)
 }
 
-fn for_program(base: &Environment, profile: &str) -> Environment {
+/// What every program gets, in a terminal and as an editor.
+fn for_program(base: &Environment, starter: &Starter) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),
         ("TERM_PROGRAM", "kea".to_owned()),
-        ("KEA_PROFILE", profile.to_owned()),
+        ("KEA_PROFILE", starter.profile.clone()),
     ];
     let ours = ours.map(|(name, value)| (Text::Utf8(name.to_owned()), Text::Utf8(value)));
     let kept = base.0.iter().filter(|(name, _)| !is_foreign(name)).cloned();
-    Environment(kept.chain(ours).collect())
+    let mut all: Vec<_> = kept.chain(ours).collect();
+    own_kea(&mut all, &starter.kea());
+    Environment(all)
+}
+
+/// Tells a program which `kea` belongs to its server, and lets a plain `kea` find it. A shell's startup
+/// files can still put another folder first, so `KEA_BIN` is the sure way. `KEA_GUIDE`
+/// is for any agent that looks at its environment.
+fn own_kea(all: &mut Vec<(Text, Text)>, kea: &Path) {
+    let is_path = |name: &Text| matches!(name, Text::Utf8(name) if name == "PATH");
+    if let Some((_, path)) = all.iter_mut().find(|(name, _)| is_path(name)) {
+        let old = OsString::from(path.clone());
+        let folders = kea.parent().map(Path::to_owned).into_iter();
+        // A folder with a `:` in its name cannot be there.
+        if let Ok(new) = env::join_paths(folders.chain(env::split_paths(&old))) {
+            *path = new.into();
+        }
+    }
+    let guide = format!("{} guide", quoted(&kea.to_string_lossy()));
+    all.push((Text::Utf8("KEA_GUIDE".to_owned()), Text::Utf8(guide)));
+    let kea = kea.as_os_str().to_owned();
+    all.push((Text::Utf8("KEA_BIN".to_owned()), kea.into()));
+}
+
+/// As one word for a shell.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    match word.chars().all(plain) {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', r"'\''")),
+    }
 }
 
 /// The shell of the user: `SHELL`, or else the one in the user's record.

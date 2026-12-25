@@ -155,7 +155,7 @@ impl Near<'_> {
     }
 
     /// A server here, whose panes are the terminals of a person at this machine.
-    fn serve(&self) -> Server {
+    pub fn serve(&self) -> Server {
         let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
         kea.arg("serve");
         let server = Server::start(kea, self.path.join("state/kea-near/socket"));

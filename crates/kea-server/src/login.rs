@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::{Begun, environment, sys};
+use crate::{Begun, More, environment, sys};
 
 /// So long may the first read take, because programs wait for it: startup files can take their time,
 /// or wait for an answer that never comes.
@@ -60,8 +60,9 @@ const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
 /// It is read when the server starts, and a good one is kept. After a failure, a program that starts
 /// lets it be read again, and does not wait for that.
 pub struct Login {
-    home: PathBuf,
-    begun: Begun,
+    pub home: PathBuf,
+    pub begun: Begun,
+    more: More,
     limit: Duration,
     state: watch::Sender<State>,
 }
@@ -129,11 +130,12 @@ impl State {
 }
 
 impl Login {
-    pub fn new(home: PathBuf, begun: Begun) -> Login {
+    pub fn new(home: PathBuf, begun: Begun, more: More) -> Login {
         let shorter = std::env::var(SHORTER).ok().and_then(|ms| ms.parse().ok());
         Login {
             home,
             begun,
+            more,
             limit: shorter.map_or(LIMIT, |ms| LIMIT.min(Duration::from_millis(ms))),
             state: watch::Sender::default(),
         }
@@ -167,7 +169,24 @@ impl Login {
 
     /// For a program that starts. When it could not be read, this is what the login shell would have
     /// started with, and why.
-    pub async fn get(self: &Arc<Self>) -> (Arc<Environment>, Option<String>) {
+    /// With what the person adds, and what somebody should tell them.
+    pub async fn get(self: &Arc<Self>) -> (Environment, Vec<String>) {
+        let (login, failed) = self.read_one().await;
+        let (all, wrong) = (self.more)(&login);
+        let not_given = environment::not_given(&login, &all);
+        let short = failed.map(|why| {
+            format!(
+                "the login environment could not be read ({why}), so this program has a short one. \
+                 Kea tries again, for programs that start later"
+            )
+        });
+        (
+            all,
+            short.into_iter().chain(wrong).chain(not_given).collect(),
+        )
+    }
+
+    async fn read_one(self: &Arc<Self>) -> (Arc<Environment>, Option<String>) {
         let mut states = self.state.subscribe();
         loop {
             self.refresh();

@@ -4,6 +4,7 @@ mod attach;
 mod cli;
 mod connect;
 mod events;
+mod guide;
 mod machines;
 
 use std::ffi::OsString;
@@ -11,7 +12,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kea_client::{Profile, Start};
+use kea_client::{Profile, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
@@ -21,6 +22,7 @@ Kea, an agentic developer environment.
 Usage: kea <command> [arguments]
        kea attach <pane>
        kea events
+       kea guide
        kea machine list
        kea serve
        kea server start
@@ -38,6 +40,7 @@ Built in:
                  machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see
                  'kea events --help'
+  guide          Tells an agent how to work with panes and files here
   machine list   Shows the other machines of your settings. With 'forget <name>'
                  in the place of 'list', the next connection remembers anew which
                  Kea is there: see 'kea machine --help'
@@ -213,6 +216,21 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 options, words,
             )?))
         }
+        Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
+        Some("guide") => {
+            let claude = matches!(&words[1..], [agent] if agent == "claude");
+            if claude && options.on.is_some() {
+                return Err(
+                    "'kea guide claude' works only on this machine: run it there".to_owned(),
+                );
+            }
+            if !claude {
+                alone?;
+            }
+            Ok(Invocation::Command(cli::Invocation::guide(
+                options, claude,
+            )?))
+        }
         Some("events") => {
             alone?;
             Ok(Invocation::Command(cli::Invocation::events(options)?))
@@ -246,6 +264,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 
 /// The server of a profile, run by this same program.
 fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String> {
+    let variables = Variables::new(profile.clone());
     Ok(kea_server::Config {
         folder: profile.folder()?,
         home: kea_client::home()?,
@@ -253,6 +272,8 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
         binary: std::env::current_exe()
             .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
         begun,
+        more: Box::new(move |login| variables.add_to(login)),
+        settings: profile.settings()?,
     })
 }
 

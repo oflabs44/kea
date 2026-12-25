@@ -700,7 +700,9 @@ fn keys_that_nobody_waits_for_arrive_in_order() {
         editors.type_text(&pane, ":w");
         editors.press(&pane, &["enter"]);
         eventually("the file is saved", || {
-            fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap() != "other\n"
+            // Neovim replaces the file, so for a moment there can be none, or only a part.
+            let file = fs::read_to_string(editors.home.path.join("shop/b.txt"));
+            file.is_ok_and(|text| text.len() > "other\n".len() && text.ends_with("other\n"))
         });
         let file = fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap();
         assert_eq!(file, format!("{text}other\n"));
@@ -1176,5 +1178,43 @@ fn unsaved_text_of_a_neovim_with_the_folders_from_before_is_found() {
             editors.press(pane, &["enter"]);
             rows(&editors.capture(pane))[0].ends_with("never saved")
         });
+    }
+}
+
+/// Both know the Kea of their server and have the variables of the person. Only Kea's Neovim has Kea's setup.
+#[test]
+fn an_editor_and_a_terminal_differ_only_in_the_setup_of_neovim() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let home = &editors.home;
+        let settings = home.call(&["server", "show"])["settings"].clone();
+        let settings = Path::new(settings.as_str().unwrap());
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(settings, "[env]\nMINE = 'yes'\n").unwrap();
+        let kea = home.folder().join("bin/kea").display().to_string();
+
+        let out = home.path.join("terminal.txt");
+        let print = format!(
+            r#"echo "$MINE $KEA_BIN $KEA_GUIDE ${{PATH%%:*}} ${{NVIM_APPNAME-none}}" > '{0}_'; mv '{0}_' '{0}'"#,
+            out.display()
+        );
+        home.call(&["tab", "new", "shop", "--", "sh", "-c", &print]);
+        eventually("the terminal said it", || out.exists());
+        let bin = home.folder().join("bin").display().to_string();
+        let both = format!("yes {kea} {kea} guide {bin}");
+        let said = fs::read_to_string(out).unwrap();
+        assert_eq!(said, format!("{both} none\n"));
+
+        // The first Neovim starts now, with the variables from before the file was wrong, and it says so.
+        fs::write(settings, "[env]\nMINE = 7\n").unwrap();
+        let out = home.kea(&["edit", &editors.first, "shop/a.txt"]);
+        let warned = String::from_utf8(out.stderr).unwrap();
+        assert!(warned.contains("settings.toml: line 2"), "{warned}");
+        let pane = String::from_utf8(out.stdout).unwrap();
+        let pane = pane.trim().strip_prefix("pane: ").unwrap();
+        let env = "table.concat({vim.env.MINE, vim.env.KEA_BIN, vim.env.KEA_GUIDE, \
+                   vim.split(vim.env.PATH, ':')[1], vim.env.NVIM_APPNAME}, ' ')";
+        let name = format!("kea-{}/nvim", home.profile());
+        assert_eq!(editors.lua(pane, env), format!("{both} {name}"));
     }
 }

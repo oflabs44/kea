@@ -47,12 +47,14 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 use kea_protocol::client::Command;
+use kea_protocol::text::Environment;
 
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use registry::time;
 
 use crate::core::{Core, Phase};
+use crate::login::Login;
 use crate::start::Starter;
 
 /// The most clients at the same time. Each one needs an open file.
@@ -72,7 +74,14 @@ pub struct Config {
     /// The `kea` that runs the workers.
     pub binary: PathBuf,
     pub begun: Begun,
+    pub more: More,
+    /// The file that `more` reads. It is only shown.
+    pub settings: PathBuf,
 }
+
+/// Adds the variables that the person wants in every pane to the login environment. It is asked at each
+/// start of a program, and can also say what is wrong with them.
+pub type More = Box<dyn Fn(&Environment) -> (Environment, Option<String>) + Send + Sync>;
 
 /// What a server of this program can do, without one.
 pub fn commands() -> Vec<Command> {
@@ -122,6 +131,8 @@ pub fn run(config: Config) -> io::Result<()> {
         profile,
         binary,
         begun,
+        more,
+        settings,
     } = config;
     // First, while this process has one thread and no file of its own.
     sys::keep_descriptors_from_children()?;
@@ -141,7 +152,9 @@ pub fn run(config: Config) -> io::Result<()> {
         binary: binary.canonicalize()?,
         machine,
     };
-    let core = Arc::new(Core::new(state, starter, home, begun)?);
+    starter.link_kea()?;
+    let login = Login::new(home, begun, more);
+    let core = Arc::new(Core::new(state, starter, login, settings)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());
