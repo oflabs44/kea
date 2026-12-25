@@ -11,7 +11,7 @@ use crate::draw::rgb;
 use crate::keys::key;
 use crate::layout::LINE;
 use crate::shortcuts::{Keys, Next};
-use crate::theme::Theme;
+use crate::theme::{ROUND, SHADOW, Theme};
 use crate::window::Window;
 
 /// Where the leader is.
@@ -167,10 +167,10 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
         .size(width + 2.0 * LINE, height + 2.0 * LINE)
         .px(ROOM + LINE)
         .py(ROOM + LINE)
-        .radius(10.0 + LINE)
+        .radius(ROUND)
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
-        .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
+        .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
         // A click here is not for the pane below.
         .on_press(|_: &mut Window| {})
         .child(list)

@@ -12,7 +12,7 @@ use crate::link::plain;
 use crate::machine::On;
 use crate::order::Did;
 use crate::shortcuts::Opens;
-use crate::theme::Theme;
+use crate::theme::{ROUND_ROW, Theme};
 use crate::window::{Window, bar};
 
 /// Nobody has read what a pane says after so few seconds, so a key until then was meant for something else.
@@ -361,7 +361,7 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
         .px(INSIDE)
         .gap(GAP)
         .items_center()
-        .radius(6.0)
+        .radius(ROUND_ROW)
         .hover_fill(rgb(theme.selected))
         .child(el().w(16.0).child(written))
         .child(Sign::opens(opens.command.as_deref()).view(None, true, theme))
