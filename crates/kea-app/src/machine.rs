@@ -52,7 +52,7 @@ impl Machine {
 /// The machines of a profile, this one first. An error is for the person.
 pub fn open(profile: Profile, wake: &Wake) -> Result<Vec<Machine>, String> {
     let others = kea_client::Machine::all(&profile)?;
-    let link = Link::open(Way::Here(profile), wake.clone())?;
+    let link = Link::open(Way::Here(profile.socket()?), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {
         let hosts: Vec<_> = other
