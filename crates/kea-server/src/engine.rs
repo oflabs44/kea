@@ -19,15 +19,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io;
 use std::process;
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kea_protocol::client::EARLIER_BYTES;
 use kea_protocol::frame::MAX_FRAME;
 use kea_protocol::state::{Need, Reported, Status, WorkerId};
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
-use kea_term::{Error, Has, Key, Screen, Shown, Wrapped};
+use kea_term::{Earlier, Error, Has, Key, Mark, Screen, Shown, Wrapped};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use crate::commands::first_size;
@@ -144,7 +145,18 @@ pub struct Capture {
     pub lost: bool,
 }
 
+/// Which rows from before a picture somebody wants.
+pub struct Wanted {
+    pub stream: Arc<Stream>,
+    /// The number of the picture in the stream.
+    pub picture: u64,
+    pub part: usize,
+    pub rows: usize,
+}
+
 enum Reader {
+    /// `None`: the terminal cannot say where that picture was.
+    Earlier(Wanted, oneshot::Sender<Result<Option<Earlier>, String>>),
     Capture(How, oneshot::Sender<Result<Capture, String>>),
     Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
 }
@@ -237,6 +249,17 @@ impl Engine {
     pub async fn read(&self, terminal: Terminal, how: How) -> Result<Capture, String> {
         let (tell, read) = oneshot::channel();
         self.give(terminal, Job::Read(Reader::Capture(how, tell)));
+        read.await.unwrap_or_else(|_| gone())
+    }
+
+    /// The rows from before a picture of a stream. `None`: they cannot be read from that picture now.
+    pub async fn earlier(
+        &self,
+        terminal: Terminal,
+        wanted: Wanted,
+    ) -> Result<Option<Earlier>, String> {
+        let (tell, read) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Earlier(wanted, tell)));
         read.await.unwrap_or_else(|_| gone())
     }
 
@@ -351,6 +374,9 @@ struct State {
     phase: Phase,
     /// The clients that wait for a picture.
     viewers: Vec<(Place, Arc<Stream>)>,
+    /// For the last picture of each client: its number, where the rows before it end, and where those before each part
+    /// that the client got end. The program can write and the size can change between two parts.
+    marks: Vec<(Weak<Stream>, u64, Vec<Mark>)>,
     link: Link,
 }
 
@@ -575,6 +601,7 @@ impl Screens {
             lost: takes == Takes::Nothing,
             phase: Phase::Live,
             viewers: Vec::new(),
+            marks: Vec::new(),
             link,
         };
         self.states.insert(terminal.clone(), state);
@@ -835,15 +862,54 @@ impl State {
             let mut bytes = buffer.take();
             let picture = |_: &_| (self.screen).picture(Has::ScreenOnly, usize::MAX, &mut bytes);
             let made = guard.with(terminal, picture);
+            let mut pictured = Vec::new();
             for (_, stream) in self.viewers.extract_if(.., |(from, _)| self.at >= *from) {
                 match made {
-                    Ok(true) => stream.pictured(self.at, self.size, self.lost, &bytes),
+                    Ok(true) => {
+                        let number = stream.pictured(self.at, self.size, self.lost, &bytes);
+                        pictured.extend(number.map(|number| (stream, number)));
+                    }
                     Ok(false) => stream.not_pictured(self.at),
                     Err(_) => stream.has_no_screen(),
                 }
             }
+            guard.with(terminal, |_| self.mark(pictured));
             buffer.put(bytes);
         }
+    }
+
+    /// The screen is what these streams have in their pictures now. Only inside of [`Guard::with`].
+    fn mark(&mut self, pictured: Vec<(Arc<Stream>, u64)>) {
+        let is_new = |old: &Weak<Stream>| {
+            (pictured.iter()).any(|(stream, _)| std::ptr::eq(old.as_ptr(), Arc::as_ptr(stream)))
+        };
+        (self.marks).retain(|(old, ..)| old.strong_count() > 0 && !is_new(old));
+        for (stream, number) in pictured {
+            // Without memory for it, the client gets no earlier rows.
+            if let Ok(mark) = self.screen.mark() {
+                self.marks
+                    .push((Arc::downgrade(&stream), number, vec![mark]));
+            }
+        }
+    }
+
+    /// Only inside of [`Guard::with`].
+    fn earlier(&mut self, wanted: &Wanted) -> Result<Option<Earlier>, Error> {
+        let marks = self.marks.iter_mut().find(|(stream, number, _)| {
+            std::ptr::eq(stream.as_ptr(), Arc::as_ptr(&wanted.stream)) && *number == wanted.picture
+        });
+        let Some((.., marks)) = marks else {
+            return Ok(None);
+        };
+        let Some(mark) = marks.get(wanted.part) else {
+            return Ok(None);
+        };
+        let mut earlier = (self.screen).earlier(mark, wanted.rows, EARLIER_BYTES)?;
+        if let Some(earlier) = &mut earlier {
+            marks.truncate(wanted.part + 1);
+            marks.push(std::mem::replace(&mut earlier.before, Mark::Nothing));
+        }
+        Ok(earlier)
     }
 
     /// Not while it catches up: that is what the program did before.
@@ -857,7 +923,7 @@ impl State {
     }
 
     /// Whoever asked can have stopped waiting.
-    fn show(&self, guard: &Guard, terminal: &Terminal, reader: Reader) {
+    fn show(&mut self, guard: &Guard, terminal: &Terminal, reader: Reader) {
         match reader {
             Reader::Capture(how, tell) => {
                 let shown = guard.with(terminal, |_| self.screen.shown(how.before, how.wrapped));
@@ -866,6 +932,10 @@ impl State {
                     lost: self.lost,
                 });
                 let _ = tell.send(capture.map_err(|e| e.to_string()));
+            }
+            Reader::Earlier(wanted, tell) => {
+                let earlier = guard.with(terminal, |_| self.earlier(&wanted));
+                let _ = tell.send(earlier.map_err(|e| e.to_string()));
             }
             Reader::Encode(typed, tell) => {
                 let encoded = guard.with(terminal, |_| match typed {

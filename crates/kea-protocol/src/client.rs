@@ -178,6 +178,18 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    /// The rows of a terminal from before a picture of its stream, the newest first in parts. Answer:
+    /// [`Earlier`].
+    #[serde(rename = "stream.earlier")]
+    Earlier {
+        stream: StreamId,
+        /// Which picture: the first [`Event::Screen`] of the stream is 1.
+        picture: u64,
+        /// Which part: 0 is right before the picture, and each other one right before the one with the number before.
+        part: u64,
+        /// The most rows that it wants now. More than [`EARLIER_ROWS`] count as so many.
+        rows: u64,
+    },
     /// Shows an editor: a picture of its pane, and then what changes, as Neovim's own events. It is a
     /// stream like that of a terminal. Answer: [`crate::worker::Done`].
     #[serde(rename = "editor.attach")]
@@ -191,6 +203,24 @@ pub enum Ask {
     /// A method from a newer client.
     #[serde(other)]
     Unknown,
+}
+
+/// The most rows in one [`Earlier`], and the most bytes of its output: a quarter of a second at 2 Mbit/s. So
+/// nothing else waits long behind it.
+pub const EARLIER_ROWS: u64 = 500;
+pub const EARLIER_BYTES: usize = 64 << 10;
+
+/// Rows of a terminal that are older than a picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// The columns of the terminal now. The rows are as they are at this width.
+    pub cols: NonZeroU16,
+    /// How many there are. Fewer than wanted when they are too long, or when there are no more.
+    pub rows: u64,
+    /// As output for an empty terminal of this width, the oldest first.
+    pub output: String,
+    /// How many older ones the server has.
+    pub more: u64,
 }
 
 /// What a client says without an answer. One for a stream that is over means nothing: the two can

@@ -59,6 +59,12 @@ impl ScrollBar {
         self.top.snap([0.0, self.part.place(self.height, by).0]);
     }
 
+    /// Where it begins, and how long it is.
+    #[cfg(test)]
+    pub fn place(&self, by: f64) -> (f32, f32) {
+        self.part.place(self.height, by)
+    }
+
     /// In a pane whose rows begin at `top`. `is_calm`: the system wants little motion.
     pub fn view(&self, top: f32, is_calm: bool, theme: &Theme) -> El {
         let (_, size) = self.part.place(self.height, 0.0);

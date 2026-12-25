@@ -419,7 +419,7 @@ impl Attached<'_> {
                 self.sized(size);
                 if size == self.size {
                     // What came for another size is wrong here.
-                    self.stream.input.show();
+                    self.stream.output.show();
                 }
             }
             News::Ended(exit) => return Err(End::Ended(exit)),

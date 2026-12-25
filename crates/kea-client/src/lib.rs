@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Cells, Changed, Command, Commands, EditorRoom, Field, Kind, MOST_COPIED, PaneName,
-    Register, Role,
+    Ask, Called, Cells, Changed, Command, Commands, EARLIER_ROWS, Earlier, EditorRoom, Field, Kind,
+    MOST_COPIED, PaneName, Register, Role,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -48,7 +48,7 @@ pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use settings::{Settings, Variables};
-pub use stream::{Clipboard, EditorStream, Input, News, Output, Stream, Wish};
+pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared, Task};
 
 /// A command that the server did not do.
