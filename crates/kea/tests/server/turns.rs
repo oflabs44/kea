@@ -480,10 +480,11 @@ fn input_of_every_length_arrives_in_its_order() {
             }
             one.command("write").await;
             one.is_taken().await;
-            eventually("the file is saved", || {
-                fs::read_to_string(&file).unwrap() != "other\n"
+            // Neovim writes the file in place, so a look in the middle of the write sees a part of it.
+            let whole = format!("{text}other\n");
+            eventually("the file has all of the text in its order", || {
+                fs::read_to_string(&file).is_ok_and(|saved| saved == whole)
             });
-            assert!(fs::read_to_string(&file).unwrap() == format!("{text}other\n"));
         });
     });
 }
