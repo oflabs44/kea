@@ -620,4 +620,16 @@ mod tests {
         }
         assert_eq!(back.terminal.pane.shown().earlier.rows(), 0);
     }
+
+    #[test]
+    fn a_full_screen_program_is_not_asked_for_earlier_rows() {
+        let back = Back::new(500, 1);
+        back.writes("\x1b[?1049h");
+        let pane = &back.terminal.pane;
+        pane.ask_ahead(&mut pane.shown());
+        assert_eq!(pane.shown().earlier.more, More::Open);
+        back.writes("\x1b[?1049l");
+        pane.ask_ahead(&mut pane.shown());
+        assert_ne!(pane.shown().earlier.more, More::Open);
+    }
 }

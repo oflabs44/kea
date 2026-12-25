@@ -290,8 +290,12 @@ impl Pane {
 
     /// Asks for the next earlier rows when there are few left above those that show.
     pub fn ask_ahead(&self, shown: &mut Shown) {
+        // The server cannot read them while a full-screen program covers them.
+        if shown.contact != Contact::Showing || shown.screen.is_alternate() != Ok(false) {
+            return;
+        }
         let above = shown.screen.place().map_or(0, |[above, ..]| above);
-        if shown.earlier.wants(above) && shown.contact == Contact::Showing {
+        if shown.earlier.wants(above) {
             shown.earlier.more = More::Asked(Instant::now());
             self.asks.notify_one();
         }
