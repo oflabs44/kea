@@ -1394,7 +1394,7 @@ async fn start_neovim(
         let start = Start {
             program: shown.program,
             command: shown.command.clone(),
-            args: editor::arguments(&socket),
+            args: editor::arguments(&socket, shown.root.is_some()),
             folder: match shown.root {
                 Some(_) => folder.clone(),
                 None => core.home.clone().into_os_string().into(),

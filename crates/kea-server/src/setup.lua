@@ -15,7 +15,9 @@ local start = [=[
 --
 -- For example:
 -- vim.o.relativenumber = true
--- vim.lsp.enable('gopls', false)
+--
+-- Language servers run in the folders of a project, and can run code of the project. To turn all off:
+-- vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)
 ]=]
 if vim.fn.filereadable(config .. '/init.vim') == 0 then
   -- Without it, the editor works all the same: an error here would end this Neovim.
@@ -45,6 +47,7 @@ vim.o.scrolloff = 8
 vim.o.linebreak = true
 vim.o.breakindent = true
 
+-- Only a fallback: the file type and an `.editorconfig` set their own for a file, after this.
 vim.o.expandtab = true
 vim.o.shiftwidth = 2
 vim.o.tabstop = 2
@@ -96,6 +99,7 @@ for name, server in pairs({
     cmd = { 'intelephense', '--stdio' },
     filetypes = { 'php' },
     root_markers = { '.git', 'composer.json' },
+    settings = { intelephense = { telemetry = { enabled = false } } },
   },
   lua_ls = {
     cmd = { 'lua-language-server' },
@@ -108,5 +112,6 @@ for name, server in pairs({
   },
 }) do
   vim.lsp.config(name, server)
-  vim.lsp.enable(name)
+  -- Nobody made a project of the folders outside of one, so nobody trusts the code there.
+  vim.lsp.enable(name, vim.g.kea_in_project)
 end

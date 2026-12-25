@@ -121,8 +121,8 @@ fn version_in(line: &str) -> Option<(u64, u64)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// What the worker starts it with.
-pub fn arguments(socket: &Path) -> Vec<Text> {
+/// What the worker starts it with. `in_project`: it is not the one for files outside of all projects.
+pub fn arguments(socket: &Path, in_project: bool) -> Vec<Text> {
     let socket = socket.as_os_str().to_owned();
     let text = |text: &str| Text::Utf8(text.to_owned());
     vec![
@@ -131,6 +131,8 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
         socket.into(),
         text("--cmd"),
         text(WAIT),
+        text("--cmd"),
+        Text::Utf8(format!("let g:kea_in_project = v:{in_project}")),
         text("--cmd"),
         // After the wait: a message from before a window attached makes Neovim abort then.
         text(DEFAULTS),

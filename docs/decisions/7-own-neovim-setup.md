@@ -25,10 +25,10 @@ The editor ran the setup of the terminal's Neovim, with its plugins. Whose setup
 ## What it costs
 
 - **The list of language servers is ours to keep**: the command, the file types, and the files that mark the folder of a project. They come from nvim-lspconfig.
-- **A language server starts without a question**, and some run code of the project. Editors such as VS Code ask first whether you trust a folder. Kea does not: whoever opens a file here mostly also runs the project in the pane beside it. A question for each folder would be a decision of its own.
+- **A language server starts without a question**, and some run code of the project. Editors such as VS Code ask first whether you trust a folder. Kea does not: the person made the folder a project, and mostly also runs it in the pane beside. An agent that runs `kea edit` starts them too. A file outside of all project folders starts none. A question for each folder would be a decision of its own.
 - **Colours are only what Neovim has.** For TypeScript, Rust, Go, and PHP that is the older kind, and for Svelte there is nothing. Parsers that come with Kea are a decision of their own.
 - **The terminal's Neovim and Kea's do not see each other's swap files by themselves.** Kea looks into the other folder and tells about it. The terminal's Neovim does not look into Kea's.
 
 ## The change from the old folders
 
-A Neovim that runs while Kea is updated keeps its old folders and its text until it ends. One that starts later has the new folders, and still finds a swap file in the old one.
+A Neovim that runs while Kea is updated keeps its old folders and its text until it ends. One that starts later has the new folders, and still finds a swap file in the old one. It does not when the login shell sets an `NVIM_APPNAME` of its own, or when the old setup moved `directory`: Kea looks only in Neovim's usual folder.

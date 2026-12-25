@@ -847,9 +847,9 @@ fn a_language_server_runs_when_its_program_is_there() {
         let home = &editors.home.path;
         let program = home.join("bin/rust-analyzer");
         fs::create_dir(home.join("bin")).unwrap();
-        // It says where it runs, and then never answers.
+        // It says that it runs, and then never answers.
         let script = format!(
-            "#!/bin/sh\npwd > '{}/runs'\ncat > /dev/null\n",
+            "#!/bin/sh\necho runs >> '{}/runs'\ncat > /dev/null\n",
             home.display()
         );
         fs::write(&program, script).unwrap();
@@ -860,22 +860,75 @@ fn a_language_server_runs_when_its_program_is_there() {
         }
         fs::write(home.join("shop/App.svelte"), "<p>hello</p>\n").unwrap();
 
-        editors.edit("shop/crate/src/main.rs", &[]);
-        let mut runs = String::new();
-        eventually("the server runs", || {
-            runs = fs::read_to_string(home.join("runs")).unwrap_or_default();
-            runs.ends_with('\n')
-        });
+        let clients = "#vim.lsp.get_clients({bufnr = 0, _uninitialized = true})";
+        // Outside of the project nobody trusts the code, also beside a file that marks a folder.
+        fs::create_dir(home.join("out")).unwrap();
+        for file in ["Cargo.lock", "x.rs"] {
+            fs::write(home.join("out").join(file), "").unwrap();
+        }
+        let outside = editors.edit("out/x.rs", &[]);
+        assert_eq!(editors.lua(&outside, "vim.bo.filetype"), "rust");
+        assert_eq!(editors.lua(&outside, clients), "0");
+
+        let rust = editors.edit("shop/crate/src/main.rs", &[]);
+        eventually("the server runs", || home.join("runs").exists());
         // In the folder of the workspace, not of the crate.
         let shop = fs::canonicalize(home.join("shop")).unwrap();
-        assert_eq!(runs.trim(), shop.display().to_string());
+        let root = "vim.lsp.get_clients({bufnr = 0, _uninitialized = true})[1].root_dir";
+        assert_eq!(editors.lua(&rust, root), shop.display().to_string());
+        assert_eq!(fs::read_to_string(home.join("runs")).unwrap(), "runs\n");
 
         let svelte = editors.edit("shop/App.svelte", &[]);
         assert_eq!(editors.lua(&svelte, "vim.bo.filetype"), "svelte");
         assert_eq!(editors.lua(&svelte, "vim.lsp.is_enabled('svelte')"), "true");
-        let clients = "#vim.lsp.get_clients({bufnr = 0, _uninitialized = true})";
         assert_eq!(editors.lua(&svelte, clients), "0");
         assert_eq!(rows(&editors.capture(&svelte))[0].trim(), "1 <p>hello</p>");
+
+        // The line in the first file turns off every one that Kea turns on.
+        let init = setup_folder(&editors.home).join("init.lua");
+        let first = fs::read_to_string(&init).unwrap();
+        let off = first.lines().find(|line| line.ends_with("}, false)"));
+        fs::write(&init, off.unwrap().trim_start_matches("-- ")).unwrap();
+        for pane in [rust, svelte] {
+            editors.home.call(&["pane", "close", &pane]);
+        }
+        let rust = editors.edit("shop/crate/src/main.rs", &[]);
+        let on = "#vim.lsp.get_configs({enabled = true})";
+        assert_eq!(editors.lua(&rust, on), "0");
+    }
+}
+
+#[test]
+fn a_file_type_and_a_project_choose_their_own_indent() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, None);
+        let home = &editors.home.path;
+        let tabs = "root = true\n[*]\nindent_style = tab\n";
+        let four = "root = true\n[*]\nindent_style = space\nindent_size = 4\n";
+        for (at, rule) in [("none", "root = true\n"), ("tabs", tabs), ("four", four)] {
+            fs::create_dir(home.join("shop").join(at)).unwrap();
+            fs::write(home.join("shop").join(at).join(".editorconfig"), rule).unwrap();
+        }
+        // What one more step gives, as Neovim itself counts it.
+        for (file, indent) in [
+            ("none/a.ts", "2 spaces"),
+            ("none/a.php", "2 spaces"),
+            ("none/a.rs", "4 spaces"),
+            ("none/a.go", "tab"),
+            ("none/Makefile", "tab"),
+            ("tabs/a.ts", "tab"),
+            ("tabs/a.php", "tab"),
+            ("tabs/a.rs", "tab"),
+            ("four/a.ts", "4 spaces"),
+            ("four/a.php", "4 spaces"),
+            ("four/a.rs", "4 spaces"),
+            ("four/a.go", "4 spaces"),
+        ] {
+            let pane = editors.edit(&format!("shop/{file}"), &[]);
+            let found = "vim.bo.expandtab and vim.fn.shiftwidth() .. ' spaces' or 'tab'";
+            assert_eq!(editors.lua(&pane, found), indent, "{file}");
+            editors.home.call(&["pane", "close", &pane]);
+        }
     }
 }
 

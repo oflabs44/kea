@@ -13,7 +13,7 @@ On the machine of the project, `<profile>` is `dev` until Kea is ready for daily
 | State: swap files, undo, the log | `~/.local/state/kea-<profile>/nvim` |
 | Cache | `~/.cache/kea-<profile>/nvim` |
 
-The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config')` shows the first one.
+The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config')` shows the first one. A `nvim` that you start inside Neovim's own `:terminal` has these folders too, because Neovim passes its variable on. One in a terminal pane of Kea has your own.
 
 **`init.lua` is yours.** Kea writes it once, with comments only, when there is no `init.lua` or `init.vim`. After that it never changes it. It counts when a Neovim starts: one that runs keeps its setup. When it has an error, Neovim shows its message, and Enter goes on. What the file did before the error counts.
 
@@ -22,16 +22,16 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 They run before your file, so your file wins. They are in `crates/kea-server/src/setup.lua`.
 
 - **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`.
-- **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. A file type or an `.editorconfig` can say something else.
+- **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. The indent of 2 is only a fallback: an `.editorconfig` of the project wins, and then the rule that Neovim has for the file type (Rust: 4 spaces, Go and Makefiles: tabs). Neovim has no such rule for PHP.
 - **Searching:** `ignorecase`, `smartcase`.
 - **Completion:** the menu opens as you type, with what the language server knows and then words of open files. `Ctrl+N` and `Ctrl+P` choose, `Ctrl+Y` takes, `Ctrl+E` closes. The options are `autocomplete`, `complete=o,.,w,b`, and `completeopt=menuone,noselect,popup,fuzzy`.
-- **Swap files:** the folder of the terminal's Neovim is the second one in `directory`. So Kea says when a file has text there that was not saved, and `:recover` finds it.
+- **Swap files:** the folder of the terminal's Neovim is the second one in `directory`. So Kea says when a file has text there that was not saved, and `:recover` finds it. When Neovim cannot write into Kea's own folder, it makes its swap files in that second one, which is better than none.
 
 Diagnostics and colours are as Neovim has them. It has no colours for Svelte.
 
 ## Language servers
 
-Each one starts for its files when its program is on the `PATH` of your login shell. Kea installs none. `:checkhealth vim.lsp` lists them, and says which program is not there.
+Each one starts for its files when its program is on the `PATH` of your login shell. The Neovim for files outside of all project folders starts none. Kea installs none. `:checkhealth vim.lsp` lists them, and says which program is not there.
 
 | Files | Name | Program |
 | --- | --- | --- |
@@ -42,15 +42,17 @@ Each one starts for its files when its program is on the `PATH` of your login sh
 | PHP | `intelephense` | `intelephense` |
 | Lua | `lua_ls` | `lua-language-server` |
 
-**A language server can run code of the project**, such as build scripts of Rust or the Svelte configuration. It starts when you open a file, and nobody asks. For code that you do not trust, turn it off first.
+**A language server can run code of the project**, such as build scripts of Rust or the Svelte configuration. It starts when a file of a project opens, and nobody asks: you made the folder a project, so Kea trusts it. That is also so when an agent runs `kea edit`. For code that you do not trust, turn them off first.
 
 In your `init.lua`:
 
 ```lua
+vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)  -- none
 vim.lsp.enable('gopls', false)                                   -- not this one
-vim.lsp.config('intelephense', { settings = { intelephense = { telemetry = { enabled = false } } } })
 vim.lsp.config('pyright', { cmd = { 'pyright-langserver', '--stdio' }, filetypes = { 'python' } })
 vim.lsp.enable('pyright')                                        -- one more
 ```
+
+Intelephense can send usage data to its maker. Kea turns that off, and `telemetry = { enabled = true }` in its `settings.intelephense` turns it on.
 
 Use `vim.lsp.config()` to change `cmd`, `filetypes`, or `root_markers` of one in the table. Kea sets these with the same function, and Neovim puts that above the files in a `lsp` folder. Other settings in such a file count.
