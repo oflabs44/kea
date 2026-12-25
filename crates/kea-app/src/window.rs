@@ -261,6 +261,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let app = app.titlebar(Titlebar::new(TITLE).traffic_lights(14.0, 12.0));
     let handle = app.handle();
     let wake: Wake = Arc::new(move || {
+        #[cfg(feature = "timing")]
+        crate::timing::parts::woken();
         handle.update_urgent(|_, _| {});
     });
     let (read, reads) = shortcuts::follow(&profile, wake.clone())?;

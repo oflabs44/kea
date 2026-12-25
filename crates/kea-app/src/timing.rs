@@ -15,6 +15,8 @@
 //! What the wheel and the trackpad do has lines of its own ([`wheel`]). `--press wheel:<output> <pane>` does it again,
 //! and `timing/even.py <output>` says how evenly the text moved.
 //!
+//! Where the time of each frame goes has lines of its own too ([`parts`]), for `timing/late.py <output>`.
+//!
 //! To measure: `kea tab new <project> -- python3 crates/kea-app/timing/echo.py`, with `flood` after it
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
 //! <pane>`, and type. `timing/attach.py kea attach <pane>` does the same with the command line.
@@ -28,6 +30,7 @@
 //!
 //! One key must be done before the next comes. Adapted from Kea v1 (`src/timing.rs`, see `NOTICE.md`).
 
+pub mod parts;
 pub mod press;
 pub mod wheel;
 
@@ -115,61 +118,63 @@ pub fn pressed(tx: &Tx) {
 pub fn watch(app: App<Window>) -> App<Window> {
     press::start(app.handle());
     let start = *START;
-    app.on_frame_stage(|event| {
-        SINCE.with_borrow_mut(|since| match event.stage() {
-            FrameStage::Acquire => since.acquire.step(event.boundary(), event.at()),
-            FrameStage::Redraw => since.redraw.step(event.boundary(), event.at()),
-            _ => {}
-        });
-    })
-    .on_window_key(|key| {
-        if let (true, Some(made)) = (key.pressed(), key.input_time()) {
-            let came = key.at().saturating_duration_since(made).as_micros();
-            CAME.with_borrow_mut(|all| all.push(came));
-        }
-    })
-    .on_frame_encoded(move |frame| match frame.outcome() {
-        FrameOutcome::Drawn => {
-            LAST_FRAME.set(Some((frame.seq(), frame.at())));
-            println!("frame {}", (frame.at() - start).as_micros());
-        }
-        FrameOutcome::Skipped => SINCE.with_borrow_mut(|since| {
-            since.skipped.push(frame.exec_path().as_str());
-        }),
-        _ => {}
-    })
-    // Rune has room for one of these, so it does what the window does without this feature too.
-    .on_frame_drawn(move |runtime| {
-        crate::glide::drawn();
-        if let Some((_, at)) = LAST_FRAME.get() {
-            drawn(start, at, runtime.window_viewport());
-        }
-        if let (Some(place), Some((_, at))) = (runtime.state.place(), LAST_FRAME.get())
-            && PLACE.replace(place) != place
-        {
-            println!("place {} {place:.2}", (at - start).as_micros());
-        }
-        let answer = runtime.state.first();
-        if ANSWER.replace(answer.clone()) != answer
-            && let (Some(pressed), Some((frame, at))) = (PRESSED.take(), LAST_FRAME.get())
-        {
-            let came = *CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
-            DRAWN.with_borrow_mut(|drawn| drawn.insert(frame, (pressed, came, at)));
-        }
-    })
-    .on_frame_presented(|frame| {
-        if let Some((pressed, came, drawn)) = DRAWN.with_borrow_mut(|d| d.remove(&frame.seq())) {
-            let shown = frame
-                .presented_at()
-                .map_or(0, |at| (at - pressed).as_micros());
-            let drawn = (drawn - pressed).as_micros();
-            let came = came.map_or(0, |came| {
-                came.saturating_duration_since(pressed).as_micros()
+    parts::watch(app)
+        .on_frame_stage(|event| {
+            SINCE.with_borrow_mut(|since| match event.stage() {
+                FrameStage::Acquire => since.acquire.step(event.boundary(), event.at()),
+                FrameStage::Redraw => since.redraw.step(event.boundary(), event.at()),
+                _ => {}
             });
-            println!("key {drawn} {shown} {came}");
-            TIMES.with_borrow_mut(|times| times.push(drawn));
-        }
-    })
+        })
+        .on_window_key(|key| {
+            if let (true, Some(made)) = (key.pressed(), key.input_time()) {
+                let came = key.at().saturating_duration_since(made).as_micros();
+                CAME.with_borrow_mut(|all| all.push(came));
+            }
+        })
+        .on_frame_encoded(move |frame| match frame.outcome() {
+            FrameOutcome::Drawn => {
+                LAST_FRAME.set(Some((frame.seq(), frame.at())));
+                println!("frame {}", (frame.at() - start).as_micros());
+            }
+            FrameOutcome::Skipped => SINCE.with_borrow_mut(|since| {
+                since.skipped.push(frame.exec_path().as_str());
+            }),
+            _ => {}
+        })
+        // Rune has room for one of these, so it does what the window does without this feature too.
+        .on_frame_drawn(move |runtime| {
+            crate::glide::drawn();
+            if let Some((_, at)) = LAST_FRAME.get() {
+                drawn(start, at, runtime.window_viewport());
+            }
+            if let (Some(place), Some((_, at))) = (runtime.state.place(), LAST_FRAME.get())
+                && PLACE.replace(place) != place
+            {
+                println!("place {} {place:.2}", (at - start).as_micros());
+            }
+            let answer = runtime.state.first();
+            if ANSWER.replace(answer.clone()) != answer
+                && let (Some(pressed), Some((frame, at))) = (PRESSED.take(), LAST_FRAME.get())
+            {
+                let came = *CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
+                DRAWN.with_borrow_mut(|drawn| drawn.insert(frame, (pressed, came, at)));
+            }
+        })
+        .on_frame_presented(|frame| {
+            if let Some((pressed, came, drawn)) = DRAWN.with_borrow_mut(|d| d.remove(&frame.seq()))
+            {
+                let shown = frame
+                    .presented_at()
+                    .map_or(0, |at| (at - pressed).as_micros());
+                let drawn = (drawn - pressed).as_micros();
+                let came = came.map_or(0, |came| {
+                    came.saturating_duration_since(pressed).as_micros()
+                });
+                println!("key {drawn} {shown} {came}");
+                TIMES.with_borrow_mut(|times| times.push(drawn));
+            }
+        })
 }
 
 /// A frame was drawn. Prints the time without one before it, if that was long, and a new size.

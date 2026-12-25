@@ -307,6 +307,8 @@ impl Terminal {
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
+                    #[cfg(feature = "timing")]
+                    crate::timing::parts::count(crate::timing::parts::Count::Shaped);
                     let drawn = Rc::new(draw::row(&row.cells, cursor, &look, Shape::new()));
                     row.drawn = Some((cursor, drawn.clone()));
                     drawn

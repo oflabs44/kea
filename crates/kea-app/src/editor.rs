@@ -398,7 +398,10 @@ impl Editor {
         self.asks.append(&mut shown.asks);
         if let Some((screen, scrolled)) = shown.picture() {
             #[cfg(feature = "timing")]
-            crate::timing::wheel::came(scrolled.values().sum());
+            {
+                crate::timing::wheel::came(scrolled.values().sum());
+                crate::timing::parts::count(crate::timing::parts::Count::Pictures);
+            }
             let drawn = self.drawn.get_mut();
             drawn.scroll(screen, theme, &scrolled, now);
             drawn.take(
@@ -1399,6 +1402,8 @@ impl Sheet {
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
+                    #[cfg(feature = "timing")]
+                    crate::timing::parts::count(crate::timing::parts::Count::Shaped);
                     let drawn = Rc::new(draw::row(&row.cells, cursor, &look, row.shape(look.cell)));
                     row.drawn = Some((cursor, drawn.clone()));
                     drawn
@@ -1482,6 +1487,8 @@ impl Row {
         looks: &HashMap<u64, Meaning>,
         theme: &Theme,
     ) -> Row {
+        #[cfg(feature = "timing")]
+        crate::timing::parts::count(crate::timing::parts::Count::Made);
         let look = |cell: &screen::Cell| looks[&cell.highlight];
         let mut banded = from.iter().filter(|cell| look(cell).is_band);
         let band = match banded.clone().count() * 2 > from.len() {
