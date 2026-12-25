@@ -25,14 +25,15 @@ use kea_protocol::state::{
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
 use tokio::net::UnixStream;
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::commands;
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
-use crate::nvim::{self, Nvim, Rows, Trouble, Viewed};
+use crate::nvim::{self, Nvim, Quit, Rows, Trouble, Viewed};
 use crate::person;
 use crate::streams::Stream;
 
@@ -168,7 +169,7 @@ pub async fn can_end(socket: &Path, pid: Option<u32>) -> Result<(), Refusal> {
         // It has ended, or it is no Neovim.
         return Ok(());
     };
-    let nvim = Nvim::over(stream);
+    let (nvim, _) = Nvim::over(stream);
     let asked = async {
         // It can be from a server with an older script. No window attaches, so it does no harm.
         let code = vec![LUA.into(), Value::Array(vec![0.into()])];
@@ -349,6 +350,8 @@ pub struct Picture {
     pub waits: Option<Vec<String>>,
     /// Its file has text that is not saved.
     pub unsaved: bool,
+    /// What somebody types after `:`, `/`, or `?` in it, or a question and its answer.
+    pub command_line: Option<String>,
     /// All that a client gets of it, when somebody asked for that.
     pub layers: Option<serde_json::Value>,
 }
@@ -373,12 +376,31 @@ pub enum Which<'a> {
     File(&'a [Text]),
 }
 
+impl From<Unsaved> for Value {
+    fn from(unsaved: Unsaved) -> Value {
+        match unsaved {
+            Unsaved::Keep => "keep".into(),
+            Unsaved::Save => "save".into(),
+            Unsaved::Drop => "drop".into(),
+        }
+    }
+}
+
 /// Why a file is not open.
 pub enum NotOpen {
     /// Neovim has the request, or gets it when its setup is done. So the file can still open.
     Yet(Refusal),
     /// It does not open any more.
     Ever(Refusal),
+}
+
+/// What becomes of text that is not saved when its pane closes.
+#[derive(Clone, Copy)]
+pub enum Unsaved {
+    /// The pane does not close.
+    Keep,
+    Save,
+    Drop,
 }
 
 /// What closing the window of a pane did.
@@ -450,10 +472,11 @@ impl Editor {
         loop {
             if let Ok(stream) = UnixStream::connect(self.socket()).await {
                 // Its end is news from the worker, which then ends this task.
-                let nvim = Nvim::over(stream);
+                let (nvim, quits) = Nvim::over(stream);
                 tokio::select! {
                     _ = self.talk(nvim.clone()) => {}
                     () = nvim.watch_waits() => {}
+                    () = self.close_for_person(&nvim, quits) => {}
                 }
                 nvim.give_up();
                 drop(nvim);
@@ -473,9 +496,17 @@ impl Editor {
         let info = nvim.send("nvim_get_api_info", vec![]).await?;
         let channel = (info.as_array().and_then(|info| info.first()?.as_u64())).unwrap_or(0);
         // `ext_hlstate`: with the meaning of each highlight, by which a theme colours it.
-        let options = ["rgb", "ext_linegrid", "ext_multigrid", "ext_hlstate"]
-            .map(|name| (Value::from(name), Value::from(true)))
-            .to_vec();
+        // `ext_cmdline`, `ext_wildmenu`: the command line and its completion as data. The messages stay rows.
+        let options = [
+            "rgb",
+            "ext_linegrid",
+            "ext_multigrid",
+            "ext_hlstate",
+            "ext_cmdline",
+            "ext_wildmenu",
+        ]
+        .map(|name| (Value::from(name), Value::from(true)))
+        .to_vec();
         let hidden = *lock(&self.hidden);
         nvim.asks_size(hidden);
         let screen = vec![hidden.0.into(), hidden.1.into(), Value::Map(options)];
@@ -758,6 +789,7 @@ impl Editor {
                 else {
                     return Err(refusal);
                 };
+                let command_line = nvim.command_line(pane);
                 return Ok(nvim.screen(|screen| Picture {
                     rows: Vec::new(),
                     cols: 0,
@@ -765,6 +797,7 @@ impl Editor {
                     mode: screen.mode().to_owned(),
                     waits: Some(screen.messages()),
                     unsaved: false,
+                    command_line,
                     layers: None,
                 }))
                 .map(|picture| Picture {
@@ -785,6 +818,7 @@ impl Editor {
                 .map(|shown| shown.window),
         };
         let unsaved = (shown(&nvim).iter()).any(|shown| shown.pane == pane && shown.unsaved);
+        let command_line = nvim.command_line(pane);
         let picture = nvim.screen(|screen| {
             let (id, grid) = screen.grid_of(window?)?;
             let at = screen.cursor();
@@ -796,6 +830,7 @@ impl Editor {
                 mode: screen.mode().to_owned(),
                 waits: drawn.is_none().then(|| screen.messages()),
                 unsaved,
+                command_line,
                 layers: None,
             })
         });
@@ -832,7 +867,12 @@ impl Editor {
         let seen = self.asks_only("see", args).await?;
         let editor = self.panes().into_iter().find(|(id, _)| *id == pane);
         let folder = editor.and_then(|(_, editor)| editor.root);
-        view(pane, folder, &seen).map_or_else(makes_no_sense, Ok)
+        let command_line = self.connected().and_then(|nvim| nvim.command_line(pane));
+        let view = view(pane, folder, &seen).map(|view| EditorView {
+            command_line,
+            ..view
+        });
+        view.map_or_else(makes_no_sense, Ok)
     }
 
     /// `None`: this Neovim did not load the file. The lines count from 1.
@@ -879,12 +919,12 @@ impl Editor {
 
     // ---- Closing ----
 
-    /// Closes the window of a pane, by the one rule: nothing that is not saved goes. Neovim looks and
-    /// closes in one step, so no key comes between.
-    pub async fn close(&self, pane: PaneId) -> Result<Closing, Refusal> {
+    /// Closes the window of a pane, by the one rule: nothing that is not saved goes, unless somebody said so.
+    /// Neovim looks and closes in one step, so no key comes between.
+    pub async fn close(&self, pane: PaneId, unsaved: Unsaved) -> Result<Closing, Refusal> {
         let nvim = self.ready().await?;
         let said = nvim
-            .lua("close", vec![pane.0.into()])
+            .lua("close", vec![pane.0.into(), unsaved.into()])
             .await
             .or_else(refused)?;
         match said.as_str() {
@@ -906,6 +946,39 @@ impl Editor {
             Some("runs") => Ok(Closing::Runs),
             _ => makes_no_sense(),
         }
+    }
+
+    /// Does what `editor.lua` leaves to Kea of `:q` and its relatives. It never ends.
+    async fn close_for_person(&self, nvim: &Nvim, mut quits: mpsc::UnboundedReceiver<Quit>) {
+        while let Some(quit) = quits.recv().await {
+            let beside = self.core.look(|model| model.beside(quit.pane));
+            let mut panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
+            panes.retain(|pane| *pane == quit.pane || quit.all && beside.contains(pane));
+            let unsaved = match quit.drops {
+                true => Unsaved::Drop,
+                false => {
+                    let ids = panes.iter().map(|pane| pane.0.into()).collect();
+                    let files = nvim.lua("unsaved", vec![Value::Array(ids)]).await;
+                    let files = files.ok().and_then(|files| {
+                        let files = files.as_array()?.iter();
+                        Some(files.filter_map(text).collect::<Vec<_>>())
+                    });
+                    // Neovim does not say it, so nothing closes.
+                    let Some(files) = files else { continue };
+                    if !files.is_empty() {
+                        if !nvim.ask_to_close(panes, files) {
+                            nvim.tell("nvim_exec_lua", nvim::lua("keeps_unsaved", vec![]));
+                        }
+                        continue;
+                    }
+                    Unsaved::Keep
+                }
+            };
+            // Apart, because this ends with Neovim, and the panes must still go then.
+            let core = self.core.clone();
+            tokio::spawn(async move { commands::close(&core, panes, unsaved).await.map(drop) });
+        }
+        std::future::pending().await
     }
 
     // ---- Typing ----
@@ -1533,6 +1606,7 @@ fn view(pane: PaneId, folder: Option<Text>, seen: &Value) -> Option<EditorView> 
         folder,
         unsaved: unsaved.as_bool()?,
         mode: mode.to_owned(),
+        command_line: None,
         cursor: spot(cursor)?,
         lines: lines.as_u64()?,
         in_view: InView {

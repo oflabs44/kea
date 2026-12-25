@@ -6,6 +6,7 @@ mod alone;
 mod arrange;
 mod attach;
 mod client;
+mod command;
 mod crashes;
 mod editor;
 mod events;

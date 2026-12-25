@@ -1,0 +1,392 @@
+//! The command line of an editor: Neovim does the work, and a window gets it as data. And what `:q` and its
+//! relatives do to panes.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use kea_client::{Connection, Draws, PaneId, Wish};
+use kea_nvim::command::{CommandLine, Kind, Source};
+use kea_nvim::screen::Screen;
+use serde_json::Value;
+use tokio::time::{Instant, sleep};
+
+use crate::editor::{Editors, neovims, setup_folder};
+use crate::pictures::{Window, room};
+use crate::streams::{block_on, open};
+
+/// With the keys of Kea's own setup, and some mappings of a person.
+const INIT: &str = "
+vim.o.scrolloff = 0
+vim.keymap.set('n', 'X', ':let g:ran = 1<CR>')
+vim.keymap.set('n', 'Y', ':echo ')
+vim.keymap.set('n', 'Q', ':q<CR>')
+";
+
+fn editors(folder: &Path) -> Editors {
+    let editors = Editors::new(folder);
+    let setup = setup_folder(&editors.home);
+    fs::remove_file(setup.join("init.vim")).unwrap();
+    fs::write(setup.join("init.lua"), INIT).unwrap();
+    editors
+}
+
+async fn window(connection: &Connection, pane: &str) -> Window {
+    let own = Some(room((60, 12), (100, 30)));
+    let draws = vec![Draws::CommandLine];
+    let mut window = Window::drawing(connection, pane, own, draws).await;
+    window.press(&[]).await;
+    sees(&mut window, "the pane has the keys", |screen| {
+        screen.pane().is_current
+    })
+    .await;
+    window
+}
+
+/// Waits until this is so, also when it is so already.
+async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
+    if !so(window.screen()) {
+        let what = format!("{what}, after {:?}", line(window));
+        window.until(&what, so).await;
+    }
+}
+
+async fn keys(window: &mut Window, text: &str) {
+    let keys: Vec<_> = text.chars().map(String::from).collect();
+    let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+    window.press(&keys).await;
+}
+
+fn line(window: &Window) -> Option<CommandLine> {
+    window.screen().command_line()
+}
+
+async fn until_typed(window: &mut Window, whole: &str) -> CommandLine {
+    sees(window, whole, |screen| {
+        (screen.command_line()).is_some_and(|line| line.whole() == whole)
+    })
+    .await;
+    line(window).unwrap()
+}
+
+async fn until_closed(window: &mut Window) {
+    sees(window, "no command line", |screen| {
+        screen.command_line().is_none()
+    })
+    .await;
+}
+
+fn on_disk(editors: &Editors, file: &str) -> String {
+    fs::read_to_string(editors.home.path.join("shop").join(file)).unwrap()
+}
+
+/// The panes of the first tab that have an editor, and those that are hidden.
+fn panes(editors: &Editors) -> (Vec<String>, Vec<String>) {
+    let project = &editors.home.client().state().projects[0];
+    let shown = super::panes(&project.tabs[0].layout, None);
+    let shown = shown.iter().map(|pane| pane.id.0.to_string());
+    let hidden = project
+        .hidden
+        .iter()
+        .map(|hidden| hidden.pane.id.0.to_string());
+    (
+        shown.filter(|id| *id != editors.first).collect(),
+        hidden.collect(),
+    )
+}
+
+#[test]
+fn a_command_line_is_data_and_stays_the_work_of_neovim() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+
+            // Completion shows as one types, and Tab takes it.
+            keys(&mut window, ":").await;
+            let empty = until_typed(&mut window, ":").await;
+            assert_eq!((empty.kind, empty.list), (Kind::Command, None));
+            keys(&mut window, "setf").await;
+            sees(&mut window, "the completion", |screen| {
+                let list = screen.command_line().and_then(|line| line.list);
+                list.is_some_and(|list| list.rows == ["setfiletype"])
+            })
+            .await;
+            window.press(&["tab"]).await;
+            let taken = until_typed(&mut window, ":setfiletype").await;
+            let list = taken.list.unwrap();
+            assert_eq!((list.source, list.chosen), (Source::Completion, Some(0)));
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+
+            // An agent sees it, and so does a window that knows nothing of it.
+            keys(&mut window, ":%s/line 1$/LINE").await;
+            let at = until_typed(&mut window, ":%s/line 1$/LINE").await.at;
+            assert_eq!(at, "%s/line 1$/LINE".len());
+            sees(&mut window, "the preview of the substitute", |screen| {
+                let own = screen.pane().grid.and_then(|own| screen.grid(own));
+                own.is_some_and(|grid| grid.text()[0].ends_with(" LINE"))
+            })
+            .await;
+            for said in [
+                editors.home.call(&["capture", &pane])["command_line"].clone(),
+                editors.home.call(&["editor", "show", &pane])["editor"]["command_line"].clone(),
+            ] {
+                assert_eq!(said, ":%s/line 1$/LINE");
+            }
+            let own = Some(room((60, 12), (100, 30)));
+            let mut old = Window::attach(&connection, &pane, own).await;
+            assert_eq!(line(&old), None);
+            assert_eq!(old.screen().messages(), [":%s/line 1$/LINE"]);
+            assert_eq!(old.screen().cursor().col, 16);
+            keys(&mut window, "S").await;
+            sees(&mut old, "a key in the old window", |screen| {
+                screen.messages() == [":%s/line 1$/LINES"]
+            })
+            .await;
+            window.press(&["escape"]).await;
+            sees(&mut old, "the end in the old window", |screen| {
+                screen.messages().is_empty() && Some(screen.cursor().grid) == screen.pane().grid
+            })
+            .await;
+            until_closed(&mut window).await;
+
+            // A register, and an expression over the command.
+            window.press(&[":", "ctrl+r"]).await;
+            sees(&mut window, "what Neovim waits for", |screen| {
+                screen
+                    .command_line()
+                    .is_some_and(|line| line.pending.is_some())
+            })
+            .await;
+            keys(&mut window, "=6*7").await;
+            let over = until_typed(&mut window, "=6*7").await;
+            assert_eq!(over.kind, Kind::Expression { in_command: true });
+            window.press(&["enter"]).await;
+            until_typed(&mut window, ":42").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+            window.press(&["V", "j", ":"]).await;
+            until_typed(&mut window, ":'<,'>").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+        });
+    }
+}
+
+#[test]
+fn a_mapping_flashes_nothing_and_history_is_a_list() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            // One that runs a command, a macro, and the last command again.
+            for keys in [&["X"][..], &["q", "a", "X", "q"], &["@", "a"], &["@", ":"]] {
+                window.press(keys).await;
+                while let Ok(news) =
+                    tokio::time::timeout(Duration::from_millis(300), window.next()).await
+                {
+                    assert!(!news || line(&window).is_none(), "{keys:?}");
+                }
+            }
+            // One that leaves it open.
+            window.press(&["Y"]).await;
+            until_typed(&mut window, ":echo ").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+
+            window.command("let g:one = 1").await;
+            window.command("let g:two = 2").await;
+            window.press(&["q", ":"]).await;
+            sees(&mut window, "the history", |screen| {
+                screen
+                    .command_line()
+                    .is_some_and(|line| line.list.is_some())
+            })
+            .await;
+            let list = line(&window).unwrap().list.unwrap();
+            assert_eq!(list.source, Source::History);
+            assert_eq!(list.rows[..2], ["let g:two = 2", "let g:one = 1"]);
+            keys(&mut window, "one").await;
+            sees(&mut window, "only what has the letters", |screen| {
+                let list = screen.command_line().and_then(|line| line.list);
+                list.is_some_and(|list| list.rows == ["let g:one = 1"])
+            })
+            .await;
+            window.press(&["down"]).await;
+            let taken = until_typed(&mut window, ":let g:one = 1").await;
+            assert_eq!(taken.list.unwrap().chosen, Some(0));
+            window.press(&["up"]).await;
+            until_typed(&mut window, ":one").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+
+            // The arrows without a list, and into the one of the completion.
+            window.press(&[":", "up"]).await;
+            until_typed(&mut window, ":one").await;
+            window.press(&["up"]).await;
+            until_typed(&mut window, ":let g:two = 2").await;
+            window.press(&["down"]).await;
+            until_typed(&mut window, ":one").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+            keys(&mut window, ":setf").await;
+            sees(&mut window, "the completion", |screen| {
+                screen
+                    .command_line()
+                    .is_some_and(|line| line.list.is_some())
+            })
+            .await;
+            window.press(&["down"]).await;
+            until_typed(&mut window, ":setfiletype").await;
+        });
+    }
+}
+
+#[test]
+fn a_search_is_data_and_a_question_stays_on_the_card() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            keys(&mut window, "?line 5").await;
+            let search = until_typed(&mut window, "?line 5").await;
+            assert_eq!(search.kind, Kind::Search { back: true });
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+
+            window.command("call input('Name: ', 'a b')").await;
+            sees(&mut window, "the question", |screen| {
+                screen.messages() == ["Name: a b"] && screen.cursor().col == 9
+            })
+            .await;
+            assert_eq!(line(&window), None);
+            window.press(&["escape"]).await;
+            window
+                .command("call confirm('Sure?', \"&Yes\\n&No\")")
+                .await;
+            sees(&mut window, "the choice", |screen| {
+                let said = screen.messages().join("|");
+                said.starts_with("Sure?|") && said.contains("[Y]es")
+            })
+            .await;
+            // It also says on the standard error that Neovim waits.
+            let out = editors.home.kea(&["capture", &pane, "--json"]);
+            let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let asked = out["command_line"].as_str().unwrap();
+            assert!(asked.contains("[Y]es"), "{asked}");
+            window.press(&["y"]).await;
+            sees(&mut window, "no question", |screen| {
+                !screen.messages().join("|").contains("[Y]es")
+            })
+            .await;
+        });
+    }
+}
+
+#[test]
+fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        // It keeps this Neovim alive, in the same tab.
+        let other = editors.edit("shop/b.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let number = |pane: &str| PaneId(pane.parse().unwrap());
+            // Not a wait that holds this thread: the keys go out on it.
+            let gone = async |pane: &str, how: &str| {
+                let until = Instant::now() + Duration::from_secs(15);
+                let is_there = || {
+                    let (shown, hidden) = panes(&editors);
+                    [shown, hidden].concat().contains(&pane.to_owned())
+                };
+                while is_there() {
+                    assert!(Instant::now() < until, "the pane is there after {how}");
+                    sleep(Duration::from_millis(50)).await;
+                }
+            };
+            for (typed, saves) in [
+                (":q", None),
+                (":q", Some("save")),
+                ("ZQ", None),
+                ("ZZ", None),
+            ] {
+                let before = on_disk(&editors, "a.txt");
+                let pane = editors.edit("shop/a.txt", &[]);
+                let mut window = window(&connection, &pane).await;
+                if saves.is_some() || typed != ":q" {
+                    window.press(&["g", "g", "i", "x", "escape"]).await;
+                }
+                keys(&mut window, typed).await;
+                if typed == ":q" {
+                    window.press(&["enter"]).await;
+                }
+                if let Some(how) = saves {
+                    let wish = window.clipboard.next().await;
+                    let Some(Wish::Close { panes, files }) = wish else {
+                        panic!("{wish:?}");
+                    };
+                    assert_eq!(
+                        (panes, files),
+                        (vec![number(&pane)], vec!["a.txt".to_owned()])
+                    );
+                    (editors.home).call(&["pane", "close", &pane, "--unsaved", how]);
+                }
+                gone(&pane, typed).await;
+                let is_changed = on_disk(&editors, "a.txt") != before;
+                assert_eq!(is_changed, saves.is_some() || typed == "ZZ", "{typed}");
+            }
+
+            // What somebody dropped is not there when the file opens again.
+            let pane = editors.edit("shop/a.txt", &[]);
+            editors.press(&pane, &["i", "D", "R", "O", "P", "escape"]);
+            editors
+                .home
+                .call(&["pane", "close", &pane, "--unsaved", "drop"]);
+            gone(&pane, "drop").await;
+            let pane = editors.edit("shop/a.txt", &[]);
+            let shown = editors.home.call(&["editor", "read", &pane]);
+            assert!(!shown.to_string().contains("DROP"));
+
+            // A window over the one of the pane goes first. A mapping is Neovim's.
+            let mut own = window(&connection, &pane).await;
+            own.command("help").await;
+            sees(&mut own, "help", |screen| {
+                let grid = screen.pane().grid.and_then(|own| screen.grid(own));
+                grid.is_some_and(|grid| grid.text().join(" ").contains("help.txt"))
+            })
+            .await;
+            own.press(&["escape", ":", "q", "enter"]).await;
+            sees(&mut own, "the file", |screen| {
+                let grid = screen.pane().grid.and_then(|own| screen.grid(own));
+                grid.is_some_and(|grid| grid.text().join(" ").contains("line 2"))
+            })
+            .await;
+
+            // Nobody is there to ask about the keys of a command.
+            editors.press(&pane, &["i", "x", "escape", ":", "q", "enter"]);
+            sees(&mut own, "no answer", |screen| {
+                screen.messages().join(" ").contains("E37")
+            })
+            .await;
+
+            // All of the tab: it asks once.
+            own.command("qa").await;
+            let Some(Wish::Close { panes: all, files }) = own.clipboard.next().await else {
+                panic!("no question");
+            };
+            assert_eq!(files, ["a.txt"]);
+            assert_eq!(all.len(), 2);
+            assert!(all.contains(&number(&pane)) && all.contains(&number(&other)));
+            own.command("qa!").await;
+            gone(&pane, "all").await;
+            gone(&other, "all").await;
+        });
+    }
+}

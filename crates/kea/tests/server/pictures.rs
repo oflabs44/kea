@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use kea_client::{
-    Cells, Clipboard, Connection, EditorRoom, EditorStream, Input, News, Output, PaneId, PaneName,
-    Reason, Register, Wish,
+    Cells, Clipboard, Connection, Draws, EditorRoom, EditorStream, Input, News, Output, PaneId,
+    PaneName, Reason, Register, Wish,
 };
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input as Typed;
@@ -53,9 +53,19 @@ pub struct Window {
 }
 
 impl Window {
+    /// As a window from before the command line was data.
     pub async fn attach(connection: &Connection, pane: &str, room: Option<EditorRoom>) -> Window {
+        Window::drawing(connection, pane, room, Vec::new()).await
+    }
+
+    pub async fn drawing(
+        connection: &Connection,
+        pane: &str,
+        room: Option<EditorRoom>,
+        draws: Vec<Draws>,
+    ) -> Window {
         let pane = PaneName::Id(PaneId(pane.parse().unwrap()));
-        let stream = connection.attach_editor(pane, room).await.unwrap();
+        let stream = connection.attach_editor(pane, room, draws).await.unwrap();
         let EditorStream {
             output,
             input,
@@ -585,6 +595,9 @@ fn the_clipboard_is_the_one_of_the_client() {
 fn a_pane_without_a_picture_says_so() {
     for folder in neovims() {
         let mut editors = with_floats(&folder);
+        let init = setup_folder(&editors.home).join("init.vim");
+        // Neovim's own window for them. Kea has a list there.
+        fs::write(init, format!("{SETUP}nunmap q:\n")).unwrap();
         let pane = editors.edit("shop/a.txt", &[]);
         // The second is no question: Neovim itself does not say that it waits.
         for (keys, said) in [(":set nu", ":set nu"), ("q:", "")] {
@@ -647,7 +660,11 @@ fn an_answer_to_a_question_of_the_setup_arrives_at_once() {
             });
             // Its Neovim runs.
             let name = || PaneName::Id(PaneId(pane.parse().unwrap()));
-            while connection.attach_editor(name(), None).await.is_err() {}
+            while connection
+                .attach_editor(name(), None, Vec::new())
+                .await
+                .is_err()
+            {}
             let own = Some(room((80, 10), (100, 30)));
             let mut window = Window::attach(&connection, &pane, own).await;
             window.settle().await;
@@ -796,7 +813,12 @@ fn a_client_hears_when_its_pane_or_its_neovim_goes() {
             editors.home.call(&["pane", "close", &pane]);
             assert_eq!(one.ends().await, Reason::NoSuchPane);
             let empty = PaneName::Id(PaneId(editors.first.parse().unwrap()));
-            assert!(connection.attach_editor(empty, None).await.is_err());
+            assert!(
+                connection
+                    .attach_editor(empty, None, Vec::new())
+                    .await
+                    .is_err()
+            );
             // The other one goes on.
             editors.press(&second, &["x"]);
             two.until("the change", |screen| {

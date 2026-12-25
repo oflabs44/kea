@@ -314,6 +314,16 @@ impl Model {
         Ok(panes.into_iter().map(|pane| pane.id).collect())
     }
 
+    /// The panes of the tab that shows this one, and none when it is hidden.
+    pub fn beside(&self, pane: PaneId) -> Vec<PaneId> {
+        let tabs = self.projects.iter().flat_map(|project| &project.tabs);
+        let mut tabs = tabs.map(|tab| panes(&tab.layout));
+        let found = tabs.find(|panes| panes.iter().any(|one| one.id == pane));
+        found.map_or_else(Vec::new, |panes| {
+            panes.into_iter().map(|pane| pane.id).collect()
+        })
+    }
+
     pub fn hide(&mut self, pane: PaneId) -> Result<(), Refusal> {
         self.take_out(&[(pane, Closed::Hidden)])
     }

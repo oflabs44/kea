@@ -2,12 +2,14 @@
 //! (`src/cells.rs`, see `NOTICE.md`), without colours and panes.
 //!
 //! The server reads Neovim's own events with this, and a client those of a stream: they are the same
-//! events ([`crate::view`]), and two more that only Kea has, `kea_pane` ([`Pane`]) and `kea_folds` ([`FOLDS`]).
+//! events ([`crate::view`]), and three more that only Kea has: `kea_pane` ([`Pane`]), `kea_folds` ([`FOLDS`]), and
+//! `kea_command` ([`CommandLine`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rmpv::Value;
 
+use crate::command::{Command, CommandLine};
 use crate::field;
 
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
@@ -37,7 +39,7 @@ pub struct Grid {
     cells: Vec<Vec<Cell>>,
 }
 
-/// The grid of the command line and the messages. It covers the whole screen from `row` on.
+/// The grid of the messages. It covers the whole screen from `row` on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Messages {
     pub grid: u64,
@@ -149,6 +151,7 @@ pub struct Screen {
     /// How many rows the text of each grid moved up since somebody took it.
     scrolled: BTreeMap<u64, i64>,
     messages: Option<Messages>,
+    command: Command,
     cursor: Cursor,
     /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
     mode: (String, usize),
@@ -300,7 +303,13 @@ impl Screen {
         }
     }
 
-    /// The command line and the messages, when some of their rows are shown.
+    /// What somebody types after `:`, `/`, or `?`, or as the answer to a question. In the picture of a client, a
+    /// question is in the rows of the messages.
+    pub fn command_line(&self) -> Option<CommandLine> {
+        self.command.seen()
+    }
+
+    /// The messages, when some of their rows are shown.
     pub fn message_rows(&self) -> Option<&Messages> {
         let height = self.grids.get(&WHOLE)?.cells.len();
         self.messages.as_ref().filter(|at| at.row < height)
@@ -338,7 +347,7 @@ impl Screen {
         self.grids.get(&id).map(|grid| (id, grid))
     }
 
-    /// What the messages say, such as a question. Without the empty rows.
+    /// What the messages say, and the command line, such as a question and its answer. Without the empty rows.
     pub fn messages(&self) -> Vec<String> {
         let Some(messages) = &self.messages else {
             return Vec::new();
@@ -350,8 +359,56 @@ impl Screen {
         let shown = height.saturating_sub(messages.row);
         let mut rows = grid.text();
         rows.truncate(shown);
+        if let Some(line) = self.command_line() {
+            rows.extend(line.whole().lines().map(str::to_owned));
+        }
         rows.retain(|row| !row.is_empty());
         rows
+    }
+
+    /// The command line as rows of the messages, for a client that does not draw it, and with the question that it
+    /// answers. The messages take more room for it when they have to.
+    pub(crate) fn command_rows(&self, line: &CommandLine) -> Vec<Value> {
+        let (Some(messages), Some(whole)) = (&self.messages, self.grids.get(&WHOLE)) else {
+            return Vec::new();
+        };
+        let Some(grid) = self.grids.get(&messages.grid) else {
+            return Vec::new();
+        };
+        let height = whole.cells.len();
+        let (rows, (row, col)) = line.rows(grid.cols);
+        // After a message, Neovim leaves its cursor where the answer begins.
+        let first = match self.cursor.grid == messages.grid {
+            true => self.cursor.row,
+            false => height.saturating_sub(messages.row + 1),
+        };
+        let top = (messages.row).min(height.saturating_sub(first + rows.len()));
+        let mut place = messages.args.clone();
+        if let Some(at) = place.get_mut(1) {
+            *at = (top as u64).into();
+        }
+        let mut events = vec![event("msg_set_pos", place)];
+        let id = Value::from(messages.grid);
+        for (at, row) in rows.iter().enumerate() {
+            let cells = row.iter().map(|text| vec![text.as_str().into(), 0.into()]);
+            let free = (grid.cols - row.len().min(grid.cols)) as u64;
+            let free = vec![" ".into(), 0.into(), free.into()];
+            let cells = cells.chain([free]).map(Value::Array).collect();
+            let at = ((first + at) as u64).into();
+            let args = vec![id.clone(), at, 0.into(), Value::Array(cells), false.into()];
+            events.push(event("grid_line", args));
+        }
+        let at = vec![id, ((first + row) as u64).into(), (col as u64).into()];
+        events.push(event("grid_cursor_goto", at));
+        events
+    }
+
+    /// The messages and the cursor as Neovim has them, after [`Screen::command_rows`].
+    pub(crate) fn without_command(&self) -> Vec<Value> {
+        let messages = self.messages.as_ref().map(|messages| messages.grid);
+        let mut events = messages.map_or_else(Vec::new, |id| self.again(id));
+        events.push(self.cursor_event());
+        events
     }
 
     /// Takes over the events of one `redraw`. `true`: with them the picture is whole (`flush`).
@@ -374,6 +431,9 @@ impl Screen {
         let int = |i: usize| args.get(i).and_then(Value::as_i64).unwrap_or(0);
         let index = |i: usize| usize::try_from(int(i)).unwrap_or(0);
         let id = int(0).unsigned_abs();
+        if self.command.event(name, args) {
+            return;
+        }
         match name {
             "mode_change" => self.mode = (text(args.first()), index(1)),
             "mode_info_set" => drop(self.latest.insert("mode_info_set", args.to_vec())),

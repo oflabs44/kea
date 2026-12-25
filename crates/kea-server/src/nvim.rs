@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use kea_nvim::command::{HISTORY, TYPES};
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::view::{Follower, View};
 use kea_nvim::{Value, field};
-use kea_protocol::client::{Cells, EditorRoom, Event, MOST_COPIED, Register};
+use kea_protocol::client::{Cells, Draws, EditorRoom, Event, MOST_COPIED, Register};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::PaneId;
 use kea_protocol::worker::{Place, Size};
@@ -76,6 +77,8 @@ struct Shared {
     out: mpsc::UnboundedSender<Vec<u8>>,
     open: Mutex<Open>,
     drawn: Mutex<Drawn>,
+    /// The panes that a person closes with a command of Neovim.
+    quits: mpsc::UnboundedSender<Quit>,
     /// The requests of Neovim for a clipboard that wait for this client.
     pastes: Mutex<BTreeMap<u32, Arc<Stream>>>,
     /// Neovim can have begun or stopped to wait for a key, which it does not say.
@@ -85,6 +88,15 @@ struct Shared {
     asked: Mutex<(u16, u16)>,
     /// It did not answer a request in time, and none since then.
     is_silent: AtomicBool,
+}
+
+/// A command such as `:q`, which a person typed in `pane`, and which `editor.lua` leaves to Kea.
+pub struct Quit {
+    pub pane: PaneId,
+    /// It is for each pane of the tab that has this Neovim (`:qa`).
+    pub all: bool,
+    /// Text that is not saved goes (`!`).
+    pub drops: bool,
 }
 
 /// What Neovim draws, and who sees it.
@@ -116,6 +128,8 @@ struct Client {
     pane: PaneId,
     /// `None`: it only looks.
     room: Option<EditorRoom>,
+    /// It draws the command line, and asks about text that is not saved.
+    draws_command: bool,
     has: Has,
     clipboard: Gives,
     /// How many bytes were made for it.
@@ -154,10 +168,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Nvim {
     /// Talks over this connection, until it ends or the last copy of what this gives is gone.
-    pub fn over(stream: UnixStream) -> Nvim {
+    pub fn over(stream: UnixStream) -> (Nvim, mpsc::UnboundedReceiver<Quit>) {
         let (mut from, mut to) = stream.into_split();
         let (out, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
         let (tell, said) = watch::channel(None);
+        let (quits, wanted) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             out,
             open: Mutex::new(Open::Live {
@@ -165,6 +180,7 @@ impl Nvim {
                 waiting: BTreeMap::new(),
             }),
             drawn: Mutex::default(),
+            quits,
             pastes: Mutex::default(),
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
@@ -203,12 +219,20 @@ impl Nvim {
                 shared.end_streams(Reason::Ended, ENDED);
             }
         });
-        Nvim { shared, said }
+        (Nvim { shared, said }, wanted)
     }
 
     /// The picture, as far as Neovim sent it.
     pub fn screen<R>(&self, look: impl FnOnce(&Screen) -> R) -> R {
         look(&lock(&self.shared.drawn).screen)
+    }
+
+    /// What somebody types in the command line, when this pane has the keys.
+    pub fn command_line(&self, pane: PaneId) -> Option<String> {
+        let drawn = lock(&self.shared.drawn);
+        let is_current = drawn.pane(&self.said.borrow(), pane).is_current;
+        let line = drawn.screen.command_line().filter(|_| is_current);
+        line.map(|line| line.whole())
     }
 
     /// Whether its whole screen must be asked for this size now.
@@ -234,12 +258,19 @@ impl Nvim {
     }
 
     /// Shows a pane to a client. The stream then asks for its first picture.
-    pub fn show(&self, stream: Arc<Stream>, pane: PaneId, room: Option<EditorRoom>) -> Viewed {
+    pub fn show(
+        &self,
+        stream: Arc<Stream>,
+        pane: PaneId,
+        room: Option<EditorRoom>,
+        draws: &[Draws],
+    ) -> Viewed {
         let mut drawn = lock(&self.shared.drawn);
         drawn.clients.push(Client {
             stream: stream.clone(),
             pane,
             room,
+            draws_command: draws.contains(&Draws::CommandLine),
             has: Has::Nothing,
             clipboard: Gives::Asked,
             at: 0,
@@ -282,8 +313,25 @@ impl Nvim {
             ..drawn.pane(&self.said.borrow(), pane)
         };
         let mut client = Follower::default();
-        client.push(&View::new(id).picture(&drawn.screen, pane))?;
+        client.push(&View::new(id, true).picture(&drawn.screen, pane))?;
         Ok(client)
+    }
+
+    /// Asks the person who typed last what becomes of the text in these files. `false`: nobody is there who could
+    /// answer.
+    pub fn ask_to_close(&self, panes: Vec<PaneId>, files: Vec<String>) -> bool {
+        let Some(person) = self.shared.person() else {
+            return false;
+        };
+        let draws = (lock(&self.shared.drawn).client(&person)).is_some_and(|one| one.draws_command);
+        if draws {
+            person.say(Event::CloseWanted {
+                stream: person.id,
+                panes,
+                files,
+            });
+        }
+        draws
     }
 
     /// Ends the streams of the panes that are gone.
@@ -322,6 +370,12 @@ impl Nvim {
                 continue;
             };
             let mut drawn = lock(&self.shared.drawn);
+            if waits {
+                // After `Ctrl+R`, Neovim runs nothing that is scheduled, so `editor.lua` cannot say it.
+                drawn
+                    .screen
+                    .redraw(&[Value::Array(vec![TYPES.into(), Value::Array(vec![])])]);
+            }
             if std::mem::replace(&mut drawn.waits, waits) != waits && drawn.events.is_empty() {
                 drawn.publish(&self.said.borrow(), &[]);
             }
@@ -480,6 +534,25 @@ impl Shared {
                 let mut drawn = lock(&self.drawn);
                 drawn.screen.redraw(std::slice::from_ref(&event));
                 drawn.events.push(event);
+            }
+            Message::Notice { name, args } if name == TYPES || name == HISTORY => {
+                let event = Value::Array(vec![name.into(), args.into()]);
+                let mut drawn = lock(&self.drawn);
+                drawn.screen.redraw(&[event]);
+                if drawn.events.is_empty() {
+                    drawn.publish(&tell.borrow(), &[]);
+                }
+            }
+            Message::Notice { name, args } if name == "kea_quit" => {
+                if let [pane, all, drops] = args.as_slice()
+                    && let Some(pane) = pane.as_u64()
+                {
+                    let _ = self.quits.send(Quit {
+                        pane: PaneId(pane),
+                        all: all.as_bool() == Some(true),
+                        drops: drops.as_bool() == Some(true),
+                    });
+                }
             }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
             Message::Request { id, name, args } if name == "kea_paste" => {
@@ -646,7 +719,7 @@ impl Drawn {
 
 impl Client {
     fn give_picture(&mut self, screen: &Screen, pane: Pane) {
-        let mut view = View::new(self.pane.0);
+        let mut view = View::new(self.pane.0, self.draws_command);
         let picture = view.picture(screen, pane);
         self.has = Has::Picture(view);
         let cells = |n: usize| u16::try_from(n).ok().and_then(NonZeroU16::new);

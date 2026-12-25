@@ -7,6 +7,7 @@ use std::io;
 
 use rmpv::Value;
 
+use crate::command::{CommandLine, Kind};
 use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Screen, WHOLE, event};
 
@@ -16,14 +17,40 @@ pub struct View {
     id: u64,
     grids: BTreeSet<u64>,
     pane: Pane,
+    /// Whether the client draws the command line itself.
+    draws_command: bool,
+    command: Has,
+}
+
+/// What a client has of the command line. Only the pane with the keys of its Neovim shows it.
+#[derive(Debug, Default, PartialEq)]
+enum Has {
+    #[default]
+    Nothing,
+    /// It draws this.
+    Data(CommandLine),
+    /// It has it as rows of the messages: a question, or a client that does not draw command lines.
+    Rows(CommandLine),
 }
 
 impl View {
-    pub fn new(id: u64) -> View {
+    pub fn new(id: u64, draws_command: bool) -> View {
         View {
             id,
             grids: BTreeSet::new(),
             pane: Pane::default(),
+            draws_command,
+            command: Has::Nothing,
+        }
+    }
+
+    fn command(&self, screen: &Screen, pane: Pane) -> Has {
+        match screen.command_line().filter(|_| pane.is_current) {
+            None => Has::Nothing,
+            Some(line) if self.draws_command && !matches!(line.kind, Kind::Question { .. }) => {
+                Has::Data(line)
+            }
+            Some(line) => Has::Rows(line),
         }
     }
 
@@ -36,7 +63,15 @@ impl View {
         for id in &self.grids {
             bytes.extend(message(screen.again(*id)));
         }
-        bytes.extend(message(vec![pane.event(), flush()]));
+        self.command = self.command(screen, pane);
+        let mut last = vec![pane.event()];
+        match &self.command {
+            Has::Nothing => {}
+            Has::Data(line) => last.push(CommandLine::event(Some(line))),
+            Has::Rows(line) => last.extend(screen.command_rows(line)),
+        }
+        last.push(flush());
+        bytes.extend(message(last));
         bytes
     }
 
@@ -59,6 +94,22 @@ impl View {
         if self.pane != pane {
             self.pane = pane;
             out.push(pane.event());
+        }
+        let command = self.command(screen, pane);
+        let before = std::mem::replace(&mut self.command, command);
+        let is_new = before != self.command;
+        match &before {
+            Has::Data(_) if is_new && !matches!(self.command, Has::Data(_)) => {
+                out.push(CommandLine::event(None));
+            }
+            Has::Rows(_) if is_new => out.extend(screen.without_command()),
+            _ => {}
+        }
+        match &self.command {
+            Has::Data(line) if is_new => out.push(CommandLine::event(Some(line))),
+            // What Neovim draws moves the cursor.
+            Has::Rows(line) if is_new || !out.is_empty() => out.extend(screen.command_rows(line)),
+            _ => {}
         }
         if out.is_empty() {
             return None;
@@ -86,7 +137,8 @@ fn passes(event: &Value, has: impl Fn(u64) -> bool) -> Option<Value> {
         && ["grid_", "win_", "msg_set_pos"]
             .iter()
             .any(|begin| kind.starts_with(begin));
-    if kind == "flush" {
+    let is_command = kind.starts_with("cmdline_") || kind.starts_with("wildmenu_");
+    if kind == "flush" || is_command {
         return None;
     }
     if !is_of_grid {
@@ -195,7 +247,7 @@ mod tests {
             waits: false,
             records: None,
         };
-        let (mut view, mut client) = (View::new(20), Follower::default());
+        let (mut view, mut client) = (View::new(20, true), Follower::default());
         let picture = view.picture(&screen, pane);
         let (one, two) = picture.split_at(picture.len() - 3);
         assert!(!client.push(one).unwrap(), "not whole yet");
