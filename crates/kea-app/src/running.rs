@@ -108,6 +108,14 @@ impl Running {
         }
     }
 
+    /// The wheel and the trackpad do not move its text.
+    pub fn rests(&self) -> bool {
+        match &self.what {
+            What::Terminal(terminal) => terminal.rests(),
+            What::Editor(editor) => editor.rests(),
+        }
+    }
+
     /// How far the text went, in points.
     #[cfg(feature = "timing")]
     pub fn place(&self) -> f64 {

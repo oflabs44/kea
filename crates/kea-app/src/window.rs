@@ -263,7 +263,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let wake: Wake = Arc::new(move || {
         #[cfg(feature = "timing")]
         crate::timing::parts::woken();
-        handle.update_urgent(|_, _| {});
+        handle.update(woken);
     });
     let (read, reads) = shortcuts::follow(&profile, wake.clone())?;
     let shortcuts = Shortcuts::new(read);
@@ -307,6 +307,15 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         })
         .run();
     Ok(())
+}
+
+/// There is something new, such as output. On a Mac, an urgent frame does not wait for the next moment of the screen, so
+/// the answer to a key shows sooner. While text moves, there is a frame for each moment already, and one more between
+/// two of them makes Rune leave out the next.
+fn woken(s: &mut Window, tx: &mut Tx) {
+    if s.running.iter().all(Running::rests) {
+        tx.request_urgent_frame();
+    }
 }
 
 /// Takes what is new, before each frame. So a program that writes a lot costs one update for each
@@ -2323,6 +2332,21 @@ pub mod tests {
             let typed = heard.filter(|(_, _, typed)| !typed.is_empty());
             typed.map(|(pane, ..)| pane).collect()
         }
+    }
+
+    #[test]
+    fn output_makes_no_frame_of_its_own_while_text_moves() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.window.update(woken);
+        assert!(fake.window.core_mut().take_urgent_frame());
+        let pane = fake.window.state.focus().unwrap();
+        let mut finger = WheelEvent::new(0.0, 5.0);
+        (finger.precise, finger.phase) = (true, rune::GesturePhase::Began);
+        fake.window.update(move |s, tx| {
+            s.wheel(pane, None, &finger, false, tx);
+        });
+        fake.window.update(woken);
+        assert!(!fake.window.core_mut().take_urgent_frame());
     }
 
     #[test]

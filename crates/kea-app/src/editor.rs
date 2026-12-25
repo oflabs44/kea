@@ -641,6 +641,10 @@ impl Editor {
         }
     }
 
+    pub fn rests(&self) -> bool {
+        self.drawn.borrow().glide.rests()
+    }
+
     /// How far the text went, in points.
     #[cfg(feature = "timing")]
     pub fn place(&self) -> f64 {

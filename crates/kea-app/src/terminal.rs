@@ -260,6 +260,10 @@ impl Terminal {
         self.drawn.get_mut().glide.land();
     }
 
+    pub fn rests(&self) -> bool {
+        self.drawn.borrow().glide.rests()
+    }
+
     /// How far the text went, in points.
     #[cfg(feature = "timing")]
     pub fn place(&self) -> f64 {
