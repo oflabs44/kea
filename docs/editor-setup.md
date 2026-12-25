@@ -34,6 +34,13 @@ Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for S
 
 **Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. After that first install, close the files of the project once: the Neovim that installed does not get the finer colours, the next one does. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
 
+**The files of a folder:** until Kea has its own file tree, the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
+
+- `Space` `e` opens the folder of the file, and `Space` `E` the working folder. `kea edit <folder>` does it too. The lines make Space the leader of your mappings.
+- `Enter` opens, `-` goes up, and `g?` shows all keys. Oil's keys for a split, a tab, and the preview (`Ctrl+S`, `Ctrl+H`, `Ctrl+T`, `Ctrl+P`) are of little use yet: they make windows of Neovim, and a pane shows one at a time.
+- A folder is text. Change a name, add or delete a line, and `:w` does it to the files, after a question that `y` or `n` answers.
+- **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
+
 ## Language servers
 
 Each one starts for its files when its program is on the `PATH` of your login shell. The Neovim for files outside of all project folders starts none. Kea installs none. `:checkhealth vim.lsp` lists them, and says which program is not there.

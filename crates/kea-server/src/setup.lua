@@ -42,6 +42,32 @@ local start = [=[
 --     end
 --   end,
 -- })
+--
+-- For the files of a folder, this is oil.nvim, with mini.icons for its icons. Its first start needs the
+-- network and git. Space e opens the folder of the file, and Space E the working folder. There, Enter opens,
+-- `-` goes up, and `g?` shows all keys. A folder is text: change a name, add or delete a line, and `:w` does
+-- it to the files, after a question that `y` or `n` answers. What you delete goes to the system's trash.
+--
+-- vim.g.mapleader = ' '
+-- if not pcall(vim.pack.add, { 'https://github.com/nvim-mini/mini.icons', 'https://github.com/stevearc/oil.nvim' }, { confirm = false }) then
+--   vim.notify('oil.nvim could not be installed. The next start tries again.', vim.log.levels.WARN)
+-- else
+--   require('mini.icons').setup()
+--   local oil = require('oil')
+--   oil.setup({
+--     delete_to_trash = true,
+--     view_options = {
+--       show_hidden = true,
+--       is_always_hidden = function(name)
+--         return name == '.DS_Store'
+--       end,
+--     },
+--   })
+--   vim.keymap.set('n', '<leader>e', oil.open, { desc = 'The folder of this file' })
+--   vim.keymap.set('n', '<leader>E', function()
+--     oil.open(vim.uv.cwd())
+--   end, { desc = 'The working folder' })
+-- end
 ]=]
 if vim.fn.filereadable(config .. '/init.vim') == 0 then
   -- Without it, the editor works all the same: an error here would end this Neovim.
