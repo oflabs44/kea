@@ -10,6 +10,7 @@
 2 {"jsonrpc":"2.0","id":7,"method":"stream.attach","params":{"stream":1,"pane":3,"size":{"cols":80,"rows":24,"cell_width":0,"cell_height":0},"from":"5@3fa9c1d2"}}
 2 {"jsonrpc":"2.0","id":8,"method":"stream.attach","params":{"stream":2,"pane":"5@3fa9c1d2"}}
 2 {"jsonrpc":"2.0","method":"stream.resize","params":{"stream":1,"size":{"cols":100,"rows":30,"cell_width":8,"cell_height":16}}}
+2 {"jsonrpc":"2.0","id":9,"method":"stream.earlier","params":{"stream":1,"picture":1,"skip":500,"rows":500}}
 2 {"jsonrpc":"2.0","method":"stream.show","params":{"stream":1}}
 2 {"jsonrpc":"2.0","method":"stream.taken","params":{"stream":1,"bytes":16384}}
 2 {"jsonrpc":"2.0","method":"stream.detach","params":{"stream":1}}

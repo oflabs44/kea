@@ -180,6 +180,8 @@ struct Inner {
     size: Option<Size>,
     /// The last size that it was told, or will be.
     told: Option<Size>,
+    /// How many pictures it got, or will get.
+    pictures: u64,
     /// All bytes of output that went to it, and those that it took.
     sent: u64,
     taken: u64,
@@ -235,6 +237,7 @@ impl Stream {
             view: View::Over,
             size,
             told: None,
+            pictures: 0,
             sent: 0,
             taken: 0,
             typed: 0,
@@ -469,9 +472,10 @@ impl Stream {
 
     // ---- From the engine ----
 
-    /// The picture that this waits for, with all output until `at`.
-    pub fn pictured(&self, at: Place, size: Size, lost: bool, picture: &[u8]) {
+    /// The picture that this waits for, with all output until `at`. Gives its number, when the client gets it.
+    pub fn pictured(&self, at: Place, size: Size, lost: bool, picture: &[u8]) -> Option<u64> {
         let mut inner = self.inner();
+        let mut number = None;
         // One that it asked for before it fell behind again can be too old.
         if let View::Waits { seen, kept } = &mut inner.view
             && at >= *seen
@@ -493,9 +497,12 @@ impl Stream {
             inner.told = last;
             inner.view = View::Follows(kept);
             inner.rests = Instant::now() + SELDOM;
+            inner.pictures += 1;
+            number = Some(inner.pictures);
         }
         drop(inner);
         self.wake.notify_one();
+        number
     }
 
     /// There is no picture now, in the middle of a very long sequence. It is asked for again.

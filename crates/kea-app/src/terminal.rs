@@ -4,14 +4,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kea_client::Size;
-use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
+use kea_term::{Cell, CursorShape, Rgb, WheelTo};
 use rune::{El, GridRow, Shape, TextStyle, WheelEvent, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::glide::{Glide, NOTCH, Step};
 use crate::layout::ROOM;
 use crate::order::Did;
-use crate::pane::{Contact, Encode, Pane, Tell};
+use crate::pane::{Contact, Encode, Pane, Shown, Tell};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
@@ -39,6 +39,8 @@ struct Drawn {
     background: Rgb,
     cursor: Option<kea_term::Cursor>,
     rows: Vec<Row>,
+    /// The first of them are from before the screen.
+    up: usize,
     glide: Glide<Row>,
 }
 
@@ -87,7 +89,10 @@ impl Terminal {
         self.folder = shown.screen.folder().unwrap_or_default();
         let drawn = self.drawn.get_mut();
         let size = drawn.size;
-        let copied = (shown.picture()).and_then(|view| copy(view, drawn));
+        if drawn.glide.rests() {
+            shown.drop_unseen();
+        }
+        let copied = copy(&mut shown, drawn);
         drop(shown);
         if drawn.size != size {
             drawn.glide.land();
@@ -141,7 +146,7 @@ impl Terminal {
     fn input(&mut self, input: Encode, is_showing: bool) {
         let mut shown = self.pane.shown();
         // One types at the end, so it has to show.
-        shown.is_new |= shown.screen.scroll_to_end().is_ok();
+        shown.is_new |= shown.scroll_to_end().is_ok();
         self.drawn.get_mut().glide.land();
         shown.trouble = None;
         drop(shown);
@@ -208,7 +213,7 @@ impl Terminal {
         step
     }
 
-    /// Shows the rows that the text needs next. They are all here, so this is at once. False: it has them.
+    /// Shows the rows that the text needs next, as far as they are here. False: nothing moved.
     fn scroll(&mut self, now: f64) -> bool {
         let drawn = self.drawn.get_mut();
         let rows = drawn.glide.asks(now, usize::from(drawn.size.1));
@@ -217,16 +222,16 @@ impl Terminal {
         }
         let mut shown = self.pane.shown();
         // The rows that go out as they are now, with what the program wrote since the last frame.
-        let fresh = (shown.picture()).and_then(|view| copy(view, drawn));
-        let before = shown.screen.place();
-        let moved = shown.screen.scroll(rows as isize);
-        let (Ok(()), Ok([from, ..]), Ok(()), Ok([to, visible, all])) =
-            (fresh, before, moved, shown.screen.place())
-        else {
+        let fresh = copy(&mut shown, drawn);
+        let moved = shown.scroll(rows);
+        let (Ok(()), Ok(lines), Ok([to, visible, all])) = (fresh, moved, shown.place()) else {
             drawn.glide.ended(now);
             return false;
         };
-        let lines = to as i64 - from as i64;
+        if rows < 0 {
+            self.pane.ask_ahead(&mut shown);
+        }
+        let waits = rows < 0 && shown.earlier.waits();
         let count = lines.unsigned_abs() as usize;
         let all_rows = drawn.rows.len();
         let out = match lines > 0 {
@@ -234,7 +239,7 @@ impl Terminal {
             false => all_rows - count.min(all_rows)..all_rows,
         };
         let out = drawn.rows[out].to_vec();
-        let copied = (shown.picture()).and_then(|view| copy(view, drawn));
+        let copied = copy(&mut shown, drawn);
         drop(shown);
         if let Err(e) = copied {
             self.pane.tell(Tell::Failed(e.to_string()));
@@ -249,8 +254,10 @@ impl Terminal {
             let height = drawn.glide.height() * all_rows as f32;
             self.bar.moved(part, height, -drawn.glide.behind());
         }
-        if lines != rows {
-            drawn.glide.ended(now);
+        match lines == rows {
+            true => {}
+            false if waits => drawn.glide.waits(),
+            false => drawn.glide.ended(now),
         }
         lines != 0
     }
@@ -358,34 +365,49 @@ pub fn unfinished(
     Some(says.absolute(x + f32::from(col) * w, y + f32::from(row) * h))
 }
 
-fn copy(view: &mut View, to: &mut Drawn) -> Result<(), kea_term::Error> {
+fn copy(shown: &mut Shown, to: &mut Drawn) -> Result<(), kea_term::Error> {
+    let up = shown.earlier.up;
+    let was_up = std::mem::replace(&mut to.up, up);
+    let view = shown.picture()?;
     (to.size, to.background, to.cursor) = (view.size()?, view.background(), view.cursor()?);
+    let count = usize::from(to.size.1);
+    // The earlier rows push those of the screen down.
+    to.cursor = (to.cursor.take()).filter(|cursor| usize::from(cursor.row) + up < count);
+    if let Some(cursor) = &mut to.cursor {
+        cursor.row += up as u16;
+    }
     let rows = &mut to.rows;
     rows.resize_with(usize::from(to.size.1), || Row {
         cells: Vec::new(),
         drawn: None,
     });
-    view.changed(|y, cells| {
-        if let Some(row) = rows.get_mut(usize::from(y)) {
+    let mut set = |y: usize, cells: &[Cell]| {
+        if let Some(row) = rows.get_mut(y) {
             row.cells.clear();
             row.cells.extend_from_slice(cells);
             row.drawn = None;
         }
-    })
+    };
+    if (up, was_up) == (0, 0) {
+        return view.changed(|y, cells| set(y.into(), cells));
+    }
+    view.all(|y, cells| set(usize::from(y) + up, cells))?;
+    shown.earlier.read(up.min(count), set)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::earlier::{More, Part};
+    use rune::GesturePhase;
 
     #[test]
     fn a_row_that_changed_is_drawn_again() {
-        let mut screen = kea_term::Screen::new(2, 2).unwrap();
-        let (mut view, mut drawn) = (View::new().unwrap(), Drawn::default());
-        let mut show = |output: &str, drawn: &mut Drawn| {
-            screen.write(output.as_bytes());
-            view.update(&mut screen).unwrap();
-            copy(&mut view, drawn).unwrap();
+        let (pane, _reader) = Pane::new(Theme::default().terminal()).unwrap();
+        let mut drawn = Drawn::default();
+        let show = |output: &str, drawn: &mut Drawn| {
+            pane.shown().screen.write(output.as_bytes());
+            copy(&mut pane.shown(), drawn).unwrap();
         };
         // The cursor stays on the second row, so only the text can change the first.
         show("a\r\n", &mut drawn);
@@ -398,5 +420,181 @@ mod tests {
         show("\x1b7\x1b[Hb\x1b8", &mut drawn);
         assert_eq!(drawn.rows[0].cells[0].text, "b");
         assert!(drawn.rows[0].drawn.is_none());
+    }
+
+    const HEIGHT: f32 = 20.0;
+    /// From one frame to the next, in seconds.
+    const FRAME: f64 = 1.0 / 120.0;
+
+    /// A pane whose program wrote numbered lines, the last 24 of them before the window opened it, and a server that
+    /// has the ones before.
+    struct Back {
+        terminal: Terminal,
+        _reader: crate::pane::Reader,
+        now: f64,
+        /// The number of the first line on the screen.
+        first: usize,
+        /// How many frames an answer takes.
+        late: usize,
+        asked: usize,
+    }
+
+    impl Back {
+        fn new(first: usize, late: usize) -> Back {
+            let (pane, reader) = Pane::new(Theme::default().terminal()).unwrap();
+            {
+                let mut shown = pane.shown();
+                let rows: Vec<_> = (first..first + 24).map(|n| n.to_string()).collect();
+                shown.screen.write(rows.join("\r\n").as_bytes());
+                shown.contact = Contact::Showing;
+            }
+            let mut terminal = Terminal::new(pane);
+            terminal.take();
+            Back {
+                terminal,
+                _reader: reader,
+                now: 1.0,
+                first,
+                late,
+                asked: 0,
+            }
+        }
+
+        fn writes(&self, output: &str) {
+            let mut shown = self.terminal.pane.shown();
+            shown.screen.write(output.as_bytes());
+            shown.is_new = true;
+        }
+
+        fn finger(&mut self, down: f32, phase: GesturePhase) {
+            let mut event = WheelEvent::default();
+            (event.dy, event.precise) = (down, true);
+            (event.phase, event.time) = (phase, Some(self.now));
+            self.terminal.wheel(&event, HEIGHT, false, true, self.now);
+        }
+
+        /// The server answers, when it had its time.
+        fn answer(&mut self) {
+            let mut shown = self.terminal.pane.shown();
+            let More::Asked(_) = shown.earlier.more else {
+                self.asked = 0;
+                return;
+            };
+            self.asked += 1;
+            if self.asked < self.late {
+                return;
+            }
+            let end = self.first - shown.earlier.rows();
+            let begin = end.saturating_sub(100);
+            let rows: Vec<_> = (begin..end).map(|n| n.to_string()).collect();
+            let came = kea_client::Earlier {
+                cols: 80.try_into().unwrap(),
+                rows: rows.len() as u64,
+                output: rows.join("\r\n"),
+                more: begin > 0,
+            };
+            let part = Part::new(&came, (80, 24), &Theme::default().terminal()).unwrap();
+            let more = if came.more { More::Open } else { More::Over };
+            shown.came(part, more);
+        }
+
+        /// Draws the next frame. Gives the line at the upper edge, with the part of it that is out of view, and whether
+        /// one more frame is due.
+        fn frame(&mut self) -> (f64, bool) {
+            self.now += FRAME;
+            self.answer();
+            self.terminal.take();
+            let step = self.terminal.look(self.now);
+            let drawn = self.terminal.drawn.get_mut();
+            let numbers: Vec<usize> = (drawn.rows.iter())
+                .map(|row| row.cells.iter().map(|cell| cell.text.as_str()))
+                .map(|text| text.collect::<String>().trim().parse().unwrap())
+                .collect();
+            let is_next = |pair: &[usize]| pair[0] + 1 == pair[1];
+            assert!(numbers.windows(2).all(is_next), "{numbers:?}");
+            (
+                numbers[0] as f64 - drawn.glide.behind(),
+                step.next.is_some(),
+            )
+        }
+    }
+
+    #[test]
+    fn the_text_waits_for_earlier_rows_and_never_jumps() {
+        // At once, and after 160 ms.
+        for late in [1, 20] {
+            let mut back = Back::new(1000, late);
+            back.finger(0.0, GesturePhase::Began);
+            let (mut places, mut waited) = (Vec::new(), 0);
+            // A flick back over 300 rows in 2.5 seconds, and then the hand rests.
+            for frame in 0..700 {
+                if frame < 300 {
+                    back.finger(HEIGHT, GesturePhase::Moved);
+                }
+                let (place, _) = back.frame();
+                let before = places.last().copied().unwrap_or(1000.0);
+                assert!(place <= before + 1e-6, "back from {before} to {place}");
+                // It catches up a little faster than the hand, and not at once.
+                assert!(before - place < 1.6, "a jump from {before} to {place}");
+                waited += usize::from(place == before && frame < 300);
+                places.push(place);
+            }
+            assert_eq!(places.last(), Some(&700.0), "nothing is lost");
+            // Only for the first part, and the frames that the text is behind the hand.
+            assert!(waited <= late + 5, "{waited} frames");
+            assert!(!back.frame().1, "no frames at rest");
+        }
+    }
+
+    #[test]
+    fn the_first_line_is_the_end_and_a_dead_server_ends_the_wait() {
+        let mut back = Back::new(150, 3);
+        back.finger(0.0, GesturePhase::Began);
+        for _ in 0..200 {
+            back.finger(HEIGHT * 2.0, GesturePhase::Moved);
+            back.frame();
+        }
+        assert_eq!(back.frame().0, 0.0);
+        let [above, _, all] = back.terminal.pane.shown().place().unwrap();
+        assert_eq!((above, all), (0, 174));
+        assert!(!back.frame().1);
+
+        let mut back = Back::new(150, usize::MAX);
+        back.finger(0.0, GesturePhase::Began);
+        back.finger(HEIGHT * 9.0, GesturePhase::Moved);
+        assert!(back.frame().1);
+        std::thread::sleep(std::time::Duration::from_secs_f64(crate::glide::LATE));
+        back.frame();
+        assert_eq!(back.frame(), (150.0, false));
+    }
+
+    #[test]
+    fn output_moves_no_row_under_a_reader_and_ends_what_nobody_sees() {
+        let mut back = Back::new(500, 1);
+        let scroll = |back: &mut Back, rows: f32| {
+            back.finger(0.0, GesturePhase::Began);
+            back.finger(HEIGHT * rows, GesturePhase::Moved);
+            for _ in 0..20 {
+                back.frame();
+            }
+            back.finger(0.0, GesturePhase::Ended);
+            for _ in 0..60 {
+                back.frame();
+            }
+            back.frame().0
+        };
+        // Some rows of the screen still show.
+        assert_eq!(scroll(&mut back, 10.0), 490.0);
+        for n in 524..560 {
+            back.writes(&format!("\r\n{n}"));
+            assert_eq!(back.frame().0, 490.0);
+        }
+        assert_eq!(scroll(&mut back, -100.0), 536.0);
+        // Now the next output can clear them, so they are asked for again.
+        assert!(back.terminal.pane.shown().earlier.rows() > 0);
+        back.writes("\x1b[0m");
+        back.frame();
+        assert_eq!(back.terminal.pane.shown().earlier.rows(), 0);
+        assert_eq!(scroll(&mut back, 60.0), 476.0);
     }
 }

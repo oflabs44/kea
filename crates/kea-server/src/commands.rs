@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use kea_protocol::client::{EditorRoom, PaneName};
+use kea_protocol::client::{EARLIER_ROWS, Earlier, EditorRoom, PaneName};
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
@@ -33,6 +33,7 @@ use crate::nvim::Nvim;
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Registry, Rows, Time, choices, fields,
 };
+use crate::streams::{Source, Stream};
 use crate::{editor, ending, engine, environment, file, shell};
 
 pub fn all() -> Registry {
@@ -953,6 +954,44 @@ async fn editor_of(
             refuse(Reason::Ended, "the Neovim of this pane is ending")
         }
     }
+}
+
+/// The rows from before a picture of a stream.
+pub async fn earlier(
+    core: &Core,
+    stream: Option<Arc<Stream>>,
+    picture: u64,
+    skip: u64,
+    rows: u64,
+) -> Result<Earlier, Refusal> {
+    let gone = || {
+        let why = "this stream has no such picture of a terminal now, or a full-screen program covers its rows";
+        Refusal::new(Reason::NoScreen, why)
+    };
+    let stream = stream.ok_or_else(gone)?;
+    let Source::Terminal(terminal) = &stream.source else {
+        return Err(gone());
+    };
+    let wanted = engine::Wanted {
+        picture,
+        skip: usize::try_from(skip).unwrap_or(usize::MAX),
+        rows: rows.min(EARLIER_ROWS) as usize,
+        stream: stream.clone(),
+    };
+    let read = core.engine.earlier(terminal.clone(), wanted).await;
+    let read = read.or_else(|why| refuse(Reason::System, why))?;
+    let kea_term::Earlier {
+        cols,
+        rows,
+        output,
+        more,
+    } = read.ok_or_else(gone)?;
+    Ok(Earlier {
+        cols: NonZeroU16::new(cols).ok_or_else(gone)?,
+        rows: rows as u64,
+        output: String::from_utf8_lossy(&output).into_owned(),
+        more,
+    })
 }
 
 /// Waits for the worker, and until the screen has caught up.

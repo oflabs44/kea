@@ -32,3 +32,4 @@
 2 {"jsonrpc":"2.0","method":"connection.alive","params":{}}
 2 {"jsonrpc":"2.0","method":"events.changed","params":{"run":"5f0c","revision":18,"projects":[1],"changed":[],"statuses":[{"pane":3,"state":"idle"},{"pane":4,"state":"working","app":"claude-code","since":1766570400},{"pane":5,"state":"blocked","since":1766570400},{"pane":6,"state":"blocked","kind":"permission","since":1766570400},{"pane":7,"state":"blocked","kind":"question","since":1766570400},{"pane":8,"state":"blocked","kind":"auth","since":1766570400},{"pane":9,"state":"done","since":1766570400},{"pane":10,"state":"error","since":1766570400}]}}
 2 {"jsonrpc":"2.0","id":20,"result":{"name":"agent.list","short":"agents","about":"Show the agents","args":[],"result":[{"name":"agents","about":"All","type":{"list":"whole_agent"},"optional":false}]}}
+2 {"jsonrpc":"2.0","id":21,"result":{"cols":80,"rows":2,"output":"\u001b[31mred\u001b[0m\r\nplain","more":true}}

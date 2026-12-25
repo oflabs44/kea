@@ -26,7 +26,7 @@ const SETTLE: f64 = 0.12;
 /// Without fingers, a gesture is over when nothing came for so long. The momentum of the system begins before.
 const PAUSE: f64 = 0.08;
 /// The rows that were asked for and did not come in this time do not come: the text is at its end.
-const LATE: f64 = 1.0;
+pub const LATE: f64 = 1.0;
 /// Where the text seems to be at its end already, it is so many times the slowest answer, and at least this. After a
 /// key too: rows that were asked for and taken back at once do not move Neovim, so nothing says that it did both.
 const LATE_AT_END: (f64, f64) = (4.0, 0.1);
@@ -551,6 +551,11 @@ impl<R> Glide<R> {
                 last
             }),
         )
+    }
+
+    /// The rows that were asked for are not here yet. The text waits at the edge, and each frame asks again.
+    pub fn waits(&mut self) {
+        self.asked.clear();
     }
 
     /// No more rows come: this is the end of the text.
