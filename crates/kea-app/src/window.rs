@@ -355,7 +355,11 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
-    crate::timing::wheel::waiting(now, |event, time| s.replay(event, time, tx));
+    crate::timing::wheel::waiting(now, |event, time| {
+        s.replay(event, time, tx);
+        // Rune draws after an event of its own, but not after one of these.
+        is_new = true;
+    });
     s.answer(tx);
     s.enter();
     let blinks = s.focused().is_some_and(Running::blinks);
