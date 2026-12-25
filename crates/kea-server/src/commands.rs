@@ -418,7 +418,7 @@ fields! {
         column: Option<u64>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
-        /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim
+        /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim. A person can be typing there, so an agent does this only when they want it
         reuse: Option<bool>,
     }
 
