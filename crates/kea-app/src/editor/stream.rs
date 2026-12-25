@@ -151,6 +151,16 @@ impl Reader {
         shown.is_new = true;
     }
 
+    /// Somebody closes these panes, and this file has text that is not saved.
+    pub fn wants_to_close(&self, panes: &[u64], file: &str) {
+        let mut shown = lock(&self.shown);
+        shown.asks.push(Asks::Close {
+            panes: panes.iter().map(|id| PaneId(*id)).collect(),
+            files: vec![file.to_owned()],
+        });
+        shown.is_new = true;
+    }
+
     /// Neovim asks for the clipboard.
     pub fn asks(&self) -> oneshot::Receiver<String> {
         let (answer, text) = oneshot::channel();

@@ -130,8 +130,12 @@ fn a_command_line_is_data_and_stays_the_work_of_neovim() {
                 own.is_some_and(|grid| grid.text()[0].ends_with(" LINE"))
             })
             .await;
+            let captured = editors.home.kea(&["capture", &pane, "--json"]);
+            let notice = String::from_utf8_lossy(&captured.stderr).into_owned();
+            assert!(notice.contains(":%s/line 1$/LINE"), "{notice}");
+            let captured: Value = serde_json::from_slice(&captured.stdout).unwrap();
             for said in [
-                editors.home.call(&["capture", &pane])["command_line"].clone(),
+                captured["command_line"].clone(),
                 editors.home.call(&["editor", "show", &pane])["editor"]["command_line"].clone(),
             ] {
                 assert_eq!(said, ":%s/line 1$/LINE");

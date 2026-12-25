@@ -837,9 +837,12 @@ impl Editor {
         }
     }
 
-    /// The text of the first row.
+    /// The command line, or else the text of the first row.
     #[cfg(feature = "timing")]
     pub fn first(&self) -> Option<String> {
+        if let Some(line) = self.command() {
+            return Some(line.whole());
+        }
         match &self.drawn.borrow().body {
             Body::Text(sheet) => {
                 let cells = sheet.rows.first()?.from.iter();

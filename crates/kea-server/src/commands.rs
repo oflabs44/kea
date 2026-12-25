@@ -949,7 +949,12 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
             format!("{waits}. It says: {}", words.join(" "))
         }
     });
-    let notices = notices.collect();
+    let mut notices: Vec<_> = notices.collect();
+    if let (None, Some(line)) = (&picture.waits, &picture.command_line) {
+        notices.push(format!(
+            "The command line is open, and not in this text: {line}"
+        ));
+    }
     let result = Captured {
         lines: Rows(Vec::new()),
         cols: picture.cols as u64,

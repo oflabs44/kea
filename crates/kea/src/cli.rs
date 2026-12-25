@@ -1261,6 +1261,9 @@ fn view(view: EditorView) -> String {
         view.lines,
         clean(&view.mode)
     );
+    if let Some(line) = &view.command_line {
+        text += &format!("command line: {}\n", clean(line));
+    }
     if let Some(selected) = view.selection {
         text += &format!("selected: {}\n", selection(&selected.range));
         text += &lines_of(&selected.text);

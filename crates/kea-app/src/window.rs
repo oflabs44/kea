@@ -3096,6 +3096,32 @@ pub mod tests {
     }
 
     #[test]
+    fn a_question_about_unsaved_text_takes_keys_only_from_its_own_pane() {
+        // The person can be elsewhere by the time the question comes.
+        for focus in [1, 2] {
+            let mut fake = fake_shop();
+            fake.has_editor(shop(&[], &[]), 1);
+            fake.window.update(|s, _| s.choose(HERE.on(PaneId(focus))));
+            fake.called();
+            fake.editors[0].1.wants_to_close(&[1], "a.rs");
+            fake.window.update(|s, tx| {
+                poll(s, 0.0, tx);
+            });
+            let chosen = fake.window.state.panel().map(|panel| {
+                // The one of the `:q` can still be held.
+                assert!(panel.is_held(&rune::Key::Enter));
+                panel.chosen().unwrap()
+            });
+            assert_eq!(chosen.is_some(), focus == 1);
+            let Some(chosen) = chosen else { continue };
+            fake.window.update(|s, tx| s.pick(chosen, tx));
+            let args = json!({ "pane": 1, "unsaved": "save" });
+            assert_eq!(fake.called(), [("pane.close", args)]);
+            assert!(fake.window.state.panel().is_none());
+        }
+    }
+
+    #[test]
     fn a_click_comes_after_the_keys_that_were_typed_before_it() {
         let mut fake = fake_shop();
         fake.presses("^va");
