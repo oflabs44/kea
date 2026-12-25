@@ -12,7 +12,11 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
     ("kea-term", &[]),
     ("kea-worker", &["kea-protocol"]),
     ("kea-nvim", &["kea-protocol"]),
-    ("kea-server", &["kea-protocol", "kea-term", "kea-nvim"]),
+    ("kea-claude", &["kea-protocol"]),
+    (
+        "kea-server",
+        &["kea-protocol", "kea-term", "kea-nvim", "kea-claude"],
+    ),
     ("kea-client", &["kea-protocol"]),
     ("kea", &["kea-server", "kea-worker", "kea-client"]),
     (

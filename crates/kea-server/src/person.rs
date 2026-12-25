@@ -6,13 +6,15 @@
 
 use std::collections::BTreeMap;
 
-use kea_protocol::state::{PaneId, Seen, Selection};
+use kea_protocol::state::{PaneId, Seen, Selection, Spot};
 use kea_protocol::text::Text;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Person {
     /// The editor panes that had the keys. The last one is at the end.
     typed_in: Vec<PaneId>,
+    /// The agent that had the keys last.
+    talked_to: Option<PaneId>,
     /// What each editor pane shows, as its Neovim said it last.
     shown: BTreeMap<PaneId, Shown>,
 }
@@ -22,6 +24,7 @@ pub struct Person {
 pub struct Shown {
     /// `None`: something else than a file.
     pub file: Option<Text>,
+    pub cursor: Option<Spot>,
     pub selection: Option<Selection>,
 }
 
@@ -35,6 +38,14 @@ impl Person {
         self.typed_in.push(pane);
     }
 
+    pub fn talked_to(&self) -> Option<PaneId> {
+        self.talked_to
+    }
+
+    pub fn talks_to(&mut self, agent: PaneId) {
+        self.talked_to = Some(agent);
+    }
+
     pub fn has(&mut self, pane: PaneId, shown: Shown) {
         self.shown.insert(pane, shown);
     }
@@ -44,14 +55,20 @@ impl Person {
         self.shown.retain(|pane, _| is_there(*pane));
     }
 
-    /// The editor that agents see. `can_see`: the pane is in a tab, and its Neovim runs.
+    /// The editor that agents see, without its folder. `can_see`: the pane is in a tab, and its Neovim runs.
     pub fn sees(&self, can_see: impl Fn(PaneId) -> bool) -> Option<Seen> {
         let panes = self.typed_in.iter().rev().filter(|pane| can_see(**pane));
         panes.into_iter().find_map(|pane| {
-            let Shown { file, selection } = self.shown.get(pane)?;
+            let Shown {
+                file,
+                cursor,
+                selection,
+            } = self.shown.get(pane)?;
             Some(Seen {
                 pane: *pane,
                 file: file.clone()?,
+                folder: None,
+                cursor: *cursor,
                 selection: *selection,
             })
         })

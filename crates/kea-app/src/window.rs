@@ -1636,6 +1636,12 @@ impl Window {
                 Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
                 None => {}
             },
+            // The server knows what is selected and which agent is meant.
+            Action::Mention => {
+                if let Some(pane) = focus {
+                    drop(self.call("editor.mention", pane.machine, focus, Map::new()));
+                }
+            }
             Action::Copy => self.copy(tx),
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {

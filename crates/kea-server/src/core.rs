@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command};
 use kea_protocol::hello::MachineId;
@@ -15,6 +15,7 @@ use kea_protocol::worker::{Exit, ProgramId};
 use tokio::sync::{broadcast, watch};
 
 use crate::Begun;
+use crate::claude::Claude;
 use crate::commands;
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
@@ -63,6 +64,7 @@ pub struct Core {
     pub home: PathBuf,
     /// The file with the variables of the person.
     pub settings: PathBuf,
+    claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
     current: Mutex<Current>,
@@ -133,6 +135,7 @@ impl Core {
             begun: login.begun,
             home: login.home.clone(),
             settings,
+            claude: OnceLock::new(),
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
@@ -394,6 +397,22 @@ impl Core {
         }
     }
 
+    /// Once, at the start.
+    pub fn start_claude(self: &Arc<Self>, wanted: Result<bool, String>) {
+        self.claude.get_or_init(|| Claude::start(self, wanted));
+    }
+
+    pub fn claude(&self) -> &Claude {
+        self.claude.get().unwrap_or(&Claude::Off)
+    }
+
+    /// The person types into a terminal. The same as [`Core::person_types_in`], for the agents.
+    pub fn person_talks_to(self: &Arc<Self>, (worker, program): &Terminal) {
+        if let Some(pane) = self.look(|model| model.newly_talks_to(worker, *program)) {
+            self.learn(|model| model.person.talks_to(pane));
+        }
+    }
+
     /// Looks for the workers that run. It waits for none of them. Once, at the start.
     pub fn find_workers(self: &Arc<Self>) -> io::Result<()> {
         let folders = self.starter.folders()?;
@@ -477,7 +496,7 @@ impl Core {
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
             statuses: current.model.statuses.clone(),
-            seen: current.model.seen(),
+            seen: current.model.seen().map(Box::new),
         }
     }
 }

@@ -1,6 +1,7 @@
 //! `kea settings`: how the window of this machine looks and moves. It needs no server and no connection.
 
 use std::ffi::OsString;
+use std::io::Write;
 
 use kea_client::look::{ALL, Setting};
 use kea_client::{Profile, Settings};
@@ -23,7 +24,8 @@ this is not the file of the window that shows the pane.
   list        Shows each setting, its value, its default, and what it can be
   get         Prints the value of one
   set         Writes one into the file. Its comments and all else in it stay as
-              they are. An open window has the new value after a second
+              they are. An open window has the new value after a second. But
+              'claude.link' counts from the next start of the server
 
 A name has a dot between its table and its key: 'kea settings set font.size 15'
 writes 'size = 15' under '[font]'. The machines and the variables in the file
@@ -35,6 +37,9 @@ Options:
   --profile <name>  Which Kea: see 'kea --help'
   -h, --help        Show this help
 ";
+
+const NOT_YET: &str = "A server that runs goes on as before until you restart it: 'kea server stop', then \
+                       'kea server start'. Your programs go on";
 
 pub enum Wanted {
     List,
@@ -77,6 +82,10 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Fai
         Wanted::Get(setting) => one(setting),
         Wanted::Set(setting, word) => {
             Settings::set(profile, setting, word).map_err(Failure::Other)?;
+            if setting.name == "claude.link" && !json {
+                // A person who switches it off must not think that nothing goes out any more.
+                let _ = writeln!(std::io::stderr(), "{NOT_YET}");
+            }
             one(setting)
         }
     }

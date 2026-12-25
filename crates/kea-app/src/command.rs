@@ -19,6 +19,8 @@ pub enum Action {
     Hidden,
     /// Goes to the next agent that waits for the person.
     NextWaiting,
+    /// Writes the file and the selected lines into the prompt of the agent.
+    Mention,
     /// One pane fills the tab, or all have their places again.
     Zoom,
     /// Shows the sidebar, or takes it away.
@@ -45,6 +47,11 @@ pub const COMMANDS: &[Command] = &[
         "agent.next-waiting",
         "Next waiting agent",
         Action::NextWaiting,
+    ),
+    command(
+        "editor.mention",
+        "Mention the selection to the agent",
+        Action::Mention,
     ),
     command(
         "pane.split direction=right",

@@ -32,9 +32,10 @@ use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, EditorView, HiddenPane, Holds, Layout, Life, Need,
-    Pane, PaneId, PaneStatus, Part, Position, Project, ProjectId, Reported, ScreenState, Seen,
-    Selected, Selection, Status as ProgramStatus, Tab, TabId, Terminal, Worker, WorkerState,
+    Agent, Axis, Content, Diagnosis, Direction, Doubt, Editor, EditorView, HiddenPane, Holds,
+    Layout, Life, Need, Pane, PaneId, PaneStatus, Part, Places, Position, Project, ProjectId,
+    Reported, ScreenState, Seen, Selected, Selection, Severity, Spot, Status as ProgramStatus, Tab,
+    TabId, Terminal, Truth, Worker, WorkerState,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

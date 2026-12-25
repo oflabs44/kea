@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kea_client::{Profile, Start, Variables};
+use kea_client::{Profile, Settings, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
@@ -85,7 +85,8 @@ Options:
                     'projects' (the ID of every project), 'changed' (each project
                     that is new or different, whole), 'workers' (all),
                     'statuses' (all), and 'seen' (the editor pane that agents
-                    see: its file, and what is selected there when that rests).
+                    see: its file and folder, and the cursor and what is selected
+                    there when they rest).
                     The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'
@@ -230,6 +231,10 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             )?))
         }
         Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
+        // Without a server, because an agent waits for it at its start.
+        Some("guide") if matches!(&words[1..], [hello] if hello == "hello") => {
+            Ok(Invocation::Say(format!("{}\n", guide::HELLO)))
+        }
         Some("guide") => {
             let claude = matches!(&words[1..], [agent] if agent == "claude");
             if claude && options.on.is_some() {
@@ -287,6 +292,7 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
         begun,
         more: Box::new(move |login| variables.add_to(login)),
         settings: profile.settings()?,
+        claude: Settings::of(profile).map(|settings| settings.claude.link),
     })
 }
 

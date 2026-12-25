@@ -39,7 +39,7 @@ fn foreign(name: &str) -> bool {
         "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_", "KONSOLE_", "VSCODE_",
     ];
     // Whole names where a person can have one that begins the same, such as `LISTEN_PORT`.
-    const NAMES: [&str; 48] = [
+    const NAMES: [&str; 49] = [
         "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
@@ -53,6 +53,8 @@ fn foreign(name: &str) -> bool {
         "WINDOWID",
         "WT_SESSION",
         "WT_PROFILE_ID",
+        // Another editor that Claude Code would connect to.
+        kea_claude::VARIABLE,
         "TMUX",
         "TMUX_PANE",
         "STY",
@@ -149,10 +151,15 @@ pub fn for_pane(
     starter: &Starter,
     pane: PaneId,
     worker: &WorkerId,
+    claude: Option<u16>,
 ) -> Environment {
     let own = Text::Utf8(own_pane(pane, worker));
     let mut all = for_program(base, starter);
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
+    if let Some(port) = claude {
+        let name = Text::Utf8(kea_claude::VARIABLE.to_owned());
+        all.0.push((name, Text::Utf8(port.to_string())));
+    }
     all
 }
 

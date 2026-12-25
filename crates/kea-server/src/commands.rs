@@ -1,6 +1,7 @@
 //! The commands of the server itself.
 
 use std::ffi::OsString;
+use std::io;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Agent, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId, ScreenState,
-    TabId, Worker, WorkerId, WorkerState,
+    Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
@@ -22,6 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
+use crate::claude::Claude;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
@@ -35,7 +37,7 @@ use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
 };
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, shell};
+use crate::{editor, ending, engine, environment, file, servers, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -129,6 +131,13 @@ pub fn all() -> Registry {
         editor_read,
     );
     all.add_work(
+        "editor.mention",
+        "Write the file and the lines that the person sees into the prompt of an agent, such as \
+         `@/srv/shop/cart.rs#L15-22`. It presses no Enter",
+        editor_mention,
+    );
+    servers::add(&mut all);
+    all.add_work(
         "pane.send",
         "Paste text into a terminal or an editor, as if somebody did it there. `--enter` presses Enter after it. \
          `-` as the text reads it from the standard input, without the end of its last line, so add `--enter` when the program waits for one. For other keys: `pane press`",
@@ -219,8 +228,16 @@ enum UnsavedText {
     Drop,
 }
 
+/// The live link of Claude Code.
+enum ClaudeLink {
+    On,
+    Off,
+    Failed,
+}
+
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
+    ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
     PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
@@ -466,6 +483,10 @@ fields! {
         environment: EnvironmentIs,
         /// Why it is the server's own
         why: Option<String>,
+        /// Whether a Claude Code in a pane sees your selection live (`claude.link` in the settings)
+        claude: ClaudeLink,
+        /// Why it does not work
+        claude_why: Option<String>,
     }
 
     struct PaneResize {
@@ -492,6 +513,18 @@ fields! {
     struct ShownEditor {
         /// What the person sees. Not there when no editor pane with a file had their keys yet
         editor: Option<EditorView>,
+    }
+
+    struct EditorMention {
+        /// The pane of the agent. Without it: the agent that the person typed to last, or the only one
+        pane: Option<PaneRef>,
+    }
+
+    struct Mentioned {
+        /// The pane of the agent
+        pane: PaneId,
+        /// What is in its prompt now
+        text: String,
     }
 
     struct EditorRead {
@@ -1020,17 +1053,80 @@ async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEd
     })
 }
 
+/// The same for every agent: a paste. It is the whole path, because nobody knows in which folder the agent is.
+async fn editor_mention(
+    core: Arc<Core>,
+    args: EditorMention,
+) -> Result<Answer<Mentioned>, Refusal> {
+    let Some(editor) = seen(&core) else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
+    };
+    let agent = match args.pane {
+        Some(pane) => core.look(|model| model.resolve(&pane))?,
+        None => core.look(Model::agent_meant).ok_or_else(|| {
+            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
+            Refusal::new(Reason::NoSuchPane, why)
+        })?,
+    };
+    let (pane, editor) = the_editor_of(&core, &editor).await?;
+    let view = editor.see(pane).await?;
+    let Holds::File { file } = view.holds else {
+        return refuse(Reason::NoEditor, "the editor shows no file now");
+    };
+    let text = mention(&file, view.selection.map(|selected| selected.range))?;
+    let typed = engine::Typed::Text {
+        text: text.clone(),
+        enter: false,
+    };
+    type_into(&core, &PaneRef::Id(agent), typed).await?;
+    let result = Mentioned { pane: agent, text };
+    Ok(result.into())
+}
+
+/// As Claude Code and others read it, with a space so that the person can type on.
+fn mention(file: &Text, selected: Option<Selection>) -> Result<String, Refusal> {
+    let path = match file {
+        Text::Utf8(path) if !path.contains(|c: char| c.is_control() || c == '"') => path,
+        Text::Utf8(_) | Text::Bytes(_) => {
+            let why =
+                "no prompt can have the name of this file: it has a quote or a control character";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    let lines = selected.map_or(String::new(), |Selection { start, end, .. }| {
+        // Two corners of a block can be the other way round.
+        match (start.line.min(end.line), start.line.max(end.line)) {
+            (first, last) if first == last => format!("#L{first}"),
+            (first, last) => format!("#L{first}-{last}"),
+        }
+    });
+    Ok(match path.contains(char::is_whitespace) {
+        true => format!("@\"{path}{lines}\" "),
+        false => format!("@{path}{lines} "),
+    })
+}
+
 async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadText>, Refusal> {
     let first = args.first.unwrap_or(1);
     if first == 0 || args.last.is_some_and(|last| last < first) {
         let why = "the lines count from 1, and `last` is not before `first`";
         return refuse(Reason::InvalidParams, why);
     }
+    let mut notices = Vec::new();
     let read = match (args.pane, args.file) {
         (Some(_), Some(_)) => {
             return refuse(Reason::InvalidParams, "give a pane or a file, and not both");
         }
-        (None, Some(file)) => read_file(&core, file, first, args.last).await?,
+        (None, Some(file)) => {
+            let (read, busy) = read_file(&core, file, first, args.last).await?;
+            if busy {
+                notices.push(
+                    "another editor did not answer. It can have this file too, with newer text that is not saved"
+                        .to_owned(),
+                );
+            }
+            read
+        }
         (pane, None) => {
             let Some(pane) = pane.or_else(|| seen(&core)) else {
                 return refuse(Reason::NoEditor, NONE_SEEN);
@@ -1044,7 +1140,6 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
         let why = format!("the text has only {} lines", read.lines);
         return refuse(Reason::InvalidParams, why);
     }
-    let mut notices = Vec::new();
     if read.cut {
         notices.push(format!(
             "cut here: the text goes on after line {}, and has {} lines. '--first' and '--last' choose others",
@@ -1068,16 +1163,14 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
 }
 
 /// Any Neovim can have loaded a file, also without a pane. Two can have it: then the one with text that is
-/// not saved has more to say.
+/// not saved has more to say. Also gives whether one did not answer.
 async fn read_file(
     core: &Core,
     file: Text,
     first: u64,
     last: Option<u64>,
-) -> Result<Passage, Refusal> {
-    let mut names = vec![file.clone()];
-    let real = real_path(&PathBuf::from(OsString::from(file))).await;
-    names.extend(real.map(|real| Text::from(real.into_os_string())));
+) -> Result<(Passage, bool), Refusal> {
+    let names = names_of(file.clone()).await;
     let mut asked = JoinSet::new();
     for editor in core.editors() {
         let names = names.clone();
@@ -1092,14 +1185,35 @@ async fn read_file(
         }
     }
     match (found, trouble) {
-        (Some(read), _) => Ok(read),
+        (Some(read), trouble) => Ok((read, trouble.is_some())),
         // That one can have it.
         (None, Some(refusal)) => Err(refusal),
-        (None, None) => refuse(
-            Reason::NoEditor,
-            "no editor has this file open, so all of it is on the disk: read it there",
-        ),
+        (None, None) => Err(not_open(&file).await),
     }
+}
+
+/// A file by the name that somebody gave, and by its real one.
+pub async fn names_of(file: Text) -> Vec<Text> {
+    let mut names = vec![file.clone()];
+    let real = real_path(&PathBuf::from(OsString::from(file))).await;
+    names.extend(real.map(|real| Text::from(real.into_os_string())));
+    names
+}
+
+/// Why a file that no editor has cannot be asked for.
+pub async fn not_open(file: &Text) -> Refusal {
+    let path = PathBuf::from(OsString::from(file.clone()));
+    let asked = tokio::task::spawn_blocking(move || std::fs::metadata(path));
+    let why = match timeout(REAL_PATH, asked).await {
+        Ok(Ok(Ok(found))) if found.is_dir() => "this is a folder, and no file",
+        Ok(Ok(Err(error))) if error.kind() == io::ErrorKind::NotFound => {
+            "there is no such file, and no editor has one with this name"
+        }
+        _ => {
+            "no editor has this file open, so all of it is on the disk: read it there, or open it with 'kea edit'"
+        }
+    };
+    Refusal::new(Reason::NoEditor, why)
 }
 
 async fn the_editor_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, editor::Editor), Refusal> {
@@ -1483,7 +1597,7 @@ async fn give(
         command: command.clone(),
         args: args.to_vec(),
         folder,
-        env: environment::for_pane(env, &core.starter, pane, worker),
+        env: environment::for_pane(env, &core.starter, pane, worker, core.claude().port()),
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
     link.start(start, Some(first_size())).await
@@ -2085,6 +2199,11 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
             )
         }
     };
+    let (claude, claude_why) = match core.claude() {
+        Claude::Off => (ClaudeLink::Off, None),
+        Claude::On(_) => (ClaudeLink::On, None),
+        Claude::Failed(why) => (ClaudeLink::Failed, Some(why.clone())),
+    };
     let shown = ShownServer {
         build: env!("CARGO_PKG_VERSION").to_owned(),
         process: std::process::id().to_string(),
@@ -2097,6 +2216,8 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
         lingering,
         environment,
         why,
+        claude,
+        claude_why,
     };
     Ok(shown.into())
 }

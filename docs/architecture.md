@@ -116,7 +116,8 @@ One Cargo workspace, in Rust.
 | `kea-term` | Terminal state on libghostty-vt, status and resume reports | nothing in Kea |
 | `kea-worker` | The worker | protocol |
 | `kea-nvim` | Neovim for both sides: the server attaches and keeps the grids, the app draws from them | protocol |
-| `kea-server` | The server and the command registry | protocol, term, nvim |
+| `kea-claude` | The way in for Claude Code: its port, its lock file, its words | protocol |
+| `kea-server` | The server and the command registry | protocol, term, nvim, claude |
 | `kea-client` | Connects, reconnects, keeps a copy of the state | protocol |
 | `kea` | The binary: command line, `serve`, `worker` | server, worker, client |
 | `kea-app` | The window, on Rune | protocol, client, term, nvim |
@@ -127,7 +128,7 @@ Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, 
 
 `toml` reads the settings. It is in `kea-client` only, so the worker and the server do not have it.
 
-**tokio** (decided on 23 December 2026): the server and the client use it. The worker and `kea-protocol` never do, and the same check enforces it.
+**tokio** (decided on 23 December 2026): the server, the client, and the link for Claude Code use it. The worker and `kea-protocol` never do, and the same check enforces it.
 
 ## 5. The protocol
 
@@ -214,6 +215,9 @@ profile = "dev"
 | `kea send <pane> <text>` | A message to a pane |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
+| `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
+| `kea editor mention` | Puts the selection of the person into the prompt of an agent, as `@/…/src/cart.rs#L15-22`. A key of the window does it too |
+| `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
@@ -356,7 +360,11 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 **Claude Code, Pi, and Codex always run as they are, in a terminal pane. Kea never replaces them.** What every agent gets is part of Kea and not of a plugin: the pane, the commands, `kea skill`, and the status.
 
-**The editor link for Claude Code** is a plugin, and comes from the IDE server and the hooks of `kea-v1`. With it, Claude sees the file and the selected lines in the editor, and can open a file there.
+**The links for agents (decision 12, 25 December 2026).** Claude Code and Pi each get a link of their own, so that they know what you select without asking. **What differs for each agent is only the way in. If a part of one link would have to be written again for another, it belongs in the core.** So a link only translates: it keeps nothing of its own, and decides nothing. What you see, what the language servers know, which pane an agent is in, and the mention are of the core, and every program gets them with a command.
+
+- **Claude Code** looks for an editor on a port of the same machine. So the server opens one port, only on 127.0.0.1, with a new random token for each start, in `crates/kea-claude`. The server and the link meet at one narrow trait (`Kea`). It is on by default, and `claude.link` in the settings switches it off.
+- **Pi** needs no port: an extension of Pi runs `kea events` and `kea editor show`. It is not built yet.
+- **No link can run a command, write a file, or read the variables of `[env]`.**
 
 ## 9. Several machines
 

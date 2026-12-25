@@ -483,6 +483,7 @@ impl Connection {
             Source::Terminal(terminal) => terminal,
             Source::Editor(shows) => return shows.types(&stream, &bytes),
         };
+        self.core.person_talks_to(terminal);
         // The size first, so that the program answers the key in it.
         let wanted = self.core.streams.used(terminal, &stream, None);
         self.resize(terminal, wanted);

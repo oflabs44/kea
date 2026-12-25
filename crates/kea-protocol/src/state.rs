@@ -230,6 +230,12 @@ pub struct Editor {
 pub struct Seen {
     pub pane: PaneId,
     pub file: Text,
+    /// The folder of the project that the editor is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Text>,
+    /// As it was when it last rested. An older server does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Spot>,
     /// As it was when it last rested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Selection>,
@@ -324,6 +330,169 @@ pub struct SelectedText {
     /// The text was too long, and ends before the selection does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+}
+
+// ---- What the language servers of an editor know ----
+
+/// What a list of diagnostics is worth for the text of now, the best first. An empty list says nothing without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "word", rename_all = "snake_case")]
+pub enum Truth {
+    /// The server was asked, and answered for exactly this text.
+    Fresh,
+    /// A server that only sends by itself sent after this text came, and rests now. Likely, and not sure.
+    Settled,
+    NotKnown {
+        why: Doubt,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doubt {
+    /// No editor has the file open, so nobody asked a server.
+    NotOpen,
+    NoServer,
+    /// The server never sent any, so it most likely has none for anybody.
+    NeverSent,
+    /// The server did not begin its work yet.
+    Starting,
+    /// The server was still at work when the time ran out.
+    Working,
+    /// The server said nothing about this text in the time.
+    Silent,
+    /// The server refused to answer.
+    Failed,
+    /// The server ended.
+    Ended,
+    /// An editor did not answer.
+    Busy,
+    /// A reason from a newer version. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The answer to `editor.diagnostics`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnosis {
+    /// The worst one of the files that are open and have a language server.
+    #[serde(flatten)]
+    pub truth: Truth,
+    /// The most severe first.
+    pub list: Vec<Diagnostic>,
+    /// How many there are, also those that are not in the list.
+    pub total: u64,
+    /// The list ends before all of them are there.
+    pub cut: bool,
+    pub files: Vec<CheckedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub file: Text,
+    #[serde(flatten)]
+    pub start: Spot,
+    /// The place after the last character.
+    pub end: Spot,
+    pub severity: Severity,
+    pub text: String,
+    /// Who found it, such as `rustc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedFile {
+    pub file: Text,
+    #[serde(flatten)]
+    pub truth: Truth,
+    /// The editor has text that is not saved. The list is for that text.
+    pub unsaved: bool,
+    pub disk: Disk,
+    pub servers: Vec<CheckedBy>,
+}
+
+/// The file on the disk, beside the text in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disk {
+    /// Nobody else changed it.
+    Same,
+    /// Somebody changed it, and the editor has text that is not saved, so it did not read it again.
+    Newer,
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedBy {
+    pub name: String,
+    #[serde(flatten)]
+    pub truth: Truth,
+}
+
+/// The answer to `editor.definition`, `editor.references`, and `editor.symbols`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Places {
+    pub list: Vec<FoundPlace>,
+    pub total: u64,
+    /// The list ends before all of them are there.
+    pub cut: bool,
+    pub servers: Vec<AskedServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundPlace {
+    pub file: Text,
+    #[serde(flatten)]
+    pub start: Spot,
+    /// The place after the last character.
+    pub end: Spot,
+    /// The line, without the space around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<Symbol>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Symbol {
+    pub name: String,
+    /// Such as `Function`, by the names of the language server protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The symbol around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedServer {
+    pub name: String,
+    pub reply: Reply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Answered,
+    /// It has no such ability.
+    Cannot,
+    Starting,
+    /// It did not answer in the time.
+    Silent,
+    Failed,
+    Ended,
 }
 
 /// `Opening` becomes `Open`, and never the other way.
