@@ -86,9 +86,9 @@ From the trials: the safe way to attach to Neovim (never without multigrid, see 
 
 ## E. Plugins
 
-The plugin host, the manifest, permissions, live reload, views in the three places, and the ready parts (code, diff, lists). `kea skill` teaches an agent to write one. Two real plugins prove it: the editor link for Claude Code (Claude sees the file and the selected lines in the editor, and can open a file there), and a pull request watcher. Claude Code, Pi, and Codex themselves always run as they are, in a terminal pane, and Kea never replaces them.
+The plugin host, the manifest, permissions, live reload, views in the three places, and the ready parts (code, diff, lists). `kea guide` teaches an agent to write one. Two real plugins prove it: the editor link for Claude Code (Claude sees the file and the selected lines in the editor, and can open a file there), and a pull request watcher. Claude Code, Pi, and Codex themselves always run as they are, in a terminal pane, and Kea never replaces them.
 
-The main idea is that an agent builds plugins while Kea runs, from inside Kea. In Oladayo's words: "I should be able to use Kea to build Kea." So the manifest, the errors, `kea skill`, and the documentation are written for an agent that has never seen Kea.
+The main idea is that an agent builds plugins while Kea runs, from inside Kea. In Oladayo's words: "I should be able to use Kea to build Kea." So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
 
 From the trials: Node brought by Kea, the two layers around a plugin, the scheduled check for Node's security releases, and the open point about a program such as `gh` that needs its sign-in.
 

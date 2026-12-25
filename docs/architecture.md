@@ -191,7 +191,7 @@ profile = "dev"
 - Keys, clicks, menus, the command line, agents, and plugins all call it.
 - **A feature without a command is not finished.** The main tests drive Kea only through commands.
 - Every state that a person can see, an agent can read.
-- `kea skill` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
+- `kea guide` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
 - MCP can come later, as a thin layer over the same commands.
 
 ### The command line
@@ -304,7 +304,7 @@ The core stays small because everything else is a plugin. You describe what you 
 
 **The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
 
-- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea skill`, and the documentation are written for an agent that has never seen Kea.
+- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
