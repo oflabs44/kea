@@ -435,6 +435,9 @@ pub enum Tell {
     Input(Encode),
     /// The mouse moved over the program.
     Moved(Moved),
+    /// A button that the program believes is down went up. After a lost connection it is sent again, because nothing
+    /// else tells the program, and a second one does nothing.
+    Released(MouseEvent),
     /// The window cannot draw it, for this reason. This ends the stream.
     Failed(String),
 }
@@ -445,6 +448,7 @@ impl Tell {
         match self {
             Tell::Input(encode) => encode(screen),
             Tell::Moved(moved) => screen.mouse(lock(&moved).take().as_slice()),
+            Tell::Released(event) => screen.mouse(&[event]),
             Tell::Failed(_) => Ok(Vec::new()),
         }
     }
@@ -465,6 +469,8 @@ pub struct Reader {
     shown: Arc<Mutex<Shown>>,
     asks: Arc<Notify>,
     told: mpsc::UnboundedReceiver<Tell>,
+    /// The last [`Tell::Released`], until the server took it.
+    released: Option<MouseEvent>,
     size: watch::Receiver<Option<Size>>,
     colors: Colors,
 }
@@ -483,6 +489,7 @@ impl Pane {
             shown: shown.clone(),
             asks: asks.clone(),
             told,
+            released: None,
             size: sizes,
             colors,
         };
@@ -540,7 +547,10 @@ impl Pane {
         }
         // A movement after this must not come before it.
         self.moved = Moved::default();
-        self.tell(Tell::Input(Box::new(move |screen| screen.mouse(&events))));
+        self.tell(match events[..] {
+            [event] if matches!(event.action, MouseAction::Release(_)) => Tell::Released(event),
+            _ => Tell::Input(Box::new(move |screen| screen.mouse(&events))),
+        });
     }
 
     /// Shows in the pane what went wrong.
@@ -586,6 +596,7 @@ impl Half for Reader {
         loop {
             match self.told.recv().await {
                 Some(Tell::Input(_)) => return true,
+                Some(Tell::Released(event)) => self.released = Some(event),
                 // The next screen can be drawn again.
                 Some(Tell::Moved(_) | Tell::Failed(_)) => {}
                 None => return false,
@@ -610,6 +621,7 @@ impl Half for Reader {
             shown,
             asks,
             told,
+            released,
             size,
             colors,
         } = self;
@@ -619,14 +631,16 @@ impl Half for Reader {
             stop = read(shown, colors, wake, output, &whole) => {
                 stop.unwrap_or_else(|e| Stop::Over(e.to_string()))
             }
-            why = send(shown, &mut input, told, size, is_whole, &holds) => Stop::Over(why),
+            why = send(shown, &mut input, told, released, size, is_whole, &holds) => Stop::Over(why),
             e = look_back(shown, asks, &before, colors, wake) => Stop::Over(e.to_string()),
         };
-        if matches!(stop, Stop::Lost)
-            && let Some(says) = unsure(&holds, &input)
-        {
-            self.trouble(says);
-            wake();
+        match unsure(&holds, &input) {
+            Some(says) if matches!(stop, Stop::Lost) => {
+                self.trouble(says);
+                wake();
+            }
+            Some(_) => {}
+            None => self.released = None,
         }
         Ok(stop)
     }
@@ -902,10 +916,18 @@ async fn send(
     shown: &Mutex<Shown>,
     input: &mut Input,
     told: &mut mpsc::UnboundedReceiver<Tell>,
+    released: &mut Option<MouseEvent>,
     size: &mut watch::Receiver<Option<Size>>,
     mut is_whole: watch::Receiver<bool>,
     holds: &AtomicBool,
 ) -> String {
+    if let Some(event) = *released {
+        let _ = is_whole.wait_for(|is_whole| *is_whole).await;
+        let bytes = Tell::Released(event).bytes(&lock(shown).screen);
+        if let Ok(bytes) = bytes {
+            input.send(&bytes).await;
+        }
+    }
     let mut next = Instant::now();
     loop {
         let resized = async {
@@ -924,7 +946,14 @@ async fn send(
             tell = told.recv() => match tell {
                 Some(Tell::Failed(why)) => return why,
                 Some(tell) => {
+                    if input.is_taken() {
+                        *released = None;
+                    }
                     match tell {
+                        Tell::Released(event) => {
+                            *released = Some(event);
+                            holds.store(true, Ordering::Relaxed);
+                        }
                         Tell::Moved(_) => input.all_but(MOVES_AHEAD).await,
                         _ => holds.store(true, Ordering::Relaxed),
                     }

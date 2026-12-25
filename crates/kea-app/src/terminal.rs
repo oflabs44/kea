@@ -330,9 +330,10 @@ impl Terminal {
         self.tell_mouse(actions, at, held);
     }
 
-    /// `at`: in cells. Without a connection, nobody hears it.
+    /// `at`: in cells. Without a connection, nobody hears it. Only a release waits for the next one.
     fn tell_mouse(&mut self, actions: Vec<MouseAction>, at: (f32, f32), held: Mods) {
-        if self.pane.shown().contact != Contact::Showing {
+        let waits = matches!(actions[..], [MouseAction::Release(_)]);
+        if !waits && self.pane.shown().contact != Contact::Showing {
             return;
         }
         let event = |action| MouseEvent {

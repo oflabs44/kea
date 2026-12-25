@@ -812,7 +812,7 @@ The output has the questions that a program asks its terminal, such as the place
 
 - Input is bytes, as a terminal sends them. They go to the program in their order, with no change. Which bytes a key or the mouse has depends on the modes that the program set. They are in the picture and the output, so the client makes the bytes, and nothing for a mouse that the program did not ask for.
 - When the program does not read, the worker drops what does not fit, and `input_dropped` says so, with the [reason](#reasons) of the worker. When several clients type into one pane, it goes to the one that used it last, because the worker does not know whose it was.
-- **When the connection ends, nobody knows if the last input arrived.** Do not send it again.
+- **When the connection ends, nobody knows if the last input arrived.** Do not send it again. Only the release of a mouse button is sent again: without it the button stays down for the program, and a second one does nothing.
 
 #### Streams of editors
 
