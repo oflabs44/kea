@@ -29,7 +29,7 @@ use tokio::time::{sleep, timeout};
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
-use crate::nvim::{self, Nvim, Trouble, Viewed};
+use crate::nvim::{self, Nvim, Rows, Trouble, Viewed};
 use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
@@ -227,6 +227,9 @@ enum Reply {
     Nobody,
 }
 
+/// How long the keys of one may take before those of another come.
+const SETTLE: Duration = Duration::from_secs(1);
+
 /// The most text of one paste, in bytes.
 const MOST_PASTED: usize = 512 << 10;
 
@@ -354,7 +357,17 @@ impl Editor {
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);
         }
-        self.all_again(&nvim).await?;
+        // A window can go meanwhile, such as the one with the last commands (`q:`). A new connection would
+        // help too, but the clients would hear that Neovim has ended.
+        let mut tries = 0;
+        while let Err(trouble) = self.all_again(&nvim).await {
+            tries += 1;
+            if tries == 10 || !matches!(trouble, Trouble::Refused(_)) {
+                return Err(trouble);
+            }
+            sleep(RETRY).await;
+        }
+        nvim.has_rows(Rows::Sent);
         for (pane, editor) in self.panes() {
             // Only a server that died in the middle leaves one.
             if let Window::Opening { line } = editor.window {
@@ -415,6 +428,7 @@ impl Editor {
         loop {
             match ask().await {
                 Err(Trouble::Waits) => {
+                    nvim.has_rows(Rows::Held);
                     // Only the first time is news.
                     self.stage.send_if_modified(|stage| {
                         let is_new = !matches!(stage, Stage::Held(_));
@@ -720,7 +734,14 @@ impl Editor {
                     self.make_room(pane, room).await;
                     Ok(())
                 }
-                typed => self.type_one(&mut feed, pane, typed).await,
+                typed => {
+                    let typist = match &reply {
+                        Reply::Stream(stream, _) => Some(stream),
+                        Reply::Answer(_) | Reply::Nobody => None,
+                    };
+                    self.changes_hands(typist).await;
+                    self.type_one(&mut feed, pane, typed).await
+                }
             };
             // The next input must not begin with the rest of this one.
             feed.clear();
@@ -731,11 +752,28 @@ impl Editor {
                 }
                 Reply::Nobody => {}
             }
-            if let Stage::Ready(nvim) | Stage::Held(nvim) | Stage::SettingUp(nvim) =
-                &*self.stage.borrow()
-            {
+            if let Some(nvim) = self.connected() {
                 nvim.look_again();
             }
+        }
+    }
+
+    fn connected(&self) -> Option<Nvim> {
+        match &*self.stage.borrow() {
+            Stage::Ready(nvim) | Stage::Held(nvim) | Stage::SettingUp(nvim) => Some(nvim.clone()),
+            Stage::Connecting => None,
+        }
+    }
+
+    /// The clipboard is the one of whoever typed. So Neovim first runs what somebody else typed before.
+    async fn changes_hands(&self, typist: Option<&Arc<Stream>>) {
+        let Some(nvim) = self.connected() else {
+            return;
+        };
+        if nvim.changes_typist(typist) {
+            // When it is stuck, the input after this says so.
+            let _ = timeout(SETTLE, ran_all(&nvim)).await;
+            nvim.typed_by(typist);
         }
     }
 
@@ -853,10 +891,7 @@ impl Editor {
     pub async fn to_show(&self) -> Result<Nvim, Refusal> {
         match self.ready().await {
             Ok(nvim) => Ok(nvim),
-            Err(refusal) => match self.stage.borrow().clone() {
-                Stage::SettingUp(nvim) | Stage::Held(nvim) | Stage::Ready(nvim) => Ok(nvim),
-                Stage::Connecting => Err(refusal),
-            },
+            Err(refusal) => self.connected().ok_or(refusal),
         }
     }
 

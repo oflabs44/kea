@@ -334,12 +334,14 @@ function M.grow(win)
 end
 
 -- The clipboard is the one of the person at the window, on whatever machine that is. The server gives a copy
--- to the client that used this Neovim last, and asks it for a paste.
+-- to the client that typed last, and asks it for a paste.
 local function copy(register)
   return function(lines, kind)
     kept.copied[register] = { lines, kind }
     local text = table.concat(lines, '\n')
-    if #text > 1048576 then
+    -- In JSON, a control character is up to 6 bytes, and a frame has at most 4 MiB.
+    local _, controls = text:gsub('%c', '')
+    if #text > 1048576 or #text + 5 * controls > 3000000 then
       vim.notify('Kea: this text is too long for the clipboard. A paste in this editor has it.', vim.log.levels.WARN)
     else
       -- Between two servers nobody listens.
@@ -352,7 +354,7 @@ local function paste(register)
     local mine = kept.copied[register] or { {}, 'v' }
     local ok, text = pcall(vim.rpcrequest, channel, 'kea_paste', register)
     if not ok or text == vim.NIL or text == nil then
-      -- No window is there, such as when an agent types.
+      -- No window typed this, but a command, such as one of an agent.
       return mine
     elseif text == false then
       vim.schedule(function()

@@ -465,7 +465,7 @@ fields! {
         lines_hidden: Option<bool>,
         /// The mode of an editor, such as `normal` or `insert`
         mode: Option<String>,
-        /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one
+        /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one. Without rows, Kea has no picture yet
         waits: Option<Rows>,
         /// All that a window draws an editor from, when `layers` asks for it
         layers: Option<EditorPicture>,
@@ -857,7 +857,10 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
     if room(&mut picture.rows.iter()) + 2 * room(&mut waiting.into_iter()) + layers > MOST_TEXT {
         return refuse(Reason::NoRoom, "the text of the screen is too long");
     }
-    let waits = "Neovim waits for a key, so the screen can be an old one";
+    let waits = match picture.rows.is_empty() {
+        true => "Kea has no picture yet: Neovim waits for a key",
+        false => "Neovim waits for a key, so the screen can be an old one",
+    };
     let notices = picture.waits.iter().map(|said| match said.is_empty() {
         true => waits.to_owned(),
         false => {

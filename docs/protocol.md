@@ -598,7 +598,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - **`pane.end`** does the same, but where the others hide the pane, it is refused, with `unsaved` or `no_answer`.
 - **A window that Neovim opens itself** (`:split`, `:help`) covers its pane for now, and when it closes, the one before is there again. A pane goes with its last window, and all of them go when somebody leaves Neovim.
 - **When Neovim ends in another way**, such as by a signal, its panes stay and say so (`ended`). It keeps its swap files then.
-- **A server that ends changes nothing in Neovim.** The next one connects to the same socket and makes it send every row again. In a half-typed command, a question, or the window with the last commands (`q:`), Neovim cannot do that: until it ends, `pane.capture` has no rows, and `waits` is there.
+- **A server that ends changes nothing in Neovim.** The next one connects to the same socket and makes it send every row again. In a half-typed command, a question, or the window with the last commands (`q:`), Neovim cannot do that: until it ends, `pane.capture` has no rows, `waits` is there, and a notice says that Kea has no picture yet. A [stream](#streams-of-editors) says the same with `kea_pane`.
 - **When the worker was killed**, its Neovim can still run, and Kea does not reach it. The commands are then refused with `ended`, and the text says how to save from a shell. Its socket stays.
 
 ### Typing and waiting
@@ -803,7 +803,7 @@ The output has the questions that a program asks its terminal, such as the place
 **The output is Neovim's own `redraw` messages** ([MessagePack-RPC](https://neovim.io/doc/user/api-ui-events/), `ext_linegrid`, `ext_multigrid`, `ext_hlstate`), cut into frames anywhere. The whole picture is written as the same events, so one reader is enough: `kea_nvim::view::Follower`. Draw at each `flush`, and only then.
 
 - **It has what this pane shows:** the grid of its own window, the grid of the messages, and each float that stands on Neovim's whole screen or on this window. The windows of other panes are not in it. Of grid 1, the whole screen, only the size comes, because nobody sees its text. A grid that the pane does not show any more gets `grid_destroy`.
-- **One event is Kea's own:** `kea_pane` with `[grid, is_current, waits]`. `grid` is the one of the pane's own window, or nil when it has none yet. `is_current`: this pane has the keys of its Neovim. `waits`: Neovim waits for a key, and draws nothing until it comes.
+- **One event is Kea's own:** `kea_pane` with `[grid, is_current, waits]`. `grid` is the one of the pane's own window, or nil when Kea has no picture of it yet. `is_current`: this pane has the keys of its Neovim. `waits`: Neovim waits for a key, and draws nothing until it comes. **Nil and `waits` together** mean that there is no picture until somebody ends what Neovim waits for, such as a command that was half typed when the server ended. Say so, and do not draw an empty pane. The grid of the messages can have the question. The keys work.
 - **A highlight comes with its meaning** (`hl_attr_define`, its `info`, and `hl_group_set`), and the server decides no colour.
 - **The other `ext_` options are off:** the command line, the messages, and the menu of a completion come as Neovim draws them. The menu is a float with the window 0.
 - **Skip an event that you do not know**, also one with `kea_`.
@@ -826,12 +826,12 @@ The output has the questions that a program asks its terminal, such as the place
 - **`stream.input_dropped`** says why it did not: `invalid_params` makes no sense, `no_room` is too long a paste, `no_answer` says that Neovim is busy or that a paste came while it waits for a key. After `no_answer`, it can still get the keys.
 - When the connection ends, what was not counted can have arrived or not. So do not send it again.
 
-**The clipboard is the one of the person,** on whatever machine they sit. Kea sets `g:clipboard` in each Neovim, after the setup, so also in the place of one that the setup chose. A copy goes to the client that used this Neovim last and gave a room, and a paste asks the same one. `register` is `clipboard` (`+`) or `selection` (`*`).
+**The clipboard is the one of the person,** on whatever machine they sit. Kea sets `g:clipboard` in each Neovim, after the setup, so also in the place of one that the setup chose. A copy goes to the client whose input came last, if it gave a room, and a paste asks the same one. **What a command types (`pane.press`, `pane.send`), such as one of an agent, never reads or changes the clipboard of a person.** `register` is `clipboard` (`+`) or `selection` (`*`).
 
 - Neovim does nothing else while it waits for a paste. After 2 seconds, it pastes nothing and says so.
-- While no client is there, such as when an agent types, a paste has what was copied last in this Neovim. So it also has a text that is too long for a client, above 1 MiB.
+- When no client typed last, such as when an agent types, a paste has what was copied last in this Neovim. So it also has a text that is too long for a client, above 1 MiB or with very many control characters. Neovim says so.
 - Of two copies that a slow client did not take yet, it gets only the last one.
-- **A plugin can ask for a paste at any time,** and gets what the client gives. A client can refuse with an empty text, such as while the pane does not have its focus.
+- **A plugin can ask for a paste at any time** after input of the client, and gets what the client gives. A client can refuse with an empty text, such as while the pane does not have its focus.
 
 #### `kea attach`
 

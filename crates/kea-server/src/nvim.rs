@@ -87,8 +87,21 @@ struct Drawn {
     /// The events since the last `flush`. While there are some, the picture is not whole.
     events: Vec<Value>,
     waits: bool,
+    rows: Rows,
     /// Whoever used this Neovim last is at the end.
     clients: Vec<Client>,
+    /// The client that the last input came from. `None`: from a command, such as one of an agent.
+    typist: Option<Weak<Stream>>,
+}
+
+/// Whether Neovim sent the rows of its windows to this server.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Rows {
+    #[default]
+    NotYet,
+    /// It had a server before, and sends them only after somebody ends a command.
+    Held,
+    Sent,
 }
 
 struct Client {
@@ -208,6 +221,25 @@ impl Nvim {
         Viewed(Arc::downgrade(&self.shared))
     }
 
+    pub fn has_rows(&self, rows: Rows) {
+        let mut drawn = lock(&self.shared.drawn);
+        if std::mem::replace(&mut drawn.rows, rows) != rows && drawn.events.is_empty() {
+            drawn.publish(&self.said.borrow(), &[]);
+        }
+        drop(drawn);
+        self.look_again();
+    }
+
+    /// Whether the last input came from somebody else than the next one.
+    pub fn changes_typist(&self, next: Option<&Arc<Stream>>) -> bool {
+        let last = lock(&self.shared.drawn).typist.clone();
+        last.as_ref().map(Weak::as_ptr) != next.map(Arc::as_ptr)
+    }
+
+    pub fn typed_by(&self, typist: Option<&Arc<Stream>>) {
+        lock(&self.shared.drawn).typist = typist.map(Arc::downgrade);
+    }
+
     /// What a client that comes now would get of a pane.
     pub fn picture(&self, pane: PaneId, waits: bool) -> io::Result<Follower> {
         let drawn = lock(&self.shared.drawn);
@@ -242,10 +274,18 @@ impl Nvim {
     pub async fn watch_waits(&self) {
         loop {
             self.shared.look.notified().await;
-            if lock(&self.shared.drawn).clients.is_empty() {
-                continue;
-            }
-            let Ok(waits) = self.waits().await else {
+            let rows = {
+                let drawn = lock(&self.shared.drawn);
+                if drawn.clients.is_empty() {
+                    continue;
+                }
+                drawn.rows
+            };
+            let waits = match rows {
+                Rows::Sent => self.waits().await,
+                Rows::NotYet | Rows::Held => self.asks().await,
+            };
+            let Ok(waits) = waits else {
                 continue;
             };
             let mut drawn = lock(&self.shared.drawn);
@@ -387,12 +427,13 @@ impl Shared {
 
     // ---- The clipboard ----
 
-    /// Whose clipboard it is: the client that used this Neovim last.
+    /// Whose clipboard it is: the client that typed last. What a command types, such as one of an agent,
+    /// must not read or change the clipboard of a person.
     fn person(&self) -> Option<Arc<Stream>> {
-        let drawn = lock(&self.drawn);
-        let mut clients = drawn.clients.iter().rev();
-        let client = clients.find(|client| client.room.is_some())?;
-        Some(client.stream.clone())
+        let mut drawn = lock(&self.drawn);
+        let typist = drawn.typist.as_ref()?.upgrade()?;
+        drawn.client(&typist)?.room?;
+        Some(typist)
     }
 
     fn copied(&self, args: &[Value]) {
@@ -471,13 +512,16 @@ impl Drawn {
             (entry.first()?.as_u64() == Some(pane.0)).then(|| entry.get(1)?.as_u64())?
         });
         Pane {
-            grid: window.and_then(|window| self.screen.id_of(window)),
+            // Without its rows it would look like an empty file.
+            grid: window
+                .filter(|_| self.rows == Rows::Sent)
+                .and_then(|window| self.screen.id_of(window)),
             // Before the first pane is there, only a question of the setup can want keys.
             is_current: match said.get(1).and_then(Value::as_u64) {
                 Some(current) => current == pane.0,
                 None => true,
             },
-            waits: self.waits,
+            waits: self.waits || self.rows == Rows::Held,
         }
     }
 

@@ -401,6 +401,11 @@ impl Stream {
     /// Something for the client beside the output. Of two that it did not take yet and that are for the
     /// same, only the last one counts.
     pub fn say(&self, event: Event) {
+        // JSON can make a text six times as long. One that has no place in a frame would end the whole
+        // connection.
+        if event.encode().is_err() {
+            return;
+        }
         let mut inner = self.inner();
         if let Event::Copied { register, .. } = &event {
             let is_older = |said: &Event| matches!(said, Event::Copied { register: other, .. } if other == register);

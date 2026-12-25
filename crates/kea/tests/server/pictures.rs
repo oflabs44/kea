@@ -15,7 +15,7 @@ use kea_nvim::input::Input as Typed;
 use kea_nvim::screen::{KeysGoTo, Over, Placed, Screen};
 use kea_nvim::view::Follower;
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 
 use crate::client::eventually;
 use crate::editor::{Editors, SETUP, neovims, rows};
@@ -96,7 +96,11 @@ impl Window {
             match news {
                 Ok(is_whole) if is_whole && so(self.screen()) => return,
                 Ok(_) => {}
-                Err(_) => panic!("never: {what}. {:#?}", self.text()),
+                Err(_) => panic!(
+                    "never: {what}. {:?} {:#?}",
+                    self.screen().pane(),
+                    self.text()
+                ),
             }
         }
     }
@@ -526,8 +530,72 @@ fn the_clipboard_is_the_one_of_the_client() {
             }
             eventually("Neovim goes on", || first(0).ends_with("rom the Mac"));
             assert!(begun.elapsed() < Duration::from_secs(8));
-            sleep(Duration::from_millis(100)).await;
+
+            // The `x` copied too.
+            let text = "f".to_owned();
+            let copied = window.clipboard.next().await.unwrap();
+            assert_eq!(copied, Wish::Copy { register, text });
+
+            // What an agent types beside the client neither changes its clipboard nor reads it.
+            editors.press(&pane, &["escape", "g", "g", "y", "y", "P"]);
+            eventually("the agent has its own copy", || {
+                first(0).ends_with("rom the Mac") && first(1).ends_with("rom the Mac")
+            });
+            let asked = timeout(Duration::from_millis(300), window.clipboard.next()).await;
+            assert!(asked.is_err(), "{asked:?}");
+
+            // Too long only as JSON: the connection stays, and the next copy arrives.
+            window
+                .command("call setreg('+', repeat(nr2char(1), 1000000))")
+                .await;
+            window.command("call setreg('+', 'after it')").await;
+            let copied = window.clipboard.next().await.unwrap();
+            let text = "after it".to_owned();
+            assert_eq!(copied, Wish::Copy { register, text });
         });
+    }
+}
+
+#[test]
+fn a_pane_without_a_picture_says_so() {
+    for folder in neovims() {
+        let mut editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        // The second is no question: Neovim itself does not say that it waits.
+        for (keys, said) in [(":set nu", ":set nu"), ("q:", "")] {
+            editors.type_text(&pane, keys);
+            editors.kill_server();
+            editors.serve(env!("CARGO_BIN_EXE_kea"));
+            let captured = editors.home.kea(&["capture", &pane]);
+            let notice = String::from_utf8_lossy(&captured.stderr).into_owned();
+            let none = "Kea has no picture yet: Neovim waits for a key";
+            assert!(notice.contains(none), "{keys}: {notice}");
+            assert!(notice.contains(said), "{keys}: {notice}");
+            block_on(async {
+                let own = Some(room((60, 20), (100, 30)));
+                let mut window = Window::attach(&open(&editors.home).await, &pane, own).await;
+                let shown = window.screen().pane();
+                assert_eq!((shown.grid, shown.waits), (None, true), "{keys}");
+                if keys == "q:" {
+                    // It goes back to the command line, and drops the keys behind it.
+                    window.press(&["ctrl+c"]).await;
+                    window
+                        .until("the command line", |screen| {
+                            screen.keys_go_to() == KeysGoTo::CommandLine
+                        })
+                        .await;
+                }
+                window.press(&["escape"]).await;
+                window
+                    .until(&format!("the picture after {keys}"), |screen| {
+                        let own = screen.pane().grid.and_then(|id| screen.grid(id));
+                        !screen.pane().waits
+                            && own.is_some_and(|grid| grid.text()[0].ends_with("line 1"))
+                    })
+                    .await;
+                window.press(&["escape"]).await;
+            });
+        }
     }
 }
 
