@@ -12,8 +12,8 @@ pub enum Typed {
     Text(String),
     /// Cmd+V on a Mac, Ctrl+Shift+V elsewhere.
     Paste,
-    /// Cmd+C on a Mac, Ctrl+Shift+C elsewhere. Only an editor can have a selection yet. It must not become
-    /// the Ctrl+C that ends a program.
+    /// Cmd+C on a Mac, Ctrl+Shift+C elsewhere. Also when nothing is selected, it must not become the Ctrl+C that
+    /// ends a program.
     Copy,
 }
 

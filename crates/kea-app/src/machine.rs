@@ -63,7 +63,7 @@ pub fn open(profile: Profile, wake: &Wake) -> Result<(Vec<Machine>, Others), Str
         Ok(others) => (others, Others::Open),
         Err(_) => (Vec::new(), Others::Unknown),
     };
-    let link = Link::open(Way::Here(profile), wake.clone())?;
+    let link = Link::open(Way::Here(profile.socket()?), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {
         let hosts: Vec<_> = other

@@ -20,6 +20,7 @@ mod pane;
 mod panel;
 mod running;
 mod scrollbar;
+mod select;
 mod shortcuts;
 mod sidebar;
 mod terminal;

@@ -1,4 +1,5 @@
-//! The wheel and the trackpad move the text of a terminal and of an editor, both with this.
+//! The wheel and the trackpad move the text of a terminal and of an editor, both with this. So does the mouse when
+//! it holds a selection over the edge of a terminal.
 //!
 //! **Where the text is drawn depends on the hand alone.** The events are a path with their own times, and each frame
 //! shows the place of a moment before it, between two events. When an event or a row came does not show.
@@ -94,6 +95,8 @@ enum Motion {
     Resting,
     /// Fingers are on the trackpad.
     Held,
+    /// The mouse holds a selection over the edge.
+    Pulled,
     /// Nothing holds the text: the system's momentum moves it, or a gesture ends. `since`: the last event.
     Loose { since: f64 },
     /// By itself, so many rows: after a notch, or to a whole row. `then`: the time of `left`.
@@ -265,6 +268,38 @@ impl<R> Glide<R> {
         match event.ticks.filter(|_| !event.precise) {
             Some(ticks) => self.notch(-f64::from(ticks * NOTCH), now),
             None => self.drag(-f64::from(event.dy / height), event, now),
+        }
+    }
+
+    /// The mouse holds a selection over the edge, and the text goes by so many rows in a second. False: it is at its
+    /// end.
+    pub fn pull(&mut self, speed: f64, height: f32, now: f64) -> bool {
+        self.height = height;
+        match self.motion {
+            Motion::Stopping => return false,
+            Motion::Pulled => {}
+            _ => {
+                self.start(now, BEHIND, now);
+                self.motion = Motion::Pulled;
+                return true;
+            }
+        }
+        self.heard = now;
+        let then = self.path.back().map_or(now, |(time, _)| *time);
+        let rows = speed * (now - then).clamp(0.0, STILL);
+        self.head(rows);
+        // Rows that are late do not come as one jump.
+        let most = AHEAD + speed.abs() * 0.1;
+        let grid = self.grid as f64;
+        let before = self.wanted();
+        self.want((before + rows).clamp(grid - most, grid + most), now);
+        self.wanted() != before
+    }
+
+    /// The mouse is not over the edge any more.
+    pub fn let_go(&mut self, now: f64) {
+        if self.motion == Motion::Pulled {
+            self.motion = Motion::Loose { since: now - PAUSE };
         }
     }
 
@@ -448,7 +483,7 @@ impl<R> Glide<R> {
             Motion::Moving { left, .. } => whole(self.wanted() + left) as i64,
             // The grid comes back to the text.
             Motion::Loose { .. } if self.is_over(now) => self.wanted().round() as i64,
-            Motion::Held | Motion::Loose { .. } => {
+            Motion::Held | Motion::Pulled | Motion::Loose { .. } => {
                 let ahead = match self.slowest {
                     0.0 => 0.0,
                     slowest => AHEAD + 1.5 * self.speed() * slowest,
@@ -581,7 +616,7 @@ impl<R> Glide<R> {
         match self.motion {
             Motion::Stopping => return self.land(),
             Motion::Resting => return,
-            Motion::Held | Motion::Loose { .. } | Motion::Moving { .. } => {}
+            Motion::Held | Motion::Pulled | Motion::Loose { .. } | Motion::Moving { .. } => {}
         }
         if goal > self.grid {
             self.limits.1 = self.grid;

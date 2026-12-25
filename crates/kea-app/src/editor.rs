@@ -1424,7 +1424,13 @@ impl Sheet {
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
-                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look, row.shape(look.cell)));
+                    let drawn = Rc::new(draw::row(
+                        &row.cells,
+                        cursor,
+                        None,
+                        &look,
+                        row.shape(look.cell),
+                    ));
                     row.drawn = Some((cursor, drawn.clone()));
                     drawn
                 }
