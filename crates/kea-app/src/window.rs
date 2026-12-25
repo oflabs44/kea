@@ -15,8 +15,8 @@ use kea_client::{
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
-    Phase, PointerButton, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon,
-    row, spacer, text,
+    Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
+    col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -40,7 +40,7 @@ use crate::panel::{Choice, Lists, Panel};
 use crate::running::{Running, What};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
-use crate::terminal::{Shows, Terminal};
+use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, ROUND_ROW, Theme};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
@@ -1772,9 +1772,16 @@ impl Window {
         }
     }
 
-    /// The left button on a terminal.
-    fn select(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
-        if drag.phase == Phase::Down {
+    /// A button on a terminal. All but the left one are only for a program that asked for the mouse.
+    fn press(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
+        let mouse = Mouse::new(drag, tx.button(), tx.mods());
+        let is_heard = match self.what(pane) {
+            Some(What::Terminal(terminal)) => {
+                mouse.button == PointerButton::Primary || terminal.gives_mouse(mouse.has_shift)
+            }
+            _ => false,
+        };
+        if drag.phase == Phase::Down && is_heard {
             self.stop();
             if let Some(tab) = self.at() {
                 self.click(tab, Some(pane), tx);
@@ -1785,7 +1792,7 @@ impl Window {
         let Some(What::Terminal(terminal)) = self.what(pane) else {
             return;
         };
-        let (step, text) = terminal.drag(&drag.into(), cell, now);
+        let (step, text) = terminal.drag(&mouse, cell, now);
         if let Some(text) = text {
             // Where the system has such a clipboard, as on Linux. The middle button pastes it.
             tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -1796,6 +1803,17 @@ impl Window {
         if !step.changed {
             tx.live_only();
         }
+    }
+
+    /// The mouse moved over a terminal, without a button.
+    fn hover(&mut self, pane: On<PaneId>, event: PointerEvent, tx: &mut Tx) {
+        let cell = cell(self.theme.mono);
+        if !event.pressing
+            && let Some(What::Terminal(terminal)) = self.what(pane)
+        {
+            terminal.hover((event.x, event.y), tx.mods(), cell);
+        }
+        tx.live_only();
     }
 
     /// Copies what is selected in the pane that has the keys.
@@ -1812,9 +1830,10 @@ impl Window {
     }
 
     /// As far as the person wants the wheel to go. With a key held it can be a mapping, and that runs once for a notch.
-    fn scaled(&self, event: &WheelEvent) -> WheelEvent {
+    /// Not with Shift on a terminal, where it scrolls back.
+    fn scaled(&self, event: &WheelEvent, is_editor: bool) -> WheelEvent {
         let held = event.mods;
-        if held.ctrl || held.alt || held.shift {
+        if held.ctrl || held.alt || (held.shift && is_editor) {
             return *event;
         }
         let by = self.settings.now.scroll.sensitivity as f32;
@@ -1838,7 +1857,7 @@ impl Window {
         let now = tx.clock();
         #[cfg(feature = "timing")]
         crate::timing::wheel::heard(event, tx.input_time());
-        let event = &self.scaled(event);
+        let event = &self.scaled(event, spot.is_some());
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -2026,13 +2045,22 @@ impl Window {
             match &running.what {
                 What::Terminal(terminal) => {
                     let is_calm = shows.is_calm;
-                    let body = match terminal.has_mouse() {
-                        true => body.cursor(Cursor::Text),
-                        false => body,
+                    let body = match terminal.gives_mouse(false) {
+                        true => body.on_pointer_move_local(move |s: &mut Window, event, tx| {
+                            s.hover(id, event, tx)
+                        }),
+                        false => body.cursor(Cursor::Text),
                     };
                     body.key("text")
                         .fill(rgb(terminal.background()))
-                        .on_drag(move |s: &mut Window, drag, tx| s.select(id, drag, tx))
+                        .pointer_buttons([
+                            PointerButton::Primary,
+                            PointerButton::Middle,
+                            PointerButton::Secondary,
+                            PointerButton::Back,
+                            PointerButton::Forward,
+                        ])
+                        .on_drag(move |s: &mut Window, drag, tx| s.press(id, drag, tx))
                         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
                             s.wheel(id, None, &event, is_calm, tx)
                         })
@@ -2474,6 +2502,84 @@ pub mod tests {
             let typed = heard.filter(|(_, _, typed)| !typed.is_empty());
             typed.map(|(pane, ..)| pane).collect()
         }
+    }
+
+    #[test]
+    fn a_program_gets_the_click_that_gives_it_the_keys_and_the_release_when_it_hides() {
+        let mut fake = Fake::new(1, nested());
+        fake.frame();
+        fake.mouse((900.0, 400.0), (900.0, 400.0));
+        let four = fake.window.state.focus().unwrap();
+        fake.mouse((100.0, 400.0), (100.0, 400.0));
+        assert_ne!(fake.window.state.focus(), Some(four));
+        let Some(What::Terminal(terminal)) = fake.window.state.what(four) else {
+            panic!("no terminal");
+        };
+        terminal.writes("\x1b[?1002h\x1b[?1006h");
+        fake.frame();
+        fake.heard();
+        let typed = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            let heard = heard.filter(|(_, _, typed)| !typed.is_empty());
+            let heard: Vec<_> = heard.map(|(pane, _, typed)| (pane, typed)).collect();
+            assert!(heard.iter().all(|(pane, _)| *pane == 4), "{heard:?}");
+            heard
+                .into_iter()
+                .map(|(_, typed)| typed)
+                .collect::<String>()
+        };
+        // From there to another pane.
+        fake.mouse((900.0, 400.0), (100.0, 400.0));
+        let got = typed(&mut fake);
+        let kinds = |got: &str| {
+            let events = got.split('\x1b').skip(1);
+            let kind = |event: &str| {
+                (
+                    event.split(';').next().unwrap().to_owned(),
+                    event.ends_with('m'),
+                )
+            };
+            events.map(kind).collect::<Vec<_>>()
+        };
+        let [press, drag, release] = ["[<0", "[<32", "[<0"].map(str::to_owned);
+        assert_eq!(
+            kinds(&got),
+            [
+                (press.clone(), false),
+                (drag, false),
+                (release.clone(), true)
+            ],
+        );
+        assert_eq!(fake.window.state.focus(), Some(four));
+        // The right button too.
+        fake.window.secondary_down(SIDE + 900.0, 400.0);
+        fake.frame();
+        fake.window.secondary_up(SIDE + 900.0, 400.0);
+        fake.frame();
+        let got = kinds(&typed(&mut fake));
+        assert_eq!(got, [("[<2".to_owned(), false), ("[<2".to_owned(), true)]);
+        // It hides while the button is down.
+        fake.window.pointer_down(SIDE + 900.0, 400.0);
+        fake.frame();
+        fake.shows(1, pane(1));
+        fake.frame();
+        fake.frame();
+        assert_eq!(kinds(&typed(&mut fake)), [(press, false), (release, true)]);
+    }
+
+    #[test]
+    fn shift_scrolls_a_terminal_back_as_fast_as_the_wheel_alone() {
+        let mut fake = Fake::new(1, nested());
+        fake.window.state.settings.now.scroll.sensitivity = 3.0;
+        let goes = |shift, is_editor| {
+            let mut event = WheelEvent::default();
+            event.ticks = Some(1.0);
+            event.mods.shift = shift;
+            fake.window.state.scaled(&event, is_editor).ticks
+        };
+        assert_eq!(goes(true, false), goes(false, false));
+        // In an editor it can be a mapping.
+        assert_eq!(goes(true, true), Some(1.0));
     }
 
     #[test]

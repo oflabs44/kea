@@ -237,6 +237,13 @@ impl Input {
         }
     }
 
+    /// Waits until the server took all but fewer than so many bytes of what was sent.
+    pub async fn all_but(&mut self, bytes: u64) {
+        let sent = self.sent;
+        // When the stream is over, the other half tells.
+        let _ = (self.taken.wait_for(|taken| sent - taken.min(&sent) < bytes)).await;
+    }
+
     /// Sends this to the program, as far as the server has room, and waits for more. When it is
     /// dropped before its end, only a part was sent.
     pub async fn send(&mut self, mut bytes: &[u8]) {

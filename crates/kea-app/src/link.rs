@@ -459,6 +459,8 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Instant;
 
+    use kea_term::{MouseAction, MouseButton, MouseEvent};
+
     use super::*;
     use crate::layout::{self, Rect};
     use crate::pane::{Contact, INPUT_DROPPED, Pane, Tell};
@@ -542,8 +544,8 @@ mod tests {
         Ok(frame.split_off(1))
     }
 
-    /// Answers the next question, which is this one.
-    fn answers(stream: &mut UnixStream, method: &str, with: &str) {
+    /// Answers the next question, which is this one. Gives what was asked.
+    fn answers(stream: &mut UnixStream, method: &str, with: &str) -> Value {
         let asked: Value = serde_json::from_slice(&hears(stream).unwrap()).unwrap();
         assert_eq!(asked["method"], method);
         let id = &asked["id"];
@@ -552,6 +554,7 @@ mod tests {
             2,
             &format!(r#"{{"jsonrpc":"2.0","id":{id},{with}}}"#),
         );
+        asked
     }
 
     const DONE: &str = r#""result":{}"#;
@@ -603,5 +606,72 @@ mod tests {
         eventually("it is dropped", || {
             pane.shown().trouble.as_deref() == Some(INPUT_DROPPED)
         });
+    }
+
+    /// Else the program believes for ever that the button is down.
+    #[test]
+    fn a_program_gets_a_release_again_that_the_server_did_not_take() {
+        let fake = Fake::new("release");
+        let (mut pane, reader) = Pane::new(Theme::default().terminal()).unwrap();
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        pane.resize(layout::size(at, (10.0, 20.0), 1.0));
+        assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
+        // The pane shows a program that asked for the mouse.
+        let shows = || {
+            let mut server = fake.starts('1');
+            answers(&mut server, "events.subscribe", DONE);
+            let asked = answers(&mut server, "stream.attach", DONE);
+            let stream = asked["params"]["stream"].as_u64().unwrap();
+            let asks = "\x1b[?1002h\x1b[?1006h";
+            let screen = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.screen","params":{{"stream":{stream},"size":{{"cols":80,"rows":24,"cell_width":0,"cell_height":0}},"bytes":{},"lost":false}}}}"#,
+                asks.len()
+            );
+            says(&mut server, 2, &screen);
+            let id = String::from_utf8(stream.to_be_bytes().to_vec()).unwrap();
+            says(&mut server, 6, &(id + asks));
+            (server, stream)
+        };
+        // The next input, without its stream. Between them, the window says what it took.
+        let typed = |server: &mut UnixStream| loop {
+            let frame = hears(server).unwrap();
+            if frame.first() != Some(&b'{') {
+                break String::from_utf8(frame[8..].to_vec()).unwrap();
+            }
+        };
+        let mut mouse = |action| {
+            let event = MouseEvent {
+                action,
+                at: (2.5, 1.5),
+                shift: false,
+                ctrl: false,
+                alt: false,
+            };
+            pane.mouse(vec![event]);
+        };
+        let release = "\x1b[<0;3;2m";
+        let (mut server, _) = shows();
+        mouse(MouseAction::Press(MouseButton::Left));
+        assert_eq!(typed(&mut server), "\x1b[<0;3;2M");
+        mouse(MouseAction::Release(MouseButton::Left));
+        assert_eq!(typed(&mut server), release);
+        drop(server);
+        let (mut server, stream) = shows();
+        assert_eq!(typed(&mut server), release);
+        let taken = format!(
+            r#"{{"jsonrpc":"2.0","method":"stream.taken","params":{{"stream":{stream},"bytes":{}}}}}"#,
+            release.len()
+        );
+        says(&mut server, 2, &taken);
+        drop(server);
+        // It has it now.
+        let (mut server, _) = shows();
+        mouse(MouseAction::Press(MouseButton::Right));
+        assert_eq!(typed(&mut server), "\x1b[<2;3;2M");
     }
 }
