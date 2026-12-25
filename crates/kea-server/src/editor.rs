@@ -17,7 +17,7 @@ use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::Input;
 use kea_nvim::talk::{Answer, Question};
 use kea_nvim::{Value, field, keys, screen};
-use kea_protocol::client::{EditorRoom, MOST_COPIED};
+use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     self, Asked, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText, Selection, Spot,
@@ -36,6 +36,7 @@ use crate::layers;
 use crate::model::{Refusal, refuse};
 use crate::nvim::{self, Nvim, Quit, Rows, Trouble, Viewed};
 use crate::person;
+use crate::pick::preview::{self, Code};
 use crate::restart;
 use crate::streams::Stream;
 
@@ -69,6 +70,8 @@ const START: Duration = Duration::from_secs(20);
 const PATIENCE: Duration = Duration::from_secs(1);
 /// The most bytes of one text that an agent gets. In JSON, a control character is up to 6.
 const MOST_READ: u64 = 64 << 10;
+/// How long a preview without colours waits for them. The first ones of a language take the longest.
+const COLOURS: Duration = Duration::from_millis(500);
 
 const BUSY: &str = "Neovim is busy now, so nothing was read. Try again in a moment";
 const WAITS_FOR_PERSON: &str = "Neovim waits for a key of the person, such as the rest of a command or the \
@@ -530,6 +533,8 @@ pub struct Editor {
     hidden: Arc<Mutex<(u16, u16)>>,
     /// Until its panes are open: where the one before it was.
     places: Arc<Mutex<Places>>,
+    /// Neovim has one request for colours at a time, also after nobody waits for its answer any more.
+    colours: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Where a Neovim was when it left, for the next one.
@@ -586,6 +591,7 @@ pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left
         sizes: Arc::new(Mutex::new(left.sizes)),
         hidden: Arc::new(Mutex::new(left.hidden.unwrap_or(HIDDEN))),
         places: Arc::new(Mutex::new(left.places)),
+        colours: Arc::default(),
     };
     let tasks = [
         tokio::spawn(editor.clone().stay_connected()),
@@ -1089,6 +1095,33 @@ impl Editor {
             Ok(answer) => answer,
             Err(_) => refuse(Reason::NoAnswer, BUSY),
         }
+    }
+
+    /// The colours of some lines that no window has. `None`: there are none now. A person looks at the lines without
+    /// them meanwhile, so nothing here waits for a Neovim that does something else.
+    pub async fn colours(&self, file: Text, code: Code) -> Option<Colours> {
+        let Stage::Ready(nvim) = self.stage.borrow().clone() else {
+            return None;
+        };
+        let args = vec![
+            path(file),
+            code.text.as_str().into(),
+            code.first.into(),
+            code.lines().count().into(),
+        ];
+        let answer = async {
+            let turn = self.colours.clone().lock_owned().await;
+            let asked = tokio::spawn(async move {
+                let _turn = turn;
+                if nvim.question().is_some() {
+                    return Err(Trouble::Waits);
+                }
+                nvim.is_free().await?;
+                nvim.send("nvim_exec_lua", nvim::lua("colours", args)).await
+            });
+            asked.await.ok()?.ok()
+        };
+        colours(&timeout(COLOURS, answer).await.ok()??, &code)
     }
 
     // ---- Closing ----
@@ -2017,6 +2050,38 @@ fn view(pane: PaneId, folder: Option<Text>, seen: &Value) -> Option<EditorView> 
         },
         selection: selected_text(),
     })
+}
+
+/// What `editor.lua` says of the colours of a text. It counts in bytes of its lines, and a preview shows them
+/// differently.
+fn colours(said: &Value, code: &Code) -> Option<Colours> {
+    let [highlights, marks] = said.as_array()?.as_slice() else {
+        return None;
+    };
+    let highlight = |one: &Value| {
+        let [name, bold, italic, underline] = one.as_array()?.as_slice() else {
+            return None;
+        };
+        Some(Highlight {
+            name: text(name)?,
+            bold: bold.as_bool()?,
+            italic: italic.as_bool()?,
+            underline: underline.as_bool()?,
+        })
+    };
+    let highlights: Vec<_> =
+        (highlights.as_array()?.iter().map(highlight)).collect::<Option<_>>()?;
+    let lines: Vec<_> = code.lines().collect();
+    let mark = |one: &Value| {
+        let mut numbers = one.as_array()?.iter().map(Value::as_u64);
+        let mut next = || usize::try_from(numbers.next()??).ok();
+        let (row, from, to, highlight) = (next()?, next()?, next()?, next()?);
+        let line = lines.get(row)?;
+        let at = |byte| preview::character(line, byte);
+        Some((row as u32, at(from), at(to), highlight as u32))
+    };
+    let marks = marks.as_array()?.iter().map(mark).collect::<Option<_>>()?;
+    Some(Colours { highlights, marks })
 }
 
 fn passage(read: &Value) -> Option<Passage> {

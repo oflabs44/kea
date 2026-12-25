@@ -4,6 +4,7 @@
 //! also checks what was on disk. So a rule is in one place, and a refused command changes nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -699,6 +700,18 @@ impl Model {
             }
         }
         found
+    }
+
+    /// The Neovim that runs for the deepest folder around a file.
+    pub fn neovim_around(&self, file: &Path) -> Option<(WorkerId, ProgramId)> {
+        let folder = |(worker, program): &(WorkerId, ProgramId)| {
+            let (_, editor) = self.editors(worker, *program).into_iter().next()?;
+            let folder = PathBuf::from(OsString::from(editor.root?));
+            file.starts_with(&folder)
+                .then(|| folder.components().count())
+        };
+        let around = (self.neovims().into_iter()).filter_map(|one| Some((folder(&one)?, one)));
+        around.max_by_key(|(depth, _)| *depth).map(|(_, one)| one)
     }
 
     /// The panes of a Neovim.
