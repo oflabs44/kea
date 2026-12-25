@@ -446,8 +446,23 @@ end
 --
 -- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
 -- agent, so it has the clipboard of this Neovim alone.
+local key_mode = ''
+vim.on_key(function()
+  key_mode = vim.fn.mode(1)
+end, api.nvim_create_namespace('kea_keys'))
 local function is_typed()
-  return not opens and not M.is_idle()
+  if opens or M.is_idle() then
+    return false
+  end
+  -- After `d`, or after Ctrl+O in Insert mode, Neovim waits for the rest and is not idle either. Then the last key
+  -- came in the mode before.
+  local mode = vim.fn.mode(1)
+  if mode:match('^no') then
+    return key_mode:match('^no') ~= nil
+  elseif mode:match('^ni') then
+    return not key_mode:match('^[iR]')
+  end
+  return true
 end
 local function copy(register)
   return function(lines, kind)

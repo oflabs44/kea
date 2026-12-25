@@ -275,11 +275,13 @@ fn what_an_agent_starts_never_reaches_the_clipboard_of_a_person() {
         block_on(async {
             let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
             // The timer runs while the person does each of these.
-            let cases: [(&[&str], &[&str]); 5] = [
+            let cases: [(&[&str], &[&str]); 7] = [
                 (&["j"], &[]),
                 (&["i", "a"], &["escape"]),
                 (&[":", "s", "e"], &["escape"]),
                 (&["v"], &["escape"]),
+                (&["d"], &["escape"]),
+                (&["i", "ctrl+o"], &["escape", "escape"]),
                 (
                     &[
                         "escape", ":", "t", "e", "r", "m", "space", "c", "a", "t", "enter", "i",
@@ -310,10 +312,29 @@ fn what_an_agent_starts_never_reaches_the_clipboard_of_a_person() {
             one.asks_nothing(300).await;
             one.press(&["escape"]).await;
 
-            // Their own copy still arrives.
-            one.press(&["\"", "+", "y", "y"]).await;
-            let copied = one.clipboard.next().await.unwrap();
-            assert!(matches!(copied, Wish::Copy { .. }));
+            // Their own copies still arrive.
+            one.command("edit! c.txt | normal! gg0").await;
+            let copies: [(&[&str], &str); 7] = [
+                (&["\"", "+", "y", "y"], "one two three\n"),
+                (&["\"", "+", "y", "i", "w"], "one"),
+                (&["i", "ctrl+o", "\"", "+", "y", "e", "escape"], "one"),
+                (&["v", "l", "\"", "+", "y"], "on"),
+                (&["\"", "+", "x"], "o"),
+                (&["."], "n"),
+                (
+                    &[":", "l", "e", "t", "space", "@", "+", "=", "7", "enter"],
+                    "7",
+                ),
+            ];
+            for (keys, copied) in copies {
+                one.press(keys).await;
+                let wish = timeout(Duration::from_secs(5), one.clipboard.next()).await;
+                let Ok(Some(Wish::Copy { text, .. })) = wish else {
+                    panic!("{keys:?}: {wish:?}");
+                };
+                assert_eq!(text, copied, "{keys:?}");
+                one.settle().await;
+            }
         });
     });
 }

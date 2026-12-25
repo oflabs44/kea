@@ -833,7 +833,7 @@ The output has the questions that a program asks its terminal, such as the place
 - Neovim does nothing else while it waits for a paste. After 2 seconds, it pastes nothing and says so. A client that did not answer is not asked again until its next input.
 - When no client typed last, such as when an agent types, a paste has what was copied last in this Neovim. So it also has a text that is too long for a client, above 1 MiB or with very many control characters. Neovim says so.
 - Of two copies that a slow client did not take yet, it gets only the last one.
-- **Two cases remain.** A timer that ends just while a command of the person runs or waits for its rest (after `d`, in `:sleep`) looks like that command. And a mapping that an agent made runs as the person's own when the person presses it.
+- **Two cases remain.** A timer that ends just while a command of the person runs (`:sleep`), or while a script waits for a key of the person (`getchar()`), looks like that command. And a mapping that an agent made runs as the person's own when the person presses it.
 - **A plugin can ask for a paste** when input of the client runs it, and gets what the client gives. A client can refuse with an empty text, such as while the pane does not have its focus.
 
 #### `kea attach`
