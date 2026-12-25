@@ -209,6 +209,14 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
     assert!(code == Some(2) && why.contains("font.sise"), "{why}");
     assert_eq!(fs::read_to_string(&mine).unwrap(), changed);
 
+    // What goes on as before must say so.
+    let (code, _, says) = kea(&["settings", "set", "claude.link", "false"]);
+    assert!(
+        code == Some(0) && says.contains("kea server stop"),
+        "{says}"
+    );
+    fs::write(&mine, changed).unwrap();
+
     // Agents can do it at the same time, and none loses what another one wrote.
     std::thread::scope(|all| {
         for set in [
