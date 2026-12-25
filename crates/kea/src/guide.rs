@@ -158,7 +158,7 @@ const EXAMPLES: [Example; 14] = [
         "Open a file at a line, in an editor beside your pane",
         "edit src/main.rs --line 20",
     ),
-    plain("Hide a pane. What runs in it goes on", "pane close 7"),
+    plain("Hide a pane. What runs in it goes on", "pane hide 7"),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
 

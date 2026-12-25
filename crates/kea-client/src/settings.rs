@@ -36,11 +36,11 @@ enum Variable {
     Adds(Adds),
 }
 
-/// One more entry at the end of a list with `:`, such as `PATH`.
+/// One more entry at the end of a list with `:`, such as `PATH`. Not a struct: that could also be a list.
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Adds {
-    add: String,
+#[serde(rename_all = "lowercase")]
+enum Adds {
+    Add(String),
 }
 
 #[derive(Deserialize)]
@@ -94,17 +94,34 @@ impl Variables {
                 None
             }
             Err(why) => Some(format!(
-                "the variables for every pane did not change: {why}"
+                "every pane keeps the last good variables that this server read, or has none: {why}"
             )),
         };
         (added(base, &good), wrong)
     }
 }
 
+/// An error has the line and what belongs there, and never what is there: a variable can be a secret.
+/// `toml` shows the whole line, and `serde` a value of a wrong type.
+fn parse(text: &str) -> Result<Settings, String> {
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        let before = e.span().and_then(|span| text.get(..span.start));
+        let line = before.map(|before| format!("line {}: ", before.matches('\n').count() + 1));
+        let why = match e.message() {
+            why if why.starts_with("invalid type") || why.starts_with("invalid value") => {
+                let expected = why.rsplit_once(", expected ").map(|(_, what)| what);
+                format!("expected {}", expected.unwrap_or("something else"))
+            }
+            why => why.to_owned(),
+        };
+        line.unwrap_or_default() + &why
+    })
+}
+
 fn table(text: &str) -> Result<Table, String> {
-    let Settings { env, .. } = toml::from_str(text).map_err(|e| e.to_string())?;
+    let Settings { env, .. } = parse(text)?;
     for (name, variable) in &env {
-        let (Variable::Is(value) | Variable::Adds(Adds { add: value })) = variable;
+        let (Variable::Is(value) | Variable::Adds(Adds::Add(value))) = variable;
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
             return Err(format!("env.{name:?}: no program can have such a variable"));
         }
@@ -119,12 +136,12 @@ fn added(base: &Environment, table: &Table) -> Environment {
         let old = all.iter().position(|(has, _)| is_it(has));
         let old = old.map(|at| OsString::from(all.remove(at).1));
         let value = match (variable, old.filter(|old| !old.is_empty())) {
-            (Variable::Adds(Adds { add }), Some(mut list)) => {
+            (Variable::Adds(Adds::Add(add)), Some(mut list)) => {
                 list.push(":");
                 list.push(add);
                 list
             }
-            (Variable::Is(value) | Variable::Adds(Adds { add: value }), _) => value.into(),
+            (Variable::Is(value) | Variable::Adds(Adds::Add(value)), _) => value.into(),
         };
         all.push((Text::Utf8(name.clone()), value.into()));
     }
@@ -149,7 +166,7 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
 }
 
 fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, String> {
-    let settings: Settings = toml::from_str(text).map_err(|e| e.to_string())?;
+    let settings = parse(text)?;
     let machine = |(name, entry): (String, Entry)| {
         let wrong = |key: &str, why: &str| Err(format!("machines.{name}{key}: {why}"));
         if let Err(why) = check_name(&name) {
@@ -248,8 +265,8 @@ mod tests {
         for (text, names) in [
             ("[machine.pc]\naddresses = ['a']", "machine"),
             ("[machines.pc]\naddresses = ['a']\nport = 22", "port"),
-            ("[machines.pc]\naddresses = 'a'", "addresses"),
-            ("[machines.pc]\naddresses = [1]", "addresses"),
+            ("[machines.pc]\naddresses = 'a'", "line 2: expected a seq"),
+            ("[machines.pc]\naddresses = [1]", "line 2: expected a str"),
             ("[machines.pc]\nkea = '/kea'", "addresses"),
             ("[machines.pc]\naddresses = []", "machines.pc.addresses"),
             ("[machines.-pc]\naddresses = ['a']", "machines.-pc"),
@@ -269,6 +286,33 @@ mod tests {
         ] {
             let why = read(text).err().unwrap_or_else(|| panic!("{text}"));
             assert!(why.contains(names), "{text}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_error_names_the_line_and_never_shows_a_variable() {
+        for wrong in [
+            "[env]\nKEY = 'xyzzy",
+            "[env]\nKEY = \"xyzzy",
+            "[env]\nKEY = xyzzy",
+            "[env]\nKEY = 7xyzzy",
+            "[env]\nKEY = '\nxyzzy'",
+            "[env]\nKEY = 'a'\nxyzzy",
+            "[env]\nKEY = \"\"\"a\nxyzzy",
+            "[env]\nKEY = 'xyzzy' xyzzy",
+            "[env]\nKEY = \"xyzzy\\q\"",
+            "[env]\nKEY = ['xyzzy']",
+            "[env]\nKEY = { add = 'xyzzy', more = 'xyzzy' }",
+            "[env]\nKEY = { put = 'xyzzy' }",
+            "[env]\nKEY = { add = ['xyzzy'] }",
+            "[env]\nKEY = 'xyzzy'\nKEY = 'xyzzy'",
+            "# A table.\nenv = 'xyzzy, expected xyzzy'",
+            "[machines.pc]\naddresses = 'xyzzy'",
+        ] {
+            for why in [table(wrong).err(), read(wrong).err()] {
+                let why = why.unwrap_or_else(|| panic!("{wrong}"));
+                assert!(why.contains("line ") && !why.contains("xyzzy"), "{why}");
+            }
         }
     }
 

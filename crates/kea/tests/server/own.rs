@@ -46,7 +46,11 @@ fn says(home: &Home, open: impl Fn(&[&str]) -> Value, name: &str, script: &str) 
 #[test]
 fn a_pane_has_the_kea_of_its_server() {
     let (home, _server) = home();
-    other(&home);
+    // The other one is on the PATH too, but after ours.
+    let path = format!("[env]\nPATH = '{}:/usr/bin:/bin'\n", other(&home));
+    let folder = format!(".config/kea-{}", home.profile());
+    fs::create_dir_all(home.path.join(&folder)).unwrap();
+    fs::write(home.path.join(folder).join("settings.toml"), path).unwrap();
     let open = |args: &[&str]| home.run(args);
     let kea = home.folder().join("bin/kea");
     let kea = kea.to_str().unwrap();
