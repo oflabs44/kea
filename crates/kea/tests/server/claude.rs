@@ -395,7 +395,7 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             claudes[0].hears_nothing().await;
 
             // One that comes later hears it too.
-            let mut late = Claude::starts(&way, 1).await;
+            let mut late = Claude::starts(&way, process(home, terminals[0])).await;
             late.sees(&b, None, "").await;
             home.run(&["pane", "end", &two]);
             // Neovim ends the selection there when it closes the other window, and the core says the same.
@@ -404,6 +404,37 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             assert_eq!(shown["editor"]["file"], json!(a));
             assert_eq!(shown["editor"]["selection"], Value::Null);
         });
+    });
+}
+
+#[test]
+fn a_claude_of_another_project_hears_nothing_of_this_one() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    fs::create_dir(home.path.join(".claude")).unwrap();
+    home.run(&["project", "new", "bank", "--folder", "."]);
+    let here = tab(home, "exec sleep 1000");
+    let there = home.run(&["tab", "new", "bank", "--", "sleep", "1000"])["pane"]
+        .as_u64()
+        .unwrap();
+    let way = way(home);
+    let file = home.path.join("shop/a.txt");
+    block_on(async {
+        let mut one = Claude::starts(&way, process(home, here)).await;
+        let mut other = Claude::starts(&way, process(home, there)).await;
+        // One that Kea finds in no pane, so nobody knows its project.
+        let mut nowhere = Claude::starts(&way, 1).await;
+        for claude in [&mut one, &mut other, &mut nowhere] {
+            claude.sees(Path::new(""), None, "").await;
+        }
+        let pane = editors.edit("shop/a.txt", &[]);
+        let connection = crate::streams::open(home).await;
+        let room = Some(crate::pictures::room((60, 20), (100, 30)));
+        let mut person = crate::pictures::Window::attach(&connection, &pane, room).await;
+        person.does(&["V"]).await;
+        one.sees(&file, Some((0, 1)), "line 1").await;
+        other.hears_nothing().await;
+        nowhere.hears_nothing().await;
     });
 }
 

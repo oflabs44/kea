@@ -48,7 +48,7 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 A Claude Code in a terminal pane gets this without asking, also one that you type in a shell:
 
-- **Your selection:** with each message that you send, Claude gets the lines that you have selected, or the name of the file that you are in. Claude Code shows it under its prompt.
+- **Your selection:** with each message that you send, Claude gets the lines that you have selected, or the name of the file that you are in. Claude Code shows it under its prompt. Only from the editors of its own project: a Claude in one project hears nothing of another one.
 - **What an edit broke:** Claude Code asks for the errors before and after each of its edits, and Claude hears of the new ones. This can take up to 2 seconds for each edit when a language server is slow.
 - **The errors on demand,** as `kea editor diagnostics` gives them.
 
@@ -57,7 +57,7 @@ It is on after Kea is installed, on each machine for the panes there. What you s
 - **Selected text goes to Anthropic with your next message,** also when you selected it for another reason. A `Read` deny rule in the settings of Claude Code keeps the selection of those files back. That is what its documentation says, and it is not tried here.
 - **To switch it off:** `kea settings set claude.link false`, then `kea server stop` and `kea server start`. Your programs go on.
 - **A Claude Code that already runs** when Kea gets this does not have it. Start it again. After a restart of the server, it comes back by itself when the server is there again within about 20 seconds, and else with `/ide`.
-- **In `tmux` in a pane,** the selection comes, but Kea does not know the pane, so only errors of a named file.
+- **In `tmux` in a pane,** Kea does not know the pane, and so not the project. Then no selection comes, and only errors of a named file.
 - `kea server show` says if the link is `on`. The safety of the port is in [decision 12](decisions/12-claude-link.md).
 
 ## What an agent learns from your language servers

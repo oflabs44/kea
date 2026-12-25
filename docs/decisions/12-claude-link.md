@@ -26,6 +26,7 @@ Seen with Claude Code 2.1.356 on Linux, without a sign-in, with a made-up API an
 | A web page in the browser of the person | Each request with an `Origin` is refused, and each with another `Host` than `127.0.0.1:<port>`. A page also has no token |
 | Another user of the machine | A random token of 256 bits, new for each start, checked in constant time before anything else. The lock file is 0600 in a folder that is 0700. A folder that others can write to is refused |
 | Too much | 8 connections at the door for 5 seconds, 32 inside, 64 KiB for a message, 8 questions at once, and a silent one is closed |
+| A Claude in another project | It hears only of the editors of the project of its pane. One that Kea finds in no pane hears of none |
 | A program that got in | It can read the selection and the diagnostics. It can run nothing, write nothing, and read no variables |
 | A lock file that leads nowhere | It goes when the server stops. After a crash, the next server removes it, also when the link is off. Only files with Kea's own mark |
 

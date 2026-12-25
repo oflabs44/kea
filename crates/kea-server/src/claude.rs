@@ -63,18 +63,18 @@ impl Claude {
 }
 
 impl Kea for Core {
-    fn seen(&self) -> Option<Seen> {
-        self.look(|model| model.seen())
+    fn seen_from(&self, agent: PaneId) -> Option<Seen> {
+        self.look(|model| model.seen_from(agent))
     }
 
     fn changes(&self) -> watch::Receiver<u64> {
         self.revisions()
     }
 
-    async fn show(self: Arc<Self>) -> Option<EditorView> {
-        let (view, _) = ask(self, "editor.show", "editor", Object::new())
-            .await
-            .ok()?;
+    async fn show(self: Arc<Self>, editor: PaneId) -> Option<EditorView> {
+        let mut args = Object::new();
+        args.insert("pane".to_owned(), json!(editor));
+        let (view, _) = ask(self, "editor.show", "editor", args).await.ok()?;
         view
     }
 

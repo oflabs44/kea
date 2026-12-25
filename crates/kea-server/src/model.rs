@@ -923,7 +923,18 @@ impl Model {
 
     /// The editor that agents see.
     pub fn seen(&self) -> Option<Seen> {
-        let can_see = |pane| self.is_shown(pane).is_ok() && self.runs_editor(pane);
+        self.seen_where(|_| true)
+    }
+
+    /// The same for an agent that hears it without a question: only the editors of the project of its pane.
+    pub fn seen_from(&self, agent: PaneId) -> Option<Seen> {
+        let project = |pane| self.find(pane).ok().map(|(place, _)| place.project());
+        let own = project(agent)?;
+        self.seen_where(|editor| project(editor) == Some(own))
+    }
+
+    fn seen_where(&self, counts: impl Fn(PaneId) -> bool) -> Option<Seen> {
+        let can_see = |pane| counts(pane) && self.is_shown(pane).is_ok() && self.runs_editor(pane);
         let seen = self.person.sees(can_see)?;
         let folder = match &self.find(seen.pane).ok()?.1.content {
             Content::Editor(editor) => editor.root.clone(),

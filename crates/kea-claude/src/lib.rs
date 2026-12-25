@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use kea_protocol::state::{Diagnosis, EditorView, PaneId, Seen};
 use kea_protocol::text::Text;
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::lock::Lock;
@@ -33,14 +33,14 @@ pub const VARIABLE: &str = "CLAUDE_CODE_SSE_PORT";
 /// All that the link can ask. Each answer is one that every agent gets by a command, and nothing here starts,
 /// types, or writes anything.
 pub trait Kea: Send + Sync + 'static {
-    /// Which editor the person sees, thinned by the core.
-    fn seen(&self) -> Option<Seen>;
+    /// Which editor the person sees in the project of this pane, thinned by the core.
+    fn seen_from(&self, agent: PaneId) -> Option<Seen>;
 
     /// Wakes up when that can be another one.
     fn changes(&self) -> watch::Receiver<u64>;
 
-    /// `kea editor show`.
-    fn show(self: Arc<Self>) -> impl Future<Output = Option<EditorView>> + Send;
+    /// `kea editor show` for this editor.
+    fn show(self: Arc<Self>, editor: PaneId) -> impl Future<Output = Option<EditorView>> + Send;
 
     /// `kea editor diagnostics`, with what is said beside the list. `wait`: the time of the core without it.
     fn diagnostics(
@@ -63,7 +63,7 @@ pub enum Checked {
 /// The open port, until [`Link::close`].
 pub struct Link {
     lock: Lock,
-    tasks: [AbortHandle; 2],
+    door: AbortHandle,
 }
 
 impl Link {
@@ -76,19 +76,13 @@ impl Link {
         token: String,
     ) -> io::Result<Link> {
         let (listener, lock) = Lock::take(home, folder, token)?;
-        let (shown, _) = watch::channel(None);
         let shared = Arc::new(Shared {
             kea,
             port: lock.port,
             token: lock.token.clone(),
-            shown,
-            came: Notify::new(),
         });
-        let tasks = [
-            tokio::spawn(talk::follow(shared.clone())).abort_handle(),
-            tokio::spawn(door::open(listener, shared)).abort_handle(),
-        ];
-        Ok(Link { lock, tasks })
+        let door = tokio::spawn(door::open(listener, shared)).abort_handle();
+        Ok(Link { lock, door })
     }
 
     /// For each program that starts in a pane: the value of [`VARIABLE`]. Writes the lock file again when somebody
@@ -100,9 +94,7 @@ impl Link {
 
     /// Nobody new comes in, and the lock file goes. Who is inside leaves with the server.
     pub fn close(&self) {
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.door.abort();
         self.lock.remove();
     }
 }
@@ -116,8 +108,4 @@ struct Shared<K> {
     kea: Arc<K>,
     port: u16,
     token: String,
-    /// The notice for each Claude Code: what the person sees now.
-    shown: watch::Sender<Option<Arc<str>>>,
-    /// A Claude Code came. While there is none, nobody asks an editor for a selection.
-    came: Notify,
 }
