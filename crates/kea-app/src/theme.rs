@@ -48,6 +48,11 @@ pub struct Code {
     pub constant: Rgb,
 }
 
+/// The corners: of a card (the panel, the hints, a float in a pane), and of a row or a small control inside something.
+/// Only a dot and the scroll bar are round all the way.
+pub const ROUND: f32 = 10.0;
+pub const ROUND_ROW: f32 = 6.0;
+
 /// The one shadow, for what lies over the whole window: its distance down, its blur, and how dark it is. Quiet on
 /// purpose; the border carries the edge.
 pub const SHADOW: (f32, f32, f32) = (4.0, 16.0, 0.18);

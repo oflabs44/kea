@@ -11,7 +11,7 @@ use crate::draw::rgb;
 use crate::keys::key;
 use crate::layout::LINE;
 use crate::shortcuts::{Keys, Next};
-use crate::theme::{SHADOW, Theme};
+use crate::theme::{ROUND, SHADOW, Theme};
 use crate::window::Window;
 
 /// Where the leader is.
@@ -171,7 +171,7 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
         .size(width + 2.0 * LINE, height + 2.0 * LINE)
         .px(ROOM + LINE)
         .py(ROOM + LINE)
-        .radius(10.0 + LINE)
+        .radius(ROUND + LINE)
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
         .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
