@@ -416,17 +416,18 @@ mod tests {
                 .iter()
                 .all(|(k, _)| written(k).chars().all(is_easy))
         );
-        let opens = |key, name: &str, command: Option<&str>| Opens {
-            key,
-            name: name.to_owned(),
-            command: command.map(|program| vec![program.to_owned()]),
+        let [claude, pi, terminal] = &keys.opens[..] else {
+            panic!("{:?}", keys.opens);
         };
-        let expected = [
-            opens('c', "Claude", Some("claude")),
-            opens('p', "Pi", Some("pi")),
-            opens('t', "Terminal", None),
-        ];
-        assert_eq!(keys.opens, expected);
+        for (entry, key, program) in [(claude, 'c', "claude"), (pi, 'p', "pi")] {
+            assert_eq!(entry.key, key);
+            let [first, option, hello] = &entry.command.as_ref().unwrap()[..] else {
+                panic!("{entry:?}");
+            };
+            assert_eq!([&**first, &**option], [program, "--append-system-prompt"]);
+            assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
+        }
+        assert_eq!((terminal.key, &terminal.command), ('t', &None));
     }
 
     #[test]

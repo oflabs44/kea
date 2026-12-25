@@ -1208,7 +1208,7 @@ async fn give(
         command: command.clone(),
         args: args.to_vec(),
         folder,
-        env: environment::for_pane(env, &core.starter.profile, pane, worker),
+        env: environment::for_pane(env, &core.starter, pane, worker),
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
     link.start(start, Some(first_size())).await
@@ -1428,7 +1428,7 @@ async fn start_neovim(
                 Some(_) => folder.clone(),
                 None => core.home.clone().into_os_string().into(),
             },
-            env: environment::for_editor(login, &core.starter.profile),
+            env: environment::for_editor(login, &core.starter),
         };
         let link = core.link(&worker).ok_or(Trouble::Gone)?;
         match link.start(start, None).await {

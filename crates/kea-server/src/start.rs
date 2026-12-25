@@ -22,6 +22,10 @@ const NEOVIM: &str = "n";
 /// What a worker says when it cannot start.
 const ERRORS: &str = "error";
 
+/// The `kea` of this server for the programs in its panes: a link in the folder of the profile. Its folder
+/// has nothing else, because it goes first on their PATH.
+pub const OWN: &str = "bin/kea";
+
 /// What every worker of this server is started with.
 pub struct Starter {
     /// The folder of the profile.
@@ -34,6 +38,25 @@ pub struct Starter {
 }
 
 impl Starter {
+    pub fn kea(&self) -> PathBuf {
+        self.folder.join(OWN)
+    }
+
+    /// Lets [`Starter::kea`] lead to the program of this server. A program in a pane can be older than
+    /// this server, and after an update it finds the new one there.
+    pub fn link_kea(&self) -> io::Result<()> {
+        let kea = self.kea();
+        if fs::read_link(&kea).is_ok_and(|to| to == self.binary) {
+            return Ok(());
+        }
+        let new = kea.with_extension("new");
+        fs::create_dir_all(self.folder.join("bin"))?;
+        // From a server that ended in the middle.
+        let _ = fs::remove_file(&new);
+        std::os::unix::fs::symlink(&self.binary, &new)?;
+        fs::rename(&new, &kea)
+    }
+
     pub fn worker_folder(&self, id: &WorkerId) -> PathBuf {
         self.folder.join(WORKERS).join(id.as_str())
     }

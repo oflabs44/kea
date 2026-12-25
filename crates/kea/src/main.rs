@@ -4,12 +4,14 @@ mod attach;
 mod cli;
 mod connect;
 mod events;
+mod guide;
 mod machines;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use kea_client::{Profile, Start};
 use kea_server::Begun;
@@ -21,6 +23,7 @@ Kea, an agentic developer environment.
 Usage: kea <command> [arguments]
        kea attach <pane>
        kea events
+       kea guide
        kea machine list
        kea serve
        kea server start
@@ -38,6 +41,7 @@ Built in:
                  machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see
                  'kea events --help'
+  guide          Tells an agent how to work with panes and files here
   machine list   Shows the other machines of your settings. With 'forget <name>'
                  in the place of 'list', the next connection remembers anew which
                  Kea is there: see 'kea machine --help'
@@ -132,7 +136,9 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    let text = match parse(std::env::args_os().skip(1)) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    become_own(&args);
+    let text = match parse(args.into_iter()) {
         Ok(Invocation::Say(text)) => text,
         Ok(Invocation::Worker(config)) => return done("worker", kea_worker::run(config)),
         Ok(Invocation::TakeOver(from)) => return done("worker", kea_worker::take_over(from)),
@@ -151,6 +157,36 @@ fn main() -> ExitCode {
     match std::io::stdout().write_all(text.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// In a pane, the shell can find the `kea` of another Kea first. Then this process becomes the one that
+/// belongs to the pane, in `KEA_BIN`. It comes back when there is nothing to do, or when that one is gone:
+/// this one can talk to the server too.
+fn become_own(args: &[OsString]) {
+    let Some(own) = std::env::var_os("KEA_BIN").map(PathBuf::from) else {
+        return;
+    };
+    let Ok(cli::Arguments { options, words }) = cli::split(args.iter().cloned()) else {
+        return;
+    };
+    // These are for the binary that somebody chose.
+    let process = ["serve", "worker", "connect", kea_server::START_JOB];
+    if (words.first()).is_some_and(|first| process.iter().any(|name| first == name)) {
+        return;
+    }
+    // Who asks for another profile than that of the pane wants another Kea, such as one to test.
+    let folder = Profile::choose(options.profile).and_then(|profile| profile.folder());
+    if folder.is_ok_and(|folder| folder.join(kea_server::OWN) != own) {
+        return;
+    }
+    let this = std::env::current_exe().and_then(|this| this.canonicalize());
+    let (Ok(this), Ok(to)) = (this, own.canonicalize()) else {
+        return;
+    };
+    if this != to {
+        // Without the variable, that one cannot do the same, so there is no loop.
+        let _ = Command::new(own).args(args).env_remove("KEA_BIN").exec();
     }
 }
 
@@ -212,6 +248,11 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             Ok(Invocation::Command(cli::Invocation::attach(
                 options, words,
             )?))
+        }
+        Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
+        Some("guide") => {
+            alone?;
+            Ok(Invocation::Command(cli::Invocation::guide(options)?))
         }
         Some("events") => {
             alone?;

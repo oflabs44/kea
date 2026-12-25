@@ -569,7 +569,9 @@ fn a_program_gets_the_environment_of_the_login_shell() {
     home.run(&["project", "new", "shop"]);
     for env in environments(&home, &server) {
         assert!(env.contains("SECRET=two\nlines-xyzzy\n"), "{env}");
-        assert!(env.contains("PATH=/mine:"), "{env}");
+        let own = home.folder().join("bin");
+        let path = format!("\nPATH={}:/mine:", own.display());
+        assert!(env.contains(&path), "{env}");
         assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.lines().any(|line| line == "A=1"), "{env}");
     }

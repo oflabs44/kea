@@ -2899,7 +2899,9 @@ pub mod tests {
     fn starts(program: Option<&str>) -> (&'static str, Value) {
         let mut args = json!({ "pane": 3 });
         if let Some(program) = program {
-            args["program"] = json!([program]);
+            let opens = Keys::read(START).unwrap().opens;
+            let mut commands = opens.into_iter().filter_map(|entry| entry.command);
+            args["program"] = json!(commands.find(|command| command[0] == program));
         }
         ("pane.start", args)
     }

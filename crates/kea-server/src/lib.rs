@@ -50,6 +50,7 @@ use kea_protocol::client::Command;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use registry::time;
+pub use start::OWN;
 
 use crate::core::{Core, Phase};
 use crate::start::Starter;
@@ -140,6 +141,7 @@ pub fn run(config: Config) -> io::Result<()> {
         binary: binary.canonicalize()?,
         machine,
     };
+    starter.link_kea()?;
     let core = Arc::new(Core::new(state, starter, home, begun)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.

@@ -63,6 +63,7 @@ enum Wanted {
     Help(&'static str),
     Call(Vec<OsString>),
     Events,
+    Guide,
     /// With the words after it.
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
@@ -86,6 +87,10 @@ impl Invocation {
 
     pub fn events(options: Options) -> Result<Invocation, String> {
         Invocation::new(options, Wanted::Events)
+    }
+
+    pub fn guide(options: Options) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Guide)
     }
 
     pub fn attach(options: Options, words: Vec<OsString>) -> Result<Invocation, String> {
@@ -240,7 +245,7 @@ pub fn run(invocation: Invocation) -> ExitCode {
             let found = find(&commands, words);
             matches!(found, Ok(Found::Command(command, _)) if tells_exit(command).is_some())
         }
-        Wanted::Help(_) | Wanted::Events | Wanted::Machines(_) => false,
+        Wanted::Help(_) | Wanted::Events | Wanted::Guide | Wanted::Machines(_) => false,
     };
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -337,7 +342,7 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Machines(wanted) => {
             return crate::machines::run(&profile, wanted, json).map(Done::said);
         }
-        Wanted::Help(_) | Wanted::Events => {}
+        Wanted::Help(_) | Wanted::Events | Wanted::Guide => {}
     }
     let place = match on {
         Some(name) => Place::There(crate::machines::find(&profile, &name.to_string_lossy())?),
@@ -386,6 +391,10 @@ fn without_server(
 ) -> Result<Alone, Failure> {
     let words = match wanted {
         Wanted::Help(text) => return Ok(Alone::Says(help(text, json, &kea_server::commands()))),
+        Wanted::Guide => {
+            let guide = crate::guide::text(&kea_server::commands(), None);
+            return Ok(Alone::Says(says_guide(guide, json)));
+        }
         Wanted::Events | Wanted::Machines(_) => return Err(Failure::NoServer(why)),
         // Its program can go on without a server, and the next server finds it.
         Wanted::Attach(_) => return Ok(Alone::NeedsServer),
@@ -448,6 +457,25 @@ async fn once(
                 ))),
                 Err(failure) => Err(failure),
             };
+        }
+        Wanted::Guide => {
+            let (line, commands) = met?;
+            // On another machine there is no pane of this program.
+            let own = std::env::var("KEA_PANE").ok().filter(|_| !place.is_far());
+            let place = match own {
+                Some(own) => {
+                    let all = line
+                        .connection()
+                        .call("project.list".to_owned(), Map::new());
+                    let all = all.await.map_err(failure)?.result.remove("projects");
+                    let all: Vec<Project> = serde_json::from_value(all.unwrap_or_default())
+                        .map_err(|e| Failure::Other(format!("cannot read the projects: {e}")))?;
+                    crate::guide::place(&all, &own)
+                }
+                None => None,
+            };
+            let guide = crate::guide::text(&commands, place);
+            return Ok(Done::said(says_guide(guide, json)));
         }
         Wanted::Events => {
             crate::events::follow(met?.0, json).await?;
@@ -540,16 +568,18 @@ async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec
     let line = place.connect(start).await?;
     let commands = match wanted {
         Wanted::Events | Wanted::Attach(_) | Wanted::Machines(_) => Vec::new(),
-        Wanted::Help(_) | Wanted::Call(_) => match (line.connection().commands().await, place) {
-            (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
-            // The way there can be what ended, and the server runs.
-            (Err(Error::Ended(why)), Place::There(machine)) => {
-                let name = machine.name();
-                let why = format!("lost {name} before anything was asked there: {why}");
-                return Err(Error::Unreachable(why));
+        Wanted::Help(_) | Wanted::Guide | Wanted::Call(_) => {
+            match (line.connection().commands().await, place) {
+                (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
+                // The way there can be what ended, and the server runs.
+                (Err(Error::Ended(why)), Place::There(machine)) => {
+                    let name = machine.name();
+                    let why = format!("lost {name} before anything was asked there: {why}");
+                    return Err(Error::Unreachable(why));
+                }
+                (commands, _) => commands?,
             }
-            (commands, _) => commands?,
-        },
+        }
     };
     Ok((line, commands))
 }
@@ -630,7 +660,7 @@ fn read<'a>(
     }
 }
 
-enum Found<'a, 'w> {
+pub enum Found<'a, 'w> {
     /// With the words after its name.
     Command(&'a Command, &'w [OsString]),
     /// The help of a group, such as `pane --help`.
@@ -638,7 +668,10 @@ enum Found<'a, 'w> {
 }
 
 /// What the first words name. `pane split` and `pane.split` are the same.
-fn find<'a, 'w>(commands: &'a [Command], words: &'w [OsString]) -> Result<Found<'a, 'w>, Failure> {
+pub fn find<'a, 'w>(
+    commands: &'a [Command],
+    words: &'w [OsString],
+) -> Result<Found<'a, 'w>, Failure> {
     let texts: Vec<&str> = words.iter().map_while(|word| word.to_str()).collect();
     for len in (1..=texts.len()).rev() {
         let name = texts[..len].join(".");
@@ -671,7 +704,7 @@ pub fn is_help(word: &OsString) -> bool {
     word == "--help" || word == "-h"
 }
 
-enum Parsed {
+pub enum Parsed {
     Args(Map<String, Value>),
     Help,
 }
@@ -681,7 +714,7 @@ enum Parsed {
 ///
 /// One thing comes from the command line itself: the pane that it runs in, when none is given. Not for
 /// another machine, which does not have that pane.
-fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<Parsed, String> {
+pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<Parsed, String> {
     let mut args = Map::new();
     let mut positions = Vec::new();
     let program = command
@@ -992,6 +1025,13 @@ fn command_help(command: &Command) -> String {
         }
     }
     clean_lines(&help)
+}
+
+fn says_guide(guide: String, json: bool) -> String {
+    match json {
+        true => format!("{}\n", json!({ "guide": guide })),
+        false => guide,
+    }
 }
 
 fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
