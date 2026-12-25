@@ -713,6 +713,29 @@ impl Question {
         }
     }
 
+    /// Whether a key can answer it. After another one Neovim asks again, but without what it asks.
+    pub fn takes(&self, key: &str) -> bool {
+        let Answer::Choice {
+            choices,
+            is_replace,
+            none,
+            ..
+        } = &self.answer
+        else {
+            return true;
+        };
+        let key = key.to_lowercase();
+        match &*key {
+            "escape" | "esc" | "ctrl+[" | "ctrl+c" => true,
+            // The usual one of `confirm()`.
+            "enter" if *none == "escape" && !is_replace => true,
+            "ctrl+e" | "ctrl+y" if *is_replace => true,
+            // Any key goes on.
+            _ if *none == "space" => true,
+            _ => self.is_numbered() || choices.iter().any(|one| one.key == key),
+        }
+    }
+
     /// Whether Enter must follow the keys, because they are a number.
     pub fn is_numbered(&self) -> bool {
         let Answer::Choice { choices, .. } = &self.answer else {
