@@ -66,5 +66,6 @@ show = true
 
 [scroll]
 # How far the wheel and the trackpad scroll, as so many times the usual (0.1 to 10).
+# Not with Ctrl, Alt, or Shift held: there, one notch stays one.
 sensitivity = 1
 ```

@@ -1765,8 +1765,12 @@ impl Window {
         }
     }
 
-    /// As far as the person wants the wheel to go.
+    /// As far as the person wants the wheel to go. With a key held it can be a mapping, and that runs once for a notch.
     fn scaled(&self, event: &WheelEvent) -> WheelEvent {
+        let held = event.mods;
+        if held.ctrl || held.alt || held.shift {
+            return *event;
+        }
         let by = self.settings.now.scroll.sensitivity as f32;
         let mut event = *event;
         event.dx *= by;
