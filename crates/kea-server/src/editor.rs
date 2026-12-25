@@ -18,7 +18,10 @@ use kea_nvim::input::Input;
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{EditorRoom, MOST_COPIED};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{self, Life, PaneId, Window, WorkerId};
+use kea_protocol::state::{
+    self, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText, Selection, Spot, Window,
+    WorkerId,
+};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
 use tokio::net::UnixStream;
@@ -30,6 +33,7 @@ use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
 use crate::nvim::{self, Nvim, Rows, Trouble, Viewed};
+use crate::person;
 use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
@@ -56,6 +60,16 @@ const WAIT: &str = "lua vim.wait(10000, function() return #vim.api.nvim_list_uis
 
 /// How long Neovim may take to start with the setup of the person, and to open a file.
 const START: Duration = Duration::from_secs(20);
+/// How long an agent waits for what it reads. Neovim can be busy with something of the person.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// The most bytes of one text that an agent gets. In JSON, a control character is up to 6.
+const MOST_READ: u64 = 64 << 10;
+
+const BUSY: &str = "Neovim is busy now, so nothing was read. Try again in a moment";
+const WAITS_FOR_PERSON: &str = "Neovim waits for a key of the person, such as the rest of a command or the \
+                                answer to a question, so nothing was read. Do not press one for them. Try \
+                                again in a moment";
+
 /// How long it may take to end after it said that it does.
 const QUIT: Duration = Duration::from_secs(5);
 /// The pause when its input buffer is full. Each try interrupts it as it runs the keys it has, and
@@ -227,6 +241,18 @@ struct Typing {
     since: Instant,
 }
 
+impl Typed {
+    /// Whether its pane must have the keys. A wheel or a move of the mouse goes to the pane under it, and
+    /// changes nothing else.
+    fn needs_focus(&self) -> bool {
+        match self {
+            Typed::Keys(_) | Typed::Text { .. } => true,
+            Typed::Mouse(mouse) => mouse.action == "press",
+            Typed::Room(_) => false,
+        }
+    }
+}
+
 impl Typing {
     /// `None`: a command, such as one of an agent.
     fn typist(&self) -> Option<&Arc<Stream>> {
@@ -236,14 +262,8 @@ impl Typing {
         }
     }
 
-    /// Whether its pane must have the keys. A wheel or a move of the mouse goes to the pane under it, and
-    /// changes nothing else.
     fn needs_focus(&self) -> bool {
-        match &self.typed {
-            Typed::Keys(_) | Typed::Text { .. } => true,
-            Typed::Mouse(mouse) => mouse.action == "press",
-            Typed::Room(_) => false,
-        }
+        self.typed.needs_focus()
     }
 
     fn refuse(self, refusal: Refusal) {
@@ -331,6 +351,26 @@ pub struct Picture {
     pub unsaved: bool,
     /// All that a client gets of it, when somebody asked for that.
     pub layers: Option<serde_json::Value>,
+}
+
+/// Some lines of a text as it is now.
+pub struct Passage {
+    pub holds: Holds,
+    pub unsaved: bool,
+    /// How many the whole text has.
+    pub lines: u64,
+    /// The last one that is in `text`.
+    pub last: u64,
+    pub text: String,
+    /// It ends before the lines do that somebody asked for.
+    pub cut: bool,
+}
+
+/// Which text to read.
+pub enum Which<'a> {
+    Pane(PaneId),
+    /// By any of these names.
+    File(&'a [Text]),
 }
 
 /// Why a file is not open.
@@ -549,10 +589,17 @@ impl Editor {
     fn learn(&self, nvim: &Nvim) {
         let shown = shown(nvim)
             .into_iter()
-            .map(|shown| (shown.pane, (shown.file, shown.unsaved)))
+            .map(|shown| {
+                let file = Some(shown.file).filter(|file| *file != Text::Utf8(String::new()));
+                let selection = shown.selection;
+                (
+                    shown.pane,
+                    (person::Shown { file, selection }, shown.unsaved),
+                )
+            })
             .collect();
         let (worker, program) = (&self.worker, self.program);
-        (self.core).learn(|model| model.editors_show(worker, program, &shown));
+        (self.core).learn(|model| model.editors_show(worker, program, shown));
         let panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
         nvim.keep_only(&panes);
     }
@@ -779,6 +826,57 @@ impl Editor {
         ))
     }
 
+    /// What the person sees in a pane.
+    pub async fn see(&self, pane: PaneId) -> Result<EditorView, Refusal> {
+        let args = vec![pane.0.into(), MOST_READ.into()];
+        let seen = self.asks_only("see", args).await?;
+        let editor = self.panes().into_iter().find(|(id, _)| *id == pane);
+        let folder = editor.and_then(|(_, editor)| editor.root);
+        view(pane, folder, &seen).map_or_else(makes_no_sense, Ok)
+    }
+
+    /// `None`: this Neovim did not load the file. The lines count from 1.
+    pub async fn read(
+        &self,
+        which: Which<'_>,
+        first: u64,
+        last: Option<u64>,
+    ) -> Result<Option<Passage>, Refusal> {
+        let (pane, names) = match which {
+            Which::Pane(pane) => (Value::from(pane.0), Vec::new()),
+            Which::File(names) => (Value::Nil, names.iter().cloned().map(path).collect()),
+        };
+        let last = last.map_or(Value::Nil, Value::from);
+        let args = vec![
+            pane,
+            Value::Array(names),
+            first.into(),
+            last,
+            MOST_READ.into(),
+        ];
+        match self.asks_only("read", args).await? {
+            Value::Nil => Ok(None),
+            read => passage(&read).map_or_else(makes_no_sense, |read| Ok(Some(read))),
+        }
+    }
+
+    /// Asks `editor.lua` for something that moves and changes nothing. The person can be in the middle of
+    /// something, and an agent must not end that to read.
+    async fn asks_only(&self, name: &str, args: Vec<Value>) -> Result<Value, Refusal> {
+        let asked = async {
+            let nvim = self.ready().await?;
+            nvim.lua(name, args).await.or_else(refused)
+        };
+        match timeout(PATIENCE, asked).await {
+            // It can also be silent, but that takes longer than this waits.
+            Ok(Err(refusal)) if refusal.reason == Reason::NoAnswer => {
+                refuse(Reason::NoAnswer, WAITS_FOR_PERSON)
+            }
+            Ok(answer) => answer,
+            Err(_) => refuse(Reason::NoAnswer, BUSY),
+        }
+    }
+
     // ---- Closing ----
 
     /// Closes the window of a pane, by the one rule: nothing that is not saved goes. Neovim looks and
@@ -806,7 +904,7 @@ impl Editor {
             }
             Some("unsaved") => Ok(Closing::Unsaved),
             Some("runs") => Ok(Closing::Runs),
-            _ => refuse(Reason::System, "Neovim gave an answer that makes no sense"),
+            _ => makes_no_sense(),
         }
     }
 
@@ -1188,6 +1286,10 @@ impl Shows {
             }
         };
         self.used(stream, None);
+        // Also when the window goes to a pane: it sends an input without a key then.
+        if typed.needs_focus() {
+            self.editor.core.person_types_in(self.pane);
+        }
         let reply = Reply::Stream(stream.clone(), len);
         self.editor.queue(self.pane, typed, reply);
     }
@@ -1312,6 +1414,7 @@ struct Shown {
     file: Text,
     size: (u16, u16),
     unsaved: bool,
+    selection: Option<Selection>,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -1331,9 +1434,127 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             file: file.into(),
             size: (cells(3)?, cells(4)?),
             unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
+            selection: entry.get(6).and_then(selection),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()
+}
+
+fn spot(value: &Value) -> Option<Spot> {
+    let [line, column, byte] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(Spot {
+        line: line.as_u64()?,
+        column: column.as_u64()?,
+        byte: byte.as_u64()?,
+    })
+}
+
+/// What `selection` of `editor.lua` gives, and more can come behind it.
+fn selection(value: &Value) -> Option<Selection> {
+    let [kind, start, end, ..] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(Selection {
+        kind: match kind.as_str()? {
+            "chars" => Selected::Chars,
+            "lines" => Selected::Lines,
+            "block" => Selected::Block,
+            _ => return None,
+        },
+        start: spot(start)?,
+        end: spot(end)?,
+    })
+}
+
+/// A text of Neovim, which can have bytes that are no UTF-8.
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(String::from_utf8_lossy(text.as_bytes()).into_owned()),
+        _ => None,
+    }
+}
+
+fn holds(kind: &Value, name: &Value) -> Option<Holds> {
+    let name = match name {
+        Value::String(name) => Text::from(OsString::from_vec(name.as_bytes().to_vec())),
+        _ => return None,
+    };
+    Some(match kind.as_str()? {
+        "file" => Holds::File { file: name },
+        "unnamed" => Holds::Unnamed,
+        "help" => Holds::Help { name },
+        "terminal" => Holds::Terminal { name },
+        _ => Holds::Other { name },
+    })
+}
+
+fn view(pane: PaneId, folder: Option<Text>, seen: &Value) -> Option<EditorView> {
+    let [
+        kind,
+        name,
+        unsaved,
+        mode,
+        cursor,
+        lines,
+        first,
+        last,
+        selected,
+    ] = seen.as_array()?.as_slice()
+    else {
+        return None;
+    };
+    let selected_text = || {
+        let more = selected.as_array()?;
+        Some(SelectedText {
+            range: selection(selected)?,
+            text: text(more.get(3)?)?,
+            cut: more.get(4)?.as_bool()?,
+        })
+    };
+    // `:help mode()`: the first letter says it, but for what comes after `d`.
+    let mode = match mode.as_str()? {
+        mode if mode.starts_with("no") => "operator",
+        mode => match mode.chars().next()? {
+            'n' => "normal",
+            'v' | 'V' | '\u{16}' => "visual",
+            's' | 'S' | '\u{13}' => "select",
+            'i' => "insert",
+            'R' => "replace",
+            'c' => "command",
+            't' => "terminal",
+            _ => "other",
+        },
+    };
+    Some(EditorView {
+        pane,
+        holds: holds(kind, name)?,
+        folder,
+        unsaved: unsaved.as_bool()?,
+        mode: mode.to_owned(),
+        cursor: spot(cursor)?,
+        lines: lines.as_u64()?,
+        in_view: InView {
+            first: first.as_u64()?,
+            last: last.as_u64()?,
+        },
+        selection: selected_text(),
+    })
+}
+
+fn passage(read: &Value) -> Option<Passage> {
+    let [kind, name, unsaved, lines, last, said, cut] = read.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(Passage {
+        holds: holds(kind, name)?,
+        unsaved: unsaved.as_bool()?,
+        lines: lines.as_u64()?,
+        last: last.as_u64()?,
+        text: text(said)?,
+        cut: cut.as_bool()?,
+    })
 }
 
 /// The size of the grid is the one of the pane, whatever Neovim's own layout says. All in one step,
@@ -1405,6 +1626,10 @@ fn path(file: Text) -> Value {
         Ok(text) => text.into(),
         Err(bytes) => Value::Binary(bytes.into_bytes()),
     }
+}
+
+fn makes_no_sense<T>() -> Result<T, Refusal> {
+    refuse(Reason::System, "Neovim gave an answer that makes no sense")
 }
 
 fn refused<T>(trouble: Trouble) -> Result<T, Refusal> {

@@ -63,6 +63,9 @@ pub struct State {
     /// Of each pane whose program says what it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<PaneStatus>,
+    /// The editor that agents see. `None`: the person used none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose
@@ -218,6 +221,106 @@ pub struct Editor {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsaved: bool,
     pub window: Window,
+}
+
+// ---- What agents see of an editor ----
+
+/// The editor pane with a file that had the keys of the person last, also while a terminal has them now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub pane: PaneId,
+    pub file: Text,
+    /// As it was when it last rested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub kind: Selected,
+    /// Of a block, `start` and `end` are two corners.
+    pub start: Spot,
+    /// The last character that is selected.
+    pub end: Spot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Selected {
+    Chars,
+    Lines,
+    Block,
+}
+
+/// A place in a text. All count from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spot {
+    pub line: u64,
+    /// In characters (Unicode code points).
+    pub column: u64,
+    /// The column in bytes of UTF-8.
+    pub byte: u64,
+}
+
+/// What a person sees in an editor pane now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorView {
+    pub pane: PaneId,
+    #[serde(flatten)]
+    pub holds: Holds,
+    /// The folder of the project that the editor is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Text>,
+    /// It has text that is not saved.
+    pub unsaved: bool,
+    /// `normal`, `insert`, `visual`, and so on.
+    pub mode: String,
+    pub cursor: Spot,
+    /// How many lines the text has.
+    pub lines: u64,
+    /// The first and the last line that the person sees.
+    pub in_view: InView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectedText>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InView {
+    pub first: u64,
+    pub last: u64,
+}
+
+/// What an editor pane has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Holds {
+    File {
+        file: Text,
+    },
+    /// A new text without a name.
+    Unnamed,
+    /// `name`: what Neovim calls it.
+    Help {
+        name: Text,
+    },
+    /// A terminal of Neovim's own.
+    Terminal {
+        name: Text,
+    },
+    /// What a plugin or Neovim made, such as a list of files.
+    Other {
+        name: Text,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedText {
+    #[serde(flatten)]
+    pub range: Selection,
+    pub text: String,
+    /// The text was too long, and ends before the selection does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// `Opening` becomes `Open`, and never the other way.

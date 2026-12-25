@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::model::{HIGHEST, Model};
+use crate::person::Person;
 
 /// Raise it with every change of the form, also a new field: an older Kea would drop a field that
 /// it does not know when it writes the file again. Not for one that may get lost, such as the place
@@ -118,6 +119,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     projects: Vec::new(),
                     workers: Vec::new(),
                     statuses: Vec::new(),
+                    person: Person::default(),
                 },
             };
             // Now, so that a disk that takes nothing is told at once.
@@ -165,6 +167,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         projects: file.projects.into_iter().map(Arc::new).collect(),
         workers: Vec::new(),
         statuses: Vec::new(),
+        person: Person::default(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {

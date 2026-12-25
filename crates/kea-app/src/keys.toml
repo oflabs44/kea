@@ -48,7 +48,7 @@ command = ["claude"]
 [[new_pane]]
 key = "p"
 name = "Pi"
-command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files.']
+command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files. When the person says this, here, or the selected code, "$KEA_BIN" editor show has what they see.']
 
 [[new_pane]]
 key = "t"

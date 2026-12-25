@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Agent, PaneId, Project, ProjectId, TabId, Worker, WorkerId};
+use kea_protocol::state::{Agent, EditorView, PaneId, Project, ProjectId, TabId, Worker, WorkerId};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
 use kea_term::Key;
@@ -406,6 +406,23 @@ impl Argument for Rows {
     }
 }
 
+/// Lines of a file.
+pub struct Lines(pub String);
+
+impl Argument for Lines {
+    fn kind() -> Kind {
+        Kind::Lines
+    }
+
+    fn read(value: Value) -> Option<Lines> {
+        from_json(value).map(Lines)
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+}
+
 /// What [`crate::layers`] makes.
 pub struct EditorPicture(pub Value);
 
@@ -465,6 +482,7 @@ arguments! {
     Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),
     Vec<Agent> => Kind::List(Box::new(Kind::WholeAgent)),
     Exit => Kind::Exit,
+    EditorView => Kind::EditorView,
     Vec<Process> => Kind::List(Box::new(Kind::Process)),
     Vec<Text> => Kind::Program,
     Environment => Kind::Environment,

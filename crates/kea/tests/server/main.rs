@@ -17,6 +17,7 @@ mod remote;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;
+mod sees;
 mod strange;
 mod streams;
 mod turns;
