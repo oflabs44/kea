@@ -1,4 +1,4 @@
-# 7. Kea's Neovim has its own setup
+# 8. Kea's Neovim has its own setup
 
 Status: direction by Oladayo on 25 December 2026: "that begs the question if to have kea's own separate neovim config, and not use plugins tht compete with kea, cos i dont want any terminal like stuff leaking into kea, i prefer to write my own plugin (neovim) if need be, since it is my own editor". Accepted with the pull request that added this record.
 
