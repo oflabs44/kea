@@ -47,7 +47,7 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 `kea editor diagnostics --file src/cart.rs` gives the errors and warnings of a file that an editor has open. Without `--file`, it is the whole project of the agent's pane: all files that its editors have open, and what a server told by itself of others. The first word says what the list is worth:
 
 - **fresh**: the servers were asked, and looked at exactly this text. An empty list is good.
-- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure.
+- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure: gopls and lua-language-server do not hear of a changed file that no editor has open.
 - **not known**: the list says nothing, also when it is empty. The reason is beside it, such as that no server runs.
 
 **After an agent changed a file, it asks again.** The command makes the editor read the file again, unless you have text there that is not saved: that text stays, and the answer says that the file on the disk is newer. It waits 10 seconds at most, or `--timeout`, and you go on typing meanwhile. Kea starts no editor of its own for this.

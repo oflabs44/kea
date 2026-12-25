@@ -132,6 +132,45 @@ fn the_empty_list_of_a_file_that_closed_is_no_answer() {
 }
 
 #[test]
+fn a_server_with_a_command_is_asked_and_its_first_part_is_not_all() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("a.asked", "good\n");
+        editors.edit("shop/a.asked", &[]);
+        for (text, count) in [
+            // It sends nothing of this one, because nothing changed.
+            ("still good\n", 0),
+            // It sends one, and the other one long after that.
+            ("ü漢 bad\nbad\n", 2),
+            ("good\n", 0),
+        ] {
+            fs::write(&path, text).unwrap();
+            let begun = Instant::now();
+            let (found, _) = editors.checks("a.asked", &[]);
+            assert_eq!(said(&found), is("fresh", count), "{text:?}");
+            assert!(begun.elapsed() < Duration::from_secs(5), "{text:?}");
+        }
+    });
+}
+
+#[test]
+fn a_change_makes_the_lists_of_other_files_old() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("lib.linked", "good\n");
+        editors.file("use.linked", "good\n");
+        editors.edit("shop/lib.linked", &[]);
+        editors.edit("shop/use.linked", &[]);
+        assert_eq!(said(&editors.checks("use.linked", &[]).0), is("settled", 0));
+        for (text, count) in [("breaks\n", 1), ("good\n", 0)] {
+            fs::write(&path, text).unwrap();
+            let (found, _) = editors.checks("use.linked", &[]);
+            assert_eq!(said(&found), is("settled", count), "{text:?}");
+        }
+    });
+}
+
+#[test]
 fn an_empty_list_is_never_good_without_an_answer_for_this_text() {
     on_each(|folder| {
         let editors = editors(folder);
