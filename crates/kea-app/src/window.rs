@@ -12,10 +12,9 @@ use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, Profile, ProgramStatus, Project,
     Reason, Register, Reported, Settings, Size, Tab, TabId, look::ReduceMotion,
 };
-use kea_nvim::command::CommandLine;
 use rune::text::{advance, measure};
 use rune::{
-    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, Key, KeyEvent, KeyboardDispatch,
     Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
     col, el, icon, row, spacer, text,
 };
@@ -38,7 +37,7 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{Choice, Lists, Owner, Panel, named};
+use crate::panel::{self, Choice, Home, Lists, Panel};
 use crate::running::{Running, What};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
@@ -51,6 +50,8 @@ const BLINK: f64 = 0.53;
 
 /// A frame waits so long for the answer of the program to a key. Without this, a frame with nothing new
 /// comes first, and the answer waits for the one after it.
+/// The height of a row that a command line offers, for a trackpad.
+const OFFER: f32 = 36.0;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
@@ -107,6 +108,8 @@ pub struct Window {
     composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
     typed_at: f64,
+    /// The part of a row that the wheel moved over the list of a command line.
+    turned: f32,
     is_lit: bool,
     /// A machine that still connects has done so for [`SLOW`].
     is_slow: bool,
@@ -573,11 +576,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Leader(Leader::Waits(before)) => {
             Some(leader::hints(&s.shortcuts.now, before, (w, h), theme))
         }
-        Hears::Leader(Leader::Off | Leader::Ended) => s.command(&shows).map(|(line, shows)| {
-            let owner = Owner::Neovim(line);
-            owner.view((w, h), &shows)
-        }),
-        Hears::Panel(panel) => Some(Owner::Kea(panel).view((w, h), &shows)),
+        Hears::Leader(Leader::Off | Leader::Ended) => None,
+        Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
         .w_full()
@@ -622,6 +622,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let places = s.zoomed(place(&layout, area), area);
     // They have their places in the window, and are cut at the edges of the tab.
     let floats = s.floats(&places.panes, area, &shows);
+    let cards = s.cards(&places.panes, (w, h), &shows);
     let panes = places.panes.iter();
     let panes = panes.map(|(pane, place)| {
         at(*place)
@@ -653,6 +654,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(active)
         .children(grabs)
         .child(at(area).clip_x().clip_y().children(floats))
+        .children(cards)
         .children(over)
 }
 
@@ -675,9 +677,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
-        Hears::Panel(panel) if panel.ignores(&event.key, press.is_repeat, tx.clock()) => {
-            return true;
-        }
+        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key) => return true,
         Hears::Panel(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
@@ -698,6 +698,8 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     match typed(event) {
         None => return false,
         Some(Typed::Copy) => s.copy(tx),
+        // Nobody holds a key to answer a question.
+        Some(Typed::Text(_) | Typed::Key(_)) if press.is_repeat && s.ignores(&event.key) => {}
         // A key that is still held from before chooses nothing.
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
@@ -764,6 +766,7 @@ impl Window {
             entered: None,
             composed: String::new(),
             typed_at: 0.0,
+            turned: 0.0,
             is_lit: true,
             is_slow: false,
         }
@@ -1163,19 +1166,7 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
-                Choice::Close(pane) => self.close(pane, [], tx),
-                Choice::CloseWith(panes, buffers, unsaved) => {
-                    if let [pane, others @ ..] = &panes[..] {
-                        let with: Vec<_> = others.iter().map(|pane| pane.id).collect();
-                        let more = [
-                            ("unsaved".to_owned(), json!(unsaved)),
-                            ("buffers".to_owned(), json!(buffers)),
-                            ("with".to_owned(), json!(with)),
-                        ];
-                        self.close(*pane, more, tx);
-                    }
-                }
-                Choice::Keep => {}
+                Choice::Close(pane) => self.close(pane, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
@@ -1216,7 +1207,7 @@ impl Window {
             let is_taken =
                 matches!(&end, End::Refused(refused) if refused.reason == Reason::NotEmpty);
             let why = match (&end, entry) {
-                (End::Goes(..) | End::AsksAgain(..), _) => None,
+                (End::Goes(..), _) => None,
                 (End::Refused(_), _) if is_taken => {
                     Some("Something else was started here first.".to_owned())
                 }
@@ -1240,15 +1231,6 @@ impl Window {
                 // A terminal says it already.
                 if self.empty.is_some() || !kept.is_empty() {
                     self.complain(&clean(&refused.why), now);
-                }
-                return;
-            }
-            End::AsksAgain(machine, panes, files, buffers) => {
-                if !kept.is_empty() {
-                    self.complain(INPUT_DROPPED, now);
-                }
-                if let Some(pane) = panes.first().map(|id| machine.on(*id)) {
-                    self.ask_unsaved(pane, panes, files, buffers, now);
                 }
                 return;
             }
@@ -1482,23 +1464,99 @@ impl Window {
         self.does(Did::Chose(choice), tx);
     }
 
-    /// The command line of the active pane, when the panel shows it, and what draws it.
-    fn command<'a>(&self, shows: &Shows<'a>) -> Option<(CommandLine, Shows<'a>)> {
-        let focus = self.focus()?;
-        let running = self.running.iter().find(|t| t.id == focus)?;
-        let What::Editor(editor) = &running.what else {
-            return None;
+    /// The questions of the editors, and the command line of the active one. `size`: of the window.
+    fn cards(
+        &self,
+        panes: &[(&kea_client::Pane, Rect)],
+        size: (f32, f32),
+        shows: &Shows,
+    ) -> Vec<El> {
+        let mut cards = Vec::new();
+        for (pane, place) in panes {
+            let id = self.on(pane);
+            let running = self.running.iter().find(|running| running.id == id);
+            // Without its connection nobody could close it.
+            let running = running.filter(|running| *running.contact() == Contact::Showing);
+            let Some((running, What::Editor(editor))) = running.map(|one| (one, &one.what)) else {
+                continue;
+            };
+            let is_active = Some(id) == self.focus();
+            let shows = self.shows(running, is_active, shows);
+            let home = Home {
+                place: *place,
+                window: size,
+                line: editor.sees(*place, shows.cell.1),
+                is_active,
+            };
+            if let Some(asked) = &editor.asked {
+                cards.extend(panel::question(asked, id, &home, &shows));
+            } else if let Some(line) = editor.command()
+                && is_active
+                && command::is_in_panel(&line)
+                && matches!(self.hears, Hears::Leader(_))
+            {
+                cards.push(panel::command_line(&line, &home, &shows));
+            }
+        }
+        cards
+    }
+
+    /// Whether a key that somebody still holds does nothing in the pane that has the keys.
+    fn ignores(&self, key: &Key) -> bool {
+        let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
+        let Some(What::Editor(editor)) = running.map(|running| &running.what) else {
+            return false;
         };
-        // Without its connection nobody could close it.
-        let is_there = *running.contact() == Contact::Showing;
-        let line = editor.command().filter(|_| is_there)?;
-        command::is_in_panel(&line).then(|| (line, self.shows(running, true, shows)))
+        let asked = editor.asked.as_ref();
+        asked.is_some_and(|asked| match key {
+            Key::Up | Key::Down | Key::Tab => false,
+            Key::Enter | Key::Escape => true,
+            _ => asked.ignores_repeats(),
+        })
+    }
+
+    /// Somebody clicked something over this pane.
+    pub fn click_pane(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        if let Some(tab) = self.at() {
+            self.click(tab, Some(pane), tx);
+        }
+    }
+
+    pub fn pick_answer(&mut self, pane: On<PaneId>, at: usize, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.pick(at, now);
+        }
+    }
+
+    pub fn hover_notes(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.hover_notes(is_there, now);
+        }
+    }
+
+    pub fn show_messages(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        match self.what(pane) {
+            Some(What::Editor(editor)) => editor.show_messages(),
+            _ => self.complain("This pane has no editor.", tx.clock()),
+        }
+    }
+
+    pub fn show_hidden(&mut self, pane: On<PaneId>, buffer: u64, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.show_hidden(buffer);
+        }
     }
 
     /// Somebody clicked beside the command line.
     pub fn leave_command(&mut self) {
+        let now = self.typed_at;
         if let Some(What::Editor(editor)) = self.focus().and_then(|pane| self.what(pane)) {
-            editor.send(Did::Key("escape".parse().expect("the name of a key")));
+            editor.send(Did::Key(kea_term::Key::ESCAPE), now);
         }
     }
 
@@ -1510,32 +1568,13 @@ impl Window {
         }
     }
 
-    /// Neovim has text that is not saved in these files, and somebody closes the panes with it.
-    fn ask_unsaved(
-        &mut self,
-        pane: On<PaneId>,
-        panes: Vec<PaneId>,
-        files: Vec<String>,
-        buffers: Vec<u64>,
-        now: f64,
-    ) {
-        let is_free = matches!(self.hears, Hears::Leader(_)) && !self.order.waits();
-        if self.focus() == Some(pane) && is_free {
-            let mut panes: Vec<_> = panes.into_iter().map(|id| pane.machine.on(id)).collect();
-            // The keys wait for the answer, which is for the first one.
-            panes.sort_by_key(|id| *id != pane);
-            let since = now;
-            self.find(Lists::Unsaved {
-                panes,
-                files,
-                buffers,
-                since,
-            });
-        } else if let Some(What::Editor(editor)) = self.what(pane) {
-            // The person is elsewhere, and a question there would take the keys.
-            let is = if files.len() == 1 { "is" } else { "are" };
-            editor.trouble()(format!("Not closed: {} {is} not saved.", named(&files)));
-        }
+    /// The wheel over that list goes through it, a row for each notch.
+    pub fn wheel_command(&mut self, event: &WheelEvent, tx: &mut Tx) {
+        let ticks = event.ticks.filter(|_| !event.precise);
+        self.turned -= ticks.unwrap_or(event.dy / OFFER);
+        let steps = self.turned.trunc();
+        self.turned -= steps;
+        self.step_command(steps as isize, tx);
     }
 
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
@@ -1548,20 +1587,12 @@ impl Window {
         self.hears = Hears::Leader(Leader::Off);
         match self.starts_in(pane) {
             true => self.does(Did::Chose(Choice::Close(pane)), tx),
-            false => self.close(pane, [], tx),
+            false => self.close(pane, tx),
         }
     }
 
-    /// `more`: the arguments that say what becomes of text that is not saved.
-    fn close(
-        &mut self,
-        pane: On<PaneId>,
-        more: impl IntoIterator<Item = (String, Value)>,
-        tx: &mut Tx,
-    ) {
-        let mut args = about(pane.id);
-        args.extend(more);
-        let answer = self.call("pane.close", pane.machine, Some(pane), args);
+    fn close(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        let answer = self.call("pane.close", pane.machine, Some(pane), about(pane.id));
         if self.focus() == Some(pane) {
             self.wait(To::Next, pane.machine, answer, tx);
         }
@@ -1607,7 +1638,7 @@ impl Window {
             }
             Action::Close => {
                 if let Some(pane) = focus {
-                    self.close(pane, [], tx);
+                    self.close(pane, tx);
                 }
             }
             Action::NewTab => {
@@ -1643,6 +1674,11 @@ impl Window {
                 }
             }
             Action::Copy => self.copy(tx),
+            Action::Messages => {
+                if let Some(pane) = focus {
+                    self.show_messages(pane, tx);
+                }
+            }
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
@@ -1776,9 +1812,15 @@ impl Window {
     fn send(&mut self, did: Did, tx: &mut Tx) {
         self.stop();
         if let Some(terminal) = self.focused() {
-            terminal.send(did);
+            let now = tx.clock();
+            terminal.send(did, now);
+            if let What::Editor(editor) = &terminal.what
+                && let Some(asked) = &editor.asked
+            {
+                tx.scroll_into_view(format!("choice-{}", asked.at));
+            }
             tx.hold_frame(ANSWER);
-            self.typed_at = tx.clock();
+            self.typed_at = now;
         }
     }
 
@@ -1822,11 +1864,6 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
-                Asks::Close {
-                    panes,
-                    files,
-                    buffers,
-                } => self.ask_unsaved(pane, panes, files, buffers, tx.clock()),
                 Asks::Copy(Register::Clipboard, text) => tx.copy(text),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -1860,7 +1897,10 @@ impl Window {
             }
         }
         let is_there = self.focus() == Some(pane) && !self.order.waits();
-        if let Some(What::Editor(editor)) = self.what(pane) {
+        if let Some(What::Editor(editor)) = self.what(pane)
+            // Neovim would take a click as an answer.
+            && editor.asked.is_none()
+        {
             editor.drag(spot, drag, tx.button(), is_there);
             tx.hold_frame(ANSWER);
         }
@@ -1913,7 +1953,7 @@ impl Window {
     /// Copies what is selected in the pane that has the keys.
     fn copy(&mut self, tx: &mut Tx) {
         match self.focused().map(|running| &mut running.what) {
-            Some(What::Editor(editor)) => editor.copy(),
+            Some(What::Editor(editor)) => editor.copy(tx.clock()),
             Some(What::Terminal(terminal)) => {
                 if let Some(text) = terminal.selected() {
                     tx.copy(text);
@@ -2232,10 +2272,19 @@ impl Window {
             let own = panes.iter().find(|(pane, _)| self.on(pane) == id);
             let is_active = Some(id) == self.focus();
             let shows = self.shows(running, is_active, shows);
-            let over = editor.over(own.map(|(_, place)| *place), area, &shows, is_active);
+            let over = editor.over(own.map(|(_, place)| *place), area, &shows);
+            let notes = own.and_then(|(_, own)| {
+                let own = Rect {
+                    x: own.x - area.x,
+                    y: own.y - area.y,
+                    ..*own
+                };
+                editor.notes(id, own, &shows)
+            });
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))
             }));
+            floats.extend(notes);
         }
         floats
     }
@@ -3139,41 +3188,6 @@ pub mod tests {
         }
         fake.frame();
         assert!(text.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_question_about_unsaved_text_takes_keys_only_from_its_own_pane() {
-        // The person can be elsewhere by the time the question comes.
-        for focus in [1, 2] {
-            let mut fake = fake_shop();
-            fake.has_editor(shop(&[], &[]), 1);
-            fake.window.update(|s, _| s.choose(HERE.on(PaneId(focus))));
-            fake.called();
-            fake.editors[0].1.wants_to_close(&[1], "a.rs");
-            fake.window.update(|s, tx| {
-                poll(s, 0.0, tx);
-            });
-            let chosen = fake.window.state.panel().map(|panel| {
-                // The one of the `:q` can still be held, and a second one can come before anybody reads.
-                let enter = |is_repeat, at| panel.ignores(&rune::Key::Enter, is_repeat, at);
-                assert!(enter(true, 9.0) && enter(false, 0.2) && !enter(false, 9.0));
-                panel.chosen().unwrap()
-            });
-            assert_eq!(chosen.is_some(), focus == 1);
-            let Some(chosen) = chosen else { continue };
-            fake.window.update(|s, tx| s.pick(chosen, tx));
-            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7], "with": [] });
-            assert_eq!(fake.called(), [("pane.close", args)]);
-            assert!(fake.window.state.panel().is_none());
-
-            // There is more text now, so it asks again, about all of it.
-            let files = ["a.rs", "b.rs"];
-            fake.did(json!({ "closed": "kept", "panes": [1], "files": files, "buffers": [7, 9] }));
-            let chosen = fake.window.state.panel().and_then(|panel| panel.chosen());
-            fake.window.update(|s, tx| s.pick(chosen.unwrap(), tx));
-            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7, 9], "with": [] });
-            assert_eq!(fake.called(), [("pane.close", args)]);
-        }
     }
 
     #[test]

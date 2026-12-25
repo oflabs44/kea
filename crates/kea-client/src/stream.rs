@@ -7,7 +7,6 @@ use kea_protocol::client::{
     Ask, EARLIER_ROWS, Earlier, EditorRoom, Register, StreamId, TELL_AFTER, Tell, WINDOW,
 };
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::PaneId;
 use kea_protocol::worker::{Exit, Size};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -37,13 +36,6 @@ pub enum Wish {
     Copy { register: Register, text: String },
     /// Say what is there, with [`Clipboard::give`]. Neovim waits for it, for 2 seconds at most.
     Paste { paste: u64, register: Register },
-    /// Ask the person what becomes of the text in these files, and then close the panes.
-    Close {
-        panes: Vec<PaneId>,
-        files: Vec<String>,
-        /// For the `buffers` of `pane.close`.
-        buffers: Vec<u64>,
-    },
 }
 
 pub struct Clipboard {

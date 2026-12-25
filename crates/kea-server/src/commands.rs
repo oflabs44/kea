@@ -14,8 +14,8 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId, ScreenState,
-    Selection, TabId, Worker, WorkerId, WorkerState,
+    Agent, Asked, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId,
+    ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
@@ -153,6 +153,17 @@ pub fn all() -> Registry {
         editor_mention,
     );
     servers::add(&mut all);
+    all.add_work(
+        "editor.answer",
+        "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
+         `pane press escape` leaves a question",
+        editor_answer,
+    );
+    all.add_work(
+        "editor.messages",
+        "Print what an editor said: the list of `:messages`, the newest at the end",
+        editor_messages,
+    );
     all.add_work(
         "pane.send",
         "Paste text into a terminal or an editor, as if somebody did it there. `--enter` presses Enter after it. \
@@ -611,6 +622,8 @@ fields! {
         unsaved: Option<bool>,
         /// What is typed so far in the command line of an editor, such as `:w`, or in its search, or a question and its answer. It is not in `screen`
         command_line: Option<String>,
+        /// The question that the editor asks the person, and what one can choose. `editor answer` answers it
+        question: Option<Asked>,
         /// What the editor shows while it waits for a key, such as a question. When this is there, the screen can be an old one. Without rows, Kea has no picture yet
         waits: Option<Rows>,
         /// All that a window draws an editor from, when `layers` asks for it
@@ -1015,6 +1028,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         mode: None,
         unsaved: None,
         command_line: None,
+        question: None,
         waits: None,
         layers: None,
     };
@@ -1027,6 +1041,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         rows: clean(picture.rows),
         waits: picture.waits.map(clean),
         command_line: picture.command_line.map(|line| kea_term::harmless(&line)),
+        question: picture.question.map(harmless),
         ..picture
     };
     let waiting = picture.waits.iter().flatten();
@@ -1050,7 +1065,18 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         }
     });
     let mut notices: Vec<_> = notices.collect();
-    if let (None, Some(line)) = (&picture.waits, &picture.command_line) {
+    if let Some(asked) = &picture.question {
+        let text = asked.text.lines().collect::<Vec<_>>().join(" ");
+        let choices = match asked.choices.is_empty() {
+            true => "One writes the answer".to_owned(),
+            false => format!("The choices: {}", asked.choices.join(" | ")),
+        };
+        notices.push(format!(
+            "The editor asks the person: {text} {choices}. Leave the answer to them, unless they want it from you: \
+             'kea editor answer <pane> {} <answer>'",
+            asked.number
+        ));
+    } else if let (None, Some(line)) = (&picture.waits, &picture.command_line) {
         notices.push(format!(
             "The command line is open, and not in this text: {line}"
         ));
@@ -1070,10 +1096,65 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         mode: Some(picture.mode),
         unsaved: picture.unsaved.then_some(true),
         command_line: picture.command_line,
+        question: picture.question,
         waits: picture.waits.map(Rows),
         layers: picture.layers.map(EditorPicture),
     };
     Ok(Answer { result, notices })
+}
+
+/// The text of a question can come from a file, so nothing in it reaches a terminal as a command.
+fn harmless(asked: Asked) -> Asked {
+    let rows = asked.text.lines().map(kea_term::harmless);
+    let choices = asked.choices.iter();
+    Asked {
+        number: asked.number,
+        text: rows.collect::<Vec<_>>().join("\n"),
+        choices: choices.map(|choice| kea_term::harmless(choice)).collect(),
+    }
+}
+
+fields! {
+    struct EditorAnswer {
+        /// The pane of the editor
+        pane: PaneRef,
+        /// The number of the question, from `editor show`. Another one that opened meanwhile gets no answer
+        question: u64,
+        /// One of the choices: its words or its number, from 1. Or the text, when the question wants one
+        answer: String,
+    }
+
+    struct EditorMessages {
+        /// The pane of the editor. Without one, the editor that the person used last
+        pane: Option<PaneRef>,
+    }
+
+    struct Messages {
+        /// What it said, one message after the other
+        text: Lines,
+    }
+}
+
+async fn editor_answer(core: Arc<Core>, args: EditorAnswer) -> Result<Answer<Nothing>, Refusal> {
+    let (pane, editor) = the_editor_of(&core, &args.pane).await?;
+    let answer = editor::Typed::Answer {
+        number: args.question,
+        answer: editor::Said::Words(args.answer),
+    };
+    editor.types(pane, answer).await?;
+    Ok(Nothing {}.into())
+}
+
+async fn editor_messages(
+    core: Arc<Core>,
+    args: EditorMessages,
+) -> Result<Answer<Messages>, Refusal> {
+    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
+    };
+    let (_, editor) = the_editor_of(&core, &pane).await?;
+    let text = Lines(editor.messages().await?);
+    Ok(Messages { text }.into())
 }
 
 /// Which editor pane an agent means that names none.

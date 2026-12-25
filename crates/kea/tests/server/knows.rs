@@ -44,6 +44,13 @@ impl Editors {
         (answer["diagnosis"].clone(), said)
     }
 
+    fn until_asked(&self, pane: &str, what: &str) {
+        eventually(what, || {
+            let shown = self.home.kea(&["editor", "show", pane, "--json"]);
+            String::from_utf8_lossy(&shown.stdout).contains(what)
+        });
+    }
+
     fn text(&self, name: &str) -> String {
         let file = format!("shop/{name}");
         let read = self.home.call(&["editor", "read", "--file", &file]);
@@ -222,6 +229,40 @@ fn a_file_that_cannot_be_read_again_keeps_its_text_and_its_list() {
 }
 
 #[test]
+fn a_file_that_changed_is_one_change_for_a_server_however_it_is_read_again() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("a.push", "good\n");
+        let pane = editors.edit("shop/a.push", &[]);
+        let hears = |what: &str| {
+            let mut heard = String::new();
+            eventually(what, || {
+                heard = editors.lua(&pane, "_G.heard");
+                heard == what
+            });
+            // Nothing more comes.
+            thread::sleep(Duration::from_millis(500));
+            assert_eq!(editors.lua(&pane, "_G.heard"), what);
+        };
+        hears("Open");
+        // Nobody asks, and Neovim reads it by itself.
+        fs::write(&path, "bad\n").unwrap();
+        hears("Open Change Save");
+        // An agent asks at the same time.
+        fs::write(&path, "bad\nbad\n").unwrap();
+        assert_eq!(said(&editors.checks("a.push", &[]).0), is("settled", 2));
+        hears("Open Change Save Change Save");
+        // The person takes the new file in the place of their own text.
+        editors.press(&pane, &["i", "x", "escape"]);
+        fs::write(&path, "good\n").unwrap();
+        editors.until_asked(&pane, "Take the new file");
+        editors.answer(&pane, "take the new file");
+        hears("Open Change Save Change Save Change Change Save");
+        assert_eq!(said(&editors.checks("a.push", &[]).0), is("settled", 0));
+    });
+}
+
+#[test]
 fn an_empty_list_is_never_good_without_an_answer_for_this_text() {
     on_each(|folder| {
         let editors = editors(folder);
@@ -282,30 +323,34 @@ fn text_that_is_not_saved_stays_and_the_newer_file_is_named() {
         let pane = editors.edit("shop/a.pull", &[]);
         editors.press(&pane, &["o", "b", "a", "d", "escape"]);
         fs::write(&path, "good\n").unwrap();
-        // Neovim 0.14 watches the file and asks the person at once. Their answer is theirs.
-        thread::sleep(Duration::from_millis(500));
-        let shown = editors.home.kea(&["capture", &pane, "--json"]).stdout;
-        if String::from_utf8(shown).unwrap().contains("W12") {
-            let file = ["--file", "shop/a.pull", "--timeout", "0"];
-            let words = [&["editor", "diagnostics", &editors.first], &file[..]].concat();
-            assert_eq!(editors.home.fails(&words).1, "no_answer");
-            // Of a project, the answer has what the others know, and says that this one is missing.
-            let words = ["editor", "diagnostics", &editors.first, "--timeout", "0"];
-            let (found, notices) = editors.asks(&words);
-            assert_eq!(said(&found["diagnosis"]), is("not_known busy", 0));
-            assert!(notices.contains("an editor did not answer"), "{notices}");
-            editors.press(&pane, &["o"]);
+        // In the middle of a command, this Neovim does not answer.
+        editors.press(&pane, &["g"]);
+        let file = ["--file", "shop/a.pull", "--timeout", "0"];
+        let words = [&["editor", "diagnostics", &editors.first], &file[..]].concat();
+        assert_eq!(editors.home.fails(&words).1, "no_answer");
+        // Of a project, the answer has what the others know, and says that this one is missing.
+        let words = ["editor", "diagnostics", &editors.first, "--timeout", "0"];
+        let (found, notices) = editors.asks(&words);
+        assert_eq!(said(&found["diagnosis"]), is("not_known busy", 0));
+        assert!(notices.contains("an editor did not answer"), "{notices}");
+        editors.press(&pane, &["escape"]);
+        // The person has to say what becomes of both, and an agent has its answer meanwhile.
+        editors.until_asked(&pane, "Take the new file");
+        for is_open in [true, false] {
+            let (found, notices) = editors.checks("a.pull", &[]);
+            assert_eq!(said(&found), is("fresh", 2));
+            let file = &found["files"][0];
+            assert_eq!(
+                (&file["unsaved"], &file["disk"]),
+                (&json!(true), &json!("newer"))
+            );
+            assert!(notices.contains("newer on the disk"), "{notices}");
+            if is_open {
+                editors.answer(&pane, "keep mine");
+            }
         }
-        let (found, notices) = editors.checks("a.pull", &[]);
-        assert_eq!(said(&found), is("fresh", 2));
-        let file = &found["files"][0];
-        assert_eq!(
-            (&file["unsaved"], &file["disk"]),
-            (&json!(true), &json!("newer"))
-        );
-        assert!(notices.contains("newer on the disk"), "{notices}");
         assert_eq!(editors.text("a.pull"), "bad\nbad");
-        // Nothing asks the person, now or later.
+        // Nothing asks the person again.
         assert!(rows(&editors.home.call(&["capture", &pane]))[1].contains("bad"));
         // They take it back, and the next question reads the file.
         editors.press(&pane, &["u"]);

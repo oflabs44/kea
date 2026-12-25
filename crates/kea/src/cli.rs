@@ -1068,6 +1068,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Rows => "rows".to_owned(),
         Kind::EditorPicture => "layers".to_owned(),
         Kind::EditorView => "editor".to_owned(),
+        Kind::Asked => "question".to_owned(),
         Kind::Diagnosis => "diagnosis".to_owned(),
         Kind::Places => "places".to_owned(),
         Kind::Lines => "lines".to_owned(),
@@ -1153,6 +1154,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
                 serde_json::from_value(value.clone()).ok().map(tree)
             }
             (Kind::EditorView, Some(value)) => serde_json::from_value(value.clone()).ok().map(view),
+            (Kind::Asked, Some(value)) => {
+                (serde_json::from_value(value.clone()).ok()).map(|asked| question(&asked))
+            }
             (Kind::Diagnosis, Some(value)) => {
                 serde_json::from_value(value.clone()).ok().map(diagnosis)
             }
@@ -1289,7 +1293,10 @@ fn view(view: EditorView) -> String {
         view.lines,
         clean(&view.mode)
     );
-    if let Some(line) = &view.command_line {
+    // The line of a question is the same question again.
+    if let Some(asked) = &view.question {
+        text += &question(asked);
+    } else if let Some(line) = &view.command_line {
         text += &format!("command line: {}\n", clean(line));
     }
     if let Some(selected) = view.selection {
@@ -1297,6 +1304,16 @@ fn view(view: EditorView) -> String {
         text += &lines_of(&selected.text);
     }
     text
+}
+
+/// Such as `asks (question 3): Save a.txt?`, and a line for each choice.
+fn question(asked: &kea_client::Asked) -> String {
+    let text: Vec<_> = asked.text.lines().map(clean).collect();
+    let mut all = format!("asks (question {}): {}\n", asked.number, text.join("\n  "));
+    for (at, choice) in asked.choices.iter().enumerate() {
+        all += &format!("  {}. {}\n", at + 1, clean(choice));
+    }
+    all
 }
 
 /// The word comes first, because an empty list says nothing without it.

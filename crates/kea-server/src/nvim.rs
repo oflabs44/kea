@@ -10,11 +10,12 @@ use std::time::Duration;
 use kea_nvim::command::{HISTORY, MATCHES, TYPES};
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
-use kea_nvim::view::{Follower, View};
+use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
+use kea_nvim::view::{Draws, Follower, View};
 use kea_nvim::{Value, field};
-use kea_protocol::client::{Cells, Draws, EditorRoom, Event, MOST_COPIED, Register};
+use kea_protocol::client::{self, Cells, EditorRoom, Event, MOST_COPIED, Register};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::PaneId;
+use kea_protocol::state::{Asked, PaneId};
 use kea_protocol::worker::{Place, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -32,6 +33,9 @@ const STILL_SILENT: Duration = Duration::from_millis(20);
 const LOOK: Duration = Duration::from_millis(100);
 /// How long a client may take to say what is in its clipboard. Neovim does nothing else meanwhile.
 const PASTE: Duration = Duration::from_secs(2);
+
+/// The pause between two events with notes. A plugin can say something without end.
+const NOTES: Duration = Duration::from_millis(100);
 
 const ENDED: &str = "Neovim has ended";
 
@@ -79,6 +83,8 @@ struct Shared {
     drawn: Mutex<Drawn>,
     /// The panes that a person closes with a command of Neovim.
     quits: mpsc::UnboundedSender<Quit>,
+    /// Some client does not have the last notes yet.
+    late: Notify,
     /// The requests of Neovim for a clipboard that wait for this client.
     pastes: Mutex<BTreeMap<u32, Arc<Stream>>>,
     /// Neovim can have begun or stopped to wait for a key, which it does not say.
@@ -90,13 +96,24 @@ struct Shared {
     is_silent: AtomicBool,
 }
 
-/// A command such as `:q`, which a person typed in `pane`, and which `editor.lua` leaves to Kea.
-pub struct Quit {
-    pub pane: PaneId,
-    /// It is for each pane of the tab that has this Neovim (`:qa`).
-    pub all: bool,
-    /// Text that is not saved goes (`!`).
-    pub drops: bool,
+/// What `editor.lua` leaves to Kea of the commands that close panes.
+pub enum Quit {
+    /// A person typed one, such as `:q`.
+    Typed {
+        pane: PaneId,
+        /// It is for each pane of the tab that has this Neovim (`:qa`).
+        all: bool,
+        /// Text that is not saved goes (`!`).
+        drops: bool,
+    },
+    /// The person said what becomes of the text in these panes.
+    Answered {
+        panes: Vec<PaneId>,
+        /// The text that the question named.
+        buffers: Vec<u64>,
+        /// Else it goes.
+        saves: bool,
+    },
 }
 
 /// What Neovim draws, and who sees it.
@@ -107,6 +124,10 @@ struct Drawn {
     events: Vec<Value>,
     waits: bool,
     rows: Rows,
+    /// `editor.lua` says when the command ended that writes something now.
+    awaits_end: bool,
+    /// The number of the last question that somebody answered.
+    answered: u64,
     /// Whoever used this Neovim last is at the end.
     clients: Vec<Client>,
     /// The client that the last input came from. `None`: from a command, such as one of an agent.
@@ -128,8 +149,7 @@ struct Client {
     pane: PaneId,
     /// `None`: it only looks.
     room: Option<EditorRoom>,
-    /// It draws the command line, and asks about text that is not saved.
-    draws_command: bool,
+    draws: Draws,
     has: Has,
     clipboard: Gives,
     /// How many bytes were made for it.
@@ -181,6 +201,7 @@ impl Nvim {
             }),
             drawn: Mutex::default(),
             quits,
+            late: Notify::new(),
             pastes: Mutex::default(),
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
@@ -235,6 +256,49 @@ impl Nvim {
         line.map(|line| line.whole())
     }
 
+    /// What it asks now. Nobody gets two answers to one question.
+    pub fn question(&self) -> Option<Question> {
+        let drawn = lock(&self.shared.drawn);
+        let question = drawn.screen.question()?;
+        let is_choice = matches!(question.answer, Answer::Choice { .. });
+        (!is_choice || question.number > drawn.answered).then_some(question)
+    }
+
+    /// For a person or an agent who has no window.
+    pub fn asked(&self, pane: PaneId) -> Option<Asked> {
+        let is_current = {
+            let drawn = lock(&self.shared.drawn);
+            drawn.pane(&self.said.borrow(), pane).is_current
+        };
+        let question = self.question().filter(|_| is_current)?;
+        let choices = match question.answer {
+            Answer::Choice { choices, .. } => choices.into_iter().map(|one| one.label).collect(),
+            Answer::Text { .. } => Vec::new(),
+        };
+        Some(Asked {
+            number: question.number,
+            text: question.says,
+            choices,
+        })
+    }
+
+    pub fn answers(&self, question: u64) {
+        lock(&self.shared.drawn).answered = question;
+    }
+
+    /// The next key goes to Neovim, so what it said before is old.
+    pub fn forget(&self) {
+        lock(&self.shared.drawn).screen.typed();
+    }
+
+    /// Whether this client draws questions, so that its keys are never the answer to one with choices.
+    pub fn draws_questions(&self, stream: &Arc<Stream>) -> bool {
+        let mut drawn = lock(&self.shared.drawn);
+        drawn
+            .client(stream)
+            .is_some_and(|client| client.draws.messages)
+    }
+
     /// Whether its whole screen must be asked for this size now.
     pub fn asks_size(&self, size: (u16, u16)) -> bool {
         std::mem::replace(&mut *lock(&self.shared.asked), size) != size
@@ -263,14 +327,17 @@ impl Nvim {
         stream: Arc<Stream>,
         pane: PaneId,
         room: Option<EditorRoom>,
-        draws: &[Draws],
+        draws: &[client::Draws],
     ) -> Viewed {
         let mut drawn = lock(&self.shared.drawn);
         drawn.clients.push(Client {
             stream: stream.clone(),
             pane,
             room,
-            draws_command: draws.contains(&Draws::CommandLine),
+            draws: Draws {
+                command_line: draws.contains(&client::Draws::CommandLine),
+                messages: draws.contains(&client::Draws::Messages),
+            },
             has: Has::Nothing,
             clipboard: Gives::Asked,
             at: 0,
@@ -313,26 +380,22 @@ impl Nvim {
             ..drawn.pane(&self.said.borrow(), pane)
         };
         let mut client = Follower::default();
-        client.push(&View::new(id, true).picture(&drawn.screen, pane))?;
+        client.push(
+            &View::new(
+                id,
+                Draws {
+                    command_line: true,
+                    messages: true,
+                },
+            )
+            .picture(&drawn.screen, pane),
+        )?;
         Ok(client)
     }
 
-    /// Asks the person who typed last what becomes of this text. `false`: nobody is there who could answer.
-    pub fn ask_to_close(&self, panes: Vec<PaneId>, texts: Vec<(u64, String)>) -> bool {
-        let Some(person) = self.shared.person() else {
-            return false;
-        };
-        let draws = (lock(&self.shared.drawn).client(&person)).is_some_and(|one| one.draws_command);
-        if draws {
-            let (buffers, files) = texts.into_iter().unzip();
-            person.say(Event::CloseWanted {
-                stream: person.id,
-                panes,
-                files,
-                buffers,
-            });
-        }
-        draws
+    /// Whether the last input came from a person, who can answer.
+    pub fn has_person(&self) -> bool {
+        self.shared.person().is_some()
     }
 
     /// Ends the streams of the panes that are gone.
@@ -379,6 +442,18 @@ impl Nvim {
             }
             if std::mem::replace(&mut drawn.waits, waits) != waits && drawn.events.is_empty() {
                 drawn.publish(&self.said.borrow(), &[]);
+            }
+        }
+    }
+
+    /// Gives the clients the notes that came too soon after others. It never ends.
+    pub async fn give_notes(&self) {
+        loop {
+            self.shared.late.notified().await;
+            sleep(NOTES).await;
+            let mut drawn = lock(&self.shared.drawn);
+            if drawn.events.is_empty() && drawn.publish(&self.said.borrow(), &[]) {
+                self.shared.late.notify_one();
             }
         }
     }
@@ -434,14 +509,10 @@ impl Nvim {
         Ok(matches!(name, Some("r" | "rm")))
     }
 
-    /// Whether it shows a message that is longer than its rows, and any key ends that. While it shows only a part of
-    /// one, the keys go through it (`rm`).
-    pub async fn shows_long_message(&self) -> Result<bool, Trouble> {
-        if !self.screen(Screen::is_long_message) {
-            return Ok(false);
-        }
+    /// Whether it waits for one key that answers a question.
+    pub async fn asks_key(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
-        Ok(field(&mode, "mode").and_then(Value::as_str) == Some("r"))
+        Ok(field(&mode, "mode").and_then(Value::as_str) == Some("r?"))
     }
 
     /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
@@ -516,7 +587,17 @@ impl Shared {
                 drawn.events.extend(args);
                 if is_whole {
                     let events = std::mem::take(&mut drawn.events);
-                    drawn.publish(&tell.borrow(), &events);
+                    if drawn.publish(&tell.borrow(), &events) {
+                        self.late.notify_one();
+                    }
+                    let ran = events.iter().filter_map(history);
+                    for args in ran {
+                        self.lua("messages_page", vec![args.clone()]);
+                    }
+                    if drawn.screen.has_output() && !std::mem::replace(&mut drawn.awaits_end, true)
+                    {
+                        self.lua("say_end", vec![]);
+                    }
                     if !drawn.clients.is_empty() {
                         self.look.notify_one();
                     }
@@ -536,22 +617,49 @@ impl Shared {
                 drawn.screen.redraw(std::slice::from_ref(&event));
                 drawn.events.push(event);
             }
-            Message::Notice { name, args } if [TYPES, HISTORY, MATCHES].contains(&&name[..]) => {
+            Message::Notice { name, args }
+                if [TYPES, HISTORY, MATCHES, PROGRESS, SECRET, REFUSES].contains(&&name[..]) =>
+            {
                 let event = Value::Array(vec![name.into(), args.into()]);
                 let mut drawn = lock(&self.drawn);
                 drawn.screen.redraw(&[event]);
-                if drawn.events.is_empty() {
-                    drawn.publish(&tell.borrow(), &[]);
+                if drawn.events.is_empty() && drawn.publish(&tell.borrow(), &[]) {
+                    self.late.notify_one();
+                }
+            }
+            // The command that wrote something ended.
+            Message::Notice { name, .. } if name == "kea_end" => {
+                let mut drawn = lock(&self.drawn);
+                drawn.awaits_end = false;
+                if let Some(pieces) = drawn.screen.take_list() {
+                    let pieces = pieces.into_iter();
+                    let pieces = pieces
+                        .map(|piece| Value::Array(vec![piece.text.into(), piece.group.into()]));
+                    self.lua("page", vec![Value::Array(pieces.collect())]);
+                } else if drawn.events.is_empty() && drawn.publish(&tell.borrow(), &[]) {
+                    self.late.notify_one();
                 }
             }
             Message::Notice { name, args } if name == "kea_quit" => {
                 if let [pane, all, drops] = args.as_slice()
                     && let Some(pane) = pane.as_u64()
                 {
-                    let _ = self.quits.send(Quit {
+                    let _ = self.quits.send(Quit::Typed {
                         pane: PaneId(pane),
                         all: all.as_bool() == Some(true),
                         drops: drops.as_bool() == Some(true),
+                    });
+                }
+            }
+            Message::Notice { name, args } if name == "kea_close" => {
+                if let [panes, buffers, saves] = args.as_slice()
+                    && let (Some(panes), Some(buffers)) = (panes.as_array(), buffers.as_array())
+                {
+                    let panes = panes.iter().filter_map(Value::as_u64).map(PaneId);
+                    let _ = self.quits.send(Quit::Answered {
+                        panes: panes.collect(),
+                        buffers: buffers.iter().filter_map(Value::as_u64).collect(),
+                        saves: saves.as_bool() == Some(true),
                     });
                 }
             }
@@ -564,6 +672,11 @@ impl Shared {
             }
             Message::Notice { .. } | Message::Other => {}
         }
+    }
+
+    /// Calls a function of `editor.lua` that gives nothing. Neovim does it when it waits for the next key.
+    fn lua(&self, name: &str, args: Vec<Value>) {
+        let _ = self.out.send(rpc::notice("nvim_exec_lua", lua(name, args)));
     }
 
     // ---- The clipboard ----
@@ -643,6 +756,14 @@ impl Drop for Shared {
     }
 }
 
+/// The entries of `:messages`, when somebody asked for them.
+fn history(event: &Value) -> Option<&Value> {
+    let [name, call, ..] = event.as_array()?.as_slice() else {
+        return None;
+    };
+    (name.as_str() == Some("msg_history_show")).then(|| call.as_array()?.first())?
+}
+
 fn register(name: Option<&Value>) -> Register {
     match name.and_then(Value::as_str) {
         Some("*") => Register::Selection,
@@ -675,8 +796,10 @@ impl Drawn {
         }
     }
 
-    /// Gives each client what changed for it. `events`: those since the last time.
-    fn publish(&mut self, said: &Said, events: &[Value]) {
+    /// Gives each client what changed for it. `events`: those since the last time. `true`: some client gets its notes
+    /// later.
+    fn publish(&mut self, said: &Said, events: &[Value]) -> bool {
+        let mut is_late = false;
         if let Some([panes, current, ..]) = said.as_deref()
             && let (Some(panes), Some(current)) = (panes.as_array(), current.as_u64())
         {
@@ -696,10 +819,12 @@ impl Drawn {
                         client.at += bytes.len() as u64;
                         client.stream.output(at, bytes);
                     }
+                    is_late |= view.owes_notes();
                 }
             }
         }
         self.clients = clients;
+        is_late
     }
 
     fn client(&mut self, stream: &Arc<Stream>) -> Option<&mut Client> {
@@ -720,7 +845,7 @@ impl Drawn {
 
 impl Client {
     fn give_picture(&mut self, screen: &Screen, pane: Pane) {
-        let mut view = View::new(self.pane.0, self.draws_command);
+        let mut view = View::new(self.pane.0, self.draws);
         let picture = view.picture(screen, pane);
         self.has = Has::Picture(Box::new(view));
         let cells = |n: usize| u16::try_from(n).ok().and_then(NonZeroU16::new);

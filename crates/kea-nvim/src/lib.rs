@@ -8,6 +8,7 @@ pub mod input;
 pub mod keys;
 pub mod rpc;
 pub mod screen;
+pub mod talk;
 pub mod view;
 
 pub use rmpv::Value;

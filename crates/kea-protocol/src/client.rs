@@ -67,9 +67,10 @@ pub struct EditorRoom {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Draws {
-    /// The command line and the search. It also asks the person about text that is not saved
-    /// ([`Event::CloseWanted`]).
+    /// The command line and the search.
     CommandLine,
+    /// What Neovim says, and each question.
+    Messages,
     /// From a newer client.
     #[serde(other)]
     Unknown,
@@ -413,17 +414,6 @@ pub enum Event {
         paste: u64,
         register: Register,
     },
-    /// The person typed a command that closes these panes, and there is text that is not saved. Ask what becomes of it,
-    /// and then close them with `pane.close` and its `unsaved`.
-    #[serde(rename = "editor.close_wanted")]
-    CloseWanted {
-        stream: StreamId,
-        panes: Vec<PaneId>,
-        /// The files with such text. An empty one has no name yet.
-        files: Vec<String>,
-        /// Their buffers. The answer repeats them, because by then there can be more.
-        buffers: Vec<u64>,
-    },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]
     Over {
@@ -604,6 +594,8 @@ pub enum Kind {
     EditorPicture,
     /// What a person sees in an editor: [`crate::state::EditorView`].
     EditorView,
+    /// A question of an editor: [`crate::state::Asked`].
+    Asked,
     /// What language servers found in files: [`crate::state::Diagnosis`].
     Diagnosis,
     /// Places in files: [`crate::state::Places`].

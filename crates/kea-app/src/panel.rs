@@ -1,11 +1,13 @@
-//! The one panel over the window: a field, and a list of what fits. An [`Owner`] says who has the field. With Kea, it
-//! finds a pane, also a hidden one, or an action by a few letters of its name, and goes to it or does it. With Neovim,
-//! it is the command line of an editor. Sizes and spaces are those of `docs/design/app.css`.
+//! The cards with a list. The [`Panel`] is over the window: it finds a pane, also a hidden one, or an action by a few
+//! letters of its name, and goes to it or does it. The [`command_line`] and the [`question`] of an editor are over its
+//! pane, and their keys go to Neovim. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::cmp::Reverse;
 
 use kea_client::{Pane, PaneId, ProgramStatus, Project, ProjectId, TabId};
-use kea_nvim::command::{CommandLine, List};
+use kea_nvim::command::{CommandLine, Kind, List};
+use kea_nvim::talk::Answer;
+use rune::text::measure;
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
@@ -14,22 +16,15 @@ use crate::agent::{self, Sign, word};
 use crate::command::{Action, COMMANDS};
 use crate::draw::rgb;
 use crate::editor::command;
+use crate::editor::talk::{Asked, is_replace};
 use crate::keys::{Typed, typed};
-use crate::layout::{LINE, Rect, place};
+use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
 use crate::shortcuts::Keys;
 use crate::terminal::Shows;
 use crate::theme::{ROUND, ROUND_ROW, SHADOW, Theme};
 use crate::window::Window;
-
-/// Who has the field, and so the keys.
-pub enum Owner<'a> {
-    /// The panel hears the keys, and looks through its own lines.
-    Kea(&'a Panel),
-    /// All keys go to Neovim. The panel shows what Neovim has: the text, and its completion or history.
-    Neovim(CommandLine),
-}
 
 /// The panel of Kea.
 pub struct Panel {
@@ -47,38 +42,6 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
-    /// What can become of text that is not saved. `panes` close with it.
-    Unsaved {
-        panes: Vec<On<PaneId>>,
-        /// An empty one has no name, so nobody can save it here.
-        files: Vec<String>,
-        /// Their buffers, for the answer.
-        buffers: Vec<u64>,
-        /// On the clock of the window.
-        since: f64,
-    },
-}
-
-/// What somebody types so soon after a question, in seconds, is no answer: nobody has read it yet.
-const UNREAD: f64 = 0.4;
-
-/// The end of a long name, which tells most, so that one still sees the rest of the question.
-fn short(name: &str) -> String {
-    match name.char_indices().nth_back(MOST_OF_NAME - 1) {
-        Some((at, _)) if at > 0 => format!("…{}", &name[at..]),
-        _ => name.to_owned(),
-    }
-}
-/// In characters.
-const MOST_OF_NAME: usize = 36;
-
-/// The files of a question or a notice, for a person.
-pub fn named(files: &[String]) -> String {
-    match files {
-        [one] if one.is_empty() => "The text without a file name".to_owned(),
-        [one] => short(one),
-        files => format!("{} files", files.len()),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,41 +66,12 @@ pub enum Choice {
     BringBack(On<PaneId>),
     /// The cross of this pane.
     Close(On<PaneId>),
-    /// These panes, with what becomes of the text in these buffers: `save` or `drop`.
-    CloseWith(Vec<On<PaneId>>, Vec<u64>, &'static str),
-    /// Nothing happens.
-    Keep,
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Act(Action),
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
-    if let Lists::Unsaved {
-        panes,
-        files,
-        buffers,
-        ..
-    } = lists
-    {
-        let line = |name: &str, place: &str, does| Line {
-            sign: None,
-            name: name.to_owned(),
-            status: None,
-            place: place.to_owned(),
-            finds: name.to_owned(),
-            does,
-        };
-        let with = |how| Choice::CloseWith(panes.clone(), buffers.clone(), how);
-        let save = line("Save and close", "", with("save"));
-        let drop = line("Close without saving", "", with("drop"));
-        let keep = line("Keep it open", "esc", Choice::Keep);
-        // An Enter never drops text.
-        return match &files[..] {
-            [one] if one.is_empty() => vec![keep, drop],
-            _ => vec![save, drop, keep],
-        };
-    }
     if let Lists::Hidden(On { machine, id }) = *lists {
         let mut works = works(machines);
         let Some((.., work)) = works.find(|(at, ..)| *at == machine) else {
@@ -282,17 +216,9 @@ const LINE_HEIGHT: f32 = 36.0;
 const MOST: usize = 9;
 
 impl Panel {
-    /// The key is not for it: the one that opened it is still held, a letter or the Enter of a `:q`, or a question
-    /// came while somebody typed.
-    pub fn ignores(&self, key: &Key, is_repeat: bool, now: f64) -> bool {
-        match (key, &self.lists) {
-            (Key::Text(_) | Key::Enter, Lists::Unsaved { since, .. }) if now < since + UNREAD => {
-                true
-            }
-            (Key::Text(_), _) => is_repeat && self.typed.text.is_empty(),
-            (Key::Enter, Lists::Unsaved { .. }) => is_repeat,
-            _ => false,
-        }
+    /// The letter that opened it is still held, and does nothing in it.
+    pub fn is_held(&self, key: &Key) -> bool {
+        matches!(key, Key::Text(_)) && self.typed.text.is_empty()
     }
 
     pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
@@ -333,8 +259,8 @@ impl Panel {
     }
 
     /// Over the window, which has this size.
-    fn view(&self, size: (f32, f32), theme: &Theme) -> El {
-        let (width, top) = place_in(size);
+    pub fn view(&self, size: (f32, f32), theme: &Theme) -> El {
+        let stand = in_window(size, WIDTH);
         let found = found(&self.lines, &self.typed.text);
         let list = match (found.is_empty(), &self.lists) {
             (true, lists) => {
@@ -343,7 +269,7 @@ impl Panel {
                     Lists::Everything => {
                         "Nothing has this name. Try a project, a tab, or a word such as split."
                     }
-                    Lists::Hidden(_) | Lists::Unsaved { .. } => "Nothing has this name.",
+                    Lists::Hidden(_) => "Nothing has this name.",
                 };
                 let says = text(says).font(theme.font).color(rgb(theme.quiet));
                 el().w_full().px(12.0).pt(8.0).pb(12.0).child(says)
@@ -351,13 +277,13 @@ impl Panel {
             (false, _) => {
                 let all = found.len() as f32 * LINE_HEIGHT;
                 let most = MOST as f32 * LINE_HEIGHT;
-                let room = size.1 - top - 2.0 * ROOM - FIELD - 16.0;
+                let room = stand.room - 2.0 * ROOM - FIELD;
                 let height = all.min(most).min(room.max(LINE_HEIGHT));
                 let lines = found.iter().enumerate();
                 let has_signs = self.lines.iter().any(|line| line.sign.is_some());
                 let lines = lines.map(|(at, line)| {
                     let is_chosen = at == self.at;
-                    line.view(at, is_chosen, has_signs, width, theme)
+                    line.view(at, is_chosen, has_signs, stand.width, theme)
                 });
                 let list = col().key("found").role("listbox").label("Found").w_full();
                 let list = list.h(height).children(lines);
@@ -367,7 +293,8 @@ impl Panel {
                 }
             }
         };
-        card(size, self.asks(), theme)
+        card(&stand, self.asks(), theme)
+            .key("panel")
             // Esc, and a click beside it.
             .modal(true, Window::close_panel)
             .child(self.field(theme))
@@ -378,30 +305,12 @@ impl Panel {
         match &self.lists {
             Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
             Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
-            Lists::Unsaved { files, .. } => match &files[..] {
-                [one] if one.is_empty() => {
-                    "This text has no file name. Close it without saving?".to_owned()
-                }
-                [one] => format!("Save {} before it closes?", short(one)),
-                [one, two]
-                    if !one.is_empty()
-                        && !two.is_empty()
-                        && one.chars().count() + two.chars().count() <= MOST_OF_NAME =>
-                {
-                    format!("Save {one} and {two} before they close?")
-                }
-                files => format!("Save {} files before they close?", files.len()),
-            },
         }
     }
 
     fn field(&self, theme: &Theme) -> El {
         let asks = self.asks();
-        // A question is not a hint, and a caret in it would say that one has to write.
-        let (color, caret) = match self.lists {
-            Lists::Unsaved { .. } if self.typed.text.is_empty() => (theme.ink, 0.0),
-            _ => (theme.quiet, 1.0),
-        };
+        let (color, caret) = (theme.quiet, 1.0);
         let font = TextStyle {
             weight: theme.font.weight,
             ..theme.question
@@ -455,26 +364,134 @@ impl Panel {
     }
 }
 
-/// The width of the panel, and its top edge, in a window of this size.
-fn place_in((w, h): (f32, f32)) -> (f32, f32) {
-    (WIDTH.min(w * 0.8), (h * TOP).round())
+/// Where a card stands, and the room from its top edge on.
+struct Stand {
+    x: f32,
+    top: f32,
+    width: f32,
+    room: f32,
+    over: Over,
 }
 
-/// The panel without what is in it. It has the same place for each owner.
-fn card(size: (f32, f32), label: String, theme: &Theme) -> El {
-    let (width, top) = place_in(size);
-    col()
-        .key("panel")
+/// Only what lies over the whole window has a shadow.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Window,
+    Pane,
+}
+
+/// The pane that a card of Neovim is for.
+pub struct Home {
+    pub place: Rect,
+    /// The size of the window.
+    pub window: (f32, f32),
+    /// The top and the bottom of the line that one must see.
+    pub line: Option<(f32, f32)>,
+    /// It has the keys.
+    pub is_active: bool,
+}
+
+/// A card in a pane stands so far from its edges, and from the line that it leaves free.
+const EDGE: f32 = 12.0;
+const BESIDE: f32 = 6.0;
+/// A narrower pane has no room for a card.
+const NARROW: f32 = 300.0;
+/// A question has fewer words than the panel.
+const QUESTION: f32 = 460.0;
+
+/// A command line, with the field and as many lines as the panel of Kea has.
+const COMMAND: Needs = Needs {
+    width: WIDTH,
+    height: FIELD + MOST as f32 * LINE_HEIGHT + 2.0 * ROOM,
+    least: FIELD + 4.0 * LINE_HEIGHT + 2.0 * ROOM,
+    free: FIELD + 2.0 * ROOM,
+    is_low: false,
+};
+
+/// What a card needs. All of it is in points.
+struct Needs {
+    width: f32,
+    /// With all that it can show.
+    height: f32,
+    /// A pane with less room than this has none for it.
+    least: f32,
+    /// From its top edge on: this part stands on the line of the cursor only when there is no other place. The rest
+    /// does so rather than get smaller.
+    free: f32,
+    /// It is about a place in the text, so it stands at the end of the pane.
+    is_low: bool,
+}
+
+/// In the middle of a window of this size.
+fn in_window((w, h): (f32, f32), widest: f32) -> Stand {
+    let (width, top) = (widest.min(w * 0.8), (h * TOP).round());
+    Stand {
+        x: ((w - width) / 2.0).round(),
+        top,
+        width,
+        room: h - top - 16.0,
+        over: Over::Window,
+    }
+}
+
+impl Home {
+    /// Over the middle of the pane, and wider or higher than it only when it has no room. The place is that of a card
+    /// with all that it can show, so that nothing moves while its list gets longer and shorter.
+    fn stand(&self, needs: &Needs) -> Stand {
+        let Rect { x, y, w, h } = self.place;
+        let (first, bottom) = (y + TITLE + EDGE, y + h - EDGE);
+        let has_room = w - 2.0 * EDGE >= NARROW && bottom - first >= needs.least;
+        let (over, (left, right), (first, bottom)) = match has_room {
+            true => (Over::Pane, (x + EDGE, x + w - EDGE), (first, bottom)),
+            false => {
+                let (w, h) = self.window;
+                (Over::Window, (EDGE, w - EDGE), (EDGE, h - EDGE))
+            }
+        };
+        let width = needs.width.min(right - left).floor();
+        let height = needs.height.min(bottom - first);
+        let last = bottom - height;
+        let usual = match needs.is_low {
+            true => last,
+            false => (y + h * TOP).clamp(first, last),
+        };
+        // The nearest place where so much of it leaves the line free.
+        let beside = |part: f32| {
+            let (from, to) = self.line?;
+            let places = [usual, from - BESIDE - part, to + BESIDE].into_iter();
+            places
+                .filter(|top| (first..=last).contains(top))
+                .filter(|top| *top >= to || top + part <= from)
+                .min_by(|a, b| (a - usual).abs().total_cmp(&(b - usual).abs()))
+        };
+        let top = beside(height).or_else(|| beside(needs.free));
+        let top = top.unwrap_or(usual).round();
+        Stand {
+            x: (x + (w - width) / 2.0).clamp(left, right - width).round(),
+            top,
+            width,
+            room: bottom - top,
+            over,
+        }
+    }
+}
+
+/// The panel, a command line, or a question, without what is in it.
+fn card(stand: &Stand, label: String, theme: &Theme) -> El {
+    let card = col()
         .role("dialog")
         .label(label)
         // The line is around it, as in the design.
-        .absolute(((size.0 - width) / 2.0).round() - LINE, top - LINE)
-        .w(width + 2.0 * LINE)
+        .absolute(stand.x - LINE, stand.top - LINE)
+        .w(stand.width + 2.0 * LINE)
         .padding(ROOM + LINE)
         .radius(ROUND)
         .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line))
-        .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
+        .border(LINE, rgb(theme.line));
+    match stand.over {
+        Over::Window => card.shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2)),
+        Over::Pane => card,
+    }
 }
 
 /// A line of the list.
@@ -493,26 +510,16 @@ fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
     }
 }
 
-impl Owner<'_> {
-    /// Over the window, which has this size.
-    pub fn view(&self, size: (f32, f32), shows: &Shows) -> El {
-        match self {
-            Owner::Kea(panel) => panel.view(size, shows.theme),
-            Owner::Neovim(line) => command_line(line, size, shows),
-        }
-    }
-}
-
-/// `shows`: that of the editor.
-fn command_line(line: &CommandLine, size: (f32, f32), shows: &Shows) -> El {
+/// The command line of Neovim, with its completion or history. All keys go to Neovim. `shows`: that of the editor.
+pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let theme = shows.theme;
-    let (width, top) = place_in(size);
+    let stand = home.stand(&COMMAND);
     let list = line.list.as_ref().filter(|list| !list.rows.is_empty());
     let all = list.map_or(0, |list| list.all);
     // It has its place from the start, so that the text does not move for it.
     let count = width_of("999 of 999", theme) + 8.0;
-    let cols = ((width - 2.0 * (ROOM + PAD) - count) / shows.cell.0) as usize;
-    let room = size.1 - top - 2.0 * ROOM - 16.0;
+    let cols = ((stand.width - 2.0 * (ROOM + PAD) - count) / shows.cell.0) as usize;
+    let room = stand.room - 2.0 * ROOM;
     let rows = (((room - FIELD) / 2.0 / shows.cell.1) as usize).max(2);
     let (typed, height) = command::text_of(line, cols.max(1), rows, shows);
     // One row is as high as the field of Kea.
@@ -539,12 +546,138 @@ fn command_line(line: &CommandLine, size: (f32, f32), shows: &Shows) -> El {
     let list = list.map(|list| {
         let lines = shown(list, most).map(|(at, says)| offer(list, at, says, shows));
         let all = col().role("listbox").label("Neovim offers").w_full();
-        all.children(lines)
+        all.on_wheel(|s: &mut Window, event, tx| {
+            s.wheel_command(&event, tx);
+            true
+        })
+        .children(lines)
     });
-    card(size, line.whole(), theme)
+    card(&stand, line.whole(), theme)
+        .key("command-line")
         .modal(true, Window::leave_command)
         .child(field)
         .children(list)
+}
+
+/// The question of Neovim in this pane. `None`: there is no room for it, and the keys are elsewhere.
+pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Option<El> {
+    let theme = shows.theme;
+    let says = &asked.question.says;
+    // What comes after the first line only explains it.
+    let (says, more) = says.split_once('\n').unwrap_or((says, ""));
+    let width = QUESTION.min(home.place.w - 2.0 * EDGE).max(NARROW);
+    let room = width - 2.0 * (ROOM + PAD);
+    let height = |says: &str, font, most: usize| match says.is_empty() {
+        true => 0.0,
+        false => {
+            let (_, height) = measure(says, &[], font, Some(room));
+            height.min(most as f32 * measure("M", &[], font, None).1)
+        }
+    };
+    let mut head = height(says, theme.question, 4) + 20.0;
+    if !more.is_empty() {
+        head += height(more, theme.font, 8) + 4.0;
+    }
+    let (all, least) = match &asked.question.answer {
+        Answer::Choice { choices, .. } => (
+            choices.len() as f32 * LINE_HEIGHT,
+            choices.len().min(MOST) as f32 * LINE_HEIGHT,
+        ),
+        Answer::Text { .. } => (LINE_HEIGHT, LINE_HEIGHT),
+    };
+    let height = head + least + 2.0 * ROOM;
+    let stand = home.stand(&Needs {
+        width,
+        height,
+        least: height,
+        free: height,
+        is_low: is_replace(&asked.question),
+    });
+    if stand.over == Over::Window && !home.is_active {
+        return None;
+    }
+    let list = match &asked.question.answer {
+        Answer::Choice { choices, .. } => {
+            let lines = choices.iter().enumerate().map(|(at, one)| {
+                let line = row()
+                    .key(format!("choice-{at}"))
+                    .role("option")
+                    .label(one.label.clone())
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.pick_answer(id, at, tx));
+                let label = text(one.label.clone()).font(theme.font);
+                let label = label.color(rgb(theme.ink));
+                let key = text(one.key.clone()).font(theme.key);
+                one_of(line, at == asked.at, theme)
+                    .child(label.grow(1.0).min_w(0.0).truncate())
+                    .child(key.color(rgb(theme.active)))
+            });
+            let height = least.min(stand.room - head - 2.0 * ROOM).max(LINE_HEIGHT);
+            let list = col().key("choices").role("listbox").label("Answers");
+            let list = list.w_full().h(height).children(lines);
+            match height < all {
+                true => list.scroll(ScrollSpec::default()),
+                false => list,
+            }
+        }
+        Answer::Text {
+            text,
+            at,
+            is_secret,
+        } => {
+            let shown = |text: &str| match is_secret {
+                true => "\u{2022}".repeat(text.chars().count()),
+                false => text.to_owned(),
+            };
+            let line = CommandLine {
+                before: Vec::new(),
+                kind: Kind::Question {
+                    prompt: String::new(),
+                },
+                at: shown(&text[..*at]).len(),
+                text: shown(text),
+                pending: None,
+                list: None,
+                matches: None,
+            };
+            let cols = ((stand.width - 2.0 * (ROOM + PAD)) / shows.cell.0) as usize;
+            let (typed, _) = command::text_of(&line, cols.max(1), 1, shows);
+            row()
+                .w_full()
+                .h(LINE_HEIGHT)
+                .px(PAD)
+                .items_center()
+                .radius(ROUND_ROW)
+                .fill(rgb(theme.selected).alpha(0.5))
+                .child(typed)
+        }
+    };
+    let head = col()
+        .w_full()
+        .h(head)
+        .px(PAD)
+        .pt(8.0)
+        .gap(4.0)
+        .child(
+            text(says.to_owned())
+                .font(theme.question)
+                .color(rgb(theme.ink))
+                .w_full()
+                .wrap()
+                .max_lines(4),
+        )
+        .children((!more.is_empty()).then(|| {
+            let more = text(more.to_owned())
+                .font(theme.font)
+                .color(rgb(theme.quiet));
+            more.w_full().wrap().max_lines(8)
+        }));
+    let card = card(&stand, asked.question.says.clone(), theme)
+        .key(format!("question-{}-{}", id.machine.0, id.id.0))
+        // A click here gives the pane the keys, and is not for the text below.
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
+        .child(head)
+        .child(list);
+    Some(card)
 }
 
 fn width_of(says: &str, theme: &Theme) -> f32 {
@@ -646,21 +779,6 @@ mod tests {
                 status(2, "done"),
             ],
         }
-    }
-
-    #[test]
-    fn a_question_about_a_long_name_is_still_a_question() {
-        let long = format!("docs/{}ä.txt", "Donaudampfschiff".repeat(9));
-        let files = vec![long];
-        let lists = Lists::Unsaved {
-            panes: Vec::new(),
-            files,
-            buffers: Vec::new(),
-            since: 0.0,
-        };
-        let asks = Panel::new(&[], lists, &Keys::read(START).unwrap()).asks();
-        assert!(asks.ends_with("schiffä.txt before it closes?"), "{asks}");
-        assert!(asks.chars().count() < 65, "{asks}");
     }
 
     fn written(lines: &[&Line]) -> Vec<String> {
@@ -787,5 +905,75 @@ mod tests {
             assert_eq!(names, expected, "{typed}");
         }
         assert_eq!(found(&lines, "").len(), lines.len());
+    }
+
+    const WINDOW: (f32, f32) = (1280.0, 900.0);
+
+    fn home(x: f32, w: f32, h: f32, line: Option<f32>) -> Home {
+        Home {
+            place: Rect { x, y: 50.0, w, h },
+            window: WINDOW,
+            line: line.map(|from| (from, from + 20.0)),
+            is_active: true,
+        }
+    }
+
+    fn asks(height: f32, is_low: bool) -> Needs {
+        Needs {
+            width: QUESTION,
+            height,
+            least: height,
+            free: height,
+            is_low,
+        }
+    }
+
+    #[test]
+    fn a_question_stands_in_its_pane_and_leaves_one_line_free_when_it_fits() {
+        for low in [true, false] {
+            for from in (100..820).step_by(20).map(|y| y as f32) {
+                let stand = home(100.0, 500.0, 800.0, Some(from)).stand(&asks(200.0, low));
+                assert!(stand.over == Over::Pane);
+                assert!(stand.x >= 100.0 && stand.x + stand.width <= 600.0);
+                assert!(stand.top >= 88.0 && stand.top + 200.0 <= 850.0, "{from}");
+                assert!(
+                    stand.top >= from + 20.0 || stand.top + 200.0 <= from,
+                    "{from}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_without_room_in_its_pane_stands_over_the_middle_of_it_as_far_as_the_window_goes() {
+        let middle = |x: f32, w: f32, needs: &Needs| {
+            let stand = home(x, w, 800.0, None).stand(needs);
+            assert!(stand.over == Over::Window);
+            assert!(stand.x >= EDGE && stand.x + stand.width <= WINDOW.0 - EDGE);
+            stand.x + stand.width / 2.0
+        };
+        assert_eq!(middle(700.0, 260.0, &asks(200.0, false)), 830.0);
+        assert_eq!(middle(500.0, 260.0, &COMMAND), 630.0);
+        // The pane is at the right edge.
+        assert_eq!(middle(1020.0, 260.0, &COMMAND), 1280.0 - EDGE - WIDTH / 2.0);
+        // Too low, and at the end of the window.
+        let mut low = home(300.0, 500.0, 120.0, None);
+        low.place.y = 780.0;
+        let stand = low.stand(&asks(200.0, false));
+        assert!(stand.over == Over::Window && stand.top + 200.0 <= WINDOW.1 - EDGE);
+    }
+
+    #[test]
+    fn the_list_of_a_command_is_never_cut_for_the_line_with_the_cursor() {
+        for h in [560.0, 700.0, 860.0] {
+            for from in (100..840).step_by(20).map(|y| y as f32) {
+                let stand = home(100.0, 800.0, h, Some(from)).stand(&COMMAND);
+                assert!(stand.room >= COMMAND.height, "{h} {from}");
+                let is_free = |part: f32| stand.top >= from + 20.0 || stand.top + part <= from;
+                assert!(is_free(COMMAND.free), "{h} {from}");
+                // With room for both, all of it stands beside the line.
+                assert!(h < 860.0 || is_free(COMMAND.height), "{h} {from}");
+            }
+        }
     }
 }

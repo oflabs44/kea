@@ -220,38 +220,44 @@ api.nvim_create_autocmd('LspDetach', {
 
 -- ---- The file on the disk ----
 
+-- What the file is now, to see whether it changed.
 local function on_disk(file)
   local stat = vim.uv.fs_stat(file)
   return stat and ('%d.%d %d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
+end
+function M.on_disk(buf)
+  return on_disk(api.nvim_buf_get_name(buf))
 end
 
 api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
   group = group,
   callback = function(event)
     if vim.bo[event.buf].buftype == '' and not vim.bo[event.buf].modified then
-      kept.disk[event.buf] = on_disk(api.nvim_buf_get_name(event.buf))
+      kept.disk[event.buf] = M.on_disk(event.buf)
     end
   end,
 })
 -- Neovim read a file again that somebody else changed. Then it tells the servers of a new text and of no save, and
 -- one that looks at a save, such as `cargo check` of rust-analyzer, would keep what it said of the old text.
+local function tell_saved(buf)
+  if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].modified then
+    return
+  end
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf })) do
+    local save = vim.tbl_get(client.server_capabilities, 'textDocumentSync', 'save')
+    if save then
+      local text = type(save) == 'table'
+        and save.includeText
+        and table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n') .. '\n'
+      local uri = uri_of(api.nvim_buf_get_name(buf))
+      client:notify('textDocument/didSave', { textDocument = { uri = uri }, text = text or nil }, buf)
+    end
+  end
+end
 api.nvim_create_autocmd('FileChangedShellPost', {
   group = group,
   callback = function(event)
-    local buf = event.buf
-    if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].modified then
-      return
-    end
-    for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf })) do
-      local save = vim.tbl_get(client.server_capabilities, 'textDocumentSync', 'save')
-      if save then
-        local text = type(save) == 'table'
-          and save.includeText
-          and table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n') .. '\n'
-        local uri = uri_of(api.nvim_buf_get_name(buf))
-        client:notify('textDocument/didSave', { textDocument = { uri = uri }, text = text or nil }, buf)
-      end
-    end
+    tell_saved(event.buf)
   end,
 })
 api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, {
@@ -264,17 +270,36 @@ api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, {
   end,
 })
 
--- Reads a file again that somebody changed, when that loses nothing. Neovim does it, with all that belongs to it
+-- Whether Neovim asks something in the middle of a command, such as `:s///c`. That goes on with the text that it began
+-- with, and would write an old line into a new text.
+local function is_asking()
+  return vim.fn.mode(1):find('^r') ~= nil or vim.list_contains({ '@', '-' }, vim.fn.getcmdtype())
+end
+
+-- Whether Neovim can read it now. If not, to read it again would empty the text.
+function M.can_read(buf)
+  return vim.uv.fs_access(api.nvim_buf_get_name(buf), 'R') == true
+end
+
+-- Takes the file in the place of the text, also when that is not saved. An undo brings the text back.
+function M.read_over(buf)
+  pcall(api.nvim_buf_call, buf, function()
+    vim.cmd('silent! edit!')
+  end)
+  tell_saved(buf)
+end
+
+-- Reads a file again that somebody changed, when that loses nothing. This is the only place that does it: for the
+-- questions of agents, and as soon as the file changes (`editor.lua`). Neovim does it, with all that belongs to it
 -- (undo, marks, the servers). Gives how the text stands to the disk: `same`, `newer` (the disk has another text, and
 -- this one is not saved), or `gone`.
-local function read_again(buf)
-  local was, is = kept.disk[buf], on_disk(api.nvim_buf_get_name(buf))
+function M.read_again(buf)
+  local was, is = kept.disk[buf], M.on_disk(buf)
   if not was or was == is then
     return 'same'
   elseif not is then
     return 'gone'
-  elseif vim.bo[buf].modified or not vim.uv.fs_access(api.nvim_buf_get_name(buf), 'R') then
-    -- `:edit` of a file that nobody may read would empty the text.
+  elseif vim.bo[buf].modified or not M.can_read(buf) or is_asking() then
     return 'newer'
   end
   local views = {}
@@ -288,9 +313,7 @@ local function read_again(buf)
   pcall(vim.cmd, 'silent! checktime ' .. buf)
   if kept.disk[buf] ~= is then
     -- Neovim asked the person before, and they kept the text that they had then.
-    pcall(api.nvim_buf_call, buf, function()
-      vim.cmd('silent! edit')
-    end)
+    M.read_over(buf)
   end
   if autoread ~= vim.bo[buf].autoread then
     vim.bo[buf].autoread = autoread
@@ -688,7 +711,7 @@ function M.diagnose(question, names, most, last)
   local disks = {}
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(buf) and is_file(buf) then
-      disks[buf] = read_again(buf)
+      disks[buf] = M.read_again(buf)
     end
   end
   for _, buf in ipairs(api.nvim_list_bufs()) do
@@ -845,7 +868,7 @@ function M.places(question, kind, names, line, column, most, last)
     end
   end
   tell(names)
-  local disk = read_again(buf)
+  local disk = M.read_again(buf)
   local asked = questions[question]
   local is_old = asked and asked.version ~= api.nvim_buf_get_changedtick(buf)
   for _, server in ipairs(asked and asked.servers or {}) do

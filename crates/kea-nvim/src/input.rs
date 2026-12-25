@@ -13,6 +13,15 @@ pub enum Input {
     Paste { text: String, is_last: bool },
     /// `["mouse", button, action, modifier, grid, row, column]`, as `nvim_input_mouse` has them.
     Mouse(Mouse),
+    /// `["answer", question, choice]`: one of the choices of a [`crate::talk::Question`], from 0, or nil for none.
+    Answer {
+        question: u64,
+        choice: Option<usize>,
+    },
+    /// `["messages"]`: shows the last messages as a list, as `:messages` does.
+    Messages,
+    /// `["show", buffer]`: shows the text of this buffer in the pane, as `:buffer` does.
+    Show(u64),
 }
 
 impl Input {
@@ -34,6 +43,13 @@ impl Input {
                 mouse.row.into(),
                 mouse.col.into(),
             ],
+            Input::Answer { question, choice } => vec![
+                "answer".into(),
+                (*question).into(),
+                choice.map_or(Value::Nil, |choice| (choice as u64).into()),
+            ],
+            Input::Messages => vec!["messages".into()],
+            Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
         };
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &Value::Array(value))
@@ -65,6 +81,15 @@ impl Input {
                 row: cell(5)?,
                 col: cell(6)?,
             }),
+            "answer" => Input::Answer {
+                question: parts.get(1)?.as_u64()?,
+                choice: match parts.get(2)? {
+                    Value::Nil => None,
+                    choice => Some(usize::try_from(choice.as_u64()?).ok()?),
+                },
+            },
+            "messages" => Input::Messages,
+            "show" => Input::Show(parts.get(1)?.as_u64()?),
             _ => return None,
         })
     }

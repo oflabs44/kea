@@ -13,6 +13,8 @@ pub enum Action {
     PreviousTab,
     /// Copies what is selected in the pane.
     Copy,
+    /// Shows what the editor of the pane said, as a list.
+    Messages,
     /// Opens the panel.
     Find,
     /// Opens the panel with the hidden panes of the project.
@@ -71,6 +73,11 @@ pub const COMMANDS: &[Command] = &[
     command("pane.split direction=up", "Split up", Action::Split(Up)),
     command("pane.zoom", "Zoom this pane", Action::Zoom),
     command("pane.copy", "Copy what is selected", Action::Copy),
+    command(
+        "editor.messages",
+        "Messages of this editor",
+        Action::Messages,
+    ),
     command("pane.close", "Close this pane", Action::Close),
     command("panel.hidden", "Bring back a hidden pane", Action::Hidden),
     command("tab.new", "New tab", Action::NewTab),

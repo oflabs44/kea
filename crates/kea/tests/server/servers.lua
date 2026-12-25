@@ -152,6 +152,9 @@ local function start(kind)
         return true, this
       end,
       notify = function(method, params)
+        if method:find('^textDocument/') then
+          _G.heard = (_G.heard or '') .. method:sub(#'textDocument/did' + 1) .. ' '
+        end
         if method == 'textDocument/didOpen' then
           changed(params.textDocument.uri, params.textDocument.text)
         elseif method == 'textDocument/didChange' then

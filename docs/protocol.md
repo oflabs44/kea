@@ -629,6 +629,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 | `folder` | The folder of the project. Not there for a file outside of all folders. |
 | `unsaved`, `mode` | `mode` is `normal`, `insert`, `replace`, `visual`, `select`, `operator` (after `d`), `command`, `terminal`, or `other` |
 | `command_line` | What is typed after `:`, `/`, or `?`, with that sign. Not there when none is open. |
+| `question` | What the editor asks the person: `number`, `text`, and `choices`. No choices: it wants a text. Not there when nothing is asked. `pane.capture` has it too. |
 | `cursor` | `line`, `column` in characters (Unicode code points), and `byte`, the column in bytes. All count from 1. |
 | `lines`, `in_view` | How many lines the text has, and the `first` and `last` one on the screen |
 | `selection` | Not there when nothing is selected. `kind`, `start`, and `end` as in `seen`, `text`, and `cut` |
@@ -638,6 +639,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
 
 **`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor pane that had the keys of the person last. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
+
+**`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
 
@@ -884,7 +887,7 @@ The output has the questions that a program asks its terminal, such as the place
 
 #### Streams of editors
 
-**`editor.attach` begins one,** with `stream`, `pane`, and `room`. It is a stream as above: the same kinds of frames, windows, and `stream.taken`, and the same rules for a slow client. It has a method of its own, because `stream.attach` promises the bytes of a terminal. `room` is what the client has for it, in cells: `size` of the pane, and `area` of the whole tab, each with `cols` and `rows`. Without it, the client only looks. `draws` is optional, and names what the client draws itself: `command_line`. A pane without an editor is refused with `no_editor`. An older server refuses the method with `unknown_message`.
+**`editor.attach` begins one,** with `stream`, `pane`, and `room`. It is a stream as above: the same kinds of frames, windows, and `stream.taken`, and the same rules for a slow client. It has a method of its own, because `stream.attach` promises the bytes of a terminal. `room` is what the client has for it, in cells: `size` of the pane, and `area` of the whole tab, each with `cols` and `rows`. Without it, the client only looks. `draws` is optional, and names what the client draws itself: `command_line`, `messages`. A pane without an editor is refused with `no_editor`. An older server refuses the method with `unknown_message`.
 
 | From the client | `params` | What |
 | --- | --- | --- |
@@ -897,18 +900,24 @@ The output has the questions that a program asks its terminal, such as the place
 | `stream.screen` | | **An empty picture begins here**, in the place of all before |
 | `editor.copied` | `stream`, `register`, `text` | Neovim copied this |
 | `editor.paste_wanted` | `stream`, `paste`, `register` | Neovim waits for the clipboard. Answer with `editor.pasted` and the same `paste`. |
-| `editor.close_wanted` | `stream`, `panes`, `files`, `buffers` | Somebody typed `:q` or the like, or has a mapping to it, and these files have text that is not saved. Ask the person, and then close the panes with one `pane.close`: its `pane` and `with`, `unsaved`, and the same `buffers`. It goes only to the client that typed last, when that one draws command lines. Without such a client, Neovim says E37 as always. |
 | `stream.taken`, `stream.input_dropped`, `stream.over` | | As for a terminal. `ended`: Neovim has ended. `no_answer`: Kea lost its connection to a Neovim that can still run, and tries again, so attach again. `no_such_pane`: the pane is gone. |
 
 **The output is Neovim's own `redraw` messages** ([MessagePack-RPC](https://neovim.io/doc/user/api-ui-events/), `ext_linegrid`, `ext_multigrid`, `ext_hlstate`), cut into frames anywhere. The whole picture is written as the same events, so one reader is enough: `kea_nvim::view::Follower`. Draw at each `flush`, and only then.
 
-- **It has what this pane shows:** the grid of its own window, the grid of the messages, and each float that stands on Neovim's whole screen or on this window. The windows of other panes are not in it. Of grid 1, the whole screen, only the size comes, because nobody sees its text. A grid that the pane does not show any more gets `grid_destroy`.
-- **One event is Kea's own:** `kea_pane` with `[grid, is_current, waits, records]`. `grid` is the one of the pane's own window, or nil when Kea has no picture of it yet. `is_current`: this pane has the keys of its Neovim. `waits`: Neovim waits for a key, and draws nothing until it comes. **Nil and `waits` together** mean that there is no picture until somebody ends what Neovim waits for, such as a command that was half typed when the server ended. Say so, and do not draw an empty pane. The grid of the messages can have the question. The keys work. `records` is the register that Neovim records the keys into (`q`), or an empty text.
+- **It has what this pane shows:** the grid of its own window, and each float that stands on Neovim's whole screen or on this window. The windows of other panes are not in it. Of grid 1, the whole screen, only the size comes, because nobody sees its text. A grid that the pane does not show any more gets `grid_destroy`.
+- **One event is Kea's own:** `kea_pane` with `[grid, is_current, waits, records]`. `grid` is the one of the pane's own window, or nil when Kea has no picture of it yet. `is_current`: this pane has the keys of its Neovim. `waits`: Neovim waits for a key, and draws nothing until it comes. **Nil and `waits` together** mean that there is no picture until somebody ends what Neovim waits for, such as a command that was half typed when the server ended. Say so, and do not draw an empty pane. The question can come as data or as rows, see below. The keys work. `records` is the register that Neovim records the keys into (`q`), or an empty text.
 - **Another one is `kea_folds`** with `[window, lines]`: how many lines each closed fold has that this window shows, from top to bottom. In the grid, such a fold is a row with the highlight `Folded`, and has only the text of its first line. The window is the second value of `win_pos` and `win_viewport`, there as an extension value.
-- **The command line is `kea_command`**, for a client that says in `draws` that it draws it: `[sign, prompt, in_command, text, at, pending, list, matches, has_more]`, whole each time it changes, and `[]` when it closes. `sign` is `:`, `/`, `?`, or `=` (after `Ctrl+R =`; `in_command`: over a command). `at` is the place of the cursor in the bytes of `text`. `pending` is the sign of a key that Neovim waits for, such as `"`. `list` is nil or `[source, all, before, chosen, rows]`: what can take the place of the text, from the `completion` of Neovim or the `history`, at most 50 rows around the chosen one. `matches` is how many places have what one searches. It comes only when a person sees it: a mapping that types a whole command sends nothing. Its keys go to the pane as all others.
-- **Another client gets the command line as rows of the messages**, as Neovim draws it. So do all clients with a question (`input()`, `confirm()`, `:s///c`).
+- **The command line is `kea_command`**, for a client that says in `draws` that it draws it: `[sign, prompt, in_command, text, at, pending, list, matches, has_more, before]`, whole each time it changes, and `[]` when it closes. `sign` is `:`, `/`, `?`, or `=` (after `Ctrl+R =`; `in_command`: over a command). `at` is the place of the cursor in the bytes of `text`. `pending` is the sign of a key that Neovim waits for, such as `"`. `list` is nil or `[source, all, before, chosen, rows]`: what can take the place of the text, from the `completion` of Neovim or the `history`, at most 50 rows around the chosen one. `matches` is how many places have what one searches. It comes only when a person sees it: a mapping that types a whole command sends nothing. Its keys go to the pane as all others.
+  `before`, the last value, has the lines before it of a command that takes several, such as `:function`.
+- **What Neovim says and asks is `kea_notes`, `kea_question`, and `kea_foot`**, for a client that says in `draws` that it draws `messages`. Each comes whole when it changed.
+  - `kea_notes`: the last 3 notes of this pane, the newest at the end, each `[number, level, text, times, hidden]`. `level` is `progress` (it stays until it is done, and its number is 0), `info`, `warning`, or `error`. `number` grows with each new note, and `times` counts the same one in a row. `hidden` is the number of a buffer with unsaved text that no pane shows, or nil: `["show", buffer]` brings it back. It comes at most 10 times a second, and a client that comes new gets no note that is older than 10 seconds. The server decides what is a note at all: `shows` in `crates/kea-nvim/src/talk.rs` is the one table.
+  - `kea_question`: `[number, says, kind, …]`, or `[]` when none is open. `choice` and `replace` (`:s///c`) have `[[label, key], …]` and the place of the first choice. `text` and `secret` have the text and the place of the cursor in its bytes. The letters of a secret never leave Neovim: its text is only `*`.
+  - `kea_foot`: `[keys, found]`, the keys of a command that is not whole, and nil or `[this, all]` for the match of a search.
+  - **Such a client answers a question with choices only by `answer`.** The server drops its keys while one is open: somebody typed them before they saw it.
+- **Another client gets all of this as rows** in a grid of messages (`msg_set_pos`), with the cursor in it, until the next key.
+- **A command that writes several lines is a list:** a window over the pane with a text that one cannot change, where all keys of Neovim work. `q` or Esc closes it. Nothing waits for "Press ENTER".
 - **A highlight comes with its meaning** (`hl_attr_define`, its `info`, and `hl_group_set`), and the server decides no colour.
-- **The server takes the command line and its completion as data** (`ext_cmdline`, `ext_wildmenu`). The other `ext_` options are off: the messages and the menu of a completion come as Neovim draws them. The menu is a float with the window 0.
+- **The server takes the command line, its completion, and the messages as data** (`ext_cmdline`, `ext_wildmenu`, `ext_messages`). The menu of a completion comes as Neovim draws it. It is a float with the window 0.
 - **Skip an event that you do not know**, also one with `kea_`.
 
 **Where a float stands** (`Screen::placed`): one on grid 1 stands over the area, at the place on the whole screen that `win_float_pos` gives in its last two numbers, where Neovim keeps it inside. One on the grid of a window stands over that pane, by its anchor. Neovim's place on the screen is wrong there, because the pane has another size and place than Neovim thinks. One on another float stands on that one. The order is `zindex`, and then the number after it.
@@ -924,6 +933,9 @@ The output has the questions that a program asks its terminal, such as the place
 | Value | What |
 | --- | --- |
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
+| `["answer", number, choice]` | The answer to the question with this number: the place of a choice from 0, or nil for none of them (Esc). Another question gets nothing. |
+| `["messages"]` | Shows the last messages as a list |
+| `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
 

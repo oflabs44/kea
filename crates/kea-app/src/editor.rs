@@ -7,13 +7,14 @@ pub mod command;
 mod gutter;
 pub mod look;
 pub mod stream;
+pub mod talk;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
-use kea_client::{EditorRoom, MOST_COPIED};
+use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input;
@@ -30,6 +31,7 @@ use tokio::sync::oneshot;
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
+use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
@@ -39,6 +41,7 @@ use crate::window::cell;
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
 use stream::{Asks, Pane};
+use talk::{Asked, Heard, Said};
 
 /// A piece of a paste, in bytes. One frame has room for twice as much.
 const PIECE: usize = 32 << 10;
@@ -59,9 +62,6 @@ const FADE: usize = 12;
 const PAD: (f32, f32) = (8.0, 4.0);
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
-/// The command line and the messages stand so far from the edges of the pane. With the room in it, its text
-/// begins where that of a pane does.
-const MARGIN: f32 = 6.0;
 
 pub struct Editor {
     pane: Pane,
@@ -79,6 +79,10 @@ pub struct Editor {
     /// What Neovim wants of the window, which takes it.
     pub asks: Vec<Asks>,
     half: Half,
+    /// The question of Neovim in this pane. The window draws it, as it does with the command line.
+    pub asked: Option<Asked>,
+    /// The notes of Neovim.
+    said: RefCell<Said>,
 }
 
 /// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
@@ -99,19 +103,19 @@ struct Drawn {
     /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
     /// each is there once.
     floats: Vec<Float>,
-    messages: Messages,
     /// The command line, while one is open. The window draws it.
     command: Option<CommandLine>,
+    /// The row that had the cursor when the command line opened. What lies over the pane does not cover it, and stays
+    /// where it is, also when the preview of a command moves the text.
+    row: Option<usize>,
     foot: Foot,
+    /// Neovim has a question here now.
+    asks: bool,
     cursor: Option<At>,
-    /// Where it was last in the text of the pane.
-    home: Option<At>,
     keys: Keys,
     mode: Mode,
     /// The line and the column of the cursor, from 1.
     at: Option<(u64, u64)>,
-    /// The last row where the line with the cursor can be.
-    lowest: Option<usize>,
     /// Of the text of the pane.
     glide: Glide<Row>,
     bar: ScrollBar,
@@ -131,41 +135,7 @@ struct Kept {
     at: Option<(u64, u64)>,
 }
 
-/// Neovim's own rows of the messages and its questions, on a card over the text. **A stand-in**: step 4 of the
-/// editor draws them itself, and then this goes (`docs/architecture.md`, section 7).
-#[derive(Default)]
-enum Messages {
-    #[default]
-    Nothing,
-    /// Neovim waits for an answer in it, or for the rest of a command.
-    Asks(Sheet),
-    /// Neovim takes it away with the next key (`editor.lua`).
-    Says(Sheet),
-}
-
-impl Messages {
-    fn sheet(&mut self) -> Option<&mut Sheet> {
-        match self {
-            Self::Asks(sheet) | Self::Says(sheet) => Some(sheet),
-            Self::Nothing => None,
-        }
-    }
-
-    /// `has_cursor`: somebody types a command in it, or answers a question. `is_long`: it is a message of some rows,
-    /// and nothing else.
-    fn of(sheet: Sheet, has_cursor: bool, is_long: bool) -> Messages {
-        match () {
-            () if is_long => Self::Says(sheet),
-            () if has_cursor => Self::Asks(sheet),
-            () if is_no_message(&sheet.text()) => Self::Nothing,
-            // Else only a question makes it larger.
-            () if sheet.rows.len() > 1 => Self::Asks(sheet),
-            () => Self::Says(sheet),
-        }
-    }
-}
-
-/// What Neovim writes beside its messages, and the footer of Kea has.
+/// What the footer has of Neovim.
 #[derive(Debug, Default, PartialEq)]
 struct Foot {
     /// Which match this is, and of how many: `1 of 45`.
@@ -174,29 +144,6 @@ struct Foot {
     keys: String,
     /// The register that the keys go into.
     records: Option<char>,
-}
-
-/// The number at the end of what one searched, `/word      [1/45]`. Neovim writes it at the right end of the row. A
-/// message that only looks like it, such as `/tmp/a [1/45]`, ends before.
-fn found(says: &str) -> Option<String> {
-    let free = says.len() - says.trim_end().len();
-    if free > 2 {
-        return None;
-    }
-    let (_, count) = says.trim_end().strip_suffix(']')?.rsplit_once('[')?;
-    let (this, all) = count.split_once('/')?;
-    let is_number = |n: &str| {
-        let digits = n.trim_start_matches('>');
-        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-    };
-    (says.starts_with(['/', '?']) && is_number(this) && is_number(all))
-        .then(|| format!("{this} of {all}"))
-}
-
-/// Nothing, or a command that ran.
-fn is_no_message(says: &str) -> bool {
-    let says = says.trim();
-    says.is_empty() || (says.starts_with(':') && !says.contains('\n'))
 }
 
 /// Where the row ends when the rest of its line does not fit into the window. Neovim says it with `@@@` there, and
@@ -208,20 +155,6 @@ fn cut(cells: &[screen::Cell], looks: &HashMap<u64, Meaning>) -> usize {
         3 => cells.len() - 3,
         _ => cells.len(),
     }
-}
-
-/// How much of a row of messages is a message. Neovim writes the keys of an unfinished command and the
-/// place of the cursor at its right end.
-fn message(cells: &[screen::Cell]) -> usize {
-    let is_free = |at: usize| at > 0 && cells[at - 1].text.trim().is_empty();
-    let mut end = cells.len();
-    if let Some(at) = end.checked_sub(18).filter(|at| is_free(*at)) {
-        let place: String = cells[at..].iter().map(|cell| cell.text.as_str()).collect();
-        if place.starts_with(|c: char| c.is_ascii_digit()) && place.contains(',') {
-            end = at;
-        }
-    }
-    end.checked_sub(11).filter(|at| is_free(*at)).unwrap_or(end)
 }
 
 /// What gets the next key.
@@ -282,8 +215,8 @@ enum Body {
     #[default]
     Nothing,
     Text(Sheet),
-    /// Neovim cannot draw before somebody ends what it waits for. It says this.
-    Waits(String),
+    /// Neovim cannot draw before somebody ends what it waits for. `true`: nothing in the window says what that is.
+    Waits(bool),
 }
 
 struct Float {
@@ -364,6 +297,8 @@ impl Editor {
             }),
             asks: Vec::new(),
             half: Half::default(),
+            asked: None,
+            said: RefCell::default(),
         }
     }
 
@@ -383,13 +318,27 @@ impl Editor {
             }
             half.keys.clone_from(keys);
         }
+        let covers = drawn.command.as_ref().is_some_and(command::is_in_panel);
+        let is_covered = covers || self.asked.is_some();
+        let (closed, closes) = self.said.get_mut().look(is_covered, now);
+        // The last match of `:s///c` has its answer, and nothing more came.
+        let ends = self.asked.as_ref().and_then(Asked::until);
+        let is_over = !drawn.asks && ends.is_some_and(|ends| now >= ends);
+        if is_over {
+            self.asked = None;
+        }
+        let ends = ends.filter(|_| !drawn.asks && !is_over);
         let due = half.since + STAYS;
         let shows = !half.keys.is_empty() && now >= due;
         let changed = std::mem::replace(&mut half.shows, shows) != shows;
         let next = (!half.keys.is_empty() && !shows).then_some(due);
         (
-            changed || landed,
-            next.into_iter().chain(moves).reduce(f64::min),
+            changed || landed || closed || is_over,
+            next.into_iter()
+                .chain(moves)
+                .chain(closes)
+                .chain(ends)
+                .reduce(f64::min),
         )
     }
 
@@ -405,12 +354,15 @@ impl Editor {
             crate::timing::wheel::came(scrolled.values().sum());
             let drawn = self.drawn.get_mut();
             drawn.scroll(screen, theme, &scrolled, self.under.is_some(), now);
-            drawn.take(
-                screen,
-                theme,
-                self.room
-                    .map(|room| (room.size.cols.get().into(), room.size.rows.get().into())),
-            );
+            drawn.take(screen, theme);
+            let question = screen.question().filter(|_| screen.pane().is_current);
+            let is_replace = matches!(&question, Some(question) if talk::is_replace(question));
+            let row = match is_replace {
+                true => screen.match_row(),
+                false => drawn.row,
+            };
+            self.asked = Asked::next(self.asked.take(), question, row, now);
+            self.said.get_mut().take(screen.notes().clone(), now);
         }
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
@@ -419,7 +371,7 @@ impl Editor {
     pub fn renew(&mut self) {
         let drawn = self.drawn.get_mut();
         drawn.glide.land();
-        (drawn.body, drawn.messages) = (Body::Nothing, Messages::Nothing);
+        drawn.body = Body::Nothing;
         drawn.floats.clear();
         self.pane.shown().is_new = true;
     }
@@ -444,7 +396,7 @@ impl Editor {
 
     /// The keys, and what an input method has not finished, are in the command line and not in the text.
     fn beside_command<'a>(&self, shows: &Shows<'a>) -> Shows<'a> {
-        let has_command = self.drawn.borrow().command.is_some();
+        let has_command = self.drawn.borrow().command.is_some() || self.asked.is_some();
         Shows {
             has_keys: shows.has_keys && !has_command,
             composed: if has_command { "" } else { shows.composed },
@@ -454,7 +406,7 @@ impl Editor {
 
     pub fn blinks(&mut self) -> bool {
         let drawn = self.drawn.get_mut();
-        drawn.cursor.is_some() || drawn.command.is_some()
+        drawn.cursor.is_some() || drawn.command.is_some() || self.asked.is_some()
     }
 
     /// For the footer.
@@ -470,7 +422,9 @@ impl Editor {
         if drawn.keys == Keys::Other {
             return Some(place);
         }
+        let said = self.said.borrow();
         let parts = [
+            said.progress().map(str::to_owned),
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
             self.half.shows.then(|| self.half.keys.clone()),
@@ -494,10 +448,10 @@ impl Editor {
     }
 
     /// Copies what is selected.
-    pub fn copy(&mut self) {
+    pub fn copy(&mut self, now: f64) {
         let drawn = self.drawn.get_mut();
         if drawn.mode == Mode::Visual && drawn.keys != Keys::Other {
-            self.send(Did::Text("\"+y".to_owned()));
+            self.send(Did::Text("\"+y".to_owned()), now);
         }
     }
 
@@ -510,7 +464,13 @@ impl Editor {
     }
 
     /// Sends what somebody typed.
-    pub fn send(&mut self, did: Did) {
+    pub fn send(&mut self, did: Did, now: f64) {
+        if let Some(asked) = &mut self.asked {
+            let heard = asked.hears(&did, now);
+            if heard != Heard::Passes {
+                return self.answer(heard);
+            }
+        }
         let mut shown = self.pane.shown();
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
@@ -540,6 +500,64 @@ impl Editor {
                 self.pane.resize(room);
             }
         }
+    }
+
+    /// Somebody clicked this choice of the question.
+    pub fn pick(&mut self, at: usize, now: f64) {
+        if let Some(asked) = &mut self.asked {
+            let heard = asked.picks(at, now);
+            self.answer(heard);
+        }
+    }
+
+    fn answer(&self, heard: Heard) {
+        if let (Heard::Answers(choice), Some(asked)) = (heard, &self.asked) {
+            self.pane.send(Input::Answer {
+                question: asked.question.number,
+                choice,
+            });
+        }
+    }
+
+    pub fn hover_notes(&mut self, is_there: bool, now: f64) {
+        self.said.get_mut().hover(is_there, now);
+    }
+
+    /// Shows all messages, as a list.
+    pub fn show_messages(&mut self) {
+        self.said.get_mut().close();
+        self.pane.send(Input::Messages);
+    }
+
+    /// Shows the text of this buffer again, which no pane has.
+    pub fn show_hidden(&mut self, buffer: u64) {
+        self.said.get_mut().close();
+        self.pane.send(Input::Show(buffer));
+    }
+
+    /// The top and the bottom of a row of the pane, which is here.
+    fn band(own: Rect, row: usize, height: f32) -> (f32, f32) {
+        let top = own.y + layout::TITLE + ROOM[0] + row as f32 * height;
+        (top, top + height)
+    }
+
+    /// The same for the row that the command line or the question must not cover.
+    pub fn sees(&self, own: Rect, height: f32) -> Option<(f32, f32)> {
+        let row = match &self.asked {
+            Some(asked) => asked.row,
+            None => self.drawn.borrow().row,
+        };
+        Some(Self::band(own, row?, height))
+    }
+
+    /// The notes of a pane that is here.
+    pub fn notes(&self, id: On<PaneId>, own: Rect, shows: &Shows) -> Option<El> {
+        let drawn = self.drawn.borrow();
+        if self.asked.is_some() || drawn.command.as_ref().is_some_and(command::is_in_panel) {
+            return None;
+        }
+        let line = drawn.row.map(|row| Self::band(own, row, shows.cell.1));
+        self.said.borrow_mut().view(id, own, line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
@@ -711,7 +729,6 @@ impl Editor {
             glide,
             bar,
             kept,
-            command,
             ..
         } = &mut *drawn;
         let all = el().w_full().h_full();
@@ -720,15 +737,11 @@ impl Editor {
             Body::Waits(says) => {
                 let line = |says: String, color| text(says).font(theme.font).color(rgb(color));
                 let why = "There is no picture yet. Neovim waits for a key.".to_owned();
-                // The window draws a command line.
-                let said = (!says.is_empty() && command.is_none()).then(|| {
-                    let says = text(says.clone()).font(theme.text);
-                    says.color(rgb(theme.ink)).mt(8.0)
-                });
+                // The window draws a question and a command line.
                 let hint = "Esc or Enter mostly ends that.".to_owned();
+                let hint = says.then(|| line(hint, theme.quiet).mt(8.0));
                 let lines = col().items_center().px(24.0).child(line(why, theme.ink));
-                let lines = lines.children(said);
-                let lines = lines.child(line(hint, theme.quiet).mt(8.0));
+                let lines = lines.children(hint);
                 return (all.center().child(lines), None);
             }
             Body::Text(sheet) => sheet,
@@ -757,15 +770,8 @@ impl Editor {
     }
 
     /// What is over the panes, from the lowest to the highest, each with its grid. `own`: where the pane is, when it
-    /// shows. `area`: that of the tab, which it is all placed in. `is_active`: without the keys, a message would stay
-    /// over the pane that has them.
-    pub fn over(
-        &self,
-        own: Option<Rect>,
-        area: Rect,
-        shows: &Shows,
-        is_active: bool,
-    ) -> Vec<(El, u64, Spot)> {
+    /// shows. `area`: that of the tab, which it is all placed in.
+    pub fn over(&self, own: Option<Rect>, area: Rect, shows: &Shows) -> Vec<(El, u64, Spot)> {
         let shows = &self.beside_command(shows);
         let own = own.map(|own| Rect {
             x: own.x - area.x,
@@ -778,13 +784,7 @@ impl Editor {
             ..area
         };
         let mut drawn = self.drawn.borrow_mut();
-        let Drawn {
-            floats,
-            messages,
-            cursor,
-            lowest,
-            ..
-        } = &mut *drawn;
+        let Drawn { floats, cursor, .. } = &mut *drawn;
         let theme = shows.theme;
         let mut over = Vec::new();
         for float in floats {
@@ -801,31 +801,6 @@ impl Editor {
                 Slid::default(),
             ));
             over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
-        }
-        let shows_messages = is_active || matches!(messages, Messages::Asks(_));
-        if let Some(sheet) = messages.sheet().filter(|_| shows_messages) {
-            let from = (ROOM[3] - MARGIN, 8.0);
-            let height = sheet.rows.len() as f32 * shows.cell.1 + 2.0 * from.1;
-            let own = own.filter(|own| {
-                let is_narrow = f32::from(sheet.cols) * shows.cell.0 <= own.w;
-                is_narrow && layout::TITLE + height + 2.0 * MARGIN <= own.h
-            });
-            let pane = own.unwrap_or(area);
-            let own = own.zip(*lowest);
-            let place = Rect {
-                x: pane.x + MARGIN,
-                y: message_top(height, own, pane, shows.cell.1).max(0.0),
-                w: pane.w - 2.0 * MARGIN,
-                h: height,
-            };
-            let view = card(place, theme).children(sheet.view(
-                from,
-                None,
-                *cursor,
-                shows,
-                Slid::default(),
-            ));
-            over.push((view, sheet.grid, sheet.spot(from, shows.cell)));
         }
         over
     }
@@ -864,17 +839,6 @@ fn card(place: Rect, theme: &Theme) -> El {
         .clip_y()
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
-}
-
-/// Where the card of messages begins: at the bottom of the pane, or at the top of the pane when it would hide the
-/// line with the cursor. Neovim does not know that the card is there, and scrolls what it finds to a row under it.
-/// `own`: the pane, and the last row where that line can be.
-fn message_top(height: f32, own: Option<(Rect, usize)>, area: Rect, row: f32) -> f32 {
-    let bottom = area.y + area.h - MARGIN - height;
-    let hides = own.filter(|(own, lowest)| {
-        own.y + layout::TITLE + ROOM[0] + (lowest + 1) as f32 * row > bottom
-    });
-    hides.map_or(bottom, |(own, _)| own.y + layout::TITLE + MARGIN)
 }
 
 /// Where a float is in the window. It stays in the area where it fits, and else begins at its left upper corner.
@@ -1002,8 +966,7 @@ impl Drawn {
         }
     }
 
-    /// `size`: the columns and rows of the pane.
-    fn take(&mut self, screen: &Screen, theme: &Theme, size: Option<(usize, usize)>) {
+    fn take(&mut self, screen: &Screen, theme: &Theme) {
         let pane = screen.pane();
         let own = pane.grid.and_then(|id| Some((id, screen.grid(id)?)));
         let floats = match pane.is_current {
@@ -1013,15 +976,6 @@ impl Drawn {
         let floats: Vec<_> = (floats.into_iter())
             .filter_map(|(id, _)| Some((id, screen.placed(id)?, screen.grid(id)?)))
             .collect();
-        let messages = (screen.message_rows().filter(|_| pane.is_current)).and_then(|messages| {
-            let all = screen.grid(screen::WHOLE)?.rows().len();
-            Some((
-                messages.grid,
-                screen.grid(messages.grid)?,
-                all - messages.row,
-            ))
-        });
-
         let mode = Mode::of(screen.mode());
         let selects = pane.is_current && matches!(mode, Mode::Visual | Mode::Select);
         let this = if selects {
@@ -1030,9 +984,8 @@ impl Drawn {
             ThisLine::Banded
         };
         // The same number can mean something else now, such as after another colour scheme.
-        let grids = (own.iter().map(|(_, grid)| *grid))
-            .chain(floats.iter().map(|(.., grid)| *grid))
-            .chain(messages.iter().map(|(_, grid, _)| *grid));
+        let grids =
+            (own.iter().map(|(_, grid)| *grid)).chain(floats.iter().map(|(.., grid)| *grid));
         let mut looks = HashMap::new();
         for cells in grids.flat_map(Grid::rows) {
             for same in cells.chunk_by(|a, b| a.highlight == b.highlight) {
@@ -1051,18 +1004,7 @@ impl Drawn {
             old.extend(self.floats.drain(..).map(|float| float.sheet));
         }
         self.looks = looks;
-        let is_long = screen.is_long_message();
         self.cursor = cursor(screen, &self.looks);
-        match own {
-            // It waits at the end of the message, which Kea does not say.
-            _ if is_long => self.cursor = self.home.filter(|at| Some(at.grid) == pane.grid),
-            _ => {
-                self.home = self
-                    .cursor
-                    .filter(|at| Some(at.grid) == pane.grid)
-                    .or(self.home)
-            }
-        }
         let on_line = self.cursor;
         let mut sheet = |id, grid: &Grid, count, has_ring| {
             let at = old.iter().position(|sheet| sheet.grid == id);
@@ -1086,11 +1028,7 @@ impl Drawn {
         self.body = match own {
             Some((id, grid)) => Body::Text(sheet(id, grid, grid.rows().len(), false)),
             None if pane.waits => {
-                let mut says = screen.messages();
-                if is_long {
-                    says.pop();
-                }
-                Body::Waits(says.join("\n"))
+                Body::Waits(screen.question().is_none() && screen.command_line().is_none())
             }
             None => Body::Nothing,
         };
@@ -1103,75 +1041,30 @@ impl Drawn {
             }
             _ => Vec::new(),
         };
-        let on = screen.cursor().grid;
         self.command = screen.command_line().filter(|_| pane.is_current);
+        self.asks = pane.is_current && screen.question().is_some();
+        if self.command.is_none() && !self.asks {
+            let own = self.cursor.filter(|at| Some(at.grid) == pane.grid);
+            self.row = own.map(|at| at.row.into()).or(self.row);
+        }
+        let foot = screen.foot();
+        // With a selection, Neovim has its size there, and the `:` of a command line that one sees anyway.
+        let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
+        // Neovim leaves the `:` there when a command waits for a key.
+        let is_seen = foot.keys == ":"
+            || self.command.is_some()
+            || self.asks
+            || selects && foot.keys.bytes().all(is_size);
         self.foot = Foot {
             records: pane.records,
-            ..Foot::default()
-        };
-        self.messages = match messages {
-            // It says it in the pane.
-            Some(_) if matches!(self.body, Body::Waits(_)) => Messages::Nothing,
-            Some((id, grid, count)) => {
-                let count = if is_long { count - 1 } else { count };
-                let rows = grid.rows().iter().take(count);
-                let mut rows: Vec<&[screen::Cell]> = rows.map(Vec::as_slice).collect();
-                // A script can wait for a key and ask nothing, such as a plugin that jumps.
-                let says = rows
-                    .iter()
-                    .copied()
-                    .flatten()
-                    .map(|cell| cell.text.as_str());
-                let is_question = self.cursor.is_some_and(|at| at.grid == id)
-                    && !is_no_message(&says.collect::<String>());
-                let is_there = on == id || is_question;
-                // A command line that Kea draws is not in these rows.
-                let types = screen.mode().starts_with("cmdline") && self.command.is_none();
-                let has_cursor = !is_long && (is_there || types);
-                if let ([row], false, false) = (&mut rows[..], has_cursor, is_long) {
-                    let end = message(row);
-                    let text = |cells: &[screen::Cell]| {
-                        cells
-                            .iter()
-                            .map(|cell| cell.text.as_str())
-                            .collect::<String>()
-                    };
-                    self.foot.found = found(&text(&row[..end]));
-                    let rest = text(&row[end..]);
-                    let keys = rest.get(..11).unwrap_or(&rest).trim();
-                    // With a selection, Neovim has its size there.
-                    let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
-                    // Neovim has the `:` there too.
-                    if self.command.is_none() && !(selects && keys.bytes().all(is_size)) {
-                        self.foot.keys = keys.to_owned();
-                    }
-                    *row = &row[..end];
-                }
-                let at = self.cursor.filter(|at| at.grid == id);
-                let mut at = at.map_or((count, 0), |at| (at.row.into(), at.col.into()));
-                // Neovim begins a question with an empty row.
-                let is_empty = |row: &[screen::Cell]| row.iter().all(|cell| cell.text == " ");
-                while rows.len() > 1 && at.0 > 0 && is_empty(rows[0]) {
-                    rows.remove(0);
-                    at.0 -= 1;
-                }
-                // Neovim has the width of the whole tab for it, and the card has that of the pane. What is too long for
-                // the pane then stays as it is, and lies over the tab.
-                let in_pane = size.map(|(cols, most)| (Grid::wrap(&rows, cols, at), most));
-                let (grid, at) = match in_pane {
-                    Some((wrapped, most)) if wrapped.0.rows().len() < most => wrapped,
-                    _ => Grid::wrap(&rows, grid.cols(), at),
-                };
-                if let Some(cursor) = self.cursor.as_mut().filter(|cursor| cursor.grid == id) {
-                    (cursor.row, cursor.col) = (at.0 as u16, at.1 as u16);
-                }
-                let sheet = sheet(id, &grid, grid.rows().len(), false);
-                match self.foot.found {
-                    Some(_) => Messages::Nothing,
-                    None => Messages::of(sheet, has_cursor, is_long),
-                }
-            }
-            None => Messages::Nothing,
+            found: (foot.found.as_ref()).map(|(this, all)| {
+                // `W`: the search began again at the other end.
+                format!("{} of {all}", this.trim_start_matches(['W', ' ']))
+            }),
+            keys: match is_seen {
+                true => String::new(),
+                false => foot.keys.trim().to_owned(),
+            },
         };
         self.floats = (floats.into_iter())
             .filter_map(|(id, placed, grid)| {
@@ -1189,33 +1082,15 @@ impl Drawn {
                 })
             })
             .collect();
-        // Also a question of a script, for which Neovim keeps the mode.
-        let asks = matches!((&self.messages, self.cursor), (Messages::Asks(sheet), Some(at)) if at.grid == sheet.grid);
         self.keys = match pane.is_current {
-            // The next key ends the message, and then does its own work.
-            true if is_long => Keys::To(KeysGoTo::Pane),
-            true if asks => Keys::To(KeysGoTo::CommandLine),
+            true if self.asks => Keys::To(KeysGoTo::CommandLine),
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
         };
-        self.mode = if asks { Mode::Command } else { mode };
+        self.mode = if self.asks { Mode::Command } else { mode };
         let place = pane.grid.and_then(|grid| screen.viewport(grid));
         let place = |at: usize| place?.get(at)?.as_u64();
         self.at = place(4).zip(place(5)).map(|(row, col)| (row + 1, col + 1));
-        self.lowest = match &self.body {
-            // After it, each line has one row or more, and then come those after the end of the file.
-            Body::Text(sheet) => place(3).zip(place(4)).and_then(|(end, line)| {
-                let is_beyond = |row: &&Row| {
-                    let first = row.from.first();
-                    first.is_some_and(|cell| self.looks[&cell.highlight].is_beyond)
-                };
-                let beyond = sheet.rows.iter().rev().take_while(is_beyond).count();
-                // Neovim mostly counts one line more than it shows.
-                let lines = usize::try_from(end.saturating_sub(line + 2)).ok()?;
-                Some((sheet.rows.len() - beyond).saturating_sub(lines + 1))
-            }),
-            Body::Nothing | Body::Waits(_) => None,
-        };
     }
 }
 
@@ -1238,18 +1113,7 @@ fn cursor(screen: &Screen, looks: &HashMap<u64, Meaning>) -> Option<At> {
     if screen.is_busy() || !screen.pane().is_current {
         return None;
     }
-    let screen::Cursor {
-        mut grid,
-        mut row,
-        col,
-    } = screen.cursor();
-    // For a question of a script (`getchar()`), Neovim names the row of the whole screen.
-    if let Some(messages) = screen.message_rows()
-        && grid == screen::WHOLE
-        && row >= messages.row
-    {
-        (grid, row) = (messages.grid, row - messages.row);
-    }
+    let screen::Cursor { grid, row, col } = screen.cursor();
     // While Neovim is busy, a new size puts it into the first cell, before the text.
     let cells = screen.grid(grid).and_then(|grid| grid.rows().get(row));
     let cell = cells.and_then(|cells| cells.get(col));
@@ -1324,15 +1188,6 @@ impl Sheet {
             cols: u16::try_from(from.cols()).unwrap_or(u16::MAX),
             rows,
         }
-    }
-
-    /// What it shows.
-    fn text(&self) -> String {
-        let rows = self.rows.iter().map(|row| {
-            let cells = row.cells.iter().map(|cell| cell.text.as_str());
-            cells.collect::<String>().trim_end().to_owned()
-        });
-        rows.collect::<Vec<_>>().join("\n")
     }
 
     fn spot(&self, from: (f32, f32), cell: (f32, f32)) -> Spot {
@@ -1661,11 +1516,12 @@ mod tests {
             (Key::Function(5), Mods::NONE, "<F5>"),
         ] {
             let (pane, mut reader) = stream::halves();
-            Editor::new(pane).send(match typed(&KeyEvent { key, mods }) {
+            let did = match typed(&KeyEvent { key, mods }) {
                 Some(Typed::Key(key)) => Did::Key(key),
                 Some(Typed::Text(text)) => Did::Text(text),
                 other => panic!("{notation}: {other:?}"),
-            });
+            };
+            Editor::new(pane).send(did, 0.0);
             let heard = reader.heard();
             let [Input::Keys(names)] = &heard[..] else {
                 panic!("{heard:?}")
@@ -1678,85 +1534,12 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_has_the_number_of_a_match() {
-        assert_eq!(found("/pub      [1/45]  ").as_deref(), Some("1 of 45"));
-        assert_eq!(found("?a[0]     W [2/>99]").as_deref(), Some("2 of >99"));
-        for no in ["/a[1/b]", "see [1/45]", "/pub", "/tmp/a [1/45]        "] {
-            assert_eq!(found(no), None);
-        }
-    }
-
-    #[test]
     fn a_long_paste_goes_in_pieces_that_make_the_same_text() {
         // The end of a piece would be in the middle of a character.
         let text = "ä€".repeat(PIECE);
         let pieces: Vec<_> = pieces(&text).collect();
         assert!(pieces.iter().all(|piece| piece.len() <= PIECE));
         assert_eq!(pieces.concat(), text);
-    }
-
-    #[test]
-    fn a_message_shows_and_a_command_only_while_one_types_it() {
-        let theme = Theme::default();
-        let sheet = |says: &str| {
-            let cell = |text: char| screen::Cell {
-                text: text.to_string(),
-                highlight: 0,
-            };
-            let from: Vec<_> = says.chars().map(cell).collect();
-            let looks = HashMap::from([(
-                0,
-                Meaning::of(0, &Screen::default(), &theme, ThisLine::Banded),
-            )]);
-            Sheet {
-                grid: 3,
-                cols: 80,
-                rows: vec![Row::new(&from, Line::default(), None, &looks, &theme)],
-            }
-        };
-        let shows = |says, has_cursor| {
-            let mut messages = Messages::of(sheet(says), has_cursor, false);
-            messages.sheet().map(|sheet| sheet.text())
-        };
-        assert_eq!(shows(":w", true).as_deref(), Some(":w"));
-        // It ran. Neovim leaves it there until it has a message.
-        assert_eq!(shows(":w", false), None);
-        assert_eq!(shows("3L written", false).as_deref(), Some("3L written"));
-    }
-
-    #[test]
-    fn a_message_shows_only_while_its_pane_has_the_keys_and_a_question_always() {
-        let theme = Theme::default();
-        let shows = Shows {
-            theme: &theme,
-            cell: (8.0, 20.0),
-            has_keys: false,
-            is_lit: true,
-            composed: "",
-            shimmer: crate::sidebar::Shimmer::Still,
-            is_calm: false,
-        };
-        let area = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 1000.0,
-            h: 600.0,
-        };
-        let count = |is_question, is_active| {
-            let sheet = Sheet {
-                grid: 3,
-                cols: 80,
-                rows: Vec::new(),
-            };
-            let editor = Editor::new(stream::halves().0);
-            editor.drawn.borrow_mut().messages = match is_question {
-                true => Messages::Asks(sheet),
-                false => Messages::Says(sheet),
-            };
-            editor.over(None, area, &shows, is_active).len()
-        };
-        assert_eq!([count(false, true), count(false, false)], [1, 0]);
-        assert_eq!([count(true, true), count(true, false)], [1, 1]);
     }
 
     /// A window of 4 rows with the lines 11 to 14 of a file, with the cursor in this line, and a float on the
@@ -1811,7 +1594,7 @@ mod tests {
     fn a_cursor_before_the_text_is_not_drawn() {
         for (col, is_there) in [(0, false), (3, false), (4, true)] {
             let mut drawn = Drawn::default();
-            drawn.take(&with_this_line(col), &Theme::default(), None);
+            drawn.take(&with_this_line(col), &Theme::default());
             assert_eq!(drawn.cursor.is_some(), is_there, "{col}");
         }
     }
@@ -1820,7 +1603,7 @@ mod tests {
     fn a_line_that_slides_out_is_not_the_one_with_the_cursor() {
         let (screen, theme) = (with_this_line(4), Theme::default());
         let mut drawn = Drawn::default();
-        drawn.take(&screen, &theme, None);
+        drawn.take(&screen, &theme);
         let Body::Text(sheet) = &drawn.body else {
             panic!("no text")
         };
@@ -1835,14 +1618,14 @@ mod tests {
     fn while_the_text_moves_the_cursor_stays_on_its_line() {
         let (screen, theme) = (with_this_line(4), Theme::default());
         let mut drawn = Drawn::default();
-        drawn.take(&screen, &theme, None);
+        drawn.take(&screen, &theme);
         let mut down = WheelEvent::default();
         (down.dy, down.precise) = (-30.0, true);
         drawn.moved(&down, 20.0, false, 1.0);
         // The next row came. Neovim keeps its cursor in the first row of its window, so it is one line on.
         assert_eq!(drawn.glide.asks(1.0, 5), 2);
         drawn.scroll(&screen, &theme, &BTreeMap::from([(2, 1)]), true, 1.01);
-        drawn.take(&screen, &theme, None);
+        drawn.take(&screen, &theme);
         let Body::Text(sheet) = &drawn.body else {
             panic!("no text")
         };
@@ -1863,48 +1646,9 @@ mod tests {
     fn only_the_pane_with_the_keys_of_its_neovim_draws_what_floats() {
         for (is_current, count) in [(true, 1), (false, 0)] {
             let mut drawn = Drawn::default();
-            drawn.take(&screen(10, is_current), &Theme::default(), None);
+            drawn.take(&screen(10, is_current), &Theme::default());
             assert_eq!(drawn.floats.len(), count);
         }
-    }
-
-    #[test]
-    fn the_card_of_messages_never_hides_the_line_with_the_cursor() {
-        let area = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 1000.0,
-            h: layout::TITLE + ROOM[0] + 4.0 * 20.0 + 10.0,
-        };
-        let top = |line| {
-            let mut drawn = Drawn::default();
-            drawn.take(&screen(line, true), &Theme::default(), None);
-            message_top(36.0, drawn.lowest.map(|lowest| (area, lowest)), area, 20.0)
-        };
-        // Of the four rows, it covers the last two.
-        let bottom = area.h - MARGIN - 36.0;
-        assert_eq!([top(10), top(11)], [bottom; 2]);
-        assert_eq!([top(12), top(13)], [layout::TITLE + MARGIN; 2]);
-    }
-
-    #[test]
-    fn the_place_and_the_keys_at_the_end_of_a_message_are_not_a_part_of_it() {
-        let row = |says: &str, place: &str| {
-            let row = format!("{says:<62}{place:<18}");
-            let cells = row.chars().map(|text| screen::Cell {
-                text: text.to_string(),
-                highlight: 0,
-            });
-            let cells: Vec<_> = cells.collect();
-            row[..message(&cells)].trim_end().to_owned()
-        };
-        assert_eq!(row("one", "1,1           All"), "one");
-        let with_keys = format!("{:<51}2d", "one");
-        assert_eq!(row(&with_keys, "12,1-8        50%"), "one");
-        // Without the place of the cursor, the number of a match ends where the keys begin.
-        assert_eq!(row("/pub", " [1/6]     "), format!("{:<62} [1/6]", "/pub"));
-        let long = "a".repeat(80);
-        assert_eq!(row(&long, ""), long);
     }
 
     #[test]

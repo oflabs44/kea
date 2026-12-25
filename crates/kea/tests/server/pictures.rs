@@ -323,8 +323,8 @@ fn each_float_says_where_it_stands() {
             let grid = window.screen().pane().grid.unwrap();
             let kinds = [
                 ("editor", "{ row = 5, col = 80 }", Over::Area, (5.0, 80.0)),
-                // Neovim keeps it on its screen, whose last row is that of the messages.
-                ("editor", "{ row = 90, col = 95 }", Over::Area, (26.0, 88.0)),
+                // Neovim keeps it on its screen.
+                ("editor", "{ row = 90, col = 95 }", Over::Area, (27.0, 88.0)),
                 (
                     "win",
                     "{ row = 40, col = 30 }",
@@ -893,9 +893,9 @@ fn a_fold_and_a_diff_have_no_text_of_neovim() {
     }
 }
 
-/// Neovim asks for a key after a message of some rows. The key also does its own work.
+/// A list of a command never asks for a key.
 #[test]
-fn a_key_after_a_long_message_is_not_lost() {
+fn no_key_after_a_list_is_lost() {
     for folder in neovims() {
         let editors = with_floats(&folder);
         fs::write(editors.home.path.join("shop/a.txt"), "one\ntwo\nthree\n").unwrap();
@@ -903,56 +903,32 @@ fn a_key_after_a_long_message_is_not_lost() {
         block_on(async {
             let connection = open(&editors.home).await;
             let mut window = Window::attach(&connection, &pane, None).await;
-            let line = |screen: &Screen| {
-                let own = screen.pane().grid;
-                (own == Some(screen.cursor().grid)).then(|| screen.cursor().row)
+            window.command("lua print('a\\nb\\nc')").await;
+            let first = |screen: &Screen| {
+                let grid = screen.pane().grid.and_then(|own| screen.grid(own));
+                grid.map(|grid| grid.text()[0].trim().to_owned())
             };
-            window.command("lua print('a\\nb\\nc')").await;
-            window.until("the message", Screen::is_long_message).await;
-            window.press(&["j"]).await;
-            let is_next = |screen: &Screen| !screen.is_long_message() && line(screen) == Some(1);
-            window.until("the next line", is_next).await;
-
-            // Enter only ends it.
-            window.command("lua print('a\\nb\\nc')").await;
-            window.until("the message", Screen::is_long_message).await;
-            window.press(&["enter"]).await;
-            window
-                .until("the end of it", |screen| !screen.is_long_message())
-                .await;
+            let shows = |text: &'static str| {
+                move |screen: &Screen| first(screen).is_some_and(|row| row.ends_with(text))
+            };
+            window.until("the list", shows("a")).await;
+            window.press(&["q", "j", "x"]).await;
+            window.until("the text", shows("one")).await;
             window.settle().await;
-            assert_eq!(line(window.screen()), Some(1));
+            assert!(window.text()[1].ends_with(" wo"), "{:?}", window.text());
 
-            // A question is none, and its answer arrives.
+            // The answer to a question arrives.
             window
                 .command("let g:said = confirm('Sure?', \"&Yes\\n&No\")")
                 .await;
             let asks = |screen: &Screen| screen.mode().starts_with("cmdline");
             window.until("the question", asks).await;
             window.settle().await;
-            assert!(!window.screen().is_long_message());
             window.press(&["n"]).await;
             window.settle().await;
             window.command("call setline(1, g:said)").await;
             window.settle().await;
             assert_eq!(window.text()[0].trim(), "1 2");
-
-            // A click goes to its place, and the wheel moves the text.
-            window.command("lua print('a\\nb\\nc')").await;
-            window.until("the message", Screen::is_long_message).await;
-            let own = window.screen().pane().grid.unwrap();
-            window.mouse("left", "press", own, 2, 0).await;
-            window.mouse("left", "release", own, 2, 0).await;
-            let is_there = |screen: &Screen| !screen.is_long_message() && line(screen) == Some(2);
-            window.until("the line of the click", is_there).await;
-            window.command("lua print('a\\nb\\nc')").await;
-            window.until("the message", Screen::is_long_message).await;
-            window.mouse("wheel", "down", own, 0, 0).await;
-            let is_moved = |screen: &Screen| {
-                let first = screen.viewport(own).and_then(|port| port[2].as_u64());
-                !screen.is_long_message() && first > Some(0)
-            };
-            window.until("the moved text", is_moved).await;
         });
     }
 }

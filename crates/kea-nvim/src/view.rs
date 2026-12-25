@@ -4,12 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
 use crate::command::{CommandLine, Kind};
 use crate::rpc::{self, Message, Reader};
-use crate::screen::{Pane, Screen, WHOLE, event};
+use crate::screen::{Pane, Rows, Screen, WHOLE, event};
+use crate::talk::{Foot, Notes, Question};
 
 /// What one client has of a pane.
 pub struct View {
@@ -17,41 +19,105 @@ pub struct View {
     id: u64,
     grids: BTreeSet<u64>,
     pane: Pane,
-    /// Whether the client draws the command line itself.
-    draws_command: bool,
-    command: Has,
+    draws: Draws,
+    has: Has,
+    /// It gets the notes from this number on.
+    first_note: u64,
+    /// When it got the last notes, and whether there are newer ones.
+    noted: Option<Instant>,
+    owes_notes: bool,
 }
 
-/// What a client has of the command line. Only the pane with the keys of its Neovim shows it.
+/// The least time between two events with notes: a plugin can say something without end.
+const NOTES: Duration = Duration::from_millis(100);
+
+/// What the client draws itself. The rest it gets as rows of messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Draws {
+    pub command_line: bool,
+    /// Notes, questions, and what the footer has of Neovim.
+    pub messages: bool,
+}
+
+/// What a client has beside the grids. Only the pane with the keys of its Neovim shows it, but for the notes.
 #[derive(Debug, Default, PartialEq)]
-enum Has {
-    #[default]
-    Nothing,
-    /// It draws this.
-    Data(CommandLine),
-    /// It has it as rows of the messages: a question, or a client that does not draw command lines.
-    Rows(CommandLine),
+struct Has {
+    line: Option<CommandLine>,
+    question: Option<Question>,
+    notes: Notes,
+    foot: Foot,
+    rows: Rows,
+}
+
+impl Has {
+    /// `first`: the number of the first note for this client.
+    fn of(screen: &Screen, id: u64, pane: Pane, draws: Draws, first: u64) -> Has {
+        let mut has = Has::default();
+        if draws.messages {
+            has.notes = screen.talk().notes_of(id, pane.is_current, first);
+        }
+        if !pane.is_current {
+            return has;
+        }
+        let line = screen.command_line();
+        let asks = |line: &CommandLine| matches!(line.kind, Kind::Question { .. });
+        let (question, line) = match line {
+            Some(line) if asks(&line) => (Some(line), None),
+            line => (None, line),
+        };
+        let (own, other) = match draws.command_line {
+            true => (line, None),
+            false => (None, line),
+        };
+        has.line = own;
+        if draws.messages {
+            has.question = question.and_then(|_| screen.question());
+            has.foot = screen.foot().clone();
+        } else {
+            has.rows = screen.rows_of_messages(question.or(other));
+        }
+        has
+    }
+
+    /// The events for a client that has `before`. `draws`: it gets events of Neovim too, and those move the cursor.
+    fn events(&self, before: &Has, screen: &Screen, draws: bool) -> Vec<Value> {
+        let mut events = Vec::new();
+        if self.line != before.line {
+            events.push(CommandLine::event(self.line.as_ref()));
+        }
+        if self.question != before.question {
+            events.push(Question::event(self.question.as_ref()));
+        }
+        if self.notes != before.notes {
+            events.push(self.notes.event());
+        }
+        if self.foot != before.foot {
+            events.push(self.foot.event());
+        }
+        if self.rows != before.rows || draws && !self.rows.is_empty() {
+            events.extend(screen.rows_events(&self.rows));
+        }
+        events
+    }
 }
 
 impl View {
-    pub fn new(id: u64, draws_command: bool) -> View {
+    pub fn new(id: u64, draws: Draws) -> View {
         View {
             id,
             grids: BTreeSet::new(),
             pane: Pane::default(),
-            draws_command,
-            command: Has::Nothing,
+            draws,
+            has: Has::default(),
+            first_note: 0,
+            noted: None,
+            owes_notes: false,
         }
     }
 
-    fn command(&self, screen: &Screen, pane: Pane) -> Has {
-        match screen.command_line().filter(|_| pane.is_current) {
-            None => Has::Nothing,
-            Some(line) if self.draws_command && !matches!(line.kind, Kind::Question { .. }) => {
-                Has::Data(line)
-            }
-            Some(line) => Has::Rows(line),
-        }
+    /// The notes changed too soon after the last time. Call [`View::change`] again, a moment later.
+    pub fn owes_notes(&self) -> bool {
+        self.owes_notes
     }
 
     /// The whole picture, for a client that has nothing. One message for each grid, so that none is too
@@ -63,13 +129,10 @@ impl View {
         for id in &self.grids {
             bytes.extend(message(screen.again(*id)));
         }
-        self.command = self.command(screen, pane);
+        self.first_note = screen.talk().first_new();
+        self.has = Has::of(screen, self.id, pane, self.draws, self.first_note);
         let mut last = vec![pane.event()];
-        match &self.command {
-            Has::Nothing => {}
-            Has::Data(line) => last.push(CommandLine::event(Some(line))),
-            Has::Rows(line) => last.extend(screen.command_rows(line)),
-        }
+        last.extend(self.has.events(&Has::default(), screen, false));
         last.push(flush());
         bytes.extend(message(last));
         bytes
@@ -95,22 +158,20 @@ impl View {
             self.pane = pane;
             out.push(pane.event());
         }
-        let command = self.command(screen, pane);
-        let before = std::mem::replace(&mut self.command, command);
-        let is_new = before != self.command;
-        match &before {
-            Has::Data(_) if is_new && !matches!(self.command, Has::Data(_)) => {
-                out.push(CommandLine::event(None));
+        let mut has = Has::of(screen, self.id, pane, self.draws, self.first_note);
+        self.owes_notes = false;
+        if has.notes != self.has.notes {
+            if self.noted.is_some_and(|at| at.elapsed() < NOTES) {
+                has.notes = std::mem::take(&mut self.has.notes);
+                self.has.notes = has.notes.clone();
+                self.owes_notes = true;
+            } else {
+                self.noted = Some(Instant::now());
             }
-            Has::Rows(_) if is_new => out.extend(screen.without_command()),
-            _ => {}
         }
-        match &self.command {
-            Has::Data(line) if is_new => out.push(CommandLine::event(Some(line))),
-            // What Neovim draws moves the cursor.
-            Has::Rows(line) if is_new || !out.is_empty() => out.extend(screen.command_rows(line)),
-            _ => {}
-        }
+        let news = has.events(&self.has, screen, !out.is_empty());
+        self.has = has;
+        out.extend(news);
         if out.is_empty() {
             return None;
         }
@@ -134,11 +195,13 @@ fn passes(event: &Value, has: impl Fn(u64) -> bool) -> Option<Value> {
     };
     let kind = name.as_str()?;
     let is_of_grid = kind != "grid_cursor_goto"
-        && ["grid_", "win_", "msg_set_pos"]
+        && ["grid_", "win_"]
             .iter()
             .any(|begin| kind.starts_with(begin));
-    let is_command = kind.starts_with("cmdline_") || kind.starts_with("wildmenu_");
-    if kind == "flush" || is_command {
+    let is_data = ["cmdline_", "wildmenu_", "msg_"]
+        .iter()
+        .any(|begin| kind.starts_with(begin));
+    if kind == "flush" || is_data {
         return None;
     }
     if !is_of_grid {
@@ -247,7 +310,16 @@ mod tests {
             waits: false,
             records: None,
         };
-        let (mut view, mut client) = (View::new(20, true), Follower::default());
+        let (mut view, mut client) = (
+            View::new(
+                20,
+                Draws {
+                    command_line: true,
+                    messages: true,
+                },
+            ),
+            Follower::default(),
+        );
         let picture = view.picture(&screen, pane);
         let (one, two) = picture.split_at(picture.len() - 3);
         assert!(!client.push(one).unwrap(), "not whole yet");

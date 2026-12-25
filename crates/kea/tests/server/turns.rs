@@ -259,14 +259,6 @@ nnoremap go <Cmd>call nvim_open_win(nvim_create_buf(v:false, v:true), v:true, g:
             }
             assert_eq!(one.value(&editors, "[g:a, g:b]").await, "['dd', 1]");
 
-            // A message that waits for a key is no command, so it holds nobody up.
-            one.command("echo \"a\\nb\\nc\"").await;
-            one.is_taken().await;
-            let press = ["pane", "press", &other, "x"];
-            let (took, out) = agent(&editors, &press).await;
-            assert!(out.status.success(), "{out:?}");
-            assert!(took < Duration::from_secs(2), "{took:?}");
-
             // Nobody ends it: the agent hears why, and the command goes on.
             one.press(&["d"]).await;
             one.is_taken().await;

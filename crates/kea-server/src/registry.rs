@@ -12,7 +12,8 @@ use std::time::Duration;
 use kea_protocol::client::{Command, Field, Kind, PickRow};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Diagnosis, EditorView, PaneId, Places, Project, ProjectId, TabId, Worker, WorkerId,
+    Agent, Asked, Diagnosis, EditorView, PaneId, Places, Project, ProjectId, TabId, Worker,
+    WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -488,6 +489,7 @@ arguments! {
     Vec<PickRow> => Kind::List(Box::new(Kind::PickRow)),
     Exit => Kind::Exit,
     EditorView => Kind::EditorView,
+    Asked => Kind::Asked,
     Diagnosis => Kind::Diagnosis,
     Places => Kind::Places,
     Vec<Process> => Kind::List(Box::new(Kind::Process)),

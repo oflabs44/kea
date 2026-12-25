@@ -90,6 +90,9 @@ if vim.fn.isdirectory(terminal) == 1 then
   vim.opt.directory:append((terminal:gsub('[\\, ]', '\\%0')) .. '//')
 end
 
+-- Neovim 0.13 looks at the files on the disk itself, and reads one also in the middle of a question. `editor.lua` does it.
+vim.g.loaded_autoread = 1
+
 vim.o.number = true
 vim.o.cursorline = true
 vim.o.signcolumn = 'yes'
