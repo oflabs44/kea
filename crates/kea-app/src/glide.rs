@@ -30,6 +30,8 @@ const LATE: f64 = 1.0;
 /// Where the text seems to be at its end already, it is so many times the slowest answer, and at least this. After a
 /// key too: rows that were asked for and taken back at once do not move Neovim, so nothing says that it did both.
 const LATE_AT_END: (f64, f64) = (4.0, 0.1);
+/// Long ago on the clock of the window: a frame that is due then is the next one.
+const AT_ONCE: f64 = 0.0;
 /// Two places that are nearer than this are one.
 const SAME: f64 = 1e-6;
 /// A frame shows the place of the hand so long before it. The events of a trackpad are up to 12 ms apart, and one
@@ -620,6 +622,7 @@ impl<R> Glide<R> {
         if self.is_over(now) && (wanted - wanted.round()).abs() >= SAME {
             self.settle(wanted.round(), now);
         }
+        let before = self.at;
         self.follow(now);
         self.offset
             .snap([0.0, -(self.at * f64::from(self.height)) as f32]);
@@ -633,13 +636,15 @@ impl<R> Glide<R> {
             };
         }
         let next = match self.motion {
-            Motion::Moving { .. } => Some(now),
-            _ if !is_there => Some(now),
+            Motion::Moving { .. } => Some(AT_ONCE),
+            _ if !is_there => Some(AT_ONCE),
             Motion::Loose { since } if !self.is_over(now) => Some(since + PAUSE),
             _ => waits(self).then_some(since(self) + late),
         };
         Step {
-            changed: false,
+            // The offset alone would do. But where only a timer asked for the frame, Rune then takes it for the picture
+            // that is on the screen already, and draws nothing.
+            changed: self.at != before,
             next,
         }
     }
@@ -824,7 +829,10 @@ mod tests {
                     bottom: top + 1 == self.lines,
                 });
             }
+            let before = self.glide.at;
             let step = self.glide.step(self.now);
+            // Else Rune can draw nothing.
+            assert!(step.changed || self.glide.at == before);
             self.next = step.next;
             self.frames += usize::from(step.next.is_some_and(|next| next <= self.now));
             self.ask();
