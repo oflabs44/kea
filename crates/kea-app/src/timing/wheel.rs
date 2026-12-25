@@ -26,7 +26,7 @@ use crate::window::Window;
 /// An event, and how long after the first one it came.
 pub type Event = (Duration, WheelEvent);
 
-/// So long after the last event, the text rests.
+/// So long after the last event, the text rests. And so long after its start, the window draws as always.
 const RESTS: Duration = Duration::from_secs(1);
 
 /// The events of a file that the next frame takes, with their times.
@@ -37,6 +37,8 @@ static ARRIVED: Mutex<Option<Instant>> = Mutex::new(None);
 thread_local! {
     /// The time of the event that is done again.
     static AGAIN: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Where the clock of the window began, in seconds after [`START`].
+    static BEGAN: Cell<f64> = const { Cell::new(f64::INFINITY) };
 }
 
 fn since(moment: Instant) -> u128 {
@@ -130,6 +132,8 @@ const ENDS: &str = "wheel ends";
 
 /// Does all of it, and waits until the text rests.
 pub fn replay(app: &AppHandle<Window>, events: &[Event]) {
+    // The first frames of a window take longer.
+    thread::sleep(RESTS);
     let start = Instant::now();
     for &(after, event) in events {
         let time = start + after;
@@ -143,12 +147,16 @@ pub fn replay(app: &AppHandle<Window>, events: &[Event]) {
     println!("{ENDS}");
 }
 
-/// Does what waits, each with the seconds since it was made.
-pub fn waiting(mut does: impl FnMut(WheelEvent, f64)) {
+/// Does what waits, each with its time on the clock of the window, which is at `now`.
+pub fn waiting(now: f64, mut does: impl FnMut(WheelEvent, f64)) {
+    // The clock was read a little before this. The least of all frames is nearest to where it began.
+    let began = START.elapsed().as_secs_f64() - now;
+    let began = BEGAN.get().min(began);
+    BEGAN.set(began);
     let waiting = std::mem::take(&mut *WAITING.lock().unwrap_or_else(PoisonError::into_inner));
     for (event, time) in waiting {
         AGAIN.set(Some(time));
-        does(event, time.elapsed().as_secs_f64());
+        does(event, (time - *START).as_secs_f64() - began);
         AGAIN.set(None);
     }
 }

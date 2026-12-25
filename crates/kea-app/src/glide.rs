@@ -10,6 +10,7 @@
 //!
 //! The layer and the rows that stay are adapted from Kea v1 (`src/glide.rs`, see `NOTICE.md`).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use rune::live::Binding;
@@ -118,41 +119,59 @@ pub struct Step {
 }
 
 /// The time of the frames. They are on the screen at even times, but the window begins its work on each one a little
-/// sooner or later after that. With that time, the text would shake.
+/// sooner or later after that, or much sooner when something woke it. With that time, the text would shake.
 #[derive(Debug, Default)]
 struct Beat {
-    /// The last one: when the window began, and its even time.
+    /// The last one: when the window began, its even time, and how many were drawn until then.
     began: f64,
     time: f64,
-    /// From one frame to the next.
-    gap: f64,
+    drawn: u64,
+    /// The last times from one frame to the next. The one in the middle is right also when a frame was missing.
+    gaps: VecDeque<f64>,
+}
+
+/// So many gaps say how far the frames are apart.
+const GAPS: usize = 9;
+
+thread_local! {
+    /// How many pictures the window drew.
+    static DRAWN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The window drew a picture. What it begins now is for the next moment of the screen.
+pub fn drawn() {
+    DRAWN.set(DRAWN.get() + 1);
 }
 
 impl Beat {
-    /// The even time of the frame that the window begins at `now`.
-    fn at(&mut self, now: f64) -> f64 {
+    /// The even time of the frame that the window begins at `now`, after `drawn` pictures.
+    fn at(&mut self, now: f64, drawn: u64) -> f64 {
         let gap = now - self.began;
-        if gap <= 0.0 {
+        // The window can begin twice for one picture. Without a picture, because nothing changed, time goes on too.
+        let is_same = drawn == self.drawn && now < self.time + self.usual().unwrap_or(0.0) / 2.0;
+        if gap <= 0.0 || is_same {
             return self.time;
         }
-        self.began = now;
-        if self.gap == 0.0 && gap < STILL {
-            self.gap = gap;
+        (self.began, self.drawn) = (now, drawn);
+        if gap < STILL {
+            self.gaps.push_back(gap);
+            self.gaps.drain(..self.gaps.len().saturating_sub(GAPS));
         }
-        let is_usual = (0.6..1.5).contains(&(gap / self.gap));
-        let wanted = self.time + self.gap;
-        self.time = match is_usual && (now - wanted).abs() < self.gap / 2.0 {
-            true => wanted + (now - wanted) * 0.1,
-            // The first one, one that is not in step, or one after a pause.
-            false => now.max(self.time),
+        let usual = self.usual().unwrap_or(gap);
+        let next = self.time + usual;
+        let off = now - next;
+        self.time = match off > usual / 2.0 {
+            // The first one, or one after a pause.
+            true => now,
+            false => next + off.max(-usual / 2.0) * 0.1,
         };
-        if is_usual {
-            self.gap += (gap - self.gap) * 0.05;
-        } else if gap < STILL {
-            // Another screen can have another time.
-            self.gap += (gap - self.gap) * 0.3;
-        }
         self.time
+    }
+
+    fn usual(&self) -> Option<f64> {
+        let mut gaps: Vec<_> = self.gaps.iter().copied().collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.get(gaps.len() / 2).copied()
     }
 }
 
@@ -561,7 +580,7 @@ impl<R> Glide<R> {
     /// Puts the text in its place for this frame. Also after the events that came for
     /// it: they have its time.
     pub fn step(&mut self, now: f64) -> Step {
-        let now = self.beat.at(now);
+        let now = self.beat.at(now, DRAWN.get());
         let late = match self.ends {
             _ if self.motion == Motion::Resting => return Step::default(),
             Ends {
@@ -785,6 +804,7 @@ mod tests {
 
         pub fn frame_at(&mut self, now: f64) -> f64 {
             self.now = now;
+            drawn();
             while self.coming.front().is_some_and(|(at, _)| *at <= self.now) {
                 let (_, rows) = self.coming.pop_front().unwrap();
                 let top = (self.top + rows).clamp(0, self.lines - 1);
@@ -872,6 +892,28 @@ mod tests {
     }
 
     use GesturePhase::{Began, Ended, Moved};
+
+    #[test]
+    fn each_picture_is_for_the_next_moment_of_the_screen_whenever_the_window_begins_it() {
+        let mut beat = Beat::default();
+        let mut at = |slots: f64, drawn| beat.at(10.0 + slots * FRAME, drawn) / FRAME;
+        for slot in 0..12_u32 {
+            at(f64::from(slot), u64::from(slot));
+        }
+        // Two for one picture, the first of them early. Then two in step, and one after five without a picture.
+        let times = [
+            at(11.1, 12),
+            at(12.0, 12),
+            at(13.0, 13),
+            at(14.0, 14),
+            at(20.0, 14),
+        ];
+        let steps: Vec<_> = times
+            .windows(2)
+            .map(|two| (two[1] - two[0]).round() as i64)
+            .collect();
+        assert_eq!(steps, [0, 1, 1, 6]);
+    }
 
     #[test]
     fn a_steady_finger_moves_the_text_by_equal_steps_also_when_the_rows_come_late() {

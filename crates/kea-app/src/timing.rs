@@ -138,7 +138,9 @@ pub fn watch(app: App<Window>) -> App<Window> {
         }),
         _ => {}
     })
+    // Rune has room for one of these, so it does what the window does without this feature too.
     .on_frame_drawn(move |runtime| {
+        crate::glide::drawn();
         if let Some((_, at)) = LAST_FRAME.get() {
             drawn(start, at, runtime.window_viewport());
         }

@@ -281,6 +281,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         shortcuts,
         reads,
     );
+    #[cfg(not(feature = "timing"))]
+    let app = app.on_frame_drawn(|_| crate::glide::drawn());
     #[cfg(feature = "timing")]
     let app = crate::timing::watch(app);
     // Rune reads arguments of its own if it gets none here.
@@ -353,7 +355,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
-    crate::timing::wheel::waiting(|event, ago| s.replay(event, ago, tx));
+    crate::timing::wheel::waiting(now, |event, time| s.replay(event, time, tx));
     s.answer(tx);
     s.enter();
     let blinks = s.focused().is_some_and(Running::blinks);
@@ -1958,10 +1960,10 @@ impl Window {
         Some(terminal.contact().clone())
     }
 
-    /// The hand did this in the active pane, `ago` seconds before this frame.
+    /// The hand did this in the active pane, at this time on the clock of the window.
     #[cfg(feature = "timing")]
-    fn replay(&mut self, mut event: WheelEvent, ago: f64, tx: &mut Tx) {
-        event.time = Some(tx.clock() - ago);
+    fn replay(&mut self, mut event: WheelEvent, time: f64, tx: &mut Tx) {
+        event.time = Some(time);
         (event.x, event.y) = (200.0, 200.0);
         let Some(pane) = self.focus() else {
             return;
