@@ -76,27 +76,31 @@ Tests do not wait for a person: the app's test build presses keys itself.
 
 ## D. The editor
 
-Neovim, drawn natively, one per folder, with Kea's layout. The shared leader with your own mappings in the hints. Command line, messages, completion, hover cards. Much of this comes from `kea-v1`.
+Neovim as the engine, one per folder, with Kea's layout, and everything drawn by Kea. One command panel, messages, completion, hover cards, and your own mappings in the hints. Much of this comes from `kea-v1`.
 
 From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
 Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the sliding wheel, the scroll bar, and the dot for unsaved text.
 
-**The rule (architecture, section 7): Kea draws everything.** Still Neovim's own rows or layout, each with its step:
+**The rules (architecture, section 7): Kea draws everything, and Neovim's way of editing stays while its way of being an app goes.** What is still Neovim's own, each with its step, in the order of the work:
 
-| What | Step |
-| --- | --- |
-| Command line, and its list while you type | 4a |
-| Messages, their history, questions, the file that changed on disk | 4b |
-| Hover and diagnostic cards | 4c |
-| Signature help, keys in a card | 4d |
-| Completion menu and its documentation | 4e |
-| Key hints with your own mappings | 4f |
-| A list to choose from, a field to type in (`vim.ui.select`, `vim.ui.input`) | 4g |
-| Help, quickfix, and `:terminal` as panes of Kea | 5 |
-| In the text: virtual text of diagnostics, inlay hints, the marks of wrapped and cut lines, `listchars`, hidden text | The text area, after step 5 |
+| Step | What | Keep, replace, or leave out |
+| --- | --- | --- |
+| 4a | One command panel for Kea's actions and Neovim's commands; `:` opens it in an editor, a key of Kea's anywhere. A small search field in the pane for `/` and `?`, with the number of matches. `:q`, `:wq`, `:x`, `ZZ`, `ZQ` close the pane, and unsaved text asks first | Replace. Ranges, history, Tab completion, and the live preview of `:s` stay Neovim's own work |
+| 4b | Messages as toasts in plain words, their history as a plain list, one simple form for every question, the card for a file that changed on disk, progress of a language server as a quiet toast | Replace |
+| | The editor's setup from inside Kea: open it, and restart the editor after a change | New |
+| 5 | Splits, tabs, close, and `Ctrl+W` act on Kea's panes and tabs, with commands for your own mappings. Help is a page in a pane, and `:terminal` a terminal pane | Replace |
+| | The list, first part: files, and a choice (`vim.ui.select`, `vim.ui.input`) | Replace |
+| 4c | Hover and diagnostic cards | Keep, Kea draws |
+| 4d | Signature help, keys in a card | Keep, Kea draws |
+| 4e | Completion menu and its documentation | Keep, Kea draws |
+| | The list, second part: quickfix and location list, text search, symbols | Replace |
+| 4f | Key hints with your own mappings | Keep, Kea draws |
+| Later | In the text: virtual text of diagnostics, inlay hints, the marks of wrapped and cut lines, `listchars`, hidden text | Keep, Kea draws |
 
-Each part of step 4 has its commands and its state for agents. The order after step 2: step 4, the list for files and search, the Markdown page, step 3 (what the person sees).
+Left out: the status line, the tab line, the command-line window (`q:` opens the command panel with its history), and a screen of its own for the message history.
+
+Each part has its commands and its state for agents. Around these come the settings page (when the panel and the form exist), the Markdown page, and step 3 (what the person sees).
 
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
