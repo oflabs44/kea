@@ -72,6 +72,10 @@ impl Settings {
         Ok(settings)
     }
 
+    pub fn has_machines(&self) -> bool {
+        !self.machines.is_empty()
+    }
+
     /// Writes one setting into the file, and leaves all else in it as it is. A file that is wrong stays as it is.
     pub fn set(profile: &Profile, setting: &Setting, word: &str) -> Result<(), String> {
         let path = profile.settings()?;
@@ -227,8 +231,17 @@ fn parse(text: &str) -> Result<Settings, String> {
         let why = match e.message() {
             why if why.starts_with("invalid type") || why.starts_with("invalid value") => {
                 let expected = why.rsplit_once(", expected ").map(|(_, what)| what);
-                format!("expected {}", expected.unwrap_or("something else"))
+                // The words of `serde` for a number and a table are those of Rust.
+                let expected = match expected {
+                    Some("f64") => "a number",
+                    Some(what) if what.starts_with("struct ") => "a table",
+                    Some(what) => what,
+                    None => "something else",
+                };
+                format!("expected {expected}")
             }
+            // One of several words.
+            "wanted string or table" => "expected a string".to_owned(),
             why => why.to_owned(),
         };
         line.unwrap_or_default() + &why
@@ -424,6 +437,13 @@ mod tests {
                 "line 2: unknown variant `round`, expected one of `solid`",
             ),
             ("[cursor]\nblink = 1", "line 2: expected a boolean"),
+            ("[cursor]\nstyle = 1", "line 2: expected a string"),
+            ("line_height = '2'", "line 1: expected a number"),
+            ("font = 14", "line 1: expected a table"),
+            (
+                "ui_font.size = 19",
+                "line 1: ui_font.size must be a number from 6 to 18",
+            ),
             ("[font]\nsise = 14", "line 2: unknown field `sise`"),
             ("[machines.pc]\naddresses = []", "machines.pc.addresses"),
         ] {

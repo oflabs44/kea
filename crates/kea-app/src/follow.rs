@@ -69,7 +69,7 @@ pub fn follow<T: Send + 'static>(
     let first = read(&path);
     let (tell, reads) = mpsc::channel();
     std::thread::spawn(move || {
-        // How many looks found no file, or a link to nothing.
+        // How many looks found no file, an empty one, or a link to nothing.
         let mut gone = 0_u32;
         loop {
             std::thread::sleep(LOOK);
@@ -78,7 +78,7 @@ pub fn follow<T: Send + 'static>(
                 Some(_) => 0,
                 None => gone.saturating_add(1),
             };
-            // An editor can take the file away for a moment while it saves. So it must be gone twice
+            // An editor can take the file away, or empty it, for a moment while it saves. So it must be gone twice
             // before the window says so. Kea writes no new one now: the person may be moving it.
             // Before the reading: what changes during it is seen the next time.
             let is_new = (now.is_some() && now != before) || gone == 2;
@@ -95,8 +95,8 @@ pub fn follow<T: Send + 'static>(
 }
 
 /// Which file it is, and when it last changed. That time also changes with who may read it, and when an
-/// older file takes its place. `None`: there is no file.
+/// older file takes its place. `None`: there is no file, or an empty one: some editors empty it before they write.
 fn seen(path: &Path) -> Option<(u64, i64, i64)> {
-    let about = fs::metadata(path).ok()?;
+    let about = fs::metadata(path).ok().filter(|about| about.len() > 0)?;
     Some((about.ino(), about.ctime(), about.ctime_nsec()))
 }

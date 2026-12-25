@@ -3,7 +3,7 @@
 They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `dev` until Kea is ready for daily work. The file is yours: Kea never writes it by itself. Without it, everything has its default.
 
 - **A change applies about a second after you save the file**, in the whole window.
-- **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults, and no other machines until you open it again.
+- **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
 - **The keys** are in `keys.toml`, beside it. The other machines (`[machines]`, see `kea machine --help`) and [the variables for every pane](agents.md#variables-for-every-pane) (`[env]`) are in this file too. A change of the machines counts when the window opens again. The server of the machine reads the variables from the same file.
 
 From the command line, for you and for agents:
@@ -41,7 +41,7 @@ weight = 400
 [ui_font]
 # For the sidebar, the titles, and the status bar. This one is in Kea.
 family = "Instrument Sans"
-# In points (6 to 72). The rows of the sidebar and the bars keep their height, so more than about 18 does not fit well.
+# In points (6 to 18). The rows of the sidebar and the bars keep their height, so more does not fit.
 size = 12.5
 
 [terminal]

@@ -33,7 +33,7 @@ use crate::keys::{Typed, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
-use crate::machine::{self, At, HERE, Machine, On, works};
+use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{Choice, Lists, Panel};
@@ -74,6 +74,7 @@ const ORDER: WakeKey = WakeKey::new(2);
 pub struct Window {
     /// This one first.
     machines: Vec<Machine>,
+    others: Others,
     theme: Theme,
     shown: Shown,
     pub folded: Folded,
@@ -284,7 +285,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         // Else a file that is wrong would look like one without this machine.
         kea_client::Machine::all(&profile)?;
     }
-    let machines = machine::open(profile, &wake)?;
+    let (machines, others) = machine::open(profile, &wake)?;
     let at = match machine {
         None => HERE,
         Some(name) => {
@@ -295,7 +296,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         }
     };
     let window = Window::new(
-        machines,
+        (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
         settings,
@@ -724,7 +725,7 @@ fn on_ime(s: &mut Window, ime: &Ime, tx: &mut Tx) -> bool {
 
 impl Window {
     fn new(
-        machines: Vec<Machine>,
+        (machines, others): (Vec<Machine>, Others),
         shown: Shown,
         shortcuts: Kept<Keys>,
         settings: Kept<Settings>,
@@ -734,6 +735,7 @@ impl Window {
             shortcuts,
             changes,
             machines,
+            others,
             theme: Theme::new(&settings.now),
             shown,
             folded: Folded::default(),
@@ -879,7 +881,14 @@ impl Window {
 
     /// What is wrong with a file of the person.
     fn trouble(&self) -> Option<String> {
-        let settings = || self.settings.trouble("settings");
+        let settings = || {
+            let wrong = self.settings.trouble("settings");
+            let has_more = wrong.is_some() || self.settings.now.has_machines();
+            let missing = (self.others == Others::Unknown && has_more)
+                .then(|| "Your other machines show when you open the window again.".to_owned());
+            let says: Vec<_> = wrong.into_iter().chain(missing).collect();
+            (!says.is_empty()).then(|| says.join(" "))
+        };
         self.shortcuts.trouble("keys").or_else(settings)
     }
 
@@ -2156,7 +2165,7 @@ pub mod tests {
             let machines = machines.map(|(name, link)| Machine::new(name.to_owned(), link));
             let machines = machines.into_iter().take(count).collect();
             let window = Window::new(
-                machines,
+                (machines, Others::Open),
                 Shown::First,
                 Kept::new(Ok(shortcuts::start()), shortcuts::start),
                 Kept::new(Ok(Settings::default()), Settings::default),
@@ -2532,6 +2541,12 @@ pub mod tests {
         assert!(window.trouble().unwrap().contains("line 1"));
         assert_eq!(window.footer_height(), footer::HEIGHT);
         assert_eq!(window.theme.mono.size, 28.0);
+        // A window that opened with a wrong file has no other machines, also when the file is right again.
+        window.others = Others::Unknown;
+        window.take_settings(read("[machines.pc]\naddresses = ['pc']"));
+        assert!(window.trouble().unwrap().contains("open the window again"));
+        window.take_settings(read(""));
+        assert_eq!(window.trouble(), None);
     }
 
     #[test]

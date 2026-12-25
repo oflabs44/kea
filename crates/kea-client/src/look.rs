@@ -196,7 +196,8 @@ pub const ALL: &[Setting] = &[
     ),
     setting(
         "ui_font.size",
-        Takes::Number(6.0, 72.0),
+        // The rows of the sidebar and the bars have a fixed height.
+        Takes::Number(6.0, 18.0),
         "Its size in points",
     ),
     setting(

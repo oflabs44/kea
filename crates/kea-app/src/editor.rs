@@ -20,7 +20,10 @@ use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
 use rune::text::advance;
-use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
+use rune::{
+    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
+    text,
+};
 use tokio::sync::oneshot;
 
 use crate::draw::{self, Cursor, Look, rgb};
@@ -1179,7 +1182,11 @@ impl Sheet {
                 1 => "1 line".to_owned(),
                 lines => format!("{lines} lines"),
             };
-            let font = theme.font;
+            // In a low row, the words are smaller too.
+            let font = TextStyle {
+                size: theme.font.size.min(h * 0.6),
+                ..theme.font
+            };
             let width = advance(&says, font) + 2.0 * CHIP;
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;
