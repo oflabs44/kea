@@ -2,7 +2,7 @@
 //! (`src/cells.rs`, see `NOTICE.md`), without colours and panes.
 //!
 //! The server reads Neovim's own events with this, and a client those of a stream: they are the same
-//! events ([`crate::view`]), and one more that only Kea has, `kea_pane` ([`Pane`]).
+//! events ([`crate::view`]), and two more that only Kea has, `kea_pane` ([`Pane`]) and `kea_folds` ([`FOLDS`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -158,6 +158,8 @@ pub struct Screen {
     /// Which highlight a group has now (`hl_group_set`).
     groups: BTreeMap<String, u64>,
     options: BTreeMap<String, Value>,
+    /// How many lines each closed fold has that a window shows, from top to bottom.
+    folds: BTreeMap<u64, Vec<u64>>,
     is_busy: bool,
     pane: Pane,
 }
@@ -216,6 +218,13 @@ impl Screen {
     pub fn viewport(&self, id: u64) -> Option<&[Value]> {
         let args = self.viewports.get(&(id, "win_viewport"))?;
         Some(args)
+    }
+
+    /// How many lines each closed fold of a grid has, from top to bottom.
+    pub fn folds(&self, id: u64) -> &[u64] {
+        let place = self.places.get(&id);
+        let folds = place.and_then(|place| self.folds.get(&place.window()));
+        folds.map_or(&[], Vec::as_slice)
     }
 
     /// How many rows the text of each grid moved up (down when negative) since the last call. A closed fold is one
@@ -411,7 +420,11 @@ impl Screen {
                     *place = Place::Hidden { window };
                 }
             }
-            "win_close" => drop(self.places.remove(&id)),
+            "win_close" => {
+                if let Some(place) = self.places.remove(&id) {
+                    self.folds.remove(&place.window());
+                }
+            }
             "win_viewport" => {
                 *self.scrolled.entry(id).or_default() += int(7);
                 self.viewports.insert((id, "win_viewport"), args.to_vec());
@@ -427,6 +440,11 @@ impl Screen {
                     row: index(1),
                     args: args.to_vec(),
                 });
+            }
+            FOLDS => {
+                let folds = args.get(1).and_then(Value::as_array);
+                let folds = folds.into_iter().flatten().filter_map(Value::as_u64);
+                self.folds.insert(id, folds.collect());
             }
             PANE => {
                 self.pane = Pane {
@@ -487,6 +505,10 @@ impl Screen {
                 vec![name.as_str().into(), (*id).into()],
             ));
         }
+        for (window, folds) in &self.folds {
+            let folds = folds.iter().map(|lines| Value::from(*lines)).collect();
+            events.push(event(FOLDS, vec![(*window).into(), Value::Array(folds)]));
+        }
         if let Some(whole) = self.grids.get(&WHOLE) {
             events.push(whole.size_event(WHOLE));
         }
@@ -535,6 +557,9 @@ impl Screen {
 /// The event that Kea adds to those of Neovim: grid or nil, whether it is the current pane, and whether
 /// Neovim waits for a key.
 pub(crate) const PANE: &str = "kea_pane";
+
+/// Another event of Kea: a window, and how many lines each of its closed folds has. `editor.lua` sends it.
+pub const FOLDS: &str = "kea_folds";
 
 impl Pane {
     pub(crate) fn event(self) -> Value {

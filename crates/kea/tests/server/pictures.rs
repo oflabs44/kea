@@ -797,3 +797,53 @@ fn a_client_hears_when_its_pane_or_its_neovim_goes() {
         });
     }
 }
+
+/// What Kea draws itself is no text of Neovim, also when the setup of the person says how that text looks.
+#[test]
+fn a_fold_and_a_diff_have_no_text_of_neovim() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        fs::write(editors.home.path.join("shop/a.txt"), text).unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, None).await;
+            let folds = |screen: &Screen| {
+                let own = screen.pane().grid;
+                own.map_or(vec![], |own| screen.folds(own).to_vec())
+            };
+            window.command("3,6fold").await;
+            window.command("9,20fold").await;
+            window
+                .until("the folds", |screen| folds(screen) == [4, 12])
+                .await;
+            window.settle().await;
+            assert_eq!(window.text()[2].trim(), "2 line 3");
+            // A client that comes later has them too.
+            let late = Window::attach(&open(&editors.home).await, &pane, None).await;
+            assert_eq!(folds(late.screen()), [4, 12]);
+
+            window.command("set foldtext=foldtext()").await;
+            window.command("setlocal fillchars=fold:-,diff:-").await;
+            window.settle().await;
+            assert_eq!(window.text()[2].trim(), "2 line 3");
+
+            window.press(&["z", "R"]).await;
+            window
+                .until("no folds", |screen| folds(screen).is_empty())
+                .await;
+            window.command("diffthis").await;
+            window.command("new").await;
+            window
+                .command("call setline(1, ['line 1', 'line 3'])")
+                .await;
+            window.command("diffthis").await;
+            window.settle().await;
+            // The other window belongs to no pane, so the server has its rows.
+            let grids = (0..20).filter_map(|id| window.screen().grid(id));
+            let all: Vec<_> = grids.flat_map(|grid| grid.text()).collect();
+            assert!(!all.iter().any(|row| row.contains("---")), "{all:#?}");
+        });
+    }
+}

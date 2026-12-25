@@ -158,7 +158,7 @@ impl Look {
         let has = |key| field(attributes, key).and_then(Value::as_bool) == Some(true);
         Look {
             color: match look.background {
-                Some(behind) if matches!(look.part, None | Some(Part::Mark)) => {
+                Some(behind) if matches!(look.part, None | Some(Part::Mark | Part::Folded)) => {
                     Some(readable(look.color.unwrap_or(theme.ink), behind, theme.ink))
                 }
                 _ => look.color,
@@ -278,6 +278,7 @@ fn part(name: &str) -> Option<Part> {
         "LineNr" | "LineNrAbove" | "LineNrBelow" | "CursorLineNr" => Part::Number,
         "FoldColumn" | "CursorLineFold" => Part::Fold,
         "NonText" => Part::Mark,
+        "Folded" => Part::Folded,
         _ => return None,
     })
 }
@@ -300,6 +301,10 @@ impl Role {
             ..Look::default()
         };
         let tint = |color, share| behind(mix(color, theme.surface, share));
+        let band = |look| Look {
+            is_band: true,
+            ..look
+        };
         let quieter = mix(theme.quiet, theme.surface, 0.7);
         match self {
             Role::Plain => text(theme.ink),
@@ -335,6 +340,7 @@ impl Role {
                 ..tint(theme.active, 0.35)
             },
             Role::Folded => Look {
+                is_band: true,
                 background: Some(mix(theme.selected, theme.surface, 0.5)),
                 ..text(theme.quiet)
             },
@@ -356,10 +362,10 @@ impl Role {
             Role::Added => text(theme.done),
             Role::Changed => text(code.keyword),
             Role::Removed => text(theme.failed),
-            Role::BehindAdded => tint(theme.done, 0.16),
-            Role::BehindChanged => tint(code.keyword, 0.12),
-            Role::BehindRemoved => tint(theme.failed, 0.16),
-            Role::BehindChange => tint(code.keyword, 0.25),
+            Role::BehindAdded => band(tint(theme.done, 0.16)),
+            Role::BehindChanged => band(tint(code.keyword, 0.12)),
+            Role::BehindRemoved => band(tint(theme.failed, 0.1)),
+            Role::BehindChange => band(tint(code.keyword, 0.25)),
             Role::Frame => Look {
                 is_frame: true,
                 ..text(theme.quiet)

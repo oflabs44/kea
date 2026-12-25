@@ -143,20 +143,69 @@ if vim.fn.exists('##BufModifiedSet') == 1 then
   api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
 
--- A pane has a title of Kea's own, so its window has no `winbar`: it would be a row of text there, and take one of
--- the rows that the server counts on. An option that an autocommand sets has no `OptionSet`.
-local function no_winbar()
-  if vim.go.winbar ~= '' then
-    vim.go.winbar = ''
+-- What Kea draws itself, Neovim must not write as text. An option that an autocommand sets has no `OptionSet`.
+-- - `winbar`: a pane has a title of Kea's own. It would also take one of the rows that the server counts on.
+-- - `foldtext`: without it, a closed fold is its first line in its own colours, and Kea adds how many lines it has.
+-- - `fillchars`: no dots after a fold, and no dashes in the rows that a diff leaves free.
+local function no_text()
+  for _, name in ipairs({ 'winbar', 'foldtext' }) do
+    if vim.go[name] ~= '' then
+      vim.go[name] = ''
+    end
+  end
+  local fills = { fold = ' ', diff = ' ' }
+  if not (vim.go.fillchars:find('fold: ') and vim.go.fillchars:find('diff: ')) then
+    vim.opt_global.fillchars:append(fills)
   end
   for _, win in ipairs(api.nvim_list_wins()) do
-    if is_real(win) and vim.wo[win].winbar ~= '' then
-      vim.wo[win][0].winbar = ''
+    if is_real(win) then
+      for _, name in ipairs({ 'winbar', 'foldtext' }) do
+        if vim.wo[win][name] ~= '' then
+          vim.wo[win][0][name] = ''
+        end
+      end
+      local own = vim.wo[win].fillchars
+      if not (own:find('fold: ') and own:find('diff: ')) then
+        api.nvim_win_call(win, function()
+          vim.opt_local.fillchars:append(fills)
+        end)
+      end
     end
   end
 end
-api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'winbar', callback = no_winbar })
-api.nvim_create_autocmd('SafeState', { group = group, callback = no_winbar })
+api.nvim_create_autocmd('OptionSet', {
+  group = group,
+  pattern = { 'winbar', 'foldtext', 'fillchars' },
+  callback = no_text,
+})
+api.nvim_create_autocmd('SafeState', { group = group, callback = no_text })
+
+-- Says how many lines each closed fold of a window has, from top to bottom, before Neovim sends its rows.
+local told_folds = {}
+api.nvim_set_decoration_provider(api.nvim_create_namespace('kea_folds'), {
+  on_win = function(_, win, buf, top)
+    local folds = {}
+    api.nvim_win_call(win, function()
+      local line, last = top + 1, api.nvim_buf_line_count(buf)
+      -- Each fold has a row, and each other line one or more.
+      for _ = 1, vim.fn.winheight(0) do
+        if line > last then
+          break
+        end
+        local ends = vim.fn.foldclosedend(line)
+        if ends > 0 then
+          table.insert(folds, ends - line + 1)
+        end
+        line = math.max(ends, line) + 1
+      end
+    end)
+    if not vim.deep_equal(folds, told_folds[win] or {}) then
+      told_folds[win] = folds
+      pcall(vim.rpcnotify, channel, 'kea_folds', win, folds)
+    end
+    return false
+  end,
+})
 
 -- Neovim names a highlight by the end of its chain of links, so a doc comment and a brace of Lua are both
 -- `Special`. These groups mean something else for Kea than the one that they link to (`look.rs` of the app). Each
@@ -620,7 +669,7 @@ local function begin()
   vim.o.showmode = false
   vim.opt.shortmess:append('q')
   keep_names()
-  no_winbar()
+  no_text()
   tell()
 end
 if vim.v.vim_did_enter == 1 then

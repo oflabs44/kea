@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use kea_nvim::rpc::{self, Message, Reader};
-use kea_nvim::screen::{Pane, Screen};
+use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::view::{Follower, View};
 use kea_nvim::{Value, field};
 use kea_protocol::client::{Cells, EditorRoom, Event, MOST_COPIED, Register};
@@ -463,6 +463,13 @@ impl Shared {
                 if drawn.events.is_empty() {
                     drawn.publish(&tell.borrow(), &[]);
                 }
+            }
+            // It comes while Neovim draws, so a `flush` is behind it.
+            Message::Notice { name, args } if name == FOLDS => {
+                let event = Value::Array(vec![name.into(), args.into()]);
+                let mut drawn = lock(&self.drawn);
+                drawn.screen.redraw(std::slice::from_ref(&event));
+                drawn.events.push(event);
             }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
             Message::Request { id, name, args } if name == "kea_paste" => {

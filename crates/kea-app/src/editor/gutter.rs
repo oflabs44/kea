@@ -21,6 +21,8 @@ pub enum Part {
     Fold,
     /// A mark in the text, such as for a line that does not fit into the window.
     Mark,
+    /// The first line of a closed fold.
+    Folded,
 }
 
 impl Part {
@@ -109,6 +111,8 @@ pub struct Line {
     pub is_this: bool,
     /// The change of the line, when it goes on from the row above.
     pub change: Option<(Change, Rgb)>,
+    /// It is a closed fold of so many lines.
+    pub fold: Option<u64>,
 }
 
 /// Whether the line of the row above goes on here. Without a column of numbers nobody knows.
@@ -138,7 +142,7 @@ impl Gutter {
             let look = &looks[&cells[at].highlight];
             let color = look.color.unwrap_or_default();
             let end = match part(at) {
-                None | Some(Part::Mark) => at + 1,
+                None | Some(Part::Mark | Part::Folded) => at + 1,
                 Some(Part::Number) => {
                     let is_number = |at: &usize| part(*at) == Some(Part::Number);
                     let end = (at..cells.len()).take_while(is_number).count() + at;

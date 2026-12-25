@@ -18,6 +18,7 @@ use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
+use rune::text::advance;
 use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
@@ -52,7 +53,9 @@ const PAD: (f32, f32) = (8.0, 4.0);
 /// What floats is this round, as the hints are, and a row in it this much.
 const ROUND: f32 = 10.0;
 const ROUND_ROW: f32 = 6.0;
-/// The command line and the messages stand so far from the edges of the tab. With the room in it, its text
+/// The room beside the words of a fold.
+const CHIP: f32 = 7.0;
+/// The command line and the messages stand so far from the edges of the pane. With the room in it, its text
 /// begins where that of a pane does.
 const MARGIN: f32 = 6.0;
 
@@ -279,6 +282,8 @@ struct Row {
     cells: Vec<Cell>,
     /// What stands before the text.
     gutter: Vec<gutter::Drawn>,
+    /// The column after the first line of a closed fold, and how many lines it has.
+    fold: Option<(usize, u64)>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
@@ -823,7 +828,18 @@ impl Drawn {
             let old = at.map(|at| old.swap_remove(at));
             let this = self.cursor.filter(|cursor| cursor.grid == id);
             let this = this.map(|cursor| usize::from(cursor.row));
-            Sheet::new(id, grid, count, has_ring, this, old, &self.looks, theme)
+            let folds = screen.folds(id);
+            Sheet::new(
+                id,
+                grid,
+                count,
+                has_ring,
+                this,
+                folds,
+                old,
+                &self.looks,
+                theme,
+            )
         };
 
         self.body = match own {
@@ -949,7 +965,7 @@ fn cursor(screen: &Screen) -> Option<At> {
 
 impl Sheet {
     /// The first `count` rows of a grid. What did not change keeps its drawing, also in another row. `this`: the row
-    /// with the cursor.
+    /// with the cursor. `folds`: how many lines each closed one has.
     #[expect(clippy::too_many_arguments, reason = "all of it is one picture")]
     fn new(
         id: u64,
@@ -957,6 +973,7 @@ impl Sheet {
         count: usize,
         has_ring: bool,
         this: Option<usize>,
+        folds: &[u64],
         old: Option<Sheet>,
         looks: &HashMap<u64, Meaning>,
         theme: &Theme,
@@ -964,7 +981,7 @@ impl Sheet {
         let mut old: Vec<_> =
             old.map_or(Vec::new(), |old| old.rows.into_iter().map(Some).collect());
         let last = from.rows().len().saturating_sub(1);
-        let lines = lines(from.rows(), this, looks);
+        let lines = lines(from.rows(), this, folds, looks);
         let rows = from.rows().iter().take(count).zip(lines).enumerate();
         let rows = rows.map(|(y, (cells, line))| {
             // A row of a border is not like the others.
@@ -1045,6 +1062,23 @@ impl Sheet {
             Some(band.child(fill))
         });
         let mut all: Vec<El> = bands.collect();
+        let folds = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let (col, lines) = row.fold?;
+            let says = match lines {
+                1 => "1 line".to_owned(),
+                lines => format!("{lines} lines"),
+            };
+            let font = theme.font;
+            let width = advance(&says, font) + 2.0 * CHIP;
+            // At the end of a long line, it covers some of it.
+            let most = f32::from(self.cols) * w - width;
+            let left = x + ((col as f32 + 1.5) * w).min(most);
+            let says = text(says).font(font).color(rgb(theme.quiet));
+            let chip = el().center().radius(ROUND_ROW).fill(rgb(theme.selected));
+            let chip = chip.child(says).size(width, h - 4.0);
+            Some(chip.absolute(left, y + f32::from(at) * h + 2.0))
+        });
+        let folds: Vec<El> = folds.collect();
         let cursor = cursor.filter(|c| c.grid == self.grid);
         let cursor = cursor.map(|c| At {
             row: from + c.row,
@@ -1078,6 +1112,7 @@ impl Sheet {
         }
         all.push(cells.absolute(x, y));
         all.extend(composed);
+        all.extend(folds);
         all
     }
 }
@@ -1086,6 +1121,7 @@ impl Sheet {
 fn lines(
     rows: &[Vec<screen::Cell>],
     this: Option<usize>,
+    folds: &[u64],
     looks: &HashMap<u64, Meaning>,
 ) -> Vec<Line> {
     // Where each line begins.
@@ -1098,7 +1134,13 @@ fn lines(
         firsts.push(first);
     }
     let this = this.and_then(|this| firsts.get(this).copied());
+    let mut folds = folds.iter().copied();
+    let mut fold = |at: usize| {
+        let is_folded = |cell: &screen::Cell| looks[&cell.highlight].part == Some(Part::Folded);
+        rows[at].iter().any(is_folded).then(|| folds.next())?
+    };
     let line = |(at, first): (usize, usize)| Line {
+        fold: fold(at),
         is_this: this == Some(first),
         change: match at == first {
             true => None,
@@ -1181,9 +1223,12 @@ impl Row {
                 underline: look.underline.under,
             }
         });
+        let text = from.iter().rposition(|cell| !cell.text.trim().is_empty());
+        let fold = line.fold.map(|lines| (text.map_or(0, |at| at + 1), lines));
         Row {
             cells: cells.collect(),
             from: from.to_vec(),
+            fold,
             line,
             gutter: gutter.drawn,
             band,
