@@ -6,14 +6,13 @@
 use rune::live::Binding;
 use rune::{Curve, Easing, Live};
 
-/// How long it slides, in seconds.
-pub const SLIDE: f64 = 0.135;
-
 /// The slide of one grid. Its rows are drawn `total` rows down in a layer that `offset` moves `total` rows up on an
 /// eased curve. When Neovim scrolls by `n` rows, `total` grows by `n`: the rows move down at once and the layer
 /// follows, so the text starts where it was. Another scroll goes on from where the text is.
 pub struct Glide<R> {
     offset: Live<[f32; 2]>,
+    /// How long it slides, in seconds.
+    lasts: f64,
     total: i64,
     state: Slide<R>,
 }
@@ -38,6 +37,7 @@ impl<R> Default for Glide<R> {
     fn default() -> Self {
         Glide {
             offset: Live::new([0.0, 0.0]),
+            lasts: 0.0,
             total: 0,
             state: Slide::Resting,
         }
@@ -49,7 +49,7 @@ impl<R> Glide<R> {
     pub fn offset(&self, is_calm: bool) -> Binding<[f32; 2]> {
         match is_calm {
             true => (&self.offset).into(),
-            false => (self.offset).smooth_with(Curve::tween(SLIDE as f32, Easing::EASE_OUT)),
+            false => (self.offset).smooth_with(Curve::tween(self.lasts as f32, Easing::EASE_OUT)),
         }
     }
 
@@ -62,9 +62,17 @@ impl<R> Glide<R> {
     }
 
     /// The text of a grid of `rows` rows moved up by `lines` (down when negative), and `out` left it, from top to
-    /// bottom. `height`: of a row. What would leave a hole in the picture lands at once: the text would be further
+    /// bottom. `height`: of a row. `lasts`: how long it slides, in seconds. What would leave a hole in the picture lands at once: the text would be further
     /// from its place than the rows around it reach.
-    pub fn scroll(&mut self, lines: i64, out: Vec<R>, rows: usize, now: f64, height: f32) {
+    pub fn scroll(
+        &mut self,
+        lines: i64,
+        out: Vec<R>,
+        rows: usize,
+        now: f64,
+        height: f32,
+        lasts: f64,
+    ) {
         let n = lines.unsigned_abs() as usize;
         let (mut above, mut below, left) = match std::mem::replace(&mut self.state, Slide::Resting)
         {
@@ -75,7 +83,11 @@ impl<R> Glide<R> {
                 far,
                 above,
                 below,
-            } => (above, below, far * ((until - now) / SLIDE).clamp(0.0, 1.0)),
+            } => (
+                above,
+                below,
+                far * ((until - now) / self.lasts).clamp(0.0, 1.0),
+            ),
         };
         let far = left + lines as f64;
         if out.len() != n || far.abs() >= rows as f64 {
@@ -93,8 +105,9 @@ impl<R> Glide<R> {
         above.drain(..above.len().saturating_sub(rows));
         below.truncate(rows);
         self.total += lines;
+        self.lasts = lasts;
         self.state = Slide::Sliding {
-            until: now + SLIDE,
+            until: now + lasts,
             far,
             above,
             below,
@@ -130,6 +143,7 @@ mod tests {
     use super::*;
 
     const H: f32 = 20.0;
+    const SLIDE: f64 = 0.135;
 
     /// Rows are letters. Where the row `at` of the grid is with the layer at `layer`, and the rows around the grid.
     fn row(glide: &mut Glide<char>, at: i64, layer: f32) -> f32 {
@@ -140,7 +154,7 @@ mod tests {
         (above.iter().collect(), below.iter().collect())
     }
     fn scroll(glide: &mut Glide<char>, lines: i64, out: &str, now: f64) {
-        glide.scroll(lines, out.chars().collect(), 5, now, H);
+        glide.scroll(lines, out.chars().collect(), 5, now, H, SLIDE);
     }
 
     #[test]

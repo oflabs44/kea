@@ -268,11 +268,12 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
     let mut parts = Vec::new();
     let mut tall = 0.0;
     if !opens.is_empty() {
-        let font = TextStyle {
-            line_height: 20.0,
-            ..TextStyle::new(15.0, 600.0).family(theme.strong.family)
-        };
-        let (question, height) = words(QUESTION.to_owned(), font, theme.ink, width - 2.0 * INSIDE);
+        let (question, height) = words(
+            QUESTION.to_owned(),
+            theme.question,
+            theme.ink,
+            width - 2.0 * INSIDE,
+        );
         parts.push(question.mx(INSIDE).mb(UNDER));
         tall += height + UNDER + opens.len() as f32 * ROW;
     }
@@ -348,12 +349,9 @@ fn under(says: Says, width: f32, theme: &Theme) -> (El, f32) {
 /// One thing that can open. All of it can be clicked.
 fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
     let key = opens.key;
-    let font = TextStyle {
-        weight: 600.0,
-        line_height: 18.0,
-        ..theme.mono
-    };
-    let written = text(key.to_string()).font(font).color(rgb(theme.active));
+    let written = text(key.to_string())
+        .font(theme.key)
+        .color(rgb(theme.active));
     let name = text(opens.name.clone()).font(theme.font);
     let line = row()
         .key(format!("opens-{key}"))

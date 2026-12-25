@@ -51,7 +51,8 @@ impl Machine {
 
 /// The machines of a profile, this one first. An error is for the person.
 pub fn open(profile: Profile, wake: &Wake) -> Result<Vec<Machine>, String> {
-    let others = kea_client::Machine::all(&profile)?;
+    // The footer says what is wrong with the file.
+    let others = kea_client::Machine::all(&profile).unwrap_or_default();
     let link = Link::open(Way::Here(profile), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {

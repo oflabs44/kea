@@ -304,9 +304,8 @@ impl Panel {
             Lists::Hidden(_) => "Bring back a hidden pane",
         };
         let font = TextStyle {
-            size: 16.0,
-            line_height: 24.0,
-            ..theme.font
+            weight: theme.font.weight,
+            ..theme.question
         };
         let field = text_input(&self.typed, font)
             .key("find")

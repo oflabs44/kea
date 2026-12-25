@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use kea_client::look::CurrentLine;
 use kea_client::{EditorRoom, MOST_COPIED};
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input;
@@ -301,7 +302,6 @@ struct At {
     row: u16,
     col: u16,
     shape: CursorShape,
-    blinks: bool,
 }
 
 /// A grid under the mouse.
@@ -374,11 +374,11 @@ impl Editor {
         self.asks.append(&mut shown.asks);
         if let Some((screen, scrolled)) = shown.picture() {
             let drawn = self.drawn.get_mut();
-            let slides = self.last == Last::Wheel;
+            let slides = theme.slide.filter(|_| self.last == Last::Wheel);
             drawn.scroll(
                 screen,
                 &scrolled,
-                slides.then_some((now, cell(theme.text).1)),
+                slides.map(|lasts| (now, cell(theme.text).1, lasts)),
             );
             drawn.take(
                 screen,
@@ -390,12 +390,21 @@ impl Editor {
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
 
+    /// The look is another one, so the picture is taken again and nothing of the old one stays.
+    pub fn renew(&mut self) {
+        let drawn = self.drawn.get_mut();
+        drawn.glide.land();
+        (drawn.body, drawn.messages) = (Body::Nothing, Messages::Nothing);
+        drawn.floats.clear();
+        self.pane.shown().is_new = true;
+    }
+
     pub fn trouble(&self) -> impl FnOnce(String) + Send + use<> {
         self.pane.trouble()
     }
 
     pub fn blinks(&mut self) -> bool {
-        self.drawn.get_mut().cursor.is_some_and(|c| c.blinks)
+        self.drawn.get_mut().cursor.is_some()
     }
 
     /// For the footer.
@@ -744,13 +753,13 @@ fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Drawn {
-    /// Before it takes the picture: what leaves the window is still here. `slides`: the time and the height of a row,
-    /// when the text slides there.
+    /// Before it takes the picture: what leaves the window is still here. `slides`: the time, the height of a row,
+    /// and how long it lasts, when the text slides there.
     fn scroll(
         &mut self,
         screen: &Screen,
         scrolled: &BTreeMap<u64, i64>,
-        slides: Option<(f64, f32)>,
+        slides: Option<(f64, f32, f64)>,
     ) {
         let own = screen.pane().grid;
         let grid = own.and_then(|own| screen.grid(own));
@@ -777,9 +786,10 @@ impl Drawn {
             &rows[rows.len() - count..]
         };
         match slides {
-            Some((now, height)) => self
-                .glide
-                .scroll(lines, out.to_vec(), rows.len(), now, height),
+            Some((now, height, lasts)) => {
+                self.glide
+                    .scroll(lines, out.to_vec(), rows.len(), now, height, lasts)
+            }
             None => self.glide.land(),
         }
         // Who writes at the end of a window looks at the text.
@@ -1000,10 +1010,6 @@ fn cursor(screen: &Screen) -> Option<At> {
         return None;
     }
     let form = screen.cursor_form();
-    let number = |key| {
-        let value = form.and_then(|form| field(form, key)?.as_u64());
-        value.unwrap_or(0)
-    };
     let shape = form.and_then(|form| field(form, "cursor_shape")?.as_str());
     let screen::Cursor { grid, row, col } = screen.cursor();
     Some(At {
@@ -1015,7 +1021,6 @@ fn cursor(screen: &Screen) -> Option<At> {
             Some("horizontal") => CursorShape::Underline,
             _ => CursorShape::Block,
         },
-        blinks: number("blinkon") > 0 && number("blinkoff") > 0,
     })
 }
 
@@ -1096,6 +1101,7 @@ impl Sheet {
             font: theme.text,
             cell: shows.cell,
             behind: theme.surface,
+            block: theme.block,
         };
         let (w, h) = look.cell;
         // The cursor counts from the first row of the grid.
@@ -1207,6 +1213,11 @@ fn lines(
     firsts.iter().copied().enumerate().map(line).collect()
 }
 
+/// Whether the number of the line with the cursor is not like the others.
+fn marks_number(current_line: CurrentLine) -> bool {
+    matches!(current_line, CurrentLine::Gutter | CurrentLine::All)
+}
+
 impl Row {
     fn shape(&self, cell: (f32, f32)) -> Shape {
         (self.gutter.iter()).fold(Shape::new(), |shape, drawn| drawn.draw(shape, cell))
@@ -1250,7 +1261,9 @@ impl Row {
                     _ => Width::Narrow,
                 },
                 color: match look.part {
-                    Some(Part::Number) if line.is_this => theme.ink,
+                    Some(Part::Number) if line.is_this && marks_number(theme.current_line) => {
+                        theme.ink
+                    }
                     _ => {
                         let color = look.color.unwrap_or(theme.ink);
                         // The text goes away before the cut.

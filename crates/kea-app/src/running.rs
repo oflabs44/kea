@@ -74,6 +74,14 @@ impl Running {
         is_new
     }
 
+    /// The look is another one.
+    pub fn renew(&mut self) {
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.renew(),
+            What::Editor(editor) => editor.renew(),
+        }
+    }
+
     /// Whether what it says beside its picture changed, and when that changes next.
     pub fn wait(&mut self, is_ending: bool, now: f64) -> (bool, Option<f64>) {
         let waits = match (&self.contact, &self.what) {

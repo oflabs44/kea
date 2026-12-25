@@ -6,6 +6,7 @@ mod command;
 mod draw;
 mod editor;
 mod files;
+mod follow;
 mod footer;
 mod keys;
 mod layout;

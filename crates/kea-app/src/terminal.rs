@@ -90,6 +90,13 @@ impl Terminal {
         Some(new)
     }
 
+    /// The look is another one, so every row is drawn again.
+    pub fn renew(&mut self) {
+        for row in &mut self.drawn.get_mut().rows {
+            row.drawn = None;
+        }
+    }
+
     /// What [`Screen::folder`] says.
     pub fn folder(&self) -> &str {
         &self.folder
@@ -194,6 +201,7 @@ impl Terminal {
             font: theme.mono,
             cell: shows.cell,
             behind: drawn.background,
+            block: theme.block,
         };
         let (w, h) = look.cell;
         let cursor = drawn.cursor;
