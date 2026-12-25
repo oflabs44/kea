@@ -5,14 +5,15 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use kea_protocol::client::{Ask, RequestId};
 use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, Way, eventually};
+use crate::client::{Client, Home, Server, Way, eventually};
+use crate::screens::signal;
 
 /// What makes a row hard to draw again: numbers that change with the cursor, signs, and a line of
 /// the cursor with a background of its own.
@@ -370,6 +371,57 @@ fn a_neovim_that_was_killed_leaves_its_pane_and_a_swap_file() {
             let captured = editors.capture(again);
             rows(&captured).iter().any(|row| row.contains("pasted <b>"))
         });
+    }
+}
+
+/// The worker ends with its last program, here the killed Neovim. A new one can be asked for just before
+/// that. The disk holds both at the moment that counts: first the end, then the start.
+#[test]
+fn a_file_opens_while_the_worker_of_a_killed_neovim_ends() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        let mut client = editors.home.client();
+        let workers = |client: &mut Client| client.state().workers.len();
+        let lives = |client: &mut Client| -> Vec<Life> {
+            let state = client.state();
+            (super::panes(&state.projects[0].tabs[0].layout, None).into_iter())
+                .filter_map(|pane| match &pane.content {
+                    Content::Editor(editor) => Some(editor.state),
+                    _ => None,
+                })
+                .collect()
+        };
+        let [Life::Running { pid }] = lives(&mut client)[..] else {
+            panic!("pane {pane} does not run")
+        };
+
+        let (new, end_waits) = editors.home.stop_disk();
+        signal(&pid.to_string(), "-KILL");
+        eventually("the server knows it", || {
+            matches!(lives(&mut client)[..], [Life::Ended(_)])
+        });
+        let mut edit = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+        edit.args(["edit", &editors.first, "shop/b.txt"]);
+        let edit = edit.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let edit = edit.spawn().unwrap();
+        eventually("the new one is to start", || {
+            lives(&mut client).contains(&Life::Starting)
+        });
+        assert_eq!(workers(&mut client), 1);
+
+        // The end goes on, and the start still waits.
+        fs::remove_file(new).unwrap();
+        fs::remove_file(editors.home.path.join("full")).unwrap();
+        let (new, start_waits) = editors.home.stop_disk();
+        drop(end_waits);
+        eventually("the worker is gone", || workers(&mut client) == 0);
+        fs::remove_file(new).unwrap();
+        drop(start_waits);
+
+        let out = edit.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
     }
 }
 
