@@ -132,10 +132,20 @@ local function selection(win)
   local buf = api.nvim_win_get_buf(win)
   a[1], b[1] = buf, buf
   local first, last = a[3], b[3]
+  local last_line = b[2]
   if kind == 'lines' then
     first, last = 1, math.max(vim.fn.col({ b[2], '$' }, win) - 1, 1)
+  elseif kind == 'chars' and vim.o.selection == 'exclusive' and (a[2] < b[2] or a[3] < b[3]) then
+    -- The cursor is behind the last character, which can be the end of the line before.
+    if last == 1 then
+      last_line = last_line - 1
+      last = #api.nvim_buf_get_lines(buf, last_line - 1, last_line, false)[1] + 1
+    else
+      local text = api.nvim_buf_get_lines(buf, last_line - 1, last_line, false)[1]
+      last = last - 1 + vim.str_utf_start(text, last - 1)
+    end
   end
-  return { kind, spot(buf, a[2], first), spot(buf, b[2], last) }, a, b
+  return { kind, spot(buf, a[2], first), spot(buf, last_line, last) }, a, b
 end
 
 -- What the server heard last of each pane: whether its file has text that is not saved.
@@ -705,30 +715,67 @@ end
 -- spaces, as there.
 local function block(win, a, b, most)
   local buf = a[1]
-  local tab = vim.bo[buf].tabstop
-  -- Each character with its first cell and the one after it, and the cells of all.
-  local function cells(line)
-    local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
-    local found, at, starts = {}, 0, vim.str_utf_pos(text)
-    for i, from in ipairs(starts) do
-      local char = text:sub(from, (starts[i + 1] or #text + 1) - 1)
-      local width = char == '\t' and tab - at % tab or api.nvim_strwidth(char)
-      found[i] = { char = char, from = from, left = at, right = at + width }
-      at = at + width
-    end
-    return found, at
+  local stops = vim.tbl_map(tonumber, vim.split(vim.bo[buf].vartabstop, ',', { trimempty = true }))
+  if #stops == 0 then
+    stops = { vim.bo[buf].tabstop }
   end
-  local function corner(at)
-    local found, all = cells(at[2])
-    for i = #found, 1, -1 do
-      if found[i].from <= at[3] and at[3] < found[i].from + #found[i].char then
-        return found[i].left, found[i].right
+  -- The cells of a tab. The last width goes on for all tabs after it.
+  local function tab(at)
+    for i = 1, #stops - 1 do
+      if at < stops[i] then
+        return stops[i] - at
+      end
+      at = at - stops[i]
+    end
+    return stops[#stops] - at % stops[#stops]
+  end
+  -- Goes through the characters of a line, each with the marks on it: where it begins, its first cell, and the one
+  -- after it. It stops when `see` says so, because a line can be very long, and the person waits meanwhile. Gives the
+  -- cells of all.
+  local function walk(line, see)
+    local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
+    local at, from = 0, 1
+    while from <= #text do
+      local chars = { text:match('^[ -~]', from) }
+      if #chars == 0 or (text:byte(from + 1) or 0) > 127 then
+        -- A zero byte is no text for Vim's functions, and another control character has as many cells.
+        local part = text:sub(from, from + 255):gsub('%z', '\1')
+        chars = vim.fn.split(part, '\\zs')
+        -- The part can end in the middle of the last one.
+        if from + #part <= #text and #chars > 1 then
+          table.remove(chars)
+        end
+      end
+      for _, char in ipairs(chars) do
+        local ends = at + (char == '\t' and tab(at) or char:match('^[ -~]$') and 1 or api.nvim_strwidth(char))
+        if see(text:sub(from, from + #char - 1), from, at, ends) then
+          return at
+        end
+        at, from = ends, from + #char
       end
     end
-    return all, all + 1
+    return at
+  end
+  local function corner(at)
+    local left, right
+    local all = walk(at[2], function(char, from, begins, ends)
+      if at[3] < from + #char then
+        left, right = begins, ends
+        return true
+      end
+    end)
+    -- With `virtualedit`, the cursor can be where no character begins.
+    if not left or at[4] > 0 then
+      left = (left or all) + at[4]
+      right = left + 1
+    end
+    return left, right
   end
   local left, right = corner(a)
   local other_left, other_right = corner(b)
+  if vim.o.selection == 'exclusive' and right <= other_left then
+    other_right = other_left
+  end
   left, right = math.min(left, other_left), math.max(right, other_right)
   -- After `$`, each line goes to its end.
   if win == api.nvim_get_current_win() and vim.fn.winsaveview().curswant == vim.v.maxcol then
@@ -736,20 +783,21 @@ local function block(win, a, b, most)
   end
   local lines, size = {}, 0
   for line = a[2], b[2] do
-    local parts, is_in = {}, false
-    for _, cell in ipairs((cells(line))) do
-      -- One without a width belongs to the one before it.
-      if cell.left < cell.right then
-        is_in = left <= cell.left and cell.right <= right
+    local parts = {}
+    walk(line, function(char, _, begins, ends)
+      if begins >= right or size > most then
+        return true
+      elseif left <= begins and ends <= right then
+        table.insert(parts, char)
+        size = size + #char
+      elseif left < ends then
+        local spaces = math.min(right, ends) - math.max(left, begins)
+        table.insert(parts, (' '):rep(spaces))
+        size = size + spaces
       end
-      if is_in then
-        table.insert(parts, cell.char)
-      elseif cell.left < right and left < cell.right then
-        table.insert(parts, (' '):rep(math.min(right, cell.right) - math.max(left, cell.left)))
-      end
-    end
+    end)
     table.insert(lines, table.concat(parts))
-    size = size + #lines[#lines] + 1
+    size = size + 1
     if size > most + 1 then
       break
     end

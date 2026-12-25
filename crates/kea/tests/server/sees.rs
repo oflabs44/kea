@@ -296,6 +296,95 @@ fn a_selection_has_its_text_and_its_places() {
 }
 
 #[test]
+fn a_selection_is_the_one_of_neovim_with_the_options_of_a_person() {
+    // The options, the keys, the place of its end, and the text.
+    type Place = [u64; 3];
+    let cases: [(&str, &[&str], Place, &str); 8] = [
+        ("selection=exclusive", &["w", "v", "e"], [1, 7, 7], "two"),
+        // The cursor is behind a wide letter, and at the begin of a line.
+        (
+            "selection=exclusive",
+            &["j", "f", "漢", "v", "l"],
+            [2, 9, 10],
+            "漢",
+        ),
+        (
+            "selection=exclusive",
+            &["w", "v", "j", "0"],
+            [1, 14, 14],
+            "two three",
+        ),
+        (
+            "selection=exclusive",
+            &["3", "G", "ctrl+v", "j", "l", "l"],
+            [4, 3, 3],
+            "fo\nfi",
+        ),
+        // Behind the end of a line.
+        (
+            "virtualedit=block",
+            &["3", "G", "ctrl+v", "j", "9", "l"],
+            [4, 5, 5],
+            "four\nfive",
+        ),
+        (
+            "vartabstop=2,6",
+            &["6", "G", "ctrl+v", "j", "l", "l"],
+            [7, 3, 3],
+            "a\tb\nabc",
+        ),
+        // Two that are one letter for a person: a mark on a letter, and joined pictures.
+        (
+            "vartabstop=",
+            &["8", "G", "l", "ctrl+v", "j"],
+            [9, 2, 2],
+            "b\nb",
+        ),
+        (
+            "vartabstop=",
+            &["1", "0", "G", "ctrl+v", "j", "l"],
+            [11, 2, 2],
+            "👩‍💻\nab",
+        ),
+    ];
+    on_each(|folder| {
+        let editors = editors(folder);
+        let file = editors.home.path.join("shop/c.txt");
+        fs::write(
+            file,
+            format!("{TEXT}a\tb\nabcdef\ne\u{301}b\nabc\n👩‍💻c\nabc\n"),
+        )
+        .unwrap();
+        let long = editors.home.path.join("shop/long.txt");
+        fs::write(long, ("a".repeat(5_000_000) + "\n").repeat(3)).unwrap();
+        block_on(async {
+            let pane = editors.edit("shop/c.txt", &[]);
+            let connection = open(&editors.home).await;
+            let mut person = Window::attach(&connection, &pane, own_room()).await;
+            for (options, keys, [line, column, byte], text) in cases {
+                person.does(&["escape"]).await;
+                person
+                    .command(&format!("set selection& virtualedit& {options}"))
+                    .await;
+                person.does(&["g", "g", "0"]).await;
+                person.does(keys).await;
+                let selected = show(&editors, &pane)["selection"].clone();
+                assert_eq!(selected["text"], text, "{options} {keys:?}");
+                let end = json!({"line": line, "column": column, "byte": byte});
+                assert_eq!(selected["end"], end, "{options} {keys:?}");
+            }
+            // The person waits while Neovim reads, so it must not go through all of a long line.
+            person.does(&["escape"]).await;
+            person
+                .command("set selection& nowrap | edit long.txt")
+                .await;
+            person.does(&["ctrl+v", "2", "j", "l"]).await;
+            assert_eq!(show(&editors, &pane)["selection"]["text"], "aa\naa\naa");
+        });
+    });
+}
+
+#[test]
 fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
     on_each(|folder| {
         let editors = editors(folder);
