@@ -82,11 +82,13 @@ pub fn measure(app: &AppHandle<Window>, run: &str) {
     }
 }
 
-/// The number of the window, if it has the focus.
+/// The number of the window, if it has the focus. Behind another app, a window can still be the key window
+/// of its own app, so the app must be the active one too.
 pub fn focused() -> Option<isize> {
     // SAFETY: only `ask` calls this, on the main thread.
     let app = unsafe { NSApplication::shared_application() };
-    app.key_window().map(|window| window.window_number())
+    let window = app.key_window().filter(|_| app.is_active());
+    window.map(|window| window.window_number())
 }
 
 /// Puts the key, down and up, into the app's queue. Gives its characters: with all that is held, and

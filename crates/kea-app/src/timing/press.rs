@@ -160,8 +160,14 @@ pub fn start(app: AppHandle<Window>) {
                 let keys = keys.unwrap_or_else(|why| fail(&why));
                 let names: Vec<_> = steps.iter().map(|step| &step.name[..]).collect();
                 println!("presses {}", names.join(", "));
-                for key in keys {
-                    ask(&app, move |_| system::press(key)).unwrap_or_else(|why| fail(&why));
+                for (pressed, key) in keys.into_iter().enumerate() {
+                    // It looks for the focus before each key.
+                    ask(&app, move |_| system::press(key)).unwrap_or_else(|why| {
+                        fail(&format!(
+                            "stopped after {pressed} of {} keys: {why}",
+                            steps.len()
+                        ))
+                    });
                     // Rune runs that just before its thread sleeps, see `mac.rs`.
                     ask(&app, |_| ());
                     thread::sleep(BETWEEN);
