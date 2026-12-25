@@ -14,8 +14,8 @@ use kea_client::{
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
-    Phase, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon, row, spacer,
-    text,
+    Phase, PointerButton, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent, col, el, icon,
+    row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -400,7 +400,8 @@ fn cell(font: TextStyle) -> (f32, f32) {
 
 /// The mouse on this element is for the grid of an editor.
 fn hears(view: El, pane: On<PaneId>, spot: Spot) -> El {
-    view.on_drag(move |s: &mut Window, drag, tx| s.mouse(pane, spot, drag, tx))
+    view.pointer_buttons([PointerButton::Primary, PointerButton::Middle])
+        .on_drag(move |s: &mut Window, drag, tx| s.mouse(pane, spot, drag, tx))
         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| s.wheel_over(pane, spot, &event, tx))
 }
 
@@ -641,7 +642,11 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match typed(event) {
         None => return false,
-        Some(Typed::Copy) => {}
+        Some(Typed::Copy) => {
+            if let Some(What::Editor(editor)) = s.focused().map(|running| &mut running.what) {
+                editor.copy();
+            }
+        }
         // A key that is still held from before chooses nothing.
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
@@ -1589,19 +1594,16 @@ impl Window {
     /// another one.
     fn enter(&mut self) {
         let focus = self.focus();
-        if focus == self.entered || !self.is_in_front {
-            return;
-        }
-        let editor = match self.focused() {
-            Some(running) if *running.contact() != Contact::Showing => return,
-            Some(running) => match &mut running.what {
-                What::Editor(editor) => Some(editor),
-                What::Terminal(_) => None,
-            },
-            None => None,
-        };
-        if editor.is_none_or(Editor::enter) {
-            self.entered = focus;
+        let before = self.entered;
+        let running = self.running.iter().find(|t| Some(t.id) == focus);
+        // Before its first picture, and after a lost connection, it hears it again when it is there.
+        let is_there = running.is_none_or(|running| *running.contact() == Contact::Showing);
+        self.entered = focus.filter(|_| self.is_in_front && is_there);
+        if self.entered != before
+            && self.entered.is_some()
+            && let Some(What::Editor(editor)) = running.map(|running| &running.what)
+        {
+            editor.enter();
         }
     }
 
@@ -1645,7 +1647,7 @@ impl Window {
         }
     }
 
-    /// The left button on an editor, or on what floats over it.
+    /// The left or the middle button on an editor, or on what floats over it.
     fn mouse(&mut self, pane: On<PaneId>, spot: Spot, drag: &Drag, tx: &mut Tx) {
         if drag.phase == Phase::Down
             && let Some(tab) = self.at()
@@ -1654,7 +1656,7 @@ impl Window {
         }
         let is_there = self.focus() == Some(pane) && !self.order.waits();
         if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.drag(spot, drag, is_there);
+            editor.drag(spot, drag, tx.button(), is_there);
             tx.hold_frame(ANSWER);
         }
     }
@@ -1883,8 +1885,9 @@ impl Window {
             };
             let id = running.id;
             let own = panes.iter().find(|(pane, _)| self.on(pane) == id);
-            let shows = self.shows(running, Some(id) == self.focus(), shows);
-            let over = editor.over(own.map(|(_, place)| *place), area, &shows);
+            let is_active = Some(id) == self.focus();
+            let shows = self.shows(running, is_active, shows);
+            let over = editor.over(own.map(|(_, place)| *place), area, &shows, is_active);
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot).key(format!("float-{}-{key}", id.id.0))
             }));
@@ -2622,6 +2625,18 @@ pub mod tests {
             let heard = fake.editors[0].1.heard();
             let once = [Input::Keys(Vec::new())];
             assert_eq!(heard, if is_in_front { &once[..] } else { &[] });
+            if !is_in_front {
+                continue;
+            }
+            // There and back at once. The picture says all the time that the pane has the keys.
+            fake.editors[0].1.draws(true);
+            for pane in [2, 1] {
+                fake.window.update(|s, tx| {
+                    s.choose(HERE.on(PaneId(pane)));
+                    poll(s, 0.0, tx);
+                });
+            }
+            assert_eq!(fake.editors[0].1.heard(), once);
         }
     }
 

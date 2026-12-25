@@ -11,17 +11,26 @@ use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Screen, WHOLE, event};
 
 /// What one client has of a pane.
-#[derive(Default)]
 pub struct View {
+    /// The number of the pane.
+    id: u64,
     grids: BTreeSet<u64>,
     pane: Pane,
 }
 
 impl View {
+    pub fn new(id: u64) -> View {
+        View {
+            id,
+            grids: BTreeSet::new(),
+            pane: Pane::default(),
+        }
+    }
+
     /// The whole picture, for a client that has nothing. One message for each grid, so that none is too
     /// long.
     pub fn picture(&mut self, screen: &Screen, pane: Pane) -> Vec<u8> {
-        self.grids = screen.grids_of(pane.grid);
+        self.grids = screen.grids_of(self.id, pane.grid);
         self.pane = pane;
         let mut bytes = message(screen.base());
         for id in &self.grids {
@@ -34,7 +43,7 @@ impl View {
     /// What changed. `events`: those of Neovim since the last time, which `screen` has already.
     /// `None`: nothing that this client sees.
     pub fn change(&mut self, screen: &Screen, events: &[Value], pane: Pane) -> Option<Vec<u8>> {
-        let grids = screen.grids_of(pane.grid);
+        let grids = screen.grids_of(self.id, pane.grid);
         let had = std::mem::replace(&mut self.grids, grids);
         let stays = |id: u64| had.contains(&id) && self.grids.contains(&id);
         let mut out: Vec<Value> = (events.iter())
@@ -180,7 +189,7 @@ mod tests {
             is_current: true,
             waits: false,
         };
-        let (mut view, mut client) = (View::default(), Follower::default());
+        let (mut view, mut client) = (View::new(20), Follower::default());
         let picture = view.picture(&screen, pane);
         let (one, two) = picture.split_at(picture.len() - 3);
         assert!(!client.push(one).unwrap(), "not whole yet");
@@ -221,6 +230,20 @@ mod tests {
         assert_eq!(picture.placed(4), place(Over::Window(2), 26.0, 2.0));
         assert_eq!(picture.placed(5), place(Over::Window(2), 27.0, 4.0));
         assert_eq!(picture.placed(7), place(Over::Area, 0.0, 1.0));
+
+        // One on the whole screen that came while another pane had the keys, such as one in another tab.
+        screen.adopt(20, &[20, 30]);
+        let place = float(8, "NW", 1, 0.0, 60);
+        let size = call("grid_resize", &[8.into(), 4.into(), 3.into()]);
+        let events = [size, place.clone()];
+        screen.redraw(&events);
+        screen.adopt(30, &[20, 30]);
+        assert_eq!(view.change(&screen, &events, pane), None);
+        // It moves, now that this pane has the keys.
+        let events = [place];
+        screen.redraw(&events);
+        screen.adopt(20, &[20, 30]);
+        assert_eq!(view.change(&screen, &events, pane), None);
 
         // Another window covers the pane.
         let events = [call("grid_destroy", &[4.into()])];

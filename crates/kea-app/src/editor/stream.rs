@@ -21,6 +21,9 @@ use crate::pane::{Contact, Half, INPUT_DROPPED, SIZES, Stop, unsure};
 /// Neovim waits no longer for the clipboard.
 const PASTE: Duration = Duration::from_secs(2);
 
+/// Another pane of the same Neovim can have it: there is one for a project.
+const BUSY: &str = "Some of the input did not reach Neovim: it is busy, or in the middle of a command in another pane.";
+
 pub struct Shown {
     pub contact: Contact,
     follower: Follower,
@@ -128,7 +131,7 @@ impl Reader {
             is_current,
             waits: false,
         };
-        let picture = kea_nvim::view::View::default().picture(&Screen::default(), pane);
+        let picture = kea_nvim::view::View::new(1).picture(&Screen::default(), pane);
         let mut shown = lock(&self.shown);
         assert!(shown.follower.push(&picture).unwrap());
         shown.picture = Picture::Whole;
@@ -230,12 +233,18 @@ async fn read(all: &Mutex<Shown>, wake: &Wake, mut output: Output) -> Stop {
                 return match reason {
                     // The connection ends right after it.
                     Reason::Stopped => Stop::Lost,
+                    // The server lost its connection to this Neovim, which can still run.
+                    Reason::NoAnswer => Stop::Again(why),
                     Reason::Ended => Stop::Over(format!("{why}.")),
                     _ => Stop::Over(format!("Not connected: {why}")),
                 };
             }
-            Ok(News::InputDropped { .. }) => {
-                shown.trouble = Some(INPUT_DROPPED.to_owned());
+            Ok(News::InputDropped { reason, .. }) => {
+                let says = match reason {
+                    Reason::NoAnswer => BUSY,
+                    _ => INPUT_DROPPED,
+                };
+                shown.trouble = Some(says.to_owned());
                 shown.is_new = true;
             }
             // Of terminals.

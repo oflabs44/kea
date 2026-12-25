@@ -276,12 +276,13 @@ impl Nvim {
     /// What a client that comes now would get of a pane.
     pub fn picture(&self, pane: PaneId, waits: bool) -> io::Result<Follower> {
         let drawn = lock(&self.shared.drawn);
+        let id = pane.0;
         let pane = Pane {
             waits,
             ..drawn.pane(&self.said.borrow(), pane)
         };
         let mut client = Follower::default();
-        client.push(&View::default().picture(&drawn.screen, pane))?;
+        client.push(&View::new(id).picture(&drawn.screen, pane))?;
         Ok(client)
     }
 
@@ -583,6 +584,13 @@ impl Drawn {
 
     /// Gives each client what changed for it. `events`: those since the last time.
     fn publish(&mut self, said: &Said, events: &[Value]) {
+        if let Some([panes, current, ..]) = said.as_deref()
+            && let (Some(panes), Some(current)) = (panes.as_array(), current.as_u64())
+        {
+            let number = |entry: &Value| entry.as_array()?.first()?.as_u64();
+            let panes: Vec<_> = panes.iter().filter_map(number).collect();
+            self.screen.adopt(current, &panes);
+        }
         let mut clients = std::mem::take(&mut self.clients);
         for client in &mut clients {
             let pane = self.pane(said, client.pane);
@@ -619,7 +627,7 @@ impl Drawn {
 
 impl Client {
     fn give_picture(&mut self, screen: &Screen, pane: Pane) {
-        let mut view = View::default();
+        let mut view = View::new(self.pane.0);
         let picture = view.picture(screen, pane);
         self.has = Has::Picture(view);
         let cells = |n: usize| u16::try_from(n).ok().and_then(NonZeroU16::new);

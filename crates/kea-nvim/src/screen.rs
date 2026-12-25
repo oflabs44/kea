@@ -86,6 +86,8 @@ pub struct Float {
     /// The row and column on Neovim's whole screen, where Neovim keeps it inside. Right only for one that
     /// stands on that screen: the windows of the layout are elsewhere for Kea.
     on_screen: (f64, f64),
+    /// The pane that had the keys when it came. Only the server knows it.
+    owner: Option<u64>,
 }
 
 /// What a float stands over.
@@ -384,7 +386,10 @@ impl Screen {
                 self.places.insert(id, Place::Window { window, args });
             }
             "win_float_pos" => {
-                let float = Float::read(args);
+                let mut float = Float::read(args);
+                if let Some(Place::Float { float: before, .. }) = self.places.get(&id) {
+                    float.owner = before.owner;
+                }
                 let args = args.to_vec();
                 self.places.insert(id, Place::Float { float, args });
             }
@@ -422,12 +427,23 @@ impl Screen {
 
     // ---- The same picture as events ----
 
-    /// The grids that the picture of a window has: its own, the messages, and each float that does not
-    /// stand on another window.
-    pub(crate) fn grids_of(&self, own: Option<u64>) -> BTreeSet<u64> {
+    /// Each float that is new belongs to this pane, which has the keys, and so does one whose pane is gone.
+    /// Neovim does not say which pane one on its whole screen came from, and another tab must not show it.
+    pub fn adopt(&mut self, pane: u64, panes: &[u64]) {
+        for place in self.places.values_mut() {
+            if let Place::Float { float, .. } = place
+                && float.owner.is_none_or(|owner| !panes.contains(&owner))
+            {
+                float.owner = Some(pane);
+            }
+        }
+    }
+
+    /// The grids that the picture of a pane has: that of its window, the messages, and its floats.
+    pub(crate) fn grids_of(&self, pane: u64, own: Option<u64>) -> BTreeSet<u64> {
         let floats =
-            (self.floats().into_iter()).filter_map(|(id, _)| match self.placed(id)?.over {
-                Over::Area => Some(id),
+            (self.floats().into_iter()).filter_map(|(id, float)| match self.placed(id)?.over {
+                Over::Area => float.owner.is_none_or(|owner| owner == pane).then_some(id),
                 Over::Window(grid) => (Some(grid) == own).then_some(id),
             });
         let messages = self.messages.as_ref().map(|messages| messages.grid);
@@ -545,6 +561,7 @@ impl Float {
             zindex: whole(7),
             order: whole(8),
             on_screen: (number(9), number(10)),
+            owner: None,
         }
     }
 }

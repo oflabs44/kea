@@ -609,6 +609,26 @@ fn a_pane_without_a_picture_says_so() {
 }
 
 #[test]
+fn a_message_goes_with_the_next_key_and_comes_again() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, None).await;
+            let has = |screen: &Screen| screen.messages().join(" ").contains("oldest change");
+            // Neovim draws the second one only when the first is gone.
+            for _ in 0..2 {
+                window.press(&["u"]).await;
+                window.until("the message", has).await;
+                window.press(&["l"]).await;
+                window.until("no message", |screen| !has(screen)).await;
+            }
+        });
+    }
+}
+
+#[test]
 fn a_long_paste_goes_in_pieces_and_arrives_once() {
     for folder in neovims() {
         let editors = with_floats(&folder);

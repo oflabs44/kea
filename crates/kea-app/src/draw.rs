@@ -114,10 +114,11 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look) -> GridRow {
         if let Some(cursor) = cursor.filter(|c| (col..end).contains(&usize::from(c.col))) {
             match cursor.shape {
                 CursorShape::Block => {
-                    style.color = match style.background == cursor.color {
+                    style.color = match look.behind == cursor.color {
                         // Text on a background like the cursor would be gone.
-                        true => look.behind,
-                        false => style.background,
+                        true => style.background,
+                        // Not the background of the cell: on a match of a search nobody could read it.
+                        false => look.behind,
                     };
                     style.background = cursor.color;
                 }

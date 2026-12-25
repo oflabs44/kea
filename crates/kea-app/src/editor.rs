@@ -10,16 +10,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use kea_client::EditorRoom;
+use kea_client::{EditorRoom, MOST_COPIED};
 use kea_nvim::feed::Mouse;
 use kea_nvim::field;
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_term::{Cell, CursorShape, Width};
-use rune::{Drag, El, GridRow, Mods, Phase, WheelEvent, col, el, grid, text};
+use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, WheelEvent, col, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
-use crate::layout::{LINE, ROOM, Rect};
+use crate::layout::{self, LINE, ROOM, Rect};
 use crate::order::Did;
 use crate::pane::Contact;
 use crate::terminal::{Shows, unfinished};
@@ -29,6 +29,8 @@ use stream::{Asks, Pane};
 
 /// A piece of a paste, in bytes. One frame has room for twice as much.
 const PIECE: usize = 32 << 10;
+/// So many bytes, as for Neovim's own `"+p`.
+const TOO_LONG: &str = "This text is too long to paste. An editor takes 1 MB.";
 /// The lines for one notch of a wheel: what Neovim scrolls for each event (`:help 'mousescroll'`).
 const NOTCH: f32 = 3.0;
 /// The most events for one move of the wheel, so that a flick does not flood Neovim.
@@ -65,68 +67,55 @@ struct Drawn {
     floats: Vec<Float>,
     messages: Messages,
     cursor: Option<At>,
-    keys: Option<Keys>,
-    /// The mode, the line, and the column, for the footer.
-    says: Option<String>,
+    keys: Keys,
+    mode: Mode,
+    /// The line and the column of the cursor, from 1.
+    at: Option<(u64, u64)>,
+    /// The last row where the line with the cursor can be.
+    lowest: Option<usize>,
 }
 
-/// The command line and the messages, on a card over the last rows of the text. So it goes as soon as it can.
+/// Neovim's own rows of the command line and the messages, on a card over the text. **A stand-in**: step 4 of the
+/// editor draws both itself, and then this goes (`docs/architecture.md`, section 7).
 #[derive(Default)]
 enum Messages {
     #[default]
     Nothing,
     /// Neovim waits for an answer in it, or for the rest of a command.
     Asks(Sheet),
-    /// The next key takes it away.
+    /// Neovim takes it away with the next key (`editor.lua`).
     Says(Sheet),
-    /// Neovim leaves a message there until the next one. This is the text of one that is done.
-    Done(String),
 }
 
 impl Messages {
     fn sheet(&mut self) -> Option<&mut Sheet> {
         match self {
             Self::Asks(sheet) | Self::Says(sheet) => Some(sheet),
-            Self::Nothing | Self::Done(_) => None,
+            Self::Nothing => None,
         }
     }
 
     /// `has_cursor`: somebody types a command in it, or answers a question.
-    fn next(self, sheet: Sheet, has_cursor: bool) -> Messages {
-        let says = sheet.text();
-        let done = match &self {
-            Self::Nothing | Self::Says(_) => None,
-            Self::Asks(sheet) => Some(sheet.text()),
-            Self::Done(done) => Some(done.clone()),
-        };
+    fn of(sheet: Sheet, has_cursor: bool) -> Messages {
         match () {
             () if has_cursor => Self::Asks(sheet),
-            () if is_no_message(&says) => Self::Nothing,
-            () if done.as_ref() == Some(&says) => Self::Done(says),
-            // Only a question makes it larger. Neovim takes that away itself.
+            () if is_no_message(&sheet.text()) => Self::Nothing,
+            // Only a question makes it larger.
             () if sheet.rows.len() > 1 => Self::Asks(sheet),
             () => Self::Says(sheet),
         }
     }
-
-    /// Somebody typed.
-    fn read(&mut self) {
-        if let Self::Says(sheet) = self {
-            *self = Self::Done(sheet.text());
-        }
-    }
 }
 
-/// Nothing, or a command that ran, or the mode, which the footer has. What comes after the mode is
-/// something else, such as that keys are recorded.
+/// Nothing, or a command that ran, or what the footer has: the mode, and that keys are recorded.
 fn is_no_message(says: &str) -> bool {
     let says = says.trim();
-    let after = says.strip_prefix("-- ").map(|mode| mode.rsplit_once(" --"));
-    match after {
-        Some(Some((_, after))) => after.is_empty(),
-        Some(None) => true,
-        None => says.is_empty() || (says.starts_with(':') && !says.contains('\n')),
-    }
+    let after = match says.strip_prefix("-- ") {
+        Some(mode) => mode.rsplit_once(" --").map_or("", |(_, after)| after),
+        None => says,
+    };
+    let is_command = says.starts_with(':') && !says.contains('\n');
+    after.is_empty() || after.starts_with("recording @") || is_command
 }
 
 /// How much of a row of messages is a message. Neovim writes the keys of an unfinished command and the
@@ -144,16 +133,60 @@ fn message(cells: &[screen::Cell]) -> usize {
 }
 
 /// What gets the next key.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Keys {
     To(KeysGoTo),
     /// Another pane is the current one of this Neovim, until somebody types in this one.
+    #[default]
     Other,
+}
+
+/// What Neovim does with a key, as the footer says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Normal,
+    Insert,
+    Replace,
+    Visual,
+    /// Text is selected, and a key takes its place.
+    Select,
+    Command,
+    Terminal,
+}
+
+impl Mode {
+    /// `name`: as in `mode_change`.
+    fn of(name: &str) -> Mode {
+        match name {
+            "visual_select" => Mode::Select,
+            "replace" => Mode::Replace,
+            "terminal" => Mode::Terminal,
+            "showmatch" => Mode::Insert,
+            name if name.starts_with("insert") => Mode::Insert,
+            name if name.starts_with("visual") => Mode::Visual,
+            name if name.starts_with("cmdline") => Mode::Command,
+            _ => Mode::Normal,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Mode::Normal => "Normal",
+            Mode::Insert => "Insert",
+            Mode::Replace => "Replace",
+            Mode::Visual => "Visual",
+            Mode::Select => "Select",
+            Mode::Command => "Command",
+            Mode::Terminal => "Terminal",
+        }
+    }
 }
 
 /// What is in the pane.
 #[derive(Default)]
 enum Body {
+    /// Neovim has no window for this pane.
     #[default]
     Nothing,
     Text(Sheet),
@@ -254,24 +287,34 @@ impl Editor {
 
     /// For the footer.
     pub fn says(&self) -> Option<String> {
-        self.drawn.borrow().says.clone()
+        let drawn = self.drawn.borrow();
+        let (row, col) = drawn.at?;
+        let place = format!("{row}:{col}");
+        Some(match drawn.keys {
+            Keys::To(_) => format!("{}   {place}", drawn.mode.word()),
+            Keys::Other => place,
+        })
     }
 
     /// The keys go to something that is not in the picture.
     pub fn is_elsewhere(&self) -> bool {
-        self.drawn.borrow().keys == Some(Keys::To(KeysGoTo::Elsewhere))
+        self.drawn.borrow().keys == Keys::To(KeysGoTo::Elsewhere)
     }
 
     /// The pane has the keys of the window now, so Neovim shows its cursor in it. Without this, it does only with the
-    /// next key. `false`: it is too early.
-    pub fn enter(&mut self) -> bool {
-        match self.drawn.get_mut().keys {
-            None => return false,
-            // An input without a key in it only goes to the pane.
-            Some(Keys::Other) => self.pane.send(Input::Keys(Vec::new())),
-            Some(Keys::To(_)) => {}
+    /// next key. Also when the picture says that the pane has the keys: it can be from before they went to another
+    /// pane and came back.
+    pub fn enter(&self) {
+        // An input without a key in it only goes to the pane.
+        self.pane.send(Input::Keys(Vec::new()));
+    }
+
+    /// Copies what is selected.
+    pub fn copy(&mut self) {
+        let drawn = self.drawn.get_mut();
+        if drawn.mode == Mode::Visual && drawn.keys != Keys::Other {
+            self.send(Did::Text("\"+y".to_owned()));
         }
-        true
     }
 
     /// The pane and the tab have this room.
@@ -287,13 +330,17 @@ impl Editor {
         let mut shown = self.pane.shown();
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
-        self.drawn.get_mut().messages.read();
         match did {
             Did::Text(text) => {
                 let keys = text.chars().map(String::from);
                 self.pane.send(Input::Keys(keys.collect()));
             }
             Did::Key(key) => self.pane.send(Input::Keys(vec![key.to_string()])),
+            Did::Paste(text) if text.len() > MOST_COPIED => {
+                let mut shown = self.pane.shown();
+                shown.trouble = Some(TOO_LONG.to_owned());
+                shown.is_new = true;
+            }
             Did::Paste(text) => {
                 let mut pieces = pieces(&text).peekable();
                 while let Some(piece) = pieces.next() {
@@ -314,8 +361,9 @@ impl Editor {
         }
     }
 
-    /// The left button. `is_there`: the press gave the keys to this pane, so Neovim gets it too.
-    pub fn drag(&mut self, spot: Spot, drag: &Drag, is_there: bool) {
+    /// The left button, or the middle one, with which Neovim pastes the selection. `is_there`: the press gave the
+    /// keys to this pane, so Neovim gets it too.
+    pub fn drag(&mut self, spot: Spot, drag: &Drag, button: PointerButton, is_there: bool) {
         let at = spot.at(drag.x, drag.y);
         let action = match (drag.phase, self.held) {
             (Phase::Down, _) if is_there => "press",
@@ -327,7 +375,11 @@ impl Editor {
             Phase::Up => None,
             _ => Some((spot.grid, at)),
         };
-        self.mouse("left", action, spot.grid, at, drag.press_mods);
+        let button = match button {
+            PointerButton::Middle => "middle",
+            _ => "left",
+        };
+        self.mouse(button, action, spot.grid, at, drag.press_mods);
     }
 
     /// False: not by a whole notch yet.
@@ -391,8 +443,15 @@ impl Editor {
     }
 
     /// What is over the panes, from the lowest to the highest, each with its grid. `own`: where the pane is, when it
-    /// shows. `area`: that of the tab, which it is all placed in.
-    pub fn over(&self, own: Option<Rect>, area: Rect, shows: &Shows) -> Vec<(El, u64, Spot)> {
+    /// shows. `area`: that of the tab, which it is all placed in. `is_active`: without the keys, a message would stay
+    /// over the pane that has them.
+    pub fn over(
+        &self,
+        own: Option<Rect>,
+        area: Rect,
+        shows: &Shows,
+        is_active: bool,
+    ) -> Vec<(El, u64, Spot)> {
         let own = own.map(|own| Rect {
             x: own.x - area.x,
             y: own.y - area.y,
@@ -408,6 +467,7 @@ impl Editor {
             floats,
             messages,
             cursor,
+            lowest,
             ..
         } = &mut *drawn;
         let theme = shows.theme;
@@ -422,12 +482,14 @@ impl Editor {
                 card(place, theme).children(float.sheet.view(pad, Some(4.0), *cursor, shows));
             over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
         }
-        if let Some(sheet) = messages.sheet() {
+        let shows_messages = is_active || matches!(messages, Messages::Asks(_));
+        if let Some(sheet) = messages.sheet().filter(|_| shows_messages) {
             let from = (ROOM[3] - MARGIN, 8.0);
             let height = sheet.rows.len() as f32 * shows.cell.1 + 2.0 * from.1;
+            let own = own.zip(*lowest);
             let place = Rect {
                 x: area.x + MARGIN,
-                y: area.y + area.h - MARGIN - height,
+                y: message_top(height, own, area, shows.cell.1),
                 w: area.w - 2.0 * MARGIN,
                 h: height,
             };
@@ -462,6 +524,17 @@ fn card(place: Rect, theme: &Theme) -> El {
         .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
 }
 
+/// Where the card of messages begins: at the bottom of the tab, or at the top of the pane when it would hide the
+/// line with the cursor. Neovim does not know that the card is there, and scrolls what it finds to a row under it.
+/// `own`: the pane, and the last row where that line can be.
+fn message_top(height: f32, own: Option<(Rect, usize)>, area: Rect, row: f32) -> f32 {
+    let bottom = area.y + area.h - MARGIN - height;
+    let hides = own.filter(|(own, lowest)| {
+        own.y + layout::TITLE + ROOM[0] + (lowest + 1) as f32 * row > bottom
+    });
+    hides.map_or(bottom, |(own, _)| own.y + layout::TITLE + MARGIN)
+}
+
 /// Where a float is in the window. It stays in the area where it fits, and else begins at its left upper corner.
 /// `own`: the place of the pane. `None`: what it stands on does not show.
 fn place(
@@ -475,7 +548,7 @@ fn place(
     let [top, _, _, left] = ROOM;
     let (x, y) = match placed.over {
         Over::Area => (area.x, area.y),
-        Over::Window(_) => own.map(|own| (own.x, own.y + crate::layout::TITLE))?,
+        Over::Window(_) => own.map(|own| (own.x, own.y + layout::TITLE))?,
     };
     let size = (
         f32::from(cols) * w + 2.0 * pad.0,
@@ -563,7 +636,6 @@ impl Drawn {
             None if pane.waits => Body::Waits(screen.messages().join("\n")),
             None => Body::Nothing,
         };
-        let before = std::mem::take(&mut self.messages);
         let on = screen.cursor().grid;
         self.messages = match messages {
             Some((id, grid, count)) => {
@@ -575,7 +647,7 @@ impl Drawn {
                         .iter_mut()
                         .for_each(|cell| cell.text.clear());
                 }
-                before.next(sheet, has_cursor)
+                Messages::of(sheet, has_cursor)
             }
             None => Messages::Nothing,
         };
@@ -596,11 +668,28 @@ impl Drawn {
             })
             .collect();
         self.cursor = cursor(screen);
-        self.keys = Some(match pane.is_current {
+        self.keys = match pane.is_current {
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
-        });
-        self.says = says(screen);
+        };
+        self.mode = Mode::of(screen.mode());
+        let place = pane.grid.and_then(|grid| screen.viewport(grid));
+        let place = |at: usize| place?.get(at)?.as_u64();
+        self.at = place(4).zip(place(5)).map(|(row, col)| (row + 1, col + 1));
+        self.lowest = match &self.body {
+            // After it, each line has one row or more, and then come those after the end of the file.
+            Body::Text(sheet) => place(3).zip(place(4)).and_then(|(end, line)| {
+                let is_beyond = |row: &&Row| {
+                    let first = row.from.first();
+                    first.is_some_and(|cell| self.looks[&cell.highlight].is_beyond)
+                };
+                let beyond = sheet.rows.iter().rev().take_while(is_beyond).count();
+                // Neovim mostly counts one line more than it shows.
+                let lines = usize::try_from(end.saturating_sub(line + 2)).ok()?;
+                Some((sheet.rows.len() - beyond).saturating_sub(lines + 1))
+            }),
+            Body::Nothing | Body::Waits(_) => None,
+        };
     }
 }
 
@@ -641,25 +730,6 @@ fn cursor(screen: &Screen) -> Option<At> {
         },
         blinks: number("blinkon") > 0 && number("blinkoff") > 0,
     })
-}
-
-/// For the footer, as in the design: the mode, and the line and the column from 1.
-fn says(screen: &Screen) -> Option<String> {
-    let place = screen.viewport(screen.pane().grid?)?;
-    let count = |at: usize| Some(place.get(at)?.as_u64()? + 1);
-    let place = format!("{}:{}", count(4)?, count(5)?);
-    if !screen.pane().is_current {
-        return Some(place);
-    }
-    let mode = match screen.mode() {
-        mode if mode.starts_with("insert") || mode == "showmatch" => "Insert",
-        mode if mode.starts_with("visual") => "Visual",
-        mode if mode.starts_with("cmdline") => "Command",
-        "replace" => "Replace",
-        "terminal" => "Terminal",
-        _ => "Normal",
-    };
-    Some(format!("{mode}   {place}"))
 }
 
 impl Sheet {
@@ -801,7 +871,7 @@ impl Row {
                     .chars()
                     .all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
             Cell {
-                text: if is_line || look.is_hidden {
+                text: if is_line || look.is_beyond {
                     String::new()
                 } else {
                     cell.text.clone()
@@ -838,6 +908,7 @@ impl Row {
 mod tests {
     use super::*;
     use crate::keys::{Typed, typed};
+    use kea_nvim::Value;
     use rune::{Key, KeyEvent};
 
     #[test]
@@ -896,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_stays_until_the_next_key_and_a_command_only_while_one_types_it() {
+    fn a_message_shows_and_a_command_only_while_one_types_it() {
         let theme = Theme::default();
         let sheet = |says: &str| {
             let cell = |text: char| screen::Cell {
@@ -911,25 +982,68 @@ mod tests {
                 rows: vec![Row::new(&from, None, &looks, &theme)],
             }
         };
-        let shows = |messages: &mut Messages| messages.sheet().map(|sheet| sheet.text());
-        let mut messages = Messages::Nothing.next(sheet(":w"), true);
-        assert_eq!(shows(&mut messages).as_deref(), Some(":w"));
-        // It ran. Neovim leaves it there, and then writes its message.
-        // One can type faster than the pictures come.
-        messages = messages.next(sheet(":wa"), false);
-        assert_eq!(shows(&mut messages), None);
-        messages = messages.next(sheet("3L written"), false);
-        assert_eq!(shows(&mut messages).as_deref(), Some("3L written"));
-        messages.read();
-        messages = messages.next(sheet("3L written"), false);
-        assert_eq!(shows(&mut messages), None);
-        // The same message again, after there was none.
-        messages = messages.next(sheet("-- INSERT --"), false);
-        assert_eq!(shows(&mut messages), None);
-        messages = messages.next(sheet("3L written"), false);
-        assert!(shows(&mut messages).is_some());
-        messages = messages.next(sheet("-- INSERT --recording @q"), false);
-        assert!(shows(&mut messages).is_some());
+        let shows = |says, has_cursor| {
+            let mut messages = Messages::of(sheet(says), has_cursor);
+            messages.sheet().map(|sheet| sheet.text())
+        };
+        assert_eq!(shows(":w", true).as_deref(), Some(":w"));
+        // It ran. Neovim leaves it there until it has a message.
+        assert_eq!(shows(":w", false), None);
+        assert_eq!(shows("3L written", false).as_deref(), Some("3L written"));
+        assert_eq!(shows("-- INSERT --", false), None);
+        assert_eq!(shows("-- INSERT --recording @q", false), None);
+        assert_eq!(shows("recording @q", false), None);
+    }
+
+    /// A window of 4 rows with the lines 11 to 14 of a file, with the cursor in this line, and a float on the
+    /// whole screen.
+    fn screen(line: u64, is_current: bool) -> Screen {
+        let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
+        let size = |grid: u64| event("grid_resize", vec![grid.into(), 20.into(), 4.into()]);
+        let mut place: Vec<Value> = vec![3.into(), 9.into(), "NW".into(), 1.into()];
+        place.extend([0.0, 0.0].map(Value::from));
+        place.extend([true.into(), 50.into(), 0.into(), 0.into(), 0.into()]);
+        let port = [2, 7, 10, 15, line, 0, 40, 0].map(Value::from);
+        let pane = vec![2.into(), is_current.into(), false.into()];
+        let mut screen = Screen::default();
+        screen.redraw(&[
+            size(1),
+            size(2),
+            size(3),
+            event("win_pos", vec![2.into(), 7.into()]),
+            event("win_float_pos", place),
+            event("win_viewport", port.to_vec()),
+            event("kea_pane", pane),
+        ]);
+        screen
+    }
+
+    #[test]
+    fn only_the_pane_with_the_keys_of_its_neovim_draws_what_floats() {
+        for (is_current, count) in [(true, 1), (false, 0)] {
+            let mut drawn = Drawn::default();
+            drawn.take(&screen(10, is_current), &Theme::default());
+            assert_eq!(drawn.floats.len(), count);
+        }
+    }
+
+    #[test]
+    fn the_card_of_messages_never_hides_the_line_with_the_cursor() {
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: layout::TITLE + ROOM[0] + 4.0 * 20.0 + 10.0,
+        };
+        let top = |line| {
+            let mut drawn = Drawn::default();
+            drawn.take(&screen(line, true), &Theme::default());
+            message_top(36.0, drawn.lowest.map(|lowest| (area, lowest)), area, 20.0)
+        };
+        // Of the four rows, it covers the last two.
+        let bottom = area.h - MARGIN - 36.0;
+        assert_eq!([top(10), top(11)], [bottom; 2]);
+        assert_eq!([top(12), top(13)], [layout::TITLE + MARGIN; 2]);
     }
 
     #[test]

@@ -828,7 +828,7 @@ The output has the questions that a program asks its terminal, such as the place
 | Value | What |
 | --- | --- |
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
-| `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 512 KiB. |
+| `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
 
 - **`stream.taken` counts an input when Neovim took it.** For a piece of a paste that is not the last, when the server has it: a paste that lost its end is not pasted at all.

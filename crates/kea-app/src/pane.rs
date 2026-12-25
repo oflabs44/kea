@@ -326,6 +326,7 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
     if !half.has_size().await {
         return;
     }
+    let mut was_there = false;
     let why = loop {
         let now = line.borrow_and_update().clone();
         match now {
@@ -341,8 +342,22 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                 match half.show(&connection, pane, &wake).await {
                     Ok(Stop::Lost) => {}
                     Ok(Stop::Over(why)) => break why,
+                    Ok(Stop::Again(why)) => {
+                        half.says(Contact::Lost(why));
+                        wake();
+                        was_there = true;
+                        if !rest(&mut half, &wake).await {
+                            return;
+                        }
+                        continue;
+                    }
                     Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
-                        sleep(EARLY).await;
+                        // What somebody types before the first screen waits for it.
+                        if !was_there {
+                            sleep(EARLY).await;
+                        } else if !rest(&mut half, &wake).await {
+                            return;
+                        }
                         continue;
                     }
                     Err(why @ Error::Refused(_)) if !why.is_lost() => {
@@ -364,9 +379,24 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
 
 /// Until the line changes. False: the window is gone.
 async fn next(half: &mut impl Half, line: &mut watch::Receiver<Line>, wake: &Wake) -> bool {
+    drop_until(async { line.changed().await.is_ok() }, half, wake).await
+}
+
+/// Before the pane is asked for again. False: the window is gone.
+async fn rest(half: &mut impl Half, wake: &Wake) -> bool {
+    let early = async {
+        sleep(EARLY).await;
+        true
+    };
+    drop_until(early, half, wake).await
+}
+
+/// Until `end`, what somebody types is dropped. False: the window is gone, or `end` says so.
+async fn drop_until(end: impl Future<Output = bool>, half: &mut impl Half, wake: &Wake) -> bool {
+    let mut end = std::pin::pin!(end);
     loop {
         tokio::select! {
-            changed = line.changed() => return changed.is_ok(),
+            goes_on = &mut end => return goes_on,
             is_there = half.misses() => match is_there {
                 true => {
                     half.trouble(INPUT_DROPPED);
@@ -382,6 +412,8 @@ async fn next(half: &mut impl Half, line: &mut watch::Receiver<Line>, wake: &Wak
 pub enum Stop {
     /// With its connection.
     Lost,
+    /// Only the stream, for this reason. The pane is still there, so ask for it again.
+    Again(String),
     Over(String),
 }
 

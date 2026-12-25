@@ -85,8 +85,8 @@ pub struct Look {
     /// Its background goes from one edge to the other: it means the whole row.
     pub is_band: bool,
     pub is_frame: bool,
-    /// Its text is not drawn.
-    pub is_hidden: bool,
+    /// After the end of the file. Its text is not drawn.
+    pub is_beyond: bool,
     /// Neovim mixes it with what is below, as a plugin does that makes the rest of the window dark.
     pub is_veil: bool,
 }
@@ -160,7 +160,7 @@ impl Look {
             italic: self.italic.or(below.italic),
             is_band: self.is_band || (below.is_band && !covers),
             is_frame: self.is_frame || below.is_frame,
-            is_hidden: self.is_hidden || below.is_hidden,
+            is_beyond: self.is_beyond || below.is_beyond,
             ..self
         }
     }
@@ -253,7 +253,7 @@ impl Role {
             Role::Link => text(code.function),
             Role::LineNumber | Role::Faint => text(quieter),
             Role::Beyond => Look {
-                is_hidden: true,
+                is_beyond: true,
                 ..text(quieter)
             },
             Role::ThisLineNumber => text(theme.ink),
@@ -332,8 +332,9 @@ fn known(name: &str) -> Option<Role> {
     Some(match name {
         "Normal" | "NormalNC" | "NormalFloat" | "MsgArea" | "SignColumn" | "Pmenu"
         | "PmenuKind" | "PmenuExtra" | "PmenuSbar" | "Identifier" | "ModeMsg" | "WinBar"
-        | "StatusLine" | "TabLineSel" | "@variable" | "@property" | "@markup" | "@parameter"
-        | "@none" => Role::Plain,
+        | "StatusLine" | "TabLineSel" | "@variable" | "@property" | "@parameter" | "@none" => {
+            Role::Plain
+        }
         "Comment" | "SpecialComment" | "@comment" | "Conceal" | "WinBarNC" | "StatusLineNC"
         | "TabLine" | "TabLineFill" | "@markup.quote" => Role::Comment,
         "Statement" | "Conditional" | "Repeat" | "Label" | "Keyword" | "Exception" | "Include"

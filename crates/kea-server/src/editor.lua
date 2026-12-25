@@ -488,8 +488,12 @@ end
 -- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
 -- agent, so it has the clipboard of this Neovim alone.
 local key_mode = ''
-vim.on_key(function()
+vim.on_key(function(_, typed)
   key_mode = vim.fn.mode(1)
+  -- A message goes with the next key. Neovim would leave it there, and says nothing when the same one comes again.
+  if typed and typed ~= '' and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
+    api.nvim_echo({ { '' } }, false, {})
+  end
   if not key_runs then
     key_runs = true
     vim.schedule(function()

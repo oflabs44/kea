@@ -16,7 +16,7 @@ use std::time::Duration;
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::Input;
 use kea_nvim::{Value, field, keys, screen};
-use kea_protocol::client::EditorRoom;
+use kea_protocol::client::{EditorRoom, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{self, Life, PaneId, Window, WorkerId};
 use kea_protocol::text::{Environment, Text};
@@ -315,9 +315,6 @@ enum Reply {
 const SETTLE: Duration = Duration::from_millis(500);
 /// How long input waits for somebody else to end a command in another pane.
 const HELD: Duration = Duration::from_secs(5);
-
-/// The most text of one paste, in bytes.
-const MOST_PASTED: usize = 512 << 10;
 
 /// A window of Neovim, as text.
 pub struct Picture {
@@ -1158,7 +1155,7 @@ impl Shows {
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {
-                    Pasting::Some(before) if before.len() + text.len() <= MOST_PASTED => {
+                    Pasting::Some(before) if before.len() + text.len() <= MOST_COPIED => {
                         *before += &text;
                     }
                     Pasting::Some(_) => *pasting = Pasting::TooLong,
