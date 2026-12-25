@@ -1468,8 +1468,12 @@ async fn start_neovim(
             },
             env: environment::for_editor(login, &core.starter),
         };
-        let link = core.link(&worker).ok_or(Trouble::Gone)?;
-        match link.start(start, None).await {
+        let started = match core.link(&worker) {
+            Some(link) => link.start(start, None).await,
+            // It ended with its last program, since this pane got it.
+            None => Err(Trouble::Gone),
+        };
+        match started {
             Ok(()) => return Ok(()),
             Err(Trouble::Gone) if tries < TRIES => {
                 tries += 1;

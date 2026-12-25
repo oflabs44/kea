@@ -26,7 +26,8 @@ line_height = 1.618
 # number), "line" (the band across the pane), or "all".
 current_line = "all"
 
-# Less motion: "system" (as the system says), "on", or "off". With less motion, text does not slide.
+# Less motion: "system" (as the system says), "on", or "off". With less motion, a notch of the
+# wheel moves the text at once. On a trackpad, the text follows the fingers either way.
 reduce_motion = "system"
 
 [font]
@@ -64,10 +65,6 @@ show = true
 show = true
 
 [scroll]
-# The wheel slides the text of an editor. Else it is there at once.
-smooth = true
-# How long it slides, in milliseconds (10 to 1000).
-duration_ms = 135
-# How far the wheel scrolls, as so many times the usual (0.1 to 10).
+# How far the wheel and the trackpad scroll, as so many times the usual (0.1 to 10).
 sensitivity = 1
 ```

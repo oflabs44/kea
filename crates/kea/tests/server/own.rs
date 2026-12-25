@@ -213,13 +213,13 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
         for set in [
             ["cursor.blink", "true"],
             ["line_height", "1.5"],
-            ["scroll.smooth", "false"],
+            ["scroll.sensitivity", "2"],
         ] {
             all.spawn(move || assert_eq!(kea(&["settings", "set", set[0], set[1]]).0, Some(0)));
         }
     });
     let all = fs::read_to_string(&mine).unwrap();
-    for wrote in ["blink = true", "line_height = 1.5", "smooth = false"] {
+    for wrote in ["blink = true", "line_height = 1.5", "sensitivity = 2"] {
         assert!(all.contains(wrote), "{all}");
     }
 

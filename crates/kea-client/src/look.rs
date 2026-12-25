@@ -85,8 +85,6 @@ pub struct Bar {
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Scroll {
-    pub smooth: bool,
-    pub duration_ms: f64,
     pub sensitivity: f64,
 }
 
@@ -132,11 +130,7 @@ impl Default for Bar {
 
 impl Default for Scroll {
     fn default() -> Scroll {
-        Scroll {
-            smooth: true,
-            duration_ms: 135.0,
-            sensitivity: 1.0,
-        }
+        Scroll { sensitivity: 1.0 }
     }
 }
 
@@ -176,7 +170,7 @@ pub const ALL: &[Setting] = &[
     setting(
         "reduce_motion",
         Takes::One(&["system", "on", "off"]),
-        "Less motion, such as no sliding text",
+        "Less motion: a notch of the wheel does not slide the text",
     ),
     setting(
         "font.family",
@@ -221,16 +215,6 @@ pub const ALL: &[Setting] = &[
         "The sidebar, when the window opens",
     ),
     setting("status_bar.show", Takes::Switch, "The bar at the bottom"),
-    setting(
-        "scroll.smooth",
-        Takes::Switch,
-        "The wheel slides the text of an editor",
-    ),
-    setting(
-        "scroll.duration_ms",
-        Takes::Number(10.0, 1000.0),
-        "How long it slides, in milliseconds",
-    ),
     setting(
         "scroll.sensitivity",
         Takes::Number(0.1, 10.0),

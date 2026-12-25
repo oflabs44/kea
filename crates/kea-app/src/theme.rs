@@ -44,8 +44,6 @@ pub struct Theme {
     pub text: TextStyle,
     pub current_line: CurrentLine,
     pub block: CursorStyle,
-    /// How long the wheel slides the text of an editor, in seconds. `None`: it is there at once.
-    pub slide: Option<f64>,
 }
 
 /// The colours of code that are not of the window. Its other ones are made from those of the window
@@ -107,7 +105,6 @@ impl Theme {
             let style = TextStyle::new(size as f32, settings.font.weight as f32).family(code);
             style.lh(row(size, line_height))
         };
-        let scroll = &settings.scroll;
         Theme {
             surface: hex(0x1b1f18),
             selected: hex(0x33392c),
@@ -142,7 +139,6 @@ impl Theme {
             text: mono(settings.line_height),
             current_line: settings.current_line,
             block: settings.cursor.style,
-            slide: scroll.smooth.then_some(scroll.duration_ms / 1000.0),
         }
     }
 

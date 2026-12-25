@@ -15,7 +15,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-app/src/keys.rs`, `crates/kea-app/src/timing.rs` | Kea v1: `src/keys.rs` and `src/timing.rs`, changed |
 | `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
 | `crates/kea-nvim/src/feed.rs`, `crates/kea-nvim/src/screen.rs` | Kea v1: `Feed` in `src/nvim.rs`, and the grids of `src/cells.rs`, changed |
-| `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/editor/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
+| `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
 | `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
 | `crates/kea-client/src/look.rs`, `docs/settings.md` | Kea v1: the names, ranges, and texts of `settings.example.toml`, `src/settings.rs`, and `src/theme.rs`, changed |

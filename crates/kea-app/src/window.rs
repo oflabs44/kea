@@ -26,7 +26,7 @@ use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::stream::{self, Asks};
-use crate::editor::{Editor, Last, Spot};
+use crate::editor::{Editor, Spot};
 use crate::follow::{self, Kept};
 use crate::footer;
 use crate::keys::{Typed, typed};
@@ -43,8 +43,6 @@ use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
 use crate::theme::{FONTS, Theme};
 
-/// The rows for one notch of a wheel.
-const NOTCH: f32 = 3.0;
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
 const BLINK: f64 = 0.53;
@@ -302,6 +300,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         settings,
         changes,
     );
+    #[cfg(not(feature = "timing"))]
+    let app = app.on_frame_drawn(|_| crate::glide::drawn());
     #[cfg(feature = "timing")]
     let app = crate::timing::watch(app);
     // Rune reads arguments of its own if it gets none here.
@@ -387,6 +387,9 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(next);
         }
     }
+    // As Rune does with those of the system: in a frame, after this.
+    #[cfg(feature = "timing")]
+    crate::timing::wheel::waiting(now, |event, time| s.replay(event, time, tx));
     s.answer(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
@@ -434,10 +437,12 @@ pub fn cell(font: TextStyle) -> (f32, f32) {
 }
 
 /// The mouse on this element is for the grid of an editor.
-fn hears(view: El, pane: On<PaneId>, spot: Spot) -> El {
+fn hears(view: El, pane: On<PaneId>, spot: Spot, is_calm: bool) -> El {
     view.pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |s: &mut Window, drag, tx| s.mouse(pane, spot, drag, tx))
-        .on_wheel(move |s: &mut Window, event: WheelEvent, tx| s.wheel_over(pane, spot, &event, tx))
+        .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
+            s.wheel(pane, Some(spot), &event, is_calm, tx)
+        })
 }
 
 fn at(place: Rect) -> El {
@@ -1304,7 +1309,7 @@ impl Window {
                 if !link.want(Want::Show(pane.id, Box::new(reader))) {
                     half.shown().contact = Contact::Over("Not connected.".to_owned());
                 }
-                let terminal = What::Terminal(Terminal::new(half));
+                let terminal = What::Terminal(Box::new(Terminal::new(half)));
                 self.running
                     .push(Running::new(pane, program, terminal, now));
             }
@@ -1350,8 +1355,9 @@ impl Window {
         if self.focus() == Some(pane) {
             return;
         }
-        // It belongs to the pane before.
+        // These belong to the pane before.
         self.composed.clear();
+        self.stop();
         if let Some(answer) = self.call("pane.focus", pane.machine, Some(pane), about(pane.id)) {
             self.clicked = Clicked::Sent(pane, answer);
         }
@@ -1663,28 +1669,16 @@ impl Window {
         self.running.iter_mut().find(|t| t.id == focus)
     }
 
-    /// Every pane of this Neovim hears it: the one beside it scrolls along in a diff.
-    fn moves(&mut self, pane: On<PaneId>, last: Last) {
-        let program = self
-            .running
-            .iter()
-            .find(|t| t.id == pane)
-            .map(|t| t.program);
+    /// What is left of a gesture on the trackpad ends.
+    fn stop(&mut self) {
         for running in &mut self.running {
-            if let What::Editor(editor) = &mut running.what
-                && running.id.machine == pane.machine
-                && Some(running.program) == program
-            {
-                editor.last = last;
-            }
+            running.stop();
         }
     }
 
     /// Sends what somebody typed.
     fn send(&mut self, did: Did, tx: &mut Tx) {
-        if let Some(focus) = self.focus() {
-            self.moves(focus, Last::Other);
-        }
+        self.stop();
         if let Some(terminal) = self.focused() {
             terminal.send(did);
             tx.hold_frame(ANSWER);
@@ -1755,10 +1749,14 @@ impl Window {
 
     /// The left or the middle button on an editor, or on what floats over it.
     fn mouse(&mut self, pane: On<PaneId>, spot: Spot, drag: &Drag, tx: &mut Tx) {
-        if drag.phase == Phase::Down
-            && let Some(tab) = self.at()
-        {
-            self.click(tab, Some(pane), tx);
+        if drag.phase == Phase::Down {
+            if let Some(What::Editor(editor)) = self.what(pane) {
+                editor.hold(spot);
+            }
+            self.stop();
+            if let Some(tab) = self.at() {
+                self.click(tab, Some(pane), tx);
+            }
         }
         let is_there = self.focus() == Some(pane) && !self.order.waits();
         if let Some(What::Editor(editor)) = self.what(pane) {
@@ -1778,20 +1776,49 @@ impl Window {
         event
     }
 
-    fn wheel_over(
+    /// The wheel or the trackpad over a pane. `spot`: in an editor.
+    fn wheel(
         &mut self,
         pane: On<PaneId>,
-        spot: Spot,
+        spot: Option<Spot>,
         event: &WheelEvent,
+        is_calm: bool,
         tx: &mut Tx,
     ) -> bool {
-        let event = self.scaled(event);
-        if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.wheel(spot, &event);
+        let now = tx.clock();
+        #[cfg(feature = "timing")]
+        crate::timing::wheel::heard(event, tx.input_time());
+        let event = &self.scaled(event);
+        let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
+        let (_, height) = cell(self.theme.text);
+        let mut changed = false;
+        for running in &mut self.running {
+            let is_showing = *running.contact() == Contact::Showing;
+            let step = match &mut running.what {
+                What::Terminal(terminal) if running.id == pane => {
+                    let (_, height) = cell(self.theme.mono);
+                    terminal.wheel(event, height, is_calm, is_showing, now)
+                }
+                What::Editor(editor) if running.id == pane => match spot {
+                    Some(spot) => editor.wheel(spot, event, is_calm, now),
+                    None => continue,
+                },
+                // The one beside it scrolls along in a diff.
+                What::Editor(editor)
+                    if running.id.machine == pane.machine && Some(running.program) == program =>
+                {
+                    editor.goes_along(event, height, is_calm, now)
+                }
+                _ => continue,
+            };
+            changed |= step.changed;
+            if let Some(next) = step.next {
+                tx.wake_at(next);
+            }
         }
-        self.moves(pane, Last::Wheel);
-        // The answer of Neovim draws.
-        tx.live_only();
+        if !changed {
+            tx.live_only();
+        }
         true
     }
 
@@ -1948,10 +1975,10 @@ impl Window {
             let opacity = if is_active { 1.0 } else { choice::QUIET };
             match &running.what {
                 What::Terminal(terminal) => {
-                    let row = shows.cell.1;
+                    let is_calm = shows.is_calm;
                     body.fill(rgb(terminal.background()))
                         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
-                            s.wheel(id, row, event, tx)
+                            s.wheel(id, None, &event, is_calm, tx)
                         })
                         .child(terminal.view(&shows).opacity(opacity))
                 }
@@ -1959,7 +1986,9 @@ impl Window {
                     let (view, spot) = editor.view(&shows);
                     let body = body.child(view.opacity(opacity));
                     match spot {
-                        Some(spot) => hears(body.key("text"), id, spot).cursor(Cursor::Text),
+                        Some(spot) => {
+                            hears(body.key("text"), id, spot, shows.is_calm).cursor(Cursor::Text)
+                        }
                         None => body,
                     }
                 }
@@ -2010,30 +2039,10 @@ impl Window {
             let shows = self.shows(running, is_active, shows);
             let over = editor.over(own.map(|(_, place)| *place), area, &shows, is_active);
             floats.extend(over.into_iter().map(|(view, key, spot)| {
-                hears(view, id, spot).key(format!("float-{}-{key}", id.id.0))
+                hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))
             }));
         }
         floats
-    }
-
-    fn wheel(&mut self, pane: On<PaneId>, row: f32, event: WheelEvent, tx: &mut Tx) -> bool {
-        let event = self.scaled(&event);
-        let rows = match event.ticks {
-            Some(notches) if !event.precise => notches * NOTCH,
-            _ => event.dy / row,
-        };
-        let running = self.running.iter_mut().find(|t| t.id == pane);
-        let scrolls = running.is_some_and(|running| {
-            let is_showing = *running.contact() == Contact::Showing;
-            match &mut running.what {
-                What::Terminal(terminal) => terminal.scroll(rows, is_showing),
-                What::Editor(_) => false,
-            }
-        });
-        if !scrolls {
-            tx.live_only();
-        }
-        true
     }
 
     /// How the active pane is connected. `None`: the window has no pane yet.
@@ -2042,6 +2051,29 @@ impl Window {
         let focus = self.focus()?;
         let terminal = self.running.iter().find(|t| t.id == focus)?;
         Some(terminal.contact().clone())
+    }
+
+    /// The hand did this in the active pane, at this time on the clock of the window.
+    #[cfg(feature = "timing")]
+    fn replay(&mut self, mut event: WheelEvent, time: f64, tx: &mut Tx) {
+        event.time = Some(time);
+        (event.x, event.y) = (200.0, 200.0);
+        let Some(pane) = self.focus() else {
+            return;
+        };
+        let cell = cell(self.theme.text);
+        let spot = match self.what(pane) {
+            Some(What::Editor(editor)) => editor.spot(cell),
+            _ => None,
+        };
+        self.wheel(pane, spot, &event, false, tx);
+    }
+
+    /// How far the text of the active pane went, in points.
+    #[cfg(feature = "timing")]
+    pub fn place(&self) -> Option<f64> {
+        let focus = self.focus()?;
+        Some(self.running.iter().find(|t| t.id == focus)?.place())
     }
 
     /// What the first cell of the active pane shows.

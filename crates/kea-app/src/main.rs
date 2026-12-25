@@ -8,6 +8,7 @@ mod editor;
 mod files;
 mod follow;
 mod footer;
+mod glide;
 mod keys;
 mod layout;
 mod leader;

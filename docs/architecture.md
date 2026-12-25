@@ -282,15 +282,25 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 ### Editor
 
-**Kea draws everything that you see in an editor pane** ([decision 9](decisions/9-kea-draws-the-editor.md); Oladayo, 25 December 2026: "i want everything drawn by kea!", "neovim is only backend"). Neovim runs in the background and gives the text of the code, its highlights, and data. Nothing that Neovim lays out as interface reaches the screen as its own rows, also not in a nicer frame: the command line, messages, questions, menus, cards, hints, signs, folds, and the status and tab lines are Kea's.
+**Kea draws everything that you see in an editor pane** ([decision 9](decisions/9-kea-draws-the-editor.md); Oladayo, 25 December 2026: "i want everything drawn by kea!", "neovim is only backend"). Neovim runs in the background and gives the text of the code, its highlights, and data. Nothing that Neovim lays out as interface reaches the screen as its own rows, also not in a nicer frame: the command line, messages, questions, menus, cards, hints, signs, and folds are Kea's.
 
-Two exceptions: the inside of a float that a plugin of the person fills, and a terminal buffer that a plugin makes. Kea draws their letters, frame, and colours, and the layout is the plugin's. Kea's own parts never use them.
+**Neovim's way of editing stays, and its way of being an app goes** ([decision 10](decisions/10-keep-replace-leave-out.md); Oladayo, 25 December 2026). For each thing that Neovim has, one of three holds:
+
+- **Keep, and Kea draws it:** modes, motions, text objects, macros, registers, undo, search, substitute with its live preview, folds, diffs, language features, completion.
+- **Replace by a thing of Kea's:** the command line (one command panel for Kea's actions and Neovim's commands, and a small search field in the pane), questions (one simple form), splits, tabs, and `Ctrl+W` (Kea's panes and tabs), `:terminal` (a terminal pane), `:help` (a page in a pane), the quickfix and location lists and the file browser (Kea's list).
+- **Leave out:** the status line, the tab line, the command-line window, and a screen of its own for the message history.
+
+Two exceptions to "Kea draws everything": the inside of a float that a plugin of the person fills, and a window that a script or a plugin opens by itself inside a pane. Kea draws their letters, frame, and colours, and the layout is the plugin's. Kea's own parts never use them.
 
 **Stand-ins, until step 4 of the editor:** the command line, messages, and questions are still Neovim's own rows, on a card of Kea (`Messages` in `crates/kea-app/src/editor.rs`), and menus and cards (completion, hover, signature, diagnostics) are Neovim's rows in Kea's frame. `docs/milestones.md` has the list of what is still Neovim's.
 
 - **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them. A file outside the project's folders opens in the Neovim that asked for it, or else in one Neovim for the project's loose files, where each pane has the folder of its file.
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
-- Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.
+- **Kea's layout does not follow Neovim's windows.** The trial of [decision 3](decisions/3-editor-layout.md) showed that it can; decision 10 says that it need not.
+  - A split, a new tab, a close, or a quit that **the person types** is Kea's command on its panes and tabs. Kea's setup gives the same as commands for the person's own mappings.
+  - Three kinds of buffer are always Kea's, whoever opens them: help is a page in a pane, a quickfix or location list is Kea's list, and a terminal buffer is a terminal pane.
+  - Any other window that a script or a plugin opens stays inside its pane, drawn plain.
+  - `Ctrl+W` asks Neovim first: when the pane's Neovim has another visible window of its own in that direction, the key goes there, and else to Kea's pane. Sizes and exchanges act on Kea's panes.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
 - **It has its own setup**, apart from the person's Neovim in a terminal ([decision 8](decisions/8-own-neovim-setup.md)). Its folders are inside Kea's own for the profile. `init.lua` there is the person's: Kea writes it once and never changes it. Kea's defaults run before it, and need no plugin and no download ([the setup of the editor](editor-setup.md)).
 - It is the Neovim program of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use rune::{AppHandle, Mods};
 
+use super::wheel;
 use crate::pane::Contact;
 use crate::window::Window;
 
@@ -27,6 +28,7 @@ enum Run {
     /// `delay`, `keys`, or `pairs`.
     Measure(String),
     Steps(Vec<Step>),
+    Wheel(Vec<wheel::Event>),
 }
 
 /// One key of a sequence.
@@ -85,6 +87,7 @@ pub fn args(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsStri
         let run = args.next().and_then(|run| run.into_string().ok());
         let run = match run.unwrap_or_default() {
             run if matches!(&run[..], "delay" | "keys" | "pairs") => Run::Measure(run),
+            run if run.starts_with("wheel:") => Run::Wheel(wheel::open(&run["wheel:".len()..])),
             run => Run::Steps(steps(&run).unwrap_or_else(|why| fail(&why))),
         };
         RUN.get_or_init(|| run);
@@ -125,7 +128,7 @@ fn steps(sequence: &str) -> Result<Vec<Step>, String> {
     }
 }
 
-fn fail(why: &str) -> ! {
+pub fn fail(why: &str) -> ! {
     eprintln!("kea-app --press: {why}");
     std::process::exit(1)
 }
@@ -151,6 +154,10 @@ pub fn start(app: AppHandle<Window>) {
         match run {
             Run::Measure(run) => {
                 system::measure(&app, run);
+                app.quit();
+            }
+            Run::Wheel(events) => {
+                wheel::replay(&app, events);
                 app.quit();
             }
             Run::Steps(steps) => {
