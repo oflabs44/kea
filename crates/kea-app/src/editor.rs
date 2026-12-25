@@ -63,12 +63,85 @@ struct Drawn {
     /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
     /// each is there once.
     floats: Vec<Float>,
-    /// The command line and the messages.
-    messages: Option<Sheet>,
+    messages: Messages,
     cursor: Option<At>,
     keys: Option<KeysGoTo>,
     /// The mode, the line, and the column, for the footer.
     says: Option<String>,
+}
+
+/// The command line and the messages, on a card over the last rows of the text. So it goes as soon as it can.
+#[derive(Default)]
+enum Messages {
+    #[default]
+    Nothing,
+    /// Neovim waits for an answer in it, or for the rest of a command.
+    Asks(Sheet),
+    /// The next key takes it away.
+    Says(Sheet),
+    /// Neovim leaves a message there until the next one. This is the text of one that is done.
+    Done(String),
+}
+
+impl Messages {
+    fn sheet(&mut self) -> Option<&mut Sheet> {
+        match self {
+            Self::Asks(sheet) | Self::Says(sheet) => Some(sheet),
+            Self::Nothing | Self::Done(_) => None,
+        }
+    }
+
+    /// `is_command`: somebody types a command, or answers a question.
+    fn next(self, sheet: Sheet, is_command: bool) -> Messages {
+        let says = sheet.text();
+        let done = match &self {
+            Self::Nothing | Self::Says(_) => None,
+            // What one typed is no message, after the command ran.
+            Self::Asks(sheet) => Some(sheet.text()),
+            Self::Done(done) => Some(done.clone()),
+        };
+        match () {
+            () if is_command => Self::Asks(sheet),
+            () if is_only_mode(&says) => Self::Nothing,
+            () if done.as_ref() == Some(&says) => Self::Done(says),
+            // Only a question makes it larger. Neovim takes that away itself.
+            () if sheet.rows.len() > 1 => Self::Asks(sheet),
+            () => Self::Says(sheet),
+        }
+    }
+
+    /// Somebody typed.
+    fn read(&mut self) {
+        if let Self::Says(sheet) = self {
+            *self = Self::Done(sheet.text());
+        }
+    }
+}
+
+/// Nothing, or the mode, which the footer has. What comes after the mode is something else, such as
+/// that keys are recorded.
+fn is_only_mode(says: &str) -> bool {
+    let says = says.trim();
+    let after = says.strip_prefix("-- ").map(|mode| mode.rsplit_once(" --"));
+    match after {
+        Some(Some((_, after))) => after.is_empty(),
+        Some(None) => true,
+        None => says.is_empty(),
+    }
+}
+
+/// How much of a row of messages is a message. Neovim writes the keys of an unfinished command and the
+/// place of the cursor at its right end.
+fn message(cells: &[screen::Cell]) -> usize {
+    let is_free = |at: usize| at > 0 && cells[at - 1].text.trim().is_empty();
+    let mut end = cells.len();
+    if let Some(at) = end.checked_sub(18).filter(|at| is_free(*at)) {
+        let place: String = cells[at..].iter().map(|cell| cell.text.as_str()).collect();
+        if place.starts_with(|c: char| c.is_ascii_digit()) && place.contains(',') {
+            end = at;
+        }
+    }
+    end.checked_sub(11).filter(|at| is_free(*at)).unwrap_or(end)
 }
 
 /// What is in the pane.
@@ -195,6 +268,7 @@ impl Editor {
         let mut shown = self.pane.shown();
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
+        self.drawn.get_mut().messages.read();
         match did {
             Did::Text(text) => {
                 let keys = text.chars().map(String::from);
@@ -329,7 +403,7 @@ impl Editor {
                 card(place, theme).children(float.sheet.view(pad, Some(4.0), *cursor, shows));
             over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
         }
-        if let Some(sheet) = messages {
+        if let Some(sheet) = messages.sheet() {
             let from = (ROOM[3] - MARGIN, 8.0);
             let height = sheet.rows.len() as f32 * shows.cell.1 + 2.0 * from.1;
             let place = Rect {
@@ -348,7 +422,10 @@ impl Editor {
     #[cfg(feature = "timing")]
     pub fn first(&self) -> Option<String> {
         match &self.drawn.borrow().body {
-            Body::Text(sheet) => Some(sheet.rows.first()?.text()),
+            Body::Text(sheet) => {
+                let cells = sheet.rows.first()?.from.iter();
+                Some(cells.map(|cell| cell.text.as_str()).collect())
+            }
             Body::Nothing | Body::Waits(_) => None,
         }
     }
@@ -454,7 +531,6 @@ impl Drawn {
                 old.push(sheet);
             }
             old.extend(self.floats.drain(..).map(|float| float.sheet));
-            old.extend(self.messages.take());
         }
         self.looks = looks;
         let mut sheet = |id, grid: &Grid, count, has_ring| {
@@ -469,10 +545,20 @@ impl Drawn {
             None => Body::Nothing,
         };
         let is_command = screen.mode().starts_with("cmdline");
-        self.messages = messages.and_then(|(id, grid, count)| {
-            let sheet = sheet(id, grid, count, false);
-            (is_command || !sheet.says_nothing()).then_some(sheet)
-        });
+        let before = std::mem::take(&mut self.messages);
+        self.messages = match messages {
+            Some((id, grid, count)) => {
+                let mut sheet = sheet(id, grid, count, false);
+                if let ([row], false) = (&mut sheet.rows[..], is_command) {
+                    let end = message(&row.from);
+                    row.cells[end..]
+                        .iter_mut()
+                        .for_each(|cell| cell.text.clear());
+                }
+                before.next(sheet, is_command)
+            }
+            None => Messages::Nothing,
+        };
         self.floats = (floats.into_iter())
             .filter_map(|(id, placed, grid)| {
                 let has_ring = has_ring(grid, &self.looks);
@@ -590,13 +676,13 @@ impl Sheet {
         }
     }
 
-    /// Nothing that a person needs to read: the footer has the mode.
-    fn says_nothing(&self) -> bool {
-        self.rows.iter().all(|row| {
-            let says = row.text();
-            let says = says.trim();
-            says.is_empty() || (says.starts_with("-- ") && says.ends_with(" --"))
-        })
+    /// What it shows.
+    fn text(&self) -> String {
+        let rows = self.rows.iter().map(|row| {
+            let cells = row.cells.iter().map(|cell| cell.text.as_str());
+            cells.collect::<String>().trim_end().to_owned()
+        });
+        rows.collect::<Vec<_>>().join("\n")
     }
 
     fn spot(&self, from: (f32, f32), cell: (f32, f32)) -> Spot {
@@ -692,7 +778,7 @@ impl Row {
                     .chars()
                     .all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
             Cell {
-                text: if is_line {
+                text: if is_line || look.is_hidden {
                     String::new()
                 } else {
                     cell.text.clone()
@@ -722,10 +808,6 @@ impl Row {
             band,
             drawn: None,
         }
-    }
-
-    fn text(&self) -> String {
-        self.from.iter().map(|cell| cell.text.as_str()).collect()
     }
 }
 
@@ -788,6 +870,62 @@ mod tests {
         let pieces: Vec<_> = pieces(&text).collect();
         assert!(pieces.iter().all(|piece| piece.len() <= PIECE));
         assert_eq!(pieces.concat(), text);
+    }
+
+    #[test]
+    fn a_message_stays_until_the_next_key_and_a_command_only_while_one_types_it() {
+        let theme = Theme::default();
+        let sheet = |says: &str| {
+            let cell = |text: char| screen::Cell {
+                text: text.to_string(),
+                highlight: 0,
+            };
+            let from: Vec<_> = says.chars().map(cell).collect();
+            let looks = HashMap::from([(0, Meaning::of(0, &Screen::default(), &theme))]);
+            Sheet {
+                grid: 3,
+                cols: 80,
+                rows: vec![Row::new(&from, None, &looks, &theme)],
+            }
+        };
+        let shows = |messages: &mut Messages| messages.sheet().map(|sheet| sheet.text());
+        let mut messages = Messages::Nothing.next(sheet(":w"), true);
+        assert_eq!(shows(&mut messages).as_deref(), Some(":w"));
+        // It ran. Neovim leaves it there, and then writes its message.
+        messages = messages.next(sheet(":w"), false);
+        assert_eq!(shows(&mut messages), None);
+        messages = messages.next(sheet("3L written"), false);
+        assert_eq!(shows(&mut messages).as_deref(), Some("3L written"));
+        messages.read();
+        messages = messages.next(sheet("3L written"), false);
+        assert_eq!(shows(&mut messages), None);
+        // The same message again, after there was none.
+        messages = messages.next(sheet("-- INSERT --"), false);
+        assert_eq!(shows(&mut messages), None);
+        messages = messages.next(sheet("3L written"), false);
+        assert!(shows(&mut messages).is_some());
+        messages = messages.next(sheet("-- INSERT --recording @q"), false);
+        assert!(shows(&mut messages).is_some());
+    }
+
+    #[test]
+    fn the_place_and_the_keys_at_the_end_of_a_message_are_not_a_part_of_it() {
+        let row = |says: &str, place: &str| {
+            let row = format!("{says:<62}{place:<18}");
+            let cells = row.chars().map(|text| screen::Cell {
+                text: text.to_string(),
+                highlight: 0,
+            });
+            let cells: Vec<_> = cells.collect();
+            row[..message(&cells)].trim_end().to_owned()
+        };
+        assert_eq!(row("one", "1,1           All"), "one");
+        let with_keys = format!("{:<51}2d", "one");
+        assert_eq!(row(&with_keys, "12,1-8        50%"), "one");
+        // Without the place of the cursor, the number of a match ends where the keys begin.
+        assert_eq!(row("/pub", " [1/6]     "), format!("{:<62} [1/6]", "/pub"));
+        let long = "a".repeat(80);
+        assert_eq!(row(&long, ""), long);
     }
 
     #[test]

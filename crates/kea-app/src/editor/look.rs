@@ -30,6 +30,8 @@ pub enum Role {
     ThisLineNumber,
     /// What is not in the text, such as the signs for spaces.
     Faint,
+    /// After the end of the file. Kea leaves it empty.
+    Beyond,
     ThisLine,
     Selection,
     Match,
@@ -83,6 +85,8 @@ pub struct Look {
     /// Its background goes from one edge to the other: it means the whole row.
     pub is_band: bool,
     pub is_frame: bool,
+    /// Its text is not drawn.
+    pub is_hidden: bool,
     /// Neovim mixes it with what is below, as a plugin does that makes the rest of the window dark.
     pub is_veil: bool,
 }
@@ -156,6 +160,7 @@ impl Look {
             italic: self.italic.or(below.italic),
             is_band: self.is_band || (below.is_band && !covers),
             is_frame: self.is_frame || below.is_frame,
+            is_hidden: self.is_hidden || below.is_hidden,
             ..self
         }
     }
@@ -247,6 +252,10 @@ impl Role {
             Role::Heading => strong(code.function),
             Role::Link => text(code.function),
             Role::LineNumber | Role::Faint => text(quieter),
+            Role::Beyond => Look {
+                is_hidden: true,
+                ..text(quieter)
+            },
             Role::ThisLineNumber => text(theme.ink),
             Role::ThisLine | Role::Chosen => Look {
                 is_band: true,
@@ -348,8 +357,10 @@ fn known(name: &str) -> Option<Role> {
             Role::LineNumber
         }
         "CursorLineNr" => Role::ThisLineNumber,
-        "NonText" | "EndOfBuffer" | "Whitespace" | "SpecialKey" | "WinSeparator" | "VertSplit"
-        | "MsgSeparator" => Role::Faint,
+        "EndOfBuffer" => Role::Beyond,
+        "NonText" | "Whitespace" | "SpecialKey" | "WinSeparator" | "VertSplit" | "MsgSeparator" => {
+            Role::Faint
+        }
         "CursorLine" => Role::ThisLine,
         "Visual" | "VisualNOS" => Role::Selection,
         "Search" | "Substitute" => Role::Match,

@@ -1578,32 +1578,41 @@ impl Window {
         }
     }
 
-    /// Gives each Neovim what it wants of the clipboard. It gets the text only while its pane has the keys: a
-    /// plugin can ask for it at any time.
+    /// Whether Neovim gets the clipboard: only while its pane has the keys, because a plugin can ask for it at any
+    /// time.
+    fn pastes(&self, pane: On<PaneId>) -> bool {
+        self.is_in_front && self.focus() == Some(pane)
+    }
+
     fn answer(&mut self, tx: &mut Tx) {
-        let focus = self.focus().filter(|_| self.is_in_front);
+        let mut asks = Vec::new();
         for running in &mut self.running {
-            let What::Editor(editor) = &mut running.what else {
-                continue;
-            };
-            for asks in editor.asks.drain(..) {
-                match asks {
-                    Asks::Copy(Register::Clipboard, text) => tx.copy(text),
-                    Asks::Copy(Register::Selection, text) => {
-                        tx.offer_primary_selection(move |_: &Window| text.clone());
-                    }
-                    // It hears that the answer went, and pastes nothing.
-                    Asks::Paste(..) if focus != Some(running.id) => {}
-                    Asks::Paste(Register::Clipboard, answer) => {
-                        tx.read_clipboard(|_: &mut Window, content, _| {
+            if let What::Editor(editor) = &mut running.what {
+                asks.extend(editor.asks.drain(..).map(|asks| (running.id, asks)));
+            }
+        }
+        for (pane, asks) in asks {
+            match asks {
+                Asks::Copy(Register::Clipboard, text) => tx.copy(text),
+                Asks::Copy(Register::Selection, text) => {
+                    tx.offer_primary_selection(move |_: &Window| text.clone());
+                }
+                // It hears that the answer went, and pastes nothing.
+                Asks::Paste(..) if !self.pastes(pane) => {}
+                // The text comes later, and the keys can be somewhere else then.
+                Asks::Paste(Register::Clipboard, answer) => {
+                    tx.read_clipboard(move |s: &mut Window, content, _| {
+                        if s.pastes(pane) {
                             let _ = answer.send(content.text().to_owned());
-                        });
-                    }
-                    Asks::Paste(Register::Selection, answer) => {
-                        tx.read_primary_selection(|_: &mut Window, text, _| {
+                        }
+                    });
+                }
+                Asks::Paste(Register::Selection, answer) => {
+                    tx.read_primary_selection(move |s: &mut Window, text, _| {
+                        if s.pastes(pane) {
                             let _ = answer.send(text.unwrap_or_default());
-                        });
-                    }
+                        }
+                    });
                 }
             }
         }
@@ -2588,6 +2597,22 @@ pub mod tests {
             fake.frame();
             assert_eq!(text.try_recv().ok().as_deref(), gets.then_some("secret"));
         }
+        // The keys went to another pane before the text came.
+        let mut fake = fake_shop();
+        fake.has_editor(shop(&[], &[]), 1);
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(1))));
+        let mut text = fake.editors[0].1.asks();
+        fake.window.update(|s, tx| {
+            poll(s, 0.0, tx);
+        });
+        let asked = fake.window.take_clipboard_read_requests();
+        assert_eq!(asked.len(), 1);
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(2))));
+        for one in asked {
+            fake.window.complete_clipboard_read(one.id, "secret".into());
+        }
+        fake.frame();
+        assert!(text.try_recv().is_err());
     }
 
     #[test]
