@@ -116,6 +116,12 @@ pub struct Before {
 }
 
 impl Before {
+    /// Asks for the whole screen again.
+    pub fn show(&self) {
+        let stream = self.open.id;
+        let _ = (self.open.jobs).send(Job::Tell(Tell::Show { stream }));
+    }
+
     /// One part. `picture`: the number of a [`News::Screen`] of this stream, from 1. `part`: how many parts of it
     /// came before this one.
     pub async fn next(&self, picture: u64, part: u64) -> Result<Earlier, Error> {

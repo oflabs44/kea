@@ -82,6 +82,9 @@ impl Terminal {
     /// Takes what is new.
     pub fn take(&mut self) -> Option<(Contact, Option<String>)> {
         let mut shown = self.pane.shown();
+        if self.drawn.get_mut().glide.rests() {
+            self.pane.fill(&shown);
+        }
         if !std::mem::take(&mut shown.is_new) {
             return None;
         }
@@ -210,6 +213,9 @@ impl Terminal {
         let after = self.scroll(now);
         step.changed |= before || after;
         self.bar.shift(-self.drawn.get_mut().glide.behind());
+        if self.drawn.get_mut().glide.rests() {
+            self.pane.fill(&self.pane.shown());
+        }
         step
     }
 

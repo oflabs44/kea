@@ -55,6 +55,9 @@ pub struct Shown {
     /// The last finished picture that was taken of the screen.
     view: View,
     pub earlier: Earlier,
+    /// The pane got larger, and the server filled it with rows from before the picture. Here, it is empty below the
+    /// text, until the next picture.
+    is_short: bool,
     /// How many pictures came on this stream.
     pictures: u64,
     draws: Draws,
@@ -84,6 +87,7 @@ impl Shown {
             screen,
             view,
             earlier: Earlier::new(More::Open),
+            is_short: false,
             pictures: 0,
             draws: Draws::Now,
             is_new: true,
@@ -149,7 +153,9 @@ impl Shown {
         let (cols, rows) = (size.cols.get(), size.rows.get());
         // The server answers here too.
         let cell = (size.cell_width, size.cell_height);
+        let was_full = self.screen.is_at_last_row()? && !self.screen.is_alternate()?;
         let _answers = self.screen.resize(cols, rows, cell)?;
+        self.is_short |= was_full && !self.screen.is_at_last_row()?;
         self.earlier.resize((cols, rows))?;
         self.drop_cut();
         Ok(())
@@ -189,10 +195,14 @@ impl Shown {
     /// The program can clear the rows before the screen, and only the server knows it. So when nobody looks at the
     /// earlier ones, they go.
     pub fn drop_unseen(&mut self) {
-        let is_at_end = |[above, shown, all]: [u64; 3]| above + shown >= all;
-        if self.earlier.rows() > 0 && self.place().is_ok_and(is_at_end) {
+        if self.earlier.rows() > 0 && self.is_at_end() {
             self.earlier = Earlier::new(More::Open);
         }
+    }
+
+    fn is_at_end(&self) -> bool {
+        let is_at_end = |[above, shown, all]: [u64; 3]| above + shown >= all;
+        self.place().is_ok_and(is_at_end)
     }
 
     /// What a full-screen program does with the earlier rows. True: it is gone, and a new picture is needed.
@@ -283,7 +293,7 @@ pub enum Tell {
 /// The half of the window. With it, the stream ends.
 pub struct Pane {
     shown: Arc<Mutex<Shown>>,
-    /// Somebody scrolls back, and needs earlier rows.
+    /// Somebody scrolls back, and needs earlier rows. Or the picture lacks some.
     asks: Arc<Notify>,
     tell: mpsc::UnboundedSender<Tell>,
     size: watch::Sender<Option<Size>>,
@@ -333,6 +343,14 @@ impl Pane {
         let above = shown.screen.place().map_or(0, |[above, ..]| above);
         if shown.earlier.wants(above) {
             shown.earlier.more = More::Asked(Instant::now());
+            self.asks.notify_one();
+        }
+    }
+
+    /// Asks for a new picture when the server has rows that this one lacks. Not while somebody reads older rows: with
+    /// the picture, one is at the end.
+    pub fn fill(&self, shown: &Shown) {
+        if shown.is_short && shown.is_at_end() {
             self.asks.notify_one();
         }
     }
@@ -601,6 +619,7 @@ async fn read(
                 screen.set_colors(colors)?;
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
+                shown.is_short = false;
                 shown.pictures += 1;
                 shown.draws = match bytes {
                     0 => Draws::Now,
@@ -656,7 +675,7 @@ async fn read(
     }
 }
 
-/// Gets the earlier rows that the window asks for, part by part. It ends only when there is no memory.
+/// Gets what the window asks for: the earlier rows, part by part, or a new picture. It ends only when there is no memory.
 async fn look_back(
     shown: &Mutex<Shown>,
     asks: &Notify,
@@ -667,7 +686,14 @@ async fn look_back(
     loop {
         asks.notified().await;
         let (picture, count) = {
-            let shown = lock(shown);
+            let mut shown = lock(shown);
+            if shown.is_short && shown.is_at_end() {
+                shown.is_short = false;
+                before.show();
+            }
+            let More::Asked(_) = shown.earlier.more else {
+                continue;
+            };
             (shown.pictures, shown.earlier.count())
         };
         let (part, older, cols) = match before.next(picture, count as u64).await {
@@ -767,6 +793,32 @@ mod tests {
                 }
             }
             assert_eq!(last.as_deref(), Some("cc"), "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_pane_that_got_larger_asks_for_the_rows_that_the_server_shows_there() {
+        let text = |screen: &Screen| screen.shown(0, kea_term::Wrapped::Rows).unwrap().screen;
+        for (cols, rows, is_short) in [(80, 50, true), (160, 24, true), (40, 24, false)] {
+            let mut server = Screen::new(80, 24).unwrap();
+            let line = |n| format!("{n} {}\r\n", "x".repeat(100));
+            server.write((0..200).map(line).collect::<String>().as_bytes());
+            let mut picture = Vec::new();
+            let has = kea_term::Has::ScreenOnly;
+            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            let (pane, _reader) = Pane::new(crate::theme::Theme::default().terminal()).unwrap();
+            let mut shown = pane.shown();
+            shown.read(&picture).unwrap();
+            server.resize(cols, rows, (0, 0)).unwrap();
+            let size = Size {
+                cols: cols.try_into().unwrap(),
+                rows: rows.try_into().unwrap(),
+                cell_width: 0,
+                cell_height: 0,
+            };
+            shown.resize(size).unwrap();
+            assert_eq!(text(&shown.screen) != text(&server), is_short);
+            assert_eq!(shown.is_short, is_short, "{cols} by {rows}");
         }
     }
 }

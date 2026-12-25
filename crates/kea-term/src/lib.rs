@@ -392,6 +392,13 @@ impl Screen {
         self.terminal.track(ffi::PointTag::SCREEN, 0, row as u32)
     }
 
+    /// The cursor is in the last row.
+    pub fn is_at_last_row(&self) -> Result<bool, Error> {
+        // SAFETY: CURSOR_Y is a `uint16_t`.
+        let row: u16 = unsafe { self.terminal.get(ffi::TerminalData::CURSOR_Y) }?;
+        Ok(row + 1 == self.size()?.1)
+    }
+
     /// The newest `rows` rows before the mark. Fewer when they have more than `most` bytes, and one that alone has
     /// more comes as plain text. They begin with the begin of a line, if one begins in them, so that whoever has them
     /// can wrap them for another width. `None`: they are behind the alternate screen.
