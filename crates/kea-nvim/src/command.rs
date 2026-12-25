@@ -18,10 +18,17 @@ pub const MATCHES: &str = "kea_matches";
 /// So many rows go to a client, around the chosen one.
 const MOST: usize = 50;
 
+/// The command line that is open, and the lines before it of a command that takes several, such as `:function`.
+#[derive(Debug, Default)]
+pub(crate) struct Command {
+    state: State,
+    before: Vec<String>,
+}
+
 /// `Closed` becomes `Runs` with `cmdline_show`, and that `Waits` when Neovim waits for a key. The end of the lowest
 /// level closes it. So a mapping that types a whole command never `Waits`.
 #[derive(Debug, Default)]
-pub(crate) enum Command {
+enum State {
     #[default]
     Closed,
     /// Keys that nobody typed just now go into it.
@@ -72,6 +79,8 @@ pub enum Source {
 /// The command line as a person sees it: its highest level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandLine {
+    /// The lines before it, of a command that takes several.
+    pub before: Vec<String>,
     pub kind: Kind,
     pub text: String,
     /// The place of the cursor, in bytes. Always between two characters.
@@ -141,20 +150,52 @@ fn visible(text: &str) -> String {
     out
 }
 
+/// What a line of Neovim's command line says, without its colours.
+fn said(parts: Option<&Value>) -> String {
+    let parts = parts.and_then(Value::as_array).into_iter().flatten();
+    let parts = parts.filter_map(|part| part.as_array()?.get(1)?.as_str());
+    parts.collect()
+}
+
 impl Command {
     /// `true`: the event is one of the command line.
     pub(crate) fn event(&mut self, name: &str, args: &[Value]) -> bool {
+        match name {
+            // `[lines]`, and `[line]`
+            "cmdline_block_show" => {
+                let lines = args.first().and_then(Value::as_array).into_iter().flatten();
+                self.before = lines.map(|line| visible(&said(Some(line)))).collect();
+            }
+            "cmdline_block_append" => self.before.push(visible(&said(args.first()))),
+            "cmdline_block_hide" => self.before.clear(),
+            _ => return self.state.event(name, args),
+        }
+        true
+    }
+
+    /// What a person sees now.
+    pub(crate) fn seen(&self) -> Option<CommandLine> {
+        let line = self.state.seen()?;
+        Some(match line.kind {
+            // In the picture of a client, the line has them itself.
+            Kind::Command if !self.before.is_empty() => CommandLine {
+                before: self.before.clone(),
+                ..line
+            },
+            _ => line,
+        })
+    }
+}
+
+impl State {
+    fn event(&mut self, name: &str, args: &[Value]) -> bool {
         let number = |i: usize| args.get(i).and_then(Value::as_u64).unwrap_or(0);
         let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
         let index = |i: usize| usize::try_from(number(i)).unwrap_or(0);
         match name {
             // `[content, pos, firstc, prompt, indent, level, hl_id]`
             "cmdline_show" => {
-                let parts = args.first().and_then(Value::as_array);
-                let parts = parts.into_iter().flatten();
-                let said: String = parts
-                    .filter_map(|part| part.as_array()?.get(1)?.as_str())
-                    .collect();
+                let said = said(args.first());
                 let indent = index(4).min(100);
                 self.show(Level {
                     number: number(5),
@@ -182,7 +223,7 @@ impl Command {
                 if let Some(open) = self.open() {
                     open.levels.retain(|level| level.number < number(0));
                     if open.levels.is_empty() {
-                        *self = Command::Closed;
+                        *self = State::Closed;
                     }
                 }
             }
@@ -208,11 +249,11 @@ impl Command {
             HISTORY => self.offer(Source::History, args.first(), args.get(1)),
             TYPES => {
                 *self = match std::mem::take(self) {
-                    Command::Runs(open) => Command::Waits(open),
+                    State::Runs(open) => State::Waits(open),
                     other => other,
                 }
             }
-            COMMAND => *self = CommandLine::read(args).map_or(Command::Closed, Command::Told),
+            COMMAND => *self = CommandLine::read(args).map_or(State::Closed, State::Told),
             _ => return name.starts_with("cmdline_"),
         }
         true
@@ -222,22 +263,22 @@ impl Command {
         // Neovim asks, and no mapping answers: `confirm()` says nothing to `editor.lua`.
         let asks = level.first.is_empty();
         let mut open = match std::mem::take(self) {
-            Command::Closed | Command::Told(_) => (Open::default(), false),
-            Command::Runs(open) => (open, false),
-            Command::Waits(open) => (open, true),
+            State::Closed | State::Told(_) => (Open::default(), false),
+            State::Runs(open) => (open, false),
+            State::Waits(open) => (open, true),
         };
         open.0.levels.retain(|below| below.number < level.number);
         open.0.levels.push(level);
         *self = match open.1 || asks {
-            true => Command::Waits(open.0),
-            false => Command::Runs(open.0),
+            true => State::Waits(open.0),
+            false => State::Runs(open.0),
         };
     }
 
     fn open(&mut self) -> Option<&mut Open> {
         match self {
-            Command::Runs(open) | Command::Waits(open) => Some(open),
-            Command::Closed | Command::Told(_) => None,
+            State::Runs(open) | State::Waits(open) => Some(open),
+            State::Closed | State::Told(_) => None,
         }
     }
 
@@ -260,12 +301,11 @@ impl Command {
         });
     }
 
-    /// What a person sees now.
-    pub(crate) fn seen(&self) -> Option<CommandLine> {
+    fn seen(&self) -> Option<CommandLine> {
         let open = match self {
-            Command::Waits(open) => open,
-            Command::Told(line) => return Some(line.clone()),
-            Command::Closed | Command::Runs(_) => return None,
+            State::Waits(open) => open,
+            State::Told(line) => return Some(line.clone()),
+            State::Closed | State::Runs(_) => return None,
         };
         let (lowest, level) = (open.levels.first()?, open.levels.last()?);
         let kind = Kind::of(&level.first, &level.prompt, lowest.first == ":");
@@ -273,6 +313,7 @@ impl Command {
         let is_search = matches!(kind, Kind::Search { .. });
         let before = &level.text[..level.text.floor_char_boundary(level.at)];
         Some(CommandLine {
+            before: Vec::new(),
             kind,
             text: visible(&level.text),
             at: visible(before).len(),
@@ -336,8 +377,8 @@ impl CommandLine {
     /// the cursor.
     pub fn rows(&self, cols: usize) -> (Vec<Vec<String>>, (usize, usize)) {
         let cols = cols.max(2);
-        let cursor = self.kind.sign().len() + self.at;
         let whole = self.whole();
+        let cursor = whole.len() - self.text.len() + self.at;
         let (mut rows, mut at) = (vec![Vec::new()], None);
         for (byte, c) in whole.char_indices().chain([(whole.len(), ' ')]) {
             let width = 1 + usize::from(is_wide(c));
@@ -361,7 +402,8 @@ impl CommandLine {
 
     /// All of it as one text, such as `:w`.
     pub fn whole(&self) -> String {
-        format!("{}{}", self.kind.sign(), self.text)
+        let before: String = self.before.iter().map(|line| format!("{line}\n")).collect();
+        format!("{before}{}{}", self.kind.sign(), self.text)
     }
 
     pub(crate) fn event(line: Option<&CommandLine>) -> Value {
@@ -397,22 +439,18 @@ impl CommandLine {
             list,
             line.matches.map_or(Value::Nil, |n| n.count.into()),
             line.matches.is_some_and(|n| n.has_more).into(),
+            Value::Array(
+                line.before
+                    .iter()
+                    .map(|line| line.as_str().into())
+                    .collect(),
+            ),
         ];
         event(COMMAND, args)
     }
 
     fn read(args: &[Value]) -> Option<CommandLine> {
-        let [
-            sign,
-            prompt,
-            in_command,
-            text,
-            at,
-            pending,
-            list,
-            matches @ ..,
-        ] = args
-        else {
+        let [sign, prompt, in_command, text, at, pending, list, more @ ..] = args else {
             return None;
         };
         let count = |value: &Value| usize::try_from(value.as_u64()?).ok();
@@ -435,13 +473,17 @@ impl CommandLine {
                 chosen: count(chosen),
             })
         });
+        // From an older server, there are none.
+        let before = more.get(2).and_then(Value::as_array).into_iter().flatten();
+        let before = before.filter_map(Value::as_str);
         Some(CommandLine {
             kind: Kind::of(sign.as_str()?, prompt.as_str()?, in_command.as_bool()?),
             at: text.floor_char_boundary(count(at)?),
             text,
             pending: pending.as_str().map(str::to_owned),
             list,
-            matches: Matches::read(matches.first(), matches.get(1)),
+            matches: Matches::read(more.first(), more.get(1)),
+            before: before.map(str::to_owned).collect(),
         })
     }
 }

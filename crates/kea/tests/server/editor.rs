@@ -1029,20 +1029,17 @@ fn the_setup_is_apart_and_kea_writes_the_first_file_only_once() {
 fn an_error_in_the_setup_is_shown_and_the_editor_goes_on() {
     for folder in neovims() {
         let editors = Editors::with_setup(&folder, Some("vim.o.number = false\nnone.x = 1\n"));
-        let (_, reason, why) = (editors.home).fails(&["edit", &editors.first, "shop/b.txt"]);
-        assert_eq!(reason, "no_answer");
-        let pane = why.rsplit(' ').next().unwrap();
-        let waits = editors.capture_waiting(pane)["waits"].to_string();
+        let pane = editors.edit("shop/b.txt", &[]);
+        // Without a number: what came before the error counts.
+        assert_eq!(rows(&editors.capture(&pane))[0].trim(), "other");
+        let said = editors
+            .home
+            .call(&["editor", "messages", &pane])
+            .to_string();
         assert!(
-            waits.contains("init.lua:2:") && waits.contains("global 'none'"),
-            "{waits}"
+            said.contains("init.lua:2:") && said.contains("global 'none'"),
+            "{said}"
         );
-        editors.press(pane, &["enter"]);
-        eventually("the file is open", || {
-            let captured = editors.capture_waiting(pane);
-            // Without a number: what came before the error counts.
-            captured["waits"].is_null() && rows(&captured)[0].trim() == "other"
-        });
     }
 }
 

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use kea_client::{Connection, Draws, PaneId, Wish};
+use kea_client::{Connection, Draws};
 use kea_nvim::command::{CommandLine, Kind, Source};
 use kea_nvim::screen::Screen;
 use serde_json::Value;
@@ -321,7 +321,6 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
         let other = editors.edit("shop/b.txt", &[]);
         block_on(async {
             let connection = open(&editors.home).await;
-            let number = |pane: &str| PaneId(pane.parse().unwrap());
             // Not a wait that holds this thread: the keys go out on it.
             let gone = async |pane: &str, how: &str| {
                 let until = Instant::now() + Duration::from_secs(15);
@@ -350,16 +349,16 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
                 if typed == ":q" {
                     window.press(&["enter"]).await;
                 }
-                if let Some(how) = saves {
-                    let wish = window.clipboard.next().await;
-                    let Some(Wish::Close { panes, files }) = wish else {
-                        panic!("{wish:?}");
-                    };
-                    assert_eq!(
-                        (panes, files),
-                        (vec![number(&pane)], vec!["a.txt".to_owned()])
-                    );
-                    (editors.home).call(&["pane", "close", &pane, "--unsaved", how]);
+                if saves.is_some() {
+                    sees(&mut window, "the question", |screen| {
+                        screen
+                            .messages()
+                            .join(" ")
+                            .contains("Save a.txt before it closes?")
+                    })
+                    .await;
+                    // This window has the question as rows, so its key is the answer.
+                    window.press(&["s"]).await;
                 }
                 gone(&pane, typed).await;
                 let is_changed = on_disk(&editors, "a.txt") != before;
@@ -401,13 +400,14 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
 
             // All of the tab: it asks once.
             own.command("qa").await;
-            let Some(Wish::Close { panes: all, files }) = own.clipboard.next().await else {
-                panic!("no question");
-            };
-            assert_eq!(files, ["a.txt"]);
-            assert_eq!(all.len(), 2);
-            assert!(all.contains(&number(&pane)) && all.contains(&number(&other)));
-            own.command("qa!").await;
+            sees(&mut own, "one question", |screen| {
+                screen
+                    .messages()
+                    .join(" ")
+                    .contains("Save a.txt before it closes?")
+            })
+            .await;
+            (editors.home).call(&["editor", "answer", &pane, "close without saving"]);
             gone(&pane, "all").await;
             gone(&other, "all").await;
         });

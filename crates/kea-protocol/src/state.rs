@@ -262,6 +262,17 @@ pub struct Spot {
     pub byte: u64,
 }
 
+/// A question of an editor that is open. It is for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// Another question has another one.
+    pub number: u64,
+    pub text: String,
+    /// What one can choose. Empty: one writes the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
 /// What a person sees in an editor pane now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditorView {
@@ -278,6 +289,9 @@ pub struct EditorView {
     /// What is typed so far after `:`, `/`, or `?`, with that sign, or a question and its answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_line: Option<String>,
+    /// What the editor asks the person now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Asked>,
     pub cursor: Spot,
     /// How many lines the text has.
     pub lines: u64,

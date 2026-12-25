@@ -293,7 +293,7 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 Two exceptions to "Kea draws everything": the inside of a float that a plugin of the person fills, and a window that a script or a plugin opens by itself inside a pane. Kea draws their letters, frame, and colours, and the layout is the plugin's. Kea's own parts never use them.
 
-**Stand-ins, until step 4 of the editor:** messages and questions are still Neovim's own rows, on a card of Kea (`Messages` in `crates/kea-app/src/editor.rs`), and menus and cards (completion, hover, signature, diagnostics) are Neovim's rows in Kea's frame. `docs/milestones.md` has the list of what is still Neovim's.
+**Stand-ins, until step 4 of the editor:** messages and questions are data since step 4b (`crates/kea-nvim/src/talk.rs`), but the window still shows them as rows on a card (`Messages` in `crates/kea-app/src/editor.rs`), and menus and cards (completion, hover, signature, diagnostics) are Neovim's rows in Kea's frame. `docs/milestones.md` has the list of what is still Neovim's.
 
 - **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them. A file outside the project's folders opens in the Neovim that asked for it, or else in one Neovim for the project's loose files, where each pane has the folder of its file.
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.

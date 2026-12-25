@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::Input;
+use kea_nvim::talk::{Answer, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{EditorRoom, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    self, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText, Selection, Spot, Window,
-    WorkerId,
+    self, Asked, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText, Selection, Spot,
+    Window, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
@@ -231,8 +232,71 @@ pub enum Typed {
         enter: bool,
     },
     Mouse(Mouse),
+    /// To the question with this number, or to the one that is open.
+    Answer {
+        number: Option<u64>,
+        answer: Said,
+    },
+    /// Show the last messages.
+    Messages,
     /// The size of the pane and of its tab, of the client that uses it now.
     Room(EditorRoom),
+}
+
+/// An answer to a question.
+pub enum Said {
+    /// One of its choices, from 0. `None`: none of them.
+    Choice(Option<usize>),
+    /// The words of a choice, its key, or its number. Or the text that the question wants.
+    Words(String),
+}
+
+impl Said {
+    /// What Neovim gets for it.
+    fn keys(&self, question: &Question) -> Result<String, Refusal> {
+        let chosen = match (self, &question.answer) {
+            (Said::Choice(chosen), _) => *chosen,
+            (Said::Words(words), Answer::Text { .. }) => {
+                // What the question wrote itself goes.
+                let words = keys::typed(&kea_term::without_keys(words).replace('\n', " "));
+                return Ok(format!("<C-e><C-u>{words}<CR>"));
+            }
+            (Said::Words(words), Answer::Choice { choices, .. }) => {
+                let words = words.trim().to_lowercase();
+                let by_words = choices
+                    .iter()
+                    .position(|one| one.label.to_lowercase() == words);
+                let by_key = || choices.iter().position(|one| one.key == words);
+                let by_number = || {
+                    let number = words.parse::<usize>().ok()?;
+                    number.checked_sub(1).filter(|at| *at < choices.len())
+                };
+                let Some(chosen) = by_words.or_else(by_key).or_else(by_number) else {
+                    let labels: Vec<_> = choices.iter().map(|one| &one.label[..]).collect();
+                    let why = format!("that is no answer. It can be: {}", labels.join(" | "));
+                    return refuse(Reason::InvalidParams, why);
+                };
+                Some(chosen)
+            }
+        };
+        let Some(key) = question.keys(chosen) else {
+            return refuse(Reason::InvalidParams, "the question has no such choice");
+        };
+        let enter = if chosen.is_some() && question.is_numbered() {
+            "<CR>"
+        } else {
+            ""
+        };
+        Ok(format!("{}{enter}", key_of(&key)))
+    }
+}
+
+/// A key by its name, or a number of several digits.
+fn key_of(key: &str) -> String {
+    match key.bytes().all(|b| b.is_ascii_digit()) {
+        true => key.to_owned(),
+        false => keys::named(key),
+    }
 }
 
 struct Typing {
@@ -247,7 +311,7 @@ impl Typed {
     /// changes nothing else.
     fn needs_focus(&self) -> bool {
         match self {
-            Typed::Keys(_) | Typed::Text { .. } => true,
+            Typed::Keys(_) | Typed::Text { .. } | Typed::Answer { .. } | Typed::Messages => true,
             Typed::Mouse(mouse) => mouse.action == "press",
             Typed::Room(_) => false,
         }
@@ -352,6 +416,8 @@ pub struct Picture {
     pub unsaved: bool,
     /// What somebody types after `:`, `/`, or `?` in it, or a question and its answer.
     pub command_line: Option<String>,
+    /// What it asks the person.
+    pub question: Option<Asked>,
     /// All that a client gets of it, when somebody asked for that.
     pub layers: Option<serde_json::Value>,
 }
@@ -476,6 +542,7 @@ impl Editor {
                 tokio::select! {
                     _ = self.talk(nvim.clone()) => {}
                     () = nvim.watch_waits() => {}
+                    () = nvim.give_notes() => {}
                     () = self.close_for_person(&nvim, quits) => {}
                 }
                 nvim.give_up();
@@ -496,7 +563,8 @@ impl Editor {
         let info = nvim.send("nvim_get_api_info", vec![]).await?;
         let channel = (info.as_array().and_then(|info| info.first()?.as_u64())).unwrap_or(0);
         // `ext_hlstate`: with the meaning of each highlight, by which a theme colours it.
-        // `ext_cmdline`, `ext_wildmenu`: the command line and its completion as data. The messages stay rows.
+        // `ext_cmdline`, `ext_wildmenu`, `ext_messages`: the command line, its completion, and all that Neovim says
+        // and asks, as data.
         let options = [
             "rgb",
             "ext_linegrid",
@@ -504,6 +572,7 @@ impl Editor {
             "ext_hlstate",
             "ext_cmdline",
             "ext_wildmenu",
+            "ext_messages",
         ]
         .map(|name| (Value::from(name), Value::from(true)))
         .to_vec();
@@ -789,7 +858,7 @@ impl Editor {
                 else {
                     return Err(refusal);
                 };
-                let command_line = nvim.command_line(pane);
+                let (command_line, question) = (nvim.command_line(pane), nvim.asked(pane));
                 return Ok(nvim.screen(|screen| Picture {
                     rows: Vec::new(),
                     cols: 0,
@@ -798,6 +867,7 @@ impl Editor {
                     waits: Some(screen.messages()),
                     unsaved: false,
                     command_line,
+                    question,
                     layers: None,
                 }))
                 .map(|picture| Picture {
@@ -818,7 +888,7 @@ impl Editor {
                 .map(|shown| shown.window),
         };
         let unsaved = (shown(&nvim).iter()).any(|shown| shown.pane == pane && shown.unsaved);
-        let command_line = nvim.command_line(pane);
+        let (command_line, question) = (nvim.command_line(pane), nvim.asked(pane));
         let picture = nvim.screen(|screen| {
             let (id, grid) = screen.grid_of(window?)?;
             let at = screen.cursor();
@@ -831,6 +901,7 @@ impl Editor {
                 waits: drawn.is_none().then(|| screen.messages()),
                 unsaved,
                 command_line,
+                question,
                 layers: None,
             })
         });
@@ -867,12 +938,23 @@ impl Editor {
         let seen = self.asks_only("see", args).await?;
         let editor = self.panes().into_iter().find(|(id, _)| *id == pane);
         let folder = editor.and_then(|(_, editor)| editor.root);
-        let command_line = self.connected().and_then(|nvim| nvim.command_line(pane));
+        let nvim = self.connected();
+        let command_line = nvim.as_ref().and_then(|nvim| nvim.command_line(pane));
+        let question = nvim.as_ref().and_then(|nvim| nvim.asked(pane));
         let view = view(pane, folder, &seen).map(|view| EditorView {
             command_line,
+            question,
             ..view
         });
         view.map_or_else(makes_no_sense, Ok)
+    }
+
+    /// The list of `:messages`.
+    pub async fn messages(&self) -> Result<String, Refusal> {
+        let said = self
+            .asks_only("all_messages", vec![MOST_READ.into()])
+            .await?;
+        text(&said).map_or_else(makes_no_sense, Ok)
     }
 
     /// `None`: this Neovim did not load the file. The lines count from 1.
@@ -905,7 +987,12 @@ impl Editor {
     async fn asks_only(&self, name: &str, args: Vec<Value>) -> Result<Value, Refusal> {
         let asked = async {
             let nvim = self.ready().await?;
-            nvim.lua(name, args).await.or_else(refused)
+            // At a question, Neovim still does requests. An agent can read while the person thinks about it.
+            let asked = match nvim.question() {
+                Some(_) => nvim.ask_now("nvim_exec_lua", nvim::lua(name, args)).await,
+                None => nvim.lua(name, args).await,
+            };
+            asked.or_else(refused)
         };
         match timeout(PATIENCE, asked).await {
             // It can also be silent, but that takes longer than this waits.
@@ -951,14 +1038,23 @@ impl Editor {
     /// Does what `editor.lua` leaves to Kea of `:q` and its relatives. It never ends.
     async fn close_for_person(&self, nvim: &Nvim, mut quits: mpsc::UnboundedReceiver<Quit>) {
         while let Some(quit) = quits.recv().await {
-            let beside = self.core.look(|model| model.beside(quit.pane));
             let mut panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
-            panes.retain(|pane| *pane == quit.pane || quit.all && beside.contains(pane));
-            let unsaved = match quit.drops {
-                true => Unsaved::Drop,
-                false => {
-                    let ids = panes.iter().map(|pane| pane.0.into()).collect();
-                    let files = nvim.lua("unsaved", vec![Value::Array(ids)]).await;
+            let unsaved = match quit {
+                Quit::Answered { panes: own, saves } => {
+                    panes.retain(|pane| own.contains(pane));
+                    if saves { Unsaved::Save } else { Unsaved::Drop }
+                }
+                Quit::Typed { pane, all, drops } => {
+                    let beside = self.core.look(|model| model.beside(pane));
+                    panes.retain(|one| *one == pane || all && beside.contains(one));
+                    if drops { Unsaved::Drop } else { Unsaved::Keep }
+                }
+            };
+            let unsaved = match unsaved {
+                Unsaved::Save | Unsaved::Drop => unsaved,
+                Unsaved::Keep => {
+                    let ids = Value::Array(panes.iter().map(|pane| pane.0.into()).collect());
+                    let files = nvim.lua("unsaved", vec![ids.clone()]).await;
                     let files = files.ok().and_then(|files| {
                         let files = files.as_array()?.iter();
                         Some(files.filter_map(text).collect::<Vec<_>>())
@@ -966,9 +1062,12 @@ impl Editor {
                     // Neovim does not say it, so nothing closes.
                     let Some(files) = files else { continue };
                     if !files.is_empty() {
-                        if !nvim.ask_to_close(panes, files) {
-                            nvim.tell("nvim_exec_lua", nvim::lua("keeps_unsaved", vec![]));
-                        }
+                        let files = files.into_iter().map(Value::from).collect();
+                        let ask = match nvim.has_person() {
+                            true => nvim::lua("ask_close", vec![ids, Value::Array(files)]),
+                            false => nvim::lua("keeps_unsaved", vec![]),
+                        };
+                        nvim.tell("nvim_exec_lua", ask);
                         continue;
                     }
                     Unsaved::Keep
@@ -1017,7 +1116,12 @@ impl Editor {
                 typed => {
                     self.changes_hands(typist.as_ref()).await;
                     let from = last.as_ref().map(|last| last.pane);
-                    self.type_one(&mut feed, pane, typed, from).await
+                    let sees_questions = typist.as_ref().is_some_and(|typist| {
+                        self.connected()
+                            .is_some_and(|nvim| nvim.draws_questions(typist))
+                    });
+                    self.type_one(&mut feed, pane, typed, from, sees_questions)
+                        .await
                 }
             };
             if needs_focus && done.is_ok() {
@@ -1136,16 +1240,42 @@ impl Editor {
         }
     }
 
-    /// `from`: the pane that had the keys before.
+    /// `from`: the pane that had the keys before. `sees_questions`: who typed it answers with [`Typed::Answer`].
     async fn type_one(
         &self,
         feed: &mut Feed,
         pane: PaneId,
         typed: Typed,
         from: Option<PaneId>,
+        sees_questions: bool,
     ) -> Result<(), Refusal> {
         let mut ready = self.ready().await;
         let mut stage = self.stage.borrow().clone();
+        let question = self.connected().and_then(|nvim| nvim.question());
+        let is_choice = |question: &Question| matches!(question.answer, Answer::Choice { .. });
+        match (&typed, &question) {
+            // Somebody typed it before they saw the question, and a question is not for a paste.
+            (Typed::Keys(names), Some(open)) if is_choice(open) && sees_questions => {
+                let is_only_focus = names.is_empty();
+                if !is_only_focus {
+                    return Ok(());
+                }
+            }
+            (Typed::Text { .. }, Some(open)) if is_choice(open) => {
+                let why = "the editor asks something, so nothing was pasted";
+                return refuse(Reason::NoAnswer, why);
+            }
+            (
+                Typed::Answer {
+                    number: Some(number),
+                    ..
+                },
+                open,
+            ) if open.as_ref().is_none_or(|open| open.number != *number) => {
+                return refuse(Reason::NoAnswer, "this question is not open any more");
+            }
+            _ => {}
+        }
         // Neovim 0.12 does not say which pane waits, and the key can be for another one. So nobody
         // answers there: the wait ends, and then the key goes to its own pane.
         if let (Err(_), Stage::SettingUp(nvim)) = (&ready, &stage)
@@ -1167,31 +1297,45 @@ impl Editor {
             }
             // Its setup asks something, and a key can be the answer.
             (Err(_), Stage::SettingUp(nvim))
-                if matches!(typed, Typed::Keys(_)) && !self.has_another_open(pane) =>
+                if matches!(typed, Typed::Keys(_) | Typed::Answer { .. })
+                    && !self.has_another_open(pane) =>
             {
                 nvim
             }
-            (Err(_), Stage::Held(nvim)) if matches!(typed, Typed::Keys(_)) => {
+            (Err(_), Stage::Held(nvim))
+                if matches!(typed, Typed::Keys(_) | Typed::Answer { .. }) =>
+            {
                 self.focus(&nvim, feed, pane, from).await.or_else(refused)?;
                 nvim
             }
             (Err(refusal), _) => return Err(refusal),
         };
-        // A long message goes with the next key, as a short one does (`editor.lua`). Neovim would take some keys for
-        // the message alone, such as `j`, and every click and wheel.
-        let is_for_it = match &typed {
-            Typed::Keys(names) => (names.first())
-                .is_some_and(|name| !["enter", "escape", "space"].contains(&name.as_str())),
-            Typed::Text { .. } => true,
-            Typed::Mouse(mouse) => mouse.action == "press" || mouse.button == "wheel",
-            Typed::Room(_) => false,
-        };
-        if is_for_it && nvim.shows_long_message().await.or_else(refused)? {
-            feed.keys("<CR>");
-            empty(&nvim, feed).await?;
+        if !matches!(&typed, Typed::Keys(names) if names.is_empty()) {
+            nvim.forget();
         }
         match typed {
+            Typed::Answer { answer, .. } => {
+                let Some(question) = question else {
+                    return refuse(Reason::NoAnswer, "no question is open");
+                };
+                let keys = answer.keys(&question)?;
+                nvim.answers(question.number);
+                lets_answer(&nvim).await;
+                feed.keys(&keys);
+            }
+            Typed::Messages => nvim.tell("nvim_exec_lua", nvim::lua("messages", vec![])),
             Typed::Keys(names) => {
+                // A command, or a client that has the question as rows.
+                let is_held = matches!(&*self.stage.borrow(), Stage::Held(_));
+                let wants_text = |open: &Question| matches!(open.answer, Answer::Text { .. });
+                let is_odd = question.as_ref().is_some_and(wants_text)
+                    && nvim.asks_key().await.or_else(refused)?;
+                let answers = question.is_some() && !sees_questions
+                    || is_odd
+                    || is_held && nvim.asks_key().await.or_else(refused)?;
+                if answers {
+                    lets_answer(&nvim).await;
+                }
                 feed.keys(
                     &names
                         .iter()
@@ -1336,6 +1480,11 @@ impl Shows {
         let typed = match Input::decode(bytes) {
             Some(Input::Keys(names)) if names.iter().all(|name| is_key(name)) => Typed::Keys(names),
             Some(Input::Mouse(mouse)) => Typed::Mouse(mouse),
+            Some(Input::Answer { question, choice }) => Typed::Answer {
+                number: Some(question),
+                answer: Said::Choice(choice),
+            },
+            Some(Input::Messages) => Typed::Messages,
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {
@@ -1383,7 +1532,18 @@ async fn end_waits(nvim: &Nvim, feed: &mut Feed) -> Result<(), Trouble> {
     Ok(())
 }
 
+/// `editor.lua` keeps every key from a question with choices, but for the next one now.
+async fn lets_answer(nvim: &Nvim) {
+    // While the setup asks, it is not there yet, and keeps nothing.
+    let _ = nvim
+        .send_soon("nvim_exec_lua", nvim::lua("lets_answer", vec![]))
+        .await;
+}
+
 async fn escape(nvim: &Nvim, feed: &mut Feed) -> Result<(), Trouble> {
+    if nvim.asks_key().await? {
+        lets_answer(nvim).await;
+    }
     feed.keys("<Esc>");
     let sent = empty(nvim, feed).await;
     sent.map_err(|why| Trouble::Refused(why.why))
@@ -1607,6 +1767,7 @@ fn view(pane: PaneId, folder: Option<Text>, seen: &Value) -> Option<EditorView> 
         unsaved: unsaved.as_bool()?,
         mode: mode.to_owned(),
         command_line: None,
+        question: None,
         cursor: spot(cursor)?,
         lines: lines.as_u64()?,
         in_view: InView {

@@ -21,6 +21,7 @@ mod screens;
 mod sees;
 mod strange;
 mod streams;
+mod talk;
 mod turns;
 mod typing;
 mod workers;

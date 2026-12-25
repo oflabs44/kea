@@ -1,0 +1,791 @@
+//! What Neovim says and asks, as data (`ext_messages`, `:help ui-messages`). The server keeps a [`Talk`] from Neovim's
+//! events, and a client gets the [`Notes`], the [`Question`], and the [`Foot`] when they changed.
+//!
+//! [`shows`] is the one table that decides what a person sees of a message, and where.
+
+use std::collections::VecDeque;
+
+use rmpv::Value;
+
+use crate::command::{CommandLine, Kind};
+use crate::screen::event;
+
+/// The events that a client gets.
+pub(crate) const NOTES: &str = "kea_notes";
+pub(crate) const QUESTION: &str = "kea_question";
+pub(crate) const FOOT: &str = "kea_foot";
+/// What a language server does now, or nothing when it is done. `editor.lua` sends it.
+pub const PROGRESS: &str = "kea_progress";
+/// The answer to a question is a secret. `editor.lua` sends it.
+pub const SECRET: &str = "kea_secret";
+
+/// So many notes go to a client. It counts the others.
+const MOST_NOTES: usize = 3;
+/// The most of one note, in bytes. `:messages` has all of it.
+const LONGEST: usize = 4 << 10;
+/// The most that is kept of what one command wrote, in bytes, and the most rows of messages for an older client.
+const MOST_OUTPUT: usize = 1 << 20;
+const MOST_ROWS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// It stays until it is done.
+    Progress,
+    Info,
+    Warning,
+    Error,
+}
+
+impl Level {
+    const ALL: [(Level, &str); 4] = [
+        (Level::Progress, "progress"),
+        (Level::Info, "info"),
+        (Level::Warning, "warning"),
+        (Level::Error, "error"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        let is_it = |(level, _): &&(Level, &str)| *level == self;
+        Self::ALL
+            .iter()
+            .find(is_it)
+            .map_or("info", |(_, name)| name)
+    }
+
+    fn of(name: &str) -> Level {
+        let found = Self::ALL.iter().find(|(_, own)| *own == name);
+        found.map_or(Level::Info, |(level, _)| *level)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// It grows with each new one, so a client knows how many it did not get.
+    pub number: u64,
+    pub level: Level,
+    pub text: String,
+    /// So many times in a row.
+    pub times: u64,
+}
+
+/// The last ones, the newest at the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Notes(pub Vec<Note>);
+
+/// What the footer has of Neovim.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Foot {
+    /// The keys of a command that is not whole, such as `2d`.
+    pub keys: String,
+    /// Which match this is, and of how many: `2/3`.
+    pub found: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Each question has another one, and so has each match of `:s///c`.
+    pub number: u64,
+    pub says: String,
+    pub answer: Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// One of these, or none of them (Esc).
+    Choice {
+        choices: Vec<Choice>,
+        /// The one that Enter takes when nobody goes to another.
+        first: usize,
+        /// It is about the match at the cursor, which one must see.
+        is_replace: bool,
+        /// The key for none of them. Only the server needs it.
+        none: &'static str,
+    },
+    /// What one writes, as the command line of Neovim has it.
+    Text {
+        text: String,
+        /// The place of the cursor, in bytes.
+        at: usize,
+        is_secret: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    /// A letter or a number that chooses it.
+    pub key: String,
+}
+
+/// What becomes of a message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shows {
+    /// A person sees it anyway, or asked for something else.
+    Nothing,
+    Note(Level),
+    /// A command wrote it: one line is a note, and more are a list ([`Talk::take_output`]).
+    Output,
+    /// The question that comes next.
+    Asks,
+    /// The number of a match, for the footer.
+    Found,
+}
+
+/// `typed`: a person typed the command that said it. `level`: by the colour that Neovim gives it.
+fn shows(kind: &str, id: &str, typed: bool, level: Level, text: &str) -> Shows {
+    match kind {
+        "confirm" => Shows::Asks,
+        "search_count" => Shows::Found,
+        "emsg" | "echoerr" | "lua_error" | "rpc_error" => Shows::Note(Level::Error),
+        // The text, the cursor, the footer, or the title of the pane has it.
+        "empty" | "bufwrite" | "undo" | "search_cmd" | "completion" | "quickfix" | "shell_cmd" => {
+            Shows::Nothing
+        }
+        // Neovim 0.12 has no kind for a write.
+        "progress" if id == "bufwrite" || id.starts_with("nvim.buf") => Shows::Nothing,
+        "progress" => Shows::Note(Level::Info),
+        "wmsg" => Shows::Note(Level::Warning),
+        "list_cmd" | "shell_out" | "shell_err" | "shell_ret" | "verbose" | "wildlist" => {
+            Shows::Output
+        }
+        _ if typed && level <= Level::Info => Shows::Output,
+        // "3 lines yanked", "2 fewer lines", "--No lines in buffer--".
+        "" if text.starts_with(|c: char| c.is_ascii_digit() || c == '-') => Shows::Nothing,
+        _ => Shows::Note(level),
+    }
+}
+
+/// A piece of what Neovim wrote, with the number of its highlight group, or 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub group: u64,
+}
+
+#[derive(Debug)]
+struct Kept {
+    note: Note,
+    /// Neovim's name for it. The same one again takes its place.
+    id: Value,
+    /// The pane that had the keys when it came. `None`: none was there yet.
+    pane: Option<u64>,
+}
+
+/// What Neovim said and asks.
+#[derive(Debug, Default)]
+pub(crate) struct Talk {
+    /// The number of the last note.
+    last: u64,
+    notes: VecDeque<Kept>,
+    /// What the command that runs wrote so far.
+    output: VecDeque<Piece>,
+    output_size: usize,
+    /// The text of the question that comes or is open.
+    asked: Vec<Piece>,
+    /// How many command lines and questions have closed.
+    closed: u64,
+    is_secret: bool,
+    foot: Foot,
+    /// All that was said since the last key, for a client that has it as rows.
+    rows: Vec<String>,
+    /// In the picture of a client: what the server said last.
+    told: Told,
+}
+
+#[derive(Debug, Default)]
+struct Told {
+    notes: Notes,
+    question: Option<Question>,
+}
+
+fn pieces(content: Option<&Value>) -> Vec<Piece> {
+    let content = content.and_then(Value::as_array).into_iter().flatten();
+    let pieces = content.filter_map(|piece| {
+        let [_, text, group @ ..] = piece.as_array()?.as_slice() else {
+            return None;
+        };
+        let text = match text {
+            Value::String(text) => String::from_utf8_lossy(text.as_bytes()).replace('\r', ""),
+            _ => return None,
+        };
+        let group = group.first().and_then(Value::as_u64).unwrap_or(0);
+        Some(Piece { text, group })
+    });
+    pieces.collect()
+}
+
+fn joined<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
+    pieces.into_iter().map(|piece| &piece.text[..]).collect()
+}
+
+/// Without what only a programmer of Neovim needs: the code (`E492: `), and where in a script it was.
+fn plain(text: &str) -> &str {
+    let mut text = text.trim();
+    loop {
+        let before = text;
+        for begin in ["Lua: ", "Lua :", "Error in ", "Vim:"] {
+            text = text.strip_prefix(begin).unwrap_or(text);
+        }
+        if let Some((code, rest)) = text.split_once(": ") {
+            let digits = code.strip_prefix(['E', 'W']).unwrap_or_default();
+            let is_code = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+            // `[string ":lua"]:1`, and `Vim(edit):E37`.
+            let is_place = code.starts_with("[string ") || code.starts_with("Vim(");
+            if is_code || is_place {
+                text = rest;
+            }
+        }
+        if text == before {
+            return text;
+        }
+    }
+}
+
+impl Talk {
+    /// `level`: that of a highlight. `true`: the event is one of the messages.
+    pub(crate) fn event(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        level: impl Fn(u64) -> Level,
+    ) -> bool {
+        let flag = |i: usize| args.get(i).and_then(Value::as_bool) == Some(true);
+        let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
+        match name {
+            // `[kind, content, replace_last, history, append, id, trigger]`
+            "msg_show" => {
+                let looks = args.get(1).and_then(Value::as_array).into_iter().flatten();
+                let looks =
+                    looks.filter_map(|piece| level(piece.as_array()?.first()?.as_u64()?).into());
+                let level = looks.max().unwrap_or(Level::Info);
+                let id = args.get(5).cloned().unwrap_or(Value::Nil);
+                self.said(
+                    text(0),
+                    pieces(args.get(1)),
+                    flag(4),
+                    &id,
+                    text(6) == "typed_cmd",
+                    level,
+                );
+            }
+            "msg_showcmd" => self.foot.keys = joined(&pieces(args.first())),
+            // One of an unfinished key of the last question is not for the next one.
+            "cmdline_hide" => {
+                self.closed += 1;
+                self.is_secret = false;
+                self.asked.clear();
+                return false;
+            }
+            "cmdline_show" => {
+                let is_question = args.get(2).and_then(Value::as_str) == Some("");
+                // What it said before belongs to what it asks now, such as why it asks.
+                if is_question && !self.output.is_empty() && self.asked.is_empty() {
+                    self.asked = self.take_output();
+                }
+                return false;
+            }
+            SECRET => self.is_secret = true,
+            PROGRESS => self.goes_on(args.first().and_then(Value::as_str)),
+            NOTES => self.told.notes = Notes::read(args),
+            QUESTION => self.told.question = Question::read(args),
+            FOOT => self.foot = Foot::read(args),
+            // The footer has the mode and what is recorded.
+            "msg_showmode" | "msg_ruler" | "msg_clear" => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn said(
+        &mut self,
+        kind: &str,
+        pieces: Vec<Piece>,
+        goes_on: bool,
+        id: &Value,
+        typed: bool,
+        level: Level,
+    ) {
+        let text = joined(&pieces);
+        if !matches!(kind, "empty" | "search_cmd" | "confirm") {
+            self.rows.extend(text.lines().map(str::to_owned));
+            let over = self.rows.len().saturating_sub(MOST_ROWS);
+            self.rows.drain(..over);
+        }
+        match shows(kind, id.as_str().unwrap_or_default(), typed, level, &text) {
+            Shows::Nothing => {}
+            Shows::Asks => self.asked = pieces,
+            Shows::Found => self.foot.found = found(&text),
+            Shows::Note(level) => self.note(level, plain(&text), id.clone()),
+            Shows::Output => {
+                if !goes_on && !self.output.is_empty() {
+                    self.write(Piece {
+                        text: "\n".to_owned(),
+                        group: 0,
+                    });
+                }
+                pieces.into_iter().for_each(|piece| self.write(piece));
+            }
+        }
+    }
+
+    fn write(&mut self, piece: Piece) {
+        self.output_size += piece.text.len();
+        self.output.push_back(piece);
+        while self.output_size > MOST_OUTPUT && self.output.len() > 1 {
+            let first = self.output.pop_front();
+            self.output_size -= first.map_or(0, |first| first.text.len());
+        }
+    }
+
+    fn note(&mut self, level: Level, text: &str, id: Value) {
+        let text = &text[..text.floor_char_boundary(LONGEST)];
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.notes.back_mut()
+            && last.note.text == text
+            && last.note.level == level
+        {
+            last.note.times += 1;
+            return;
+        }
+        let is_named = id.as_str().is_some();
+        self.notes.retain(|kept| !is_named || kept.id != id);
+        self.last += 1;
+        self.notes.push_back(Kept {
+            note: Note {
+                number: self.last,
+                level,
+                text: text.to_owned(),
+                times: 1,
+            },
+            id,
+            pane: None,
+        });
+        if self.notes.len() > MOST_NOTES {
+            self.notes.pop_front();
+        }
+    }
+
+    fn goes_on(&mut self, says: Option<&str>) {
+        let there = (self.notes.iter()).position(|kept| kept.note.level == Level::Progress);
+        match (there, says) {
+            (Some(at), Some(says)) => self.notes[at].note.text = says.to_owned(),
+            (Some(at), None) => drop(self.notes.remove(at)),
+            (None, Some(says)) => self.note(Level::Progress, says, Value::Nil),
+            (None, None) => {}
+        }
+    }
+
+    pub(crate) fn has_output(&self) -> bool {
+        !self.output.is_empty()
+    }
+
+    /// What the command wrote that ran, when it is a list of several lines. One line is a note.
+    pub(crate) fn take_list(&mut self) -> Option<Vec<Piece>> {
+        let pieces = self.take_output();
+        let text = joined(&pieces);
+        if text.trim().lines().nth(1).is_some() {
+            return Some(pieces);
+        }
+        self.note(Level::Info, plain(&text), Value::Nil);
+        None
+    }
+
+    fn take_output(&mut self) -> Vec<Piece> {
+        self.output_size = 0;
+        std::mem::take(&mut self.output).into()
+    }
+
+    /// Notes that no pane has belong to this one, and so do those of a pane that is gone.
+    pub(crate) fn adopt(&mut self, pane: u64, panes: &[u64]) {
+        for kept in &mut self.notes {
+            if kept.pane.is_none_or(|own| !panes.contains(&own)) {
+                kept.pane = Some(pane);
+            }
+        }
+    }
+
+    /// Somebody typed, so an older client does not show the messages any more, and the number of a match is old.
+    pub(crate) fn typed(&mut self) {
+        self.rows.clear();
+        self.foot.found = None;
+    }
+
+    // ---- What a client gets ----
+
+    pub(crate) fn notes_of(&self, pane: u64) -> Notes {
+        let own = self.notes.iter().filter(|kept| kept.pane == Some(pane));
+        Notes(own.map(|kept| kept.note.clone()).collect())
+    }
+
+    /// In the picture of a client.
+    pub(crate) fn told_notes(&self) -> &Notes {
+        &self.told.notes
+    }
+
+    pub(crate) fn foot(&self) -> &Foot {
+        &self.foot
+    }
+
+    pub(crate) fn rows(&self) -> &[String] {
+        &self.rows
+    }
+
+    /// The text of the question, before its last row with the prompt.
+    pub(crate) fn asked_rows(&self) -> Vec<String> {
+        joined(&self.asked)
+            .trim()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The question that this command line is. In the picture of a client, the one that the server told.
+    pub(crate) fn question(&self, line: Option<&CommandLine>) -> Option<Question> {
+        let Some(line) = line else {
+            return self.told.question.clone();
+        };
+        let Kind::Question { prompt } = &line.kind else {
+            return None;
+        };
+        let asked = joined(&self.asked);
+        let (says, answer) = read_question(asked.trim(), prompt).unwrap_or_else(|| {
+            let says = [asked.trim(), prompt.trim()].join("\n");
+            let answer = Answer::Text {
+                text: line.text.clone(),
+                at: line.at,
+                is_secret: self.is_secret,
+            };
+            (says.trim().trim_end_matches(':').to_owned(), answer)
+        });
+        Some(Question {
+            number: self.closed + 1,
+            says,
+            answer,
+        })
+    }
+}
+
+/// `/word      [2/45]`, where `W` is before the number when the search began again at the other end.
+fn found(says: &str) -> Option<(String, String)> {
+    let (_, count) = says.trim_end().strip_suffix(']')?.rsplit_once('[')?;
+    let (this, all) = count.split_once('/')?;
+    Some((this.to_owned(), all.to_owned()))
+}
+
+/// The questions that one answers by choosing. `asked`: what Neovim said before the prompt.
+fn read_question(asked: &str, prompt: &str) -> Option<(String, Answer)> {
+    let choice = |label: &str, key: &str| Choice {
+        label: label.to_owned(),
+        key: key.to_owned(),
+    };
+    let one_of = |choices, first, none| Answer::Choice {
+        choices,
+        first,
+        is_replace: false,
+        none,
+    };
+    // `:s///c`. These two keys are in it in each language.
+    if prompt.contains("^E") && prompt.contains("^Y") {
+        let with = prompt.strip_prefix("replace with ");
+        let with = with.and_then(|rest| rest.rsplit_once("? (y)"));
+        let says = match with {
+            Some(("", _)) => "Take this away?".to_owned(),
+            Some((with, _)) => format!("Replace this with \u{201c}{with}\u{201d}?"),
+            None => "Replace this?".to_owned(),
+        };
+        let choices = vec![
+            choice("Replace", "y"),
+            choice("Skip", "n"),
+            choice("Replace all that follow", "a"),
+            choice("Replace, then stop", "l"),
+            choice("Stop", "q"),
+        ];
+        let answer = Answer::Choice {
+            choices,
+            first: 0,
+            is_replace: true,
+            none: "q",
+        };
+        return Some((says, answer));
+    }
+    if prompt.trim_end().ends_with("(y/n)?") {
+        let says = prompt.trim_end().trim_end_matches("(y/n)?").trim();
+        let says = [plain(asked), says].join("\n").trim().to_owned();
+        return Some((
+            says,
+            one_of(vec![choice("Yes", "y"), choice("No", "n")], 1, "n"),
+        ));
+    }
+    if prompt.contains("any key") {
+        let says = plain(asked).to_owned();
+        return Some((says, one_of(vec![choice("Go on", "space")], 0, "space")));
+    }
+    if asked.is_empty() {
+        return None;
+    }
+    if let Some((choices, first)) = buttons(prompt) {
+        return Some((plain(asked).to_owned(), one_of(choices, first, "escape")));
+    }
+    // `inputlist()`, `z=`, `:tselect`: a number for each row.
+    let numbered = |row: &str| {
+        let row = row.trim_start().trim_start_matches(['>', '*']).trim_start();
+        let digits = row.find(|c: char| !c.is_ascii_digit())?;
+        let rest = row[digits..].trim_start_matches(['.', ':', ')']).trim();
+        (digits > 0 && !rest.is_empty()).then(|| choice(rest, &row[..digits]))
+    };
+    let choices: Vec<_> = asked.lines().filter_map(numbered).collect();
+    if choices.is_empty() {
+        return None;
+    }
+    let says = asked.lines().take_while(|row| numbered(row).is_none());
+    let says = says.collect::<Vec<_>>().join("\n");
+    Some((
+        says.trim().trim_end_matches(':').to_owned(),
+        one_of(choices, 0, "escape"),
+    ))
+}
+
+/// `[Y]es, (N)o, (C)ancel: `, as `confirm()` writes them: the key of the first one is in `[ ]`. Adapted from Kea v1
+/// (`src/overlays.rs`, see `NOTICE.md`).
+fn buttons(prompt: &str) -> Option<(Vec<Choice>, usize)> {
+    let list = prompt.trim_end().strip_suffix(':')?;
+    let button = |part: &str| {
+        let (open, is_first) = match (part.find('['), part.find('(')) {
+            (Some(at), other) if other.is_none_or(|other| at < other) => (at, true),
+            (_, other) => (other?, false),
+        };
+        let mut rest = part[open + 1..].chars();
+        let key = rest.next()?;
+        if rest.next()? != if is_first { ']' } else { ')' } {
+            return None;
+        }
+        let label = format!("{}{key}{}", &part[..open], rest.as_str());
+        let key = key.to_lowercase().collect();
+        Some((Choice { label, key }, is_first))
+    };
+    let (mut choices, mut first): (Vec<Choice>, usize) = (Vec::new(), 0);
+    for part in list.split(", ") {
+        match button(part) {
+            Some((choice, is_first)) => {
+                if is_first {
+                    first = choices.len();
+                }
+                choices.push(choice);
+            }
+            // The words of a button can have a comma too.
+            None => {
+                let last = choices.last_mut()?;
+                last.label = format!("{}, {part}", last.label);
+            }
+        }
+    }
+    Some((choices, first))
+}
+
+impl Question {
+    /// The keys that Neovim gets for one of the choices, or for none of them.
+    pub fn keys(&self, chosen: Option<usize>) -> Option<String> {
+        let Answer::Choice { choices, none, .. } = &self.answer else {
+            return None;
+        };
+        match chosen {
+            Some(chosen) => choices.get(chosen).map(|one| one.key.clone()),
+            None => Some((*none).to_owned()),
+        }
+    }
+
+    /// Whether Enter must follow the keys, because they are a number.
+    pub fn is_numbered(&self) -> bool {
+        let Answer::Choice { choices, .. } = &self.answer else {
+            return false;
+        };
+        choices
+            .iter()
+            .all(|one| one.key.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    pub(crate) fn event(question: Option<&Question>) -> Value {
+        let Some(Question {
+            number,
+            says,
+            answer,
+        }) = question
+        else {
+            return event(QUESTION, vec![]);
+        };
+        let mut args = vec![(*number).into(), says.as_str().into()];
+        match answer {
+            Answer::Choice {
+                choices,
+                first,
+                is_replace,
+                ..
+            } => {
+                let choices = choices.iter();
+                let choices = choices.map(|one| {
+                    Value::Array(vec![one.label.as_str().into(), one.key.as_str().into()])
+                });
+                args.extend([
+                    if *is_replace { "replace" } else { "choice" }.into(),
+                    Value::Array(choices.collect()),
+                    (*first as u64).into(),
+                ]);
+            }
+            Answer::Text {
+                text,
+                at,
+                is_secret,
+            } => args.extend([
+                if *is_secret { "secret" } else { "text" }.into(),
+                text.as_str().into(),
+                (*at as u64).into(),
+            ]),
+        }
+        event(QUESTION, args)
+    }
+
+    fn read(args: &[Value]) -> Option<Question> {
+        let [number, says, kind, what, at, ..] = args else {
+            return None;
+        };
+        let at = usize::try_from(at.as_u64()?).ok()?;
+        let kind = kind.as_str()?;
+        let answer = match kind {
+            "choice" | "replace" => {
+                let choices = what.as_array()?.iter().filter_map(|one| {
+                    let [label, key, ..] = one.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    Some(Choice {
+                        label: label.as_str()?.to_owned(),
+                        key: key.as_str()?.to_owned(),
+                    })
+                });
+                Answer::Choice {
+                    choices: choices.collect(),
+                    first: at,
+                    is_replace: kind == "replace",
+                    none: "escape",
+                }
+            }
+            _ => {
+                let text = what.as_str()?.to_owned();
+                Answer::Text {
+                    at: text.floor_char_boundary(at),
+                    text,
+                    is_secret: kind == "secret",
+                }
+            }
+        };
+        Some(Question {
+            number: number.as_u64()?,
+            says: says.as_str()?.to_owned(),
+            answer,
+        })
+    }
+}
+
+impl Notes {
+    pub(crate) fn event(&self) -> Value {
+        let notes = self.0.iter().map(|note| {
+            Value::Array(vec![
+                note.number.into(),
+                note.level.name().into(),
+                note.text.as_str().into(),
+                note.times.into(),
+            ])
+        });
+        event(NOTES, notes.collect())
+    }
+
+    fn read(args: &[Value]) -> Notes {
+        let notes = args.iter().filter_map(|note| {
+            let [number, level, text, times, ..] = note.as_array()?.as_slice() else {
+                return None;
+            };
+            Some(Note {
+                number: number.as_u64()?,
+                level: Level::of(level.as_str()?),
+                text: text.as_str()?.to_owned(),
+                times: times.as_u64()?,
+            })
+        });
+        Notes(notes.collect())
+    }
+}
+
+impl Foot {
+    pub(crate) fn event(&self) -> Value {
+        let found = self.found.as_ref();
+        let found = found.map_or(Value::Nil, |(this, all)| {
+            Value::Array(vec![this.as_str().into(), all.as_str().into()])
+        });
+        event(FOOT, vec![self.keys.as_str().into(), found])
+    }
+
+    fn read(args: &[Value]) -> Foot {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let found = args.get(1).and_then(Value::as_array);
+        Foot {
+            keys: args.first().and_then(text).unwrap_or_default(),
+            found: found.and_then(|found| Some((text(found.first()?)?, text(found.get(1)?)?))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Choices = Vec<(String, String)>;
+
+    fn labels(asked: &str, prompt: &str) -> Option<(String, Choices, usize)> {
+        let (says, answer) = read_question(asked, prompt)?;
+        let Answer::Choice { choices, first, .. } = answer else {
+            panic!("no choices");
+        };
+        let choices = choices.into_iter().map(|one| (one.key, one.label));
+        Some((says, choices.collect(), first))
+    }
+
+    #[test]
+    fn a_question_of_neovim_has_its_choices() {
+        let own = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            let all = all.iter();
+            all.map(|(key, label)| ((*key).to_owned(), (*label).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            labels("Save, or not?", "(Y)es, please, (N)o, C[a]ncel (all): "),
+            Some((
+                "Save, or not?".to_owned(),
+                own(&[("y", "Yes, please"), ("n", "No"), ("a", "Cancel (all)")]),
+                2
+            ))
+        );
+        let list = "Change \"foo\" to:\n 1 \"few\"\n12: \"for\" < \"x\"";
+        assert_eq!(
+            labels(list, "Type number and <Enter>: "),
+            Some((
+                "Change \"foo\" to".to_owned(),
+                own(&[("1", "\"few\""), ("12", "\"for\" < \"x\"")]),
+                0
+            ))
+        );
+        // `input()` says nothing before, whatever its prompt looks like.
+        assert_eq!(labels("", "[Y]es, (N)o: "), None);
+        assert_eq!(labels("Some text", "Name: "), None);
+    }
+
+    #[test]
+    fn an_error_says_what_is_wrong_and_not_where_in_neovim() {
+        assert_eq!(
+            plain("E492: Not an editor command: foo"),
+            "Not an editor command: foo"
+        );
+        assert_eq!(plain("E5108: Lua: [string \":lua\"]:1: boom"), "boom");
+        assert_eq!(plain("Error: no such host"), "Error: no such host");
+    }
+}

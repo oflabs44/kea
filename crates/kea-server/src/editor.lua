@@ -9,6 +9,7 @@
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
 -- - `kea_kept.copied`: what was copied last, by register: its lines and its type.
 -- - `kea_kept.paused`: what somebody was in the middle of in each pane that lost the keys to another one.
+-- - `kea_kept.watches`: what tells this Neovim that a file in a folder changed.
 -- - `kea_kept.sizes`: the columns and rows of each pane, which Neovim's own layout does not change.
 --
 -- A pane shows one window: of those that belong to it, the one that was entered last. A window that
@@ -930,17 +931,8 @@ end
 -- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
 -- agent, so it has the clipboard of this Neovim alone.
 local key_mode = ''
-vim.on_key(function(_, typed)
+vim.on_key(function()
   key_mode = vim.fn.mode(1)
-  -- A message goes with the next key. Neovim would leave it there, and says nothing when the same one comes again.
-  -- Only when there is one, and at once: Neovim would do it after the key, and then also take away the keys of a
-  -- command that is not whole (`2d`), which the footer shows.
-  if typed and typed ~= '' and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
-    if vim.fn.screenstring(vim.o.lines - vim.o.cmdheight + 1, 1):find('%S') then
-      api.nvim_echo({ { '' } }, false, {})
-      vim.cmd.redraw()
-    end
-  end
   if not key_runs then
     key_runs = true
     vim.schedule(function()
@@ -1262,6 +1254,453 @@ if vim.fn.getcmdtype() ~= '' then
   type_soon()
 end
 
+-- ---- What Neovim says and asks ----
+--
+-- It all comes to the server as events (`ext_messages`), and each question is one of Neovim's own (`confirm()`,
+-- `input()`), also those of Kea here. So an older window and an agent have them too, and one place draws them all.
+
+-- A question with choices takes only the answer that the server lets through. A key that somebody held, or typed before
+-- the question was there, would choose something that they never read. Keys of a mapping, a macro, or a script pass.
+local answers = false
+function M.lets_answer()
+  answers = true
+end
+-- When the last question that one writes an answer to began. An Enter from before would take what stands there.
+local asked_at = 0
+local ENTER_AFTER = 300
+vim.on_key(function(key, typed)
+  if not typed or typed == '' then
+    return
+  end
+  local mode = vim.fn.mode(1)
+  local is_early = false
+  if mode == 'c' and enters[key] and ('@-'):find(vim.fn.getcmdtype(), 1, true) and vim.fn.getcmdtype() ~= '' then
+    is_early = vim.uv.now() - asked_at < ENTER_AFTER
+  end
+  if mode ~= 'r?' and not is_early then
+    return
+  elseif answers then
+    answers = false
+    return
+  end
+  return ''
+end, api.nvim_create_namespace('kea_answers'))
+api.nvim_create_autocmd('CmdlineEnter', {
+  group = group,
+  pattern = { '@', '-' },
+  callback = function()
+    vim.uv.update_time()
+    asked_at = vim.uv.now()
+  end,
+})
+-- Neovim gives the letters of a secret to nobody, but where the cursor is.
+api.nvim_create_autocmd('CmdlineChanged', {
+  group = group,
+  pattern = { '@', '-' },
+  callback = function()
+    if vim.fn.getcmdline() == '' and vim.fn.getcmdpos() > 1 then
+      pcall(vim.rpcnotify, channel, 'kea_secret')
+    end
+  end,
+})
+
+-- Says that the command ended which wrote something. In a question, it did not.
+function M.say_end()
+  if vim.fn.mode(1):find('^[cr]') then
+    vim.defer_fn(M.say_end, 50)
+  else
+    pcall(vim.rpcnotify, channel, 'kea_end')
+  end
+end
+
+-- A list that one reads: a window of its own over the pane, so all keys of Neovim work there. `q` or Esc closes it.
+-- `pieces`: texts, each with the highlight that it has. `closed`: what comes after it.
+local page_marks = api.nvim_create_namespace('kea_page')
+local function show_page(name, pieces, at_end, closed)
+  local lines, marks = { '' }, {}
+  for _, piece in ipairs(pieces) do
+    for i, part in ipairs(vim.split(piece[1], '\n', { plain = true })) do
+      if i > 1 then
+        table.insert(lines, '')
+      end
+      local from = #lines[#lines]
+      lines[#lines] = lines[#lines] .. part
+      if part ~= '' and piece[2] ~= 0 then
+        table.insert(marks, { #lines - 1, from, from + #part, piece[2] })
+      end
+    end
+  end
+  while #lines > 1 and lines[1]:find('^%s*$') do
+    table.remove(lines, 1)
+    for _, mark in ipairs(marks) do
+      mark[1] = mark[1] - 1
+    end
+  end
+  while #lines > 1 and lines[#lines]:find('^%s*$') do
+    table.remove(lines)
+  end
+  local win = api.nvim_get_current_win()
+  local buf = api.nvim_create_buf(false, true)
+  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  for _, mark in ipairs(marks) do
+    if mark[1] >= 0 and mark[1] < #lines then
+      pcall(api.nvim_buf_set_extmark, buf, page_marks, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+    end
+  end
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].modifiable = false
+  if vim.b[api.nvim_win_get_buf(win)].kea_page then
+    -- One list takes the place of the other.
+    api.nvim_win_set_buf(win, buf)
+  else
+    win = api.nvim_open_win(buf, true, { split = 'below', win = is_real(win) and 0 or -1 })
+  end
+  vim.b[buf].kea_page = name
+  pcall(api.nvim_buf_set_name, buf, ('kea://%s/%d'):format(name, buf))
+  for option, value in pairs({
+    number = false, relativenumber = false, signcolumn = 'no', foldcolumn = '0', statuscolumn = '',
+    cursorline = false, wrap = true, list = false, spell = false, colorcolumn = '',
+  }) do
+    vim.wo[win][0][option] = value
+  end
+  for _, key in ipairs({ 'q', '<Esc>' }) do
+    vim.keymap.set('n', key, function()
+      pcall(api.nvim_win_close, 0, true)
+      if closed then
+        vim.schedule(closed)
+      end
+    end, { buffer = buf, nowait = true, desc = 'Close this list' })
+  end
+  if at_end then
+    api.nvim_win_set_cursor(win, { #lines, 0 })
+  end
+end
+function M.page(pieces)
+  show_page('output', pieces, false)
+end
+-- `entries`: those of `msg_history_show`.
+function M.messages_page(entries)
+  local pieces = {}
+  for i, entry in ipairs(entries) do
+    if i > 1 and not entry[3] then
+      table.insert(pieces, { '\n', 0 })
+    end
+    for _, chunk in ipairs(entry[2]) do
+      table.insert(pieces, { chunk[2], chunk[3] or 0 })
+    end
+  end
+  if #pieces == 0 then
+    api.nvim_echo({ { 'No messages yet.' } }, false, {})
+  else
+    show_page('messages', pieces, true)
+  end
+end
+function M.messages()
+  vim.cmd('messages')
+end
+function M.all_messages(most)
+  local text = vim.trim(vim.fn.execute('messages'))
+  -- The newest are at the end.
+  return #text > most and text:sub(vim.str_utf_start(text, #text - most) + #text - most) or text
+end
+
+-- The question before a pane closes with text that is not saved. The answer goes to the server.
+function M.ask_close(panes, files)
+  vim.schedule(function()
+    local what = #files == 1 and (files[1] == '' and 'the new text' or files[1])
+      or #files == 2 and files[1] .. ' and ' .. files[2]
+      or #files .. ' files'
+    local says = ('Save %s before %s?'):format(what, #files == 1 and 'it closes' or 'they close')
+    local chosen = vim.fn.confirm(says, '&Save and close\n&Close without saving\n&Keep it open', 1)
+    if chosen == 1 or chosen == 2 then
+      pcall(vim.rpcnotify, channel, 'kea_close', panes, chosen == 1)
+    end
+  end)
+end
+
+-- ---- A file that somebody else changed on the disk ----
+--
+-- Without text that is not saved, Neovim reads it again. Else the person says what becomes of both texts, but only
+-- when their hands rest in it: a question in the middle of a word would take the keys.
+
+local changed = {} -- By buffer: they have to say it.
+local mine = {} -- By buffer: they kept their text over the file that was written at this time.
+local RESTS, THERE = 600, 60000
+local pressed_at = -THERE
+local asks = assert(vim.uv.new_timer())
+local ask_changed
+
+local function written_at(buf)
+  local stat = vim.uv.fs_stat(api.nvim_buf_get_name(buf))
+  return stat and ('%d.%d:%d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
+end
+local function short_name(buf)
+  return vim.fn.fnamemodify(api.nvim_buf_get_name(buf), ':t')
+end
+local function ask_soon()
+  if next(changed) then
+    asks:stop()
+    asks:start(RESTS, 0, vim.schedule_wrap(function()
+      ask_changed()
+    end))
+  end
+end
+
+local function compare(buf)
+  local ok, disk = pcall(vim.fn.readblob, api.nvim_buf_get_name(buf))
+  local own = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n') .. '\n'
+  local diff = ok and (vim.text and vim.text.diff or vim.diff)(disk, own, { ctxlen = 3 }) or ''
+  local pieces = { { '- in the file on the disk    + in your text\n', 'Comment' } }
+  for line in vim.gsplit(diff, '\n', { plain = true, trimempty = true }) do
+    local looks = { ['+'] = 'Added', ['-'] = 'Removed', ['@'] = 'Comment' }
+    table.insert(pieces, { '\n' .. line, looks[line:sub(1, 1)] or 0 })
+  end
+  show_page('compare', pieces, false, function()
+    changed[buf] = true
+    ask_soon()
+  end)
+end
+
+ask_changed = function()
+  local buf = api.nvim_get_current_buf()
+  local is_there = vim.uv.now() - pressed_at < THERE
+  if not changed[buf] or not is_there or vim.fn.mode(1) ~= 'n' or vim.fn.state() ~= '' then
+    return
+  end
+  changed[buf] = nil
+  if not vim.bo[buf].modified then
+    vim.cmd('silent! checktime ' .. buf)
+    return
+  end
+  local time = written_at(buf)
+  local chosen = vim.fn.confirm(
+    ('%s changed on the disk, and your text is not saved.'):format(short_name(buf)),
+    '&Keep mine\n&Take the new file\n&Compare',
+    1
+  )
+  if chosen == 2 then
+    -- An undo brings the text of the person back.
+    local view = vim.fn.winsaveview()
+    vim.cmd('silent! edit!')
+    vim.fn.winrestview(view)
+    api.nvim_echo({ { ('%s is the new file now. u brings your text back.'):format(short_name(buf)) } }, false, {})
+  elseif chosen == 3 then
+    compare(buf)
+  else
+    mine[buf] = time
+  end
+end
+vim.on_key(function(_, typed)
+  if typed and typed ~= '' then
+    pressed_at = vim.uv.now()
+    ask_soon()
+  end
+end, api.nvim_create_namespace('kea_changed'))
+api.nvim_create_autocmd({ 'WinEnter', 'BufEnter' }, { group = group, callback = ask_soon })
+api.nvim_create_autocmd('FileChangedShell', {
+  group = group,
+  callback = function(event)
+    local why = vim.v.fcs_reason
+    if why == 'conflict' then
+      changed[event.buf] = true
+      ask_soon()
+    elseif why == 'changed' then
+      vim.v.fcs_choice = 'reload'
+      return
+    elseif why == 'deleted' then
+      vim.schedule(function()
+        api.nvim_echo({
+          { ('%s is gone from the disk. Its text is still here.'):format(short_name(event.buf)), 'WarningMsg' },
+        }, true, {})
+      end)
+    end
+    vim.v.fcs_choice = ''
+  end,
+})
+-- They said that their text goes over that file, so Neovim need not ask again.
+api.nvim_create_autocmd('BufWritePre', {
+  group = group,
+  callback = function(event)
+    if mine[event.buf] and mine[event.buf] == written_at(event.buf) then
+      vim.schedule(function()
+        if vim.fn.mode(1) == 'r?' then
+          M.lets_answer()
+          api.nvim_feedkeys('y', 'nt', false)
+        end
+      end)
+    end
+  end,
+})
+api.nvim_create_autocmd({ 'BufWritePost', 'BufReadPost', 'BufWipeout' }, {
+  group = group,
+  callback = function(event)
+    mine[event.buf], changed[event.buf] = nil, nil
+  end,
+})
+
+-- Looks at a file as soon as it changes. It watches the folder, because a program often puts a new file in the place of
+-- the old one.
+for _, watch in pairs(kept.watches or {}) do
+  pcall(watch.stop, watch)
+end
+kept.watches = {}
+local function watch(buf)
+  local file = api.nvim_buf_get_name(buf)
+  if vim.bo[buf].buftype ~= '' or file == '' then
+    return
+  end
+  local folder = vim.fs.dirname(vim.uv.fs_realpath(file) or file)
+  if kept.watches[folder] then
+    return
+  end
+  local own = assert(vim.uv.new_fs_event())
+  local waits_for = {}
+  local ok = own:start(folder, {}, function(_, name)
+    if not name or waits_for[name] then
+      return
+    end
+    waits_for[name] = true
+    -- Whoever writes it is mostly done then.
+    vim.defer_fn(function()
+      waits_for[name] = nil
+      for _, buf in ipairs(api.nvim_list_bufs()) do
+        local full = api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) or ''
+        if full ~= '' and vim.fs.basename(full) == name then
+          local views = {}
+          for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+            views[win] = api.nvim_win_call(win, vim.fn.winsaveview)
+          end
+          local before = api.nvim_buf_get_changedtick(buf)
+          pcall(vim.cmd, 'silent! checktime ' .. buf)
+          if api.nvim_buf_get_changedtick(buf) ~= before then
+            for win, view in pairs(views) do
+              pcall(api.nvim_win_call, win, function()
+                vim.fn.winrestview(view)
+              end)
+            end
+          end
+        end
+      end
+    end, 100)
+  end)
+  if ok then
+    kept.watches[folder] = own
+  end
+end
+api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile', 'BufWritePost' }, {
+  group = group,
+  callback = function(event)
+    watch(event.buf)
+  end,
+})
+if channel ~= 0 then
+  vim.iter(api.nvim_list_bufs()):filter(api.nvim_buf_is_loaded):each(watch)
+end
+
+-- ---- A swap file, when a person opens the file ----
+--
+-- The file opens at once, and nothing can be lost meanwhile. Then comes the question. `M.open` has a way of its own.
+api.nvim_create_autocmd('SwapExists', {
+  group = group,
+  callback = function(event)
+    if opens or vim.v.swapchoice ~= '' then
+      return
+    end
+    -- It does not say which buffer it is.
+    local swap, file = vim.v.swapname, vim.fn.fnamemodify(event.file, ':p')
+    local info = vim.fn.swapinfo(swap)
+    local runs = (info.pid or 0) > 0
+    if not runs and info.dirty ~= 1 then
+      vim.v.swapchoice = 'e'
+      return
+    end
+    vim.v.swapchoice = 'o'
+    vim.schedule(function()
+      local buf = api.nvim_get_current_buf()
+      if api.nvim_buf_get_name(buf) ~= file then
+        return
+      end
+      local name = short_name(buf)
+      if runs then
+        local says = ('%s is open in another editor too (process %d).'):format(name, info.pid)
+        if vim.fn.confirm(says, '&Only read it here\n&Change it here too', 1) == 2 then
+          vim.bo[buf].readonly = false
+        end
+        return
+      end
+      local says = ('An editor ended before it saved %s. Its text is still there.'):format(name)
+      vim.bo[buf].readonly = false
+      -- With several, Neovim asks which one, so nobody knows here which one the text is from.
+      local is_only = #vim.fn.glob(swap:sub(1, -2) .. '?', true, true) == 1
+      if vim.fn.confirm(says, '&Bring that text back\n&Open the file as it is', 1) == 1 then
+        local ok, why = pcall(plainly, vim.cmd, 'silent recover! ' .. vim.fn.fnameescape(file))
+        if not ok then
+          api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+          return
+        elseif not is_only then
+          return
+        end
+        -- With the text in the file, nobody needs the old copy, and Neovim would ask again each time.
+        api.nvim_create_autocmd('BufWritePost', {
+          group = group,
+          buffer = buf,
+          once = true,
+          callback = function()
+            vim.fn.delete(swap)
+          end,
+        })
+      end
+    end)
+  end,
+})
+
+-- ---- What a language server does ----
+--
+-- One line in plain words. What is done at once says nothing, and a line that changes all the time is told only now and
+-- then.
+local works = {} -- By server and token: its line.
+local told_work, work_waits
+local BEGINS, GOES_ON = 500, 300
+local function tell_work()
+  work_waits = false
+  local _, says = next(works)
+  if says ~= told_work then
+    told_work = says
+    pcall(vim.rpcnotify, channel, 'kea_progress', says or vim.NIL)
+  end
+end
+api.nvim_create_autocmd('LspProgress', {
+  group = group,
+  callback = function(event)
+    local params = event.data.params
+    local value = params.value
+    local key = event.data.client_id .. ':' .. tostring(params.token)
+    if type(value) ~= 'table' or value.kind == 'end' then
+      works[key] = nil
+    else
+      local client = vim.lsp.get_client_by_id(event.data.client_id)
+      local title = value.title or (works[key] or ''):match(': ([^\u{2026}]*)') or 'works'
+      local percent = value.percentage and (' %d%%'):format(value.percentage) or ''
+      works[key] = ('%s: %s\u{2026}%s'):format(client and client.name or 'language server', title, percent)
+    end
+    if not work_waits then
+      work_waits = true
+      vim.defer_fn(tell_work, told_work and GOES_ON or BEGINS)
+    end
+  end,
+})
+api.nvim_create_autocmd('LspDetach', {
+  group = group,
+  callback = function(event)
+    for key in pairs(works) do
+      if vim.startswith(key, event.data.client_id .. ':') then
+        works[key] = nil
+      end
+    end
+    vim.defer_fn(tell_work, GOES_ON)
+  end,
+})
+
 -- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the
 -- cursor goes to where the rows that stay would have moved it: when the wheel rests, and before the next key.
 local wheel = { [vim.keycode('<ScrollWheelDown>')] = true, [vim.keycode('<ScrollWheelUp>')] = true }
@@ -1341,7 +1780,8 @@ local function begin()
   end
   by_rows()
   api.nvim_create_autocmd('OptionSet', { group = group, pattern = { 'mousescroll', 'smoothscroll' }, callback = by_rows })
-  vim.opt.shortmess:append('q')
+  -- What one sees anyway: that a search began again at the other end (`s`), and that a file was written (`W`).
+  vim.opt.shortmess:append('qsW')
   keep_names()
   no_text()
   follow_selection()

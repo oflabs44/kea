@@ -50,11 +50,6 @@ pub enum Asks {
     Copy(Register, String),
     /// Without an answer, it pastes nothing.
     Paste(Register, oneshot::Sender<String>),
-    /// These files have text that is not saved, and the panes shall close.
-    Close {
-        panes: Vec<PaneId>,
-        files: Vec<String>,
-    },
 }
 
 impl Shown {
@@ -143,21 +138,12 @@ impl Reader {
             waits: false,
             records: None,
         };
-        let picture = kea_nvim::view::View::new(1, true).picture(&Screen::default(), pane);
+        let picture =
+            kea_nvim::view::View::new(1, Default::default()).picture(&Screen::default(), pane);
         let mut shown = lock(&self.shown);
         assert!(shown.follower.push(&picture).unwrap());
         shown.picture = Picture::Whole;
         shown.contact = Contact::Showing;
-        shown.is_new = true;
-    }
-
-    /// Somebody closes these panes, and this file has text that is not saved.
-    pub fn wants_to_close(&self, panes: &[u64], file: &str) {
-        let mut shown = lock(&self.shown);
-        shown.asks.push(Asks::Close {
-            panes: panes.iter().map(|id| PaneId(*id)).collect(),
-            files: vec![file.to_owned()],
-        });
         shown.is_new = true;
     }
 
@@ -327,7 +313,6 @@ async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
         };
         match wish {
             Wish::Copy { register, text } => ask(Asks::Copy(register, text)),
-            Wish::Close { panes, files } => ask(Asks::Close { panes, files }),
             Wish::Paste { paste, register } => {
                 let (answer, text) = oneshot::channel();
                 ask(Asks::Paste(register, answer));

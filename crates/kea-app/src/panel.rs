@@ -47,11 +47,6 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
-    /// What can become of text that is not saved. `panes` close with it, and the last one has the keys.
-    Unsaved {
-        panes: Vec<On<PaneId>>,
-        files: Vec<String>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,39 +71,12 @@ pub enum Choice {
     BringBack(On<PaneId>),
     /// The cross of this pane.
     Close(On<PaneId>),
-    /// These panes, with what becomes of text that is not saved: `save` or `drop`.
-    CloseWith(Vec<On<PaneId>>, &'static str),
-    /// Nothing happens.
-    Keep,
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Act(Action),
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
-    if let Lists::Unsaved { panes, .. } = lists {
-        let line = |name: &str, place: &str, does| Line {
-            sign: None,
-            name: name.to_owned(),
-            status: None,
-            place: place.to_owned(),
-            finds: name.to_owned(),
-            does,
-        };
-        return vec![
-            line(
-                "Save and close",
-                "",
-                Choice::CloseWith(panes.clone(), "save"),
-            ),
-            line(
-                "Close without saving",
-                "",
-                Choice::CloseWith(panes.clone(), "drop"),
-            ),
-            line("Keep it open", "esc", Choice::Keep),
-        ];
-    }
     if let Lists::Hidden(On { machine, id }) = *lists {
         let mut works = works(machines);
         let Some((.., work)) = works.find(|(at, ..)| *at == machine) else {
@@ -253,13 +221,9 @@ const LINE_HEIGHT: f32 = 36.0;
 const MOST: usize = 9;
 
 impl Panel {
-    /// The key that opened it is still held, and does nothing in it: a letter, or the Enter of a `:q`.
+    /// The letter that opened it is still held, and does nothing in it.
     pub fn is_held(&self, key: &Key) -> bool {
-        match (key, &self.lists) {
-            (Key::Text(_), _) => self.typed.text.is_empty(),
-            (Key::Enter, Lists::Unsaved { .. }) => true,
-            _ => false,
-        }
+        matches!(key, Key::Text(_)) && self.typed.text.is_empty()
     }
 
     pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
@@ -310,7 +274,7 @@ impl Panel {
                     Lists::Everything => {
                         "Nothing has this name. Try a project, a tab, or a word such as split."
                     }
-                    Lists::Hidden(_) | Lists::Unsaved { .. } => "Nothing has this name.",
+                    Lists::Hidden(_) => "Nothing has this name.",
                 };
                 let says = text(says).font(theme.font).color(rgb(theme.quiet));
                 el().w_full().px(12.0).pt(8.0).pb(12.0).child(says)
@@ -345,21 +309,12 @@ impl Panel {
         match &self.lists {
             Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
             Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
-            Lists::Unsaved { files, .. } => match &files[..] {
-                [one] => format!("Save {one} before it closes?"),
-                [one, two] => format!("Save {one} and {two} before they close?"),
-                files => format!("Save {} files before they close?", files.len()),
-            },
         }
     }
 
     fn field(&self, theme: &Theme) -> El {
         let asks = self.asks();
-        // A question is not a hint, and a caret in it would say that one has to write.
-        let (color, caret) = match self.lists {
-            Lists::Unsaved { .. } if self.typed.text.is_empty() => (theme.ink, 0.0),
-            _ => (theme.quiet, 1.0),
-        };
+        let (color, caret) = (theme.quiet, 1.0);
         let font = TextStyle {
             weight: theme.font.weight,
             ..theme.question

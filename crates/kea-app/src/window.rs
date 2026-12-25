@@ -1162,12 +1162,6 @@ impl Window {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
                 Choice::Close(pane) => self.close(pane, None, tx),
-                Choice::CloseWith(panes, unsaved) => {
-                    for pane in panes {
-                        self.close(pane, Some(unsaved), tx);
-                    }
-                }
-                Choice::Keep => {}
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
@@ -1493,20 +1487,6 @@ impl Window {
         }
     }
 
-    /// Neovim has text that is not saved in these files, and somebody closes the panes with it.
-    fn ask_unsaved(&mut self, pane: On<PaneId>, panes: Vec<PaneId>, files: Vec<String>) {
-        let is_free = matches!(self.hears, Hears::Leader(_)) && !self.order.waits();
-        if self.focus() == Some(pane) && is_free {
-            let mut panes: Vec<_> = panes.into_iter().map(|id| pane.machine.on(id)).collect();
-            // The keys wait for the last answer, and that is the one of this pane.
-            panes.sort_by_key(|id| *id == pane);
-            self.find(Lists::Unsaved { panes, files });
-        } else if let Some(What::Editor(editor)) = self.what(pane) {
-            // The person is elsewhere, and a question there would take the keys.
-            editor.trouble()(format!("Not closed: {} is not saved.", files.join(", ")));
-        }
-    }
-
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         let answer = self.call("pane.show", pane.machine, self.focus(), about(pane.id));
         self.wait(To::Back(pane.id), pane.machine, answer, tx);
@@ -1780,7 +1760,6 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
-                Asks::Close { panes, files } => self.ask_unsaved(pane, panes, files),
                 Asks::Copy(Register::Clipboard, text) => tx.copy(text),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -3093,32 +3072,6 @@ pub mod tests {
         }
         fake.frame();
         assert!(text.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_question_about_unsaved_text_takes_keys_only_from_its_own_pane() {
-        // The person can be elsewhere by the time the question comes.
-        for focus in [1, 2] {
-            let mut fake = fake_shop();
-            fake.has_editor(shop(&[], &[]), 1);
-            fake.window.update(|s, _| s.choose(HERE.on(PaneId(focus))));
-            fake.called();
-            fake.editors[0].1.wants_to_close(&[1], "a.rs");
-            fake.window.update(|s, tx| {
-                poll(s, 0.0, tx);
-            });
-            let chosen = fake.window.state.panel().map(|panel| {
-                // The one of the `:q` can still be held.
-                assert!(panel.is_held(&rune::Key::Enter));
-                panel.chosen().unwrap()
-            });
-            assert_eq!(chosen.is_some(), focus == 1);
-            let Some(chosen) = chosen else { continue };
-            fake.window.update(|s, tx| s.pick(chosen, tx));
-            let args = json!({ "pane": 1, "unsaved": "save" });
-            assert_eq!(fake.called(), [("pane.close", args)]);
-            assert!(fake.window.state.panel().is_none());
-        }
     }
 
     #[test]

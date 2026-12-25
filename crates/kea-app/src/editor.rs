@@ -104,8 +104,6 @@ struct Drawn {
     command: Option<CommandLine>,
     foot: Foot,
     cursor: Option<At>,
-    /// Where it was last in the text of the pane.
-    home: Option<At>,
     keys: Keys,
     mode: Mode,
     /// The line and the column of the cursor, from 1.
@@ -151,11 +149,9 @@ impl Messages {
         }
     }
 
-    /// `has_cursor`: somebody types a command in it, or answers a question. `is_long`: it is a message of some rows,
-    /// and nothing else.
-    fn of(sheet: Sheet, has_cursor: bool, is_long: bool) -> Messages {
+    /// `has_cursor`: somebody types a command in it, or answers a question.
+    fn of(sheet: Sheet, has_cursor: bool) -> Messages {
         match () {
-            () if is_long => Self::Says(sheet),
             () if has_cursor => Self::Asks(sheet),
             () if is_no_message(&sheet.text()) => Self::Nothing,
             // Else only a question makes it larger.
@@ -1049,18 +1045,7 @@ impl Drawn {
             old.extend(self.floats.drain(..).map(|float| float.sheet));
         }
         self.looks = looks;
-        let is_long = screen.is_long_message();
         self.cursor = cursor(screen, &self.looks);
-        match own {
-            // It waits at the end of the message, which Kea does not say.
-            _ if is_long => self.cursor = self.home.filter(|at| Some(at.grid) == pane.grid),
-            _ => {
-                self.home = self
-                    .cursor
-                    .filter(|at| Some(at.grid) == pane.grid)
-                    .or(self.home)
-            }
-        }
         let on_line = self.cursor;
         let mut sheet = |id, grid: &Grid, count, has_ring| {
             let at = old.iter().position(|sheet| sheet.grid == id);
@@ -1083,13 +1068,7 @@ impl Drawn {
 
         self.body = match own {
             Some((id, grid)) => Body::Text(sheet(id, grid, grid.rows().len(), false)),
-            None if pane.waits => {
-                let mut says = screen.messages();
-                if is_long {
-                    says.pop();
-                }
-                Body::Waits(says.join("\n"))
-            }
+            None if pane.waits => Body::Waits(screen.messages().join("\n")),
             None => Body::Nothing,
         };
         self.kept.others = match &self.body {
@@ -1111,7 +1090,6 @@ impl Drawn {
             // It says it in the pane.
             Some(_) if matches!(self.body, Body::Waits(_)) => Messages::Nothing,
             Some((id, grid, count)) => {
-                let count = if is_long { count - 1 } else { count };
                 let rows = grid.rows().iter().take(count);
                 let mut rows: Vec<&[screen::Cell]> = rows.map(Vec::as_slice).collect();
                 // A script can wait for a key and ask nothing, such as a plugin that jumps.
@@ -1125,8 +1103,8 @@ impl Drawn {
                 let is_there = on == id || is_question;
                 // A command line that Kea draws is not in these rows.
                 let types = screen.mode().starts_with("cmdline") && self.command.is_none();
-                let has_cursor = !is_long && (is_there || types);
-                if let ([row], false, false) = (&mut rows[..], has_cursor, is_long) {
+                let has_cursor = is_there || types;
+                if let ([row], false) = (&mut rows[..], has_cursor) {
                     let end = message(row);
                     let text = |cells: &[screen::Cell]| {
                         cells
@@ -1166,7 +1144,7 @@ impl Drawn {
                 let sheet = sheet(id, &grid, grid.rows().len(), false);
                 match self.foot.found {
                     Some(_) => Messages::Nothing,
-                    None => Messages::of(sheet, has_cursor, is_long),
+                    None => Messages::of(sheet, has_cursor),
                 }
             }
             None => Messages::Nothing,
@@ -1190,8 +1168,6 @@ impl Drawn {
         // Also a question of a script, for which Neovim keeps the mode.
         let asks = matches!((&self.messages, self.cursor), (Messages::Asks(sheet), Some(at)) if at.grid == sheet.grid);
         self.keys = match pane.is_current {
-            // The next key ends the message, and then does its own work.
-            true if is_long => Keys::To(KeysGoTo::Pane),
             true if asks => Keys::To(KeysGoTo::CommandLine),
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
@@ -1713,7 +1689,7 @@ mod tests {
             }
         };
         let shows = |says, has_cursor| {
-            let mut messages = Messages::of(sheet(says), has_cursor, false);
+            let mut messages = Messages::of(sheet(says), has_cursor);
             messages.sheet().map(|sheet| sheet.text())
         };
         assert_eq!(shows(":w", true).as_deref(), Some(":w"));

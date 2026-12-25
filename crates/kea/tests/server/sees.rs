@@ -180,14 +180,15 @@ fn a_neovim_that_waits_or_is_busy_says_so_soon_and_loses_nothing() {
             refused(&["editor", "show", &pane], "waits for a key");
             person.does(&["b", "y", "y"]).await;
             assert!(ask(&editors, folder, "getreg('b')").starts_with("one two three"));
-            // "Press Enter".
-            person.command("echo \"a\\nb\\nc\"").await;
+            // While a person thinks about a question, an agent can still read, and sees what it asks.
+            person
+                .command("call confirm('Sure?', \"&Yes\\n&No\")")
+                .await;
             person.does(&[]).await;
-            refused(
-                &["editor", "read", "--file", "shop/c.txt"],
-                "waits for a key",
-            );
-            person.does(&["enter"]).await;
+            let shown = show(&editors, &pane);
+            assert_eq!(shown["question"]["text"], "Sure?");
+            assert_eq!(shown["question"]["choices"], json!(["Yes", "No"]));
+            person.does(&["escape"]).await;
             // Busy.
             // `:sleep` would answer.
             person.command("lua vim.uv.sleep(3000)").await;
