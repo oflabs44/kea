@@ -880,6 +880,30 @@ fn a_language_server_runs_when_its_program_is_there() {
 }
 
 #[test]
+fn a_key_after_a_restart_goes_to_its_own_pane() {
+    for folder in neovims() {
+        let mut editors = Editors::new(&folder);
+        let a = editors.edit("shop/a.txt", &[]);
+        let b = editors.edit("shop/b.txt", &[]);
+        // Neovim waits in A: for Enter after a long message, and for any key.
+        for (asks, left) in [
+            (":echo \"1\\n2\\n3\"", " ther"),
+            (":call getchar()", " her"),
+        ] {
+            editors.type_text(&a, asks);
+            editors.press(&a, &["enter"]);
+            // Neovim 0.14 also answers in a `getchar()`, so this need not say that it waits.
+            editors.capture_waiting(&a);
+            editors.kill_server();
+            editors.serve(env!("CARGO_BIN_EXE_kea"));
+            editors.press(&b, &["x"]);
+            assert!(rows(&editors.capture(&b))[0].ends_with(left), "{asks}");
+            assert_eq!(editors.lua(&a, "vim.bo.modified"), "false", "{asks}");
+        }
+    }
+}
+
+#[test]
 fn unsaved_text_of_a_neovim_with_the_folders_from_before_is_found() {
     for folder in neovims() {
         let editors = Editors::with_setup(&folder, None);
