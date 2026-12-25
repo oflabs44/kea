@@ -260,7 +260,8 @@ local function read_again(buf)
     return 'same'
   elseif not is then
     return 'gone'
-  elseif vim.bo[buf].modified then
+  elseif vim.bo[buf].modified or not vim.uv.fs_access(api.nvim_buf_get_name(buf), 'R') then
+    -- `:edit` of a file that nobody may read would empty the text.
     return 'newer'
   end
   local views = {}
@@ -287,13 +288,16 @@ local function read_again(buf)
     end)
   end
   M.put_places(buf, paused)
+  if kept.disk[buf] ~= is then
+    return 'newer'
+  end
   -- Neovim tells of the new text only when this is over.
   for _, server in pairs(kept.servers) do
     if server.sent[buf] then
       sent(server, buf, 0, true)
     end
   end
-  return kept.disk[buf] == is and 'same' or 'newer'
+  return 'same'
 end
 
 -- ---- Diagnostics ----

@@ -248,7 +248,7 @@ async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagno
             Disk::Same => {}
             Disk::Newer => notices.push(format!(
                 "{name} is newer on the disk than the text that this list is for: the editor has text that is not \
-                 saved, so it did not read the file again. Only the person can say which one counts"
+                 saved, or may not read the file, so it kept its own. Only the person can say which one counts"
             )),
             Disk::Gone => notices.push(format!(
                 "{name} is gone from the disk. The list is for the text in the editor"
@@ -477,8 +477,8 @@ async fn places(
     }
     if disk == Disk::Newer {
         notices.push(
-            "the file is newer on the disk than the text in the editor, which is not saved. The places are for the \
-             text in the editor"
+            "the file is newer on the disk than the text in the editor. The places are for the text in the \
+             editor"
                 .to_owned(),
         );
     }
