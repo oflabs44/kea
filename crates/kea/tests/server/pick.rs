@@ -558,7 +558,8 @@ fn a_file_that_became_a_link_shows_nothing_from_outside() {
 fn a_folder_that_is_gone_is_named_and_a_long_name_leaves_rows_out() {
     let (home, folder) = shop(&[]);
     let mut deep = folder.clone();
-    for _ in 0..12 {
+    // A whole path has at most 1,024 bytes on macOS.
+    for _ in 0..3 {
         deep.push("d".repeat(250));
     }
     fs::create_dir_all(&deep).unwrap();
