@@ -12,14 +12,15 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus,
-    Part, Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Window, Worker,
-    WorkerId, WorkerState,
+    Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Terminal, Was, Window,
+    Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
 
 use crate::deaths::{self, Event, Takes};
 use crate::file;
+use crate::person::{self, Person};
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -135,6 +136,7 @@ pub struct Model {
     /// What programs say that they do. It is never saved: the next server reads it again from what
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
+    pub person: Person,
 }
 
 impl Model {
@@ -504,7 +506,7 @@ impl Model {
         &mut self,
         worker: &WorkerId,
         program: ProgramId,
-        shown: &BTreeMap<PaneId, (Text, bool)>,
+        shown: BTreeMap<PaneId, (person::Shown, bool)>,
     ) {
         // One without windows is ending, and says so by its end.
         if shown.is_empty() {
@@ -512,13 +514,16 @@ impl Model {
         }
         for (id, editor) in self.editors(worker, program) {
             match (shown.get(&id), editor.window) {
-                (Some((file, unsaved)), _) => self.change_editor(id, |editor| {
-                    editor.window = Window::Open;
-                    editor.unsaved = *unsaved;
-                    if *file != Text::Utf8(String::new()) {
-                        editor.file = file.clone();
-                    }
-                }),
+                (Some((shown, unsaved)), _) => {
+                    self.change_editor(id, |editor| {
+                        editor.window = Window::Open;
+                        editor.unsaved = *unsaved;
+                        if let Some(file) = &shown.file {
+                            editor.file = file.clone();
+                        }
+                    });
+                    self.person.has(id, shown.clone());
+                }
                 (None, Window::Open) => drop(self.remove(id)),
                 (None, Window::Opening { .. }) => {}
             }
@@ -870,6 +875,18 @@ impl Model {
             Err(_) => false,
         });
         self.statuses = statuses;
+    }
+
+    /// What is known of the person goes with the panes.
+    pub fn forget_panes(&mut self) {
+        let mut person = std::mem::take(&mut self.person);
+        person.keep_only(|pane| self.is_editor(pane));
+        self.person = person;
+    }
+
+    /// The editor that agents see.
+    pub fn seen(&self) -> Option<Seen> {
+        (self.person).sees(|pane| self.is_shown(pane).is_ok() && self.runs_editor(pane))
     }
 
     /// The panes that have a status, in the order of the projects and tabs.
@@ -1716,6 +1733,7 @@ mod tests {
             })],
             workers: Vec::new(),
             statuses: Vec::new(),
+            person: Person::default(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),

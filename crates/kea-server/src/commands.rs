@@ -11,19 +11,20 @@ use kea_protocol::client::{EditorRoom, PaneName};
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Content, Direction, Life, PaneId, Project, ProjectId, ScreenState, TabId, Worker,
-    WorkerId, WorkerState,
+    Agent, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId, ScreenState,
+    TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
-use crate::editor::NotOpen;
+use crate::editor::{NotOpen, Passage, Which};
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -31,7 +32,7 @@ use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
 use crate::nvim::Nvim;
 use crate::registry::{
-    Answer, Argument, EditorPicture, Keys, Registry, Rows, Time, choices, fields,
+    Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
 };
 use crate::{editor, ending, engine, environment, file, shell};
 
@@ -116,6 +117,16 @@ pub fn all() -> Registry {
         pane_capture,
     );
     all.short("pane.capture", "capture");
+    all.add_work(
+        "editor.show",
+        "What the person sees in an editor: the file, the cursor, the lines in view, and the selection with its text",
+        editor_show,
+    );
+    all.add_work(
+        "editor.read",
+        "Print the text of an editor as it is now, also what is not saved",
+        editor_read,
+    );
     all.add_work(
         "pane.send",
         "Paste text into a terminal or an editor, as if somebody did it there. `--enter` presses Enter after it. \
@@ -445,6 +456,44 @@ fields! {
 }
 
 fields! {
+    struct EditorShow {
+        /// The editor pane. Without it: the one with a file that had the keys of the person last, also while a terminal has them now
+        pane: Option<PaneRef>,
+    }
+
+    struct ShownEditor {
+        /// What the person sees. Not there when no editor pane with a file had their keys yet
+        editor: Option<EditorView>,
+    }
+
+    struct EditorRead {
+        /// The editor pane. Without it and without `file`: the one of `editor show`
+        pane: Option<PaneRef>,
+        /// A file that an editor has open, also when no pane shows it now
+        file: Option<Text>,
+        /// The first line, from 1. Without it: 1
+        first: Option<u64>,
+        /// The last line. Without it: the last one of the text
+        last: Option<u64>,
+    }
+
+    struct ReadText {
+        /// The lines, as the editor has them now
+        text: Lines,
+        /// The file. Not there when the pane shows something else, such as a help page: `editor show` says what
+        file: Option<Text>,
+        /// It has text that is not saved
+        unsaved: bool,
+        /// The first line that is here, from 1
+        first: u64,
+        /// The last line that is here
+        last: u64,
+        /// How many lines the whole text has
+        lines: u64,
+        /// The text was too long, and ends before the lines do that you asked for
+        cut: bool,
+    }
+
     struct PaneCapture {
         /// The pane. It can be hidden, and its program can have ended
         pane: PaneRef,
@@ -769,9 +818,7 @@ pub async fn editor_to_show(
     core: &Core,
     pane: &PaneName,
 ) -> Result<(PaneId, editor::Editor, Nvim), Refusal> {
-    let Some((pane, editor)) = editor_of(core, &named(pane)?).await? else {
-        return refuse(Reason::NoEditor, "the pane has no editor");
-    };
+    let (pane, editor) = the_editor_of(core, &named(pane)?).await?;
     let nvim = editor.to_show().await?;
     Ok((pane, editor, nvim))
 }
@@ -907,6 +954,119 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         layers: picture.layers.map(EditorPicture),
     };
     Ok(Answer { result, notices })
+}
+
+/// Which editor pane an agent means that names none.
+fn seen(core: &Core) -> Option<PaneRef> {
+    core.look(|model| model.seen())
+        .map(|seen| PaneRef::Id(seen.pane))
+}
+
+const NONE_SEEN: &str = "no editor pane with a file had the keys of the person yet, so nobody knows which \
+                         one they mean. 'kea project show' has the panes";
+
+async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEditor>, Refusal> {
+    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+        return Ok(Answer {
+            result: ShownEditor { editor: None },
+            notices: vec![NONE_SEEN.to_owned()],
+        });
+    };
+    let (pane, editor) = the_editor_of(&core, &pane).await?;
+    let view = editor.see(pane).await?;
+    let is_cut = view.selection.as_ref().is_some_and(|selected| selected.cut);
+    let notices = is_cut.then(|| "cut here: the selection goes on".to_owned());
+    Ok(Answer {
+        result: ShownEditor { editor: Some(view) },
+        notices: notices.into_iter().collect(),
+    })
+}
+
+async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadText>, Refusal> {
+    let first = args.first.unwrap_or(1);
+    if first == 0 || args.last.is_some_and(|last| last < first) {
+        let why = "the lines count from 1, and `last` is not before `first`";
+        return refuse(Reason::InvalidParams, why);
+    }
+    let read = match (args.pane, args.file) {
+        (Some(_), Some(_)) => {
+            return refuse(Reason::InvalidParams, "give a pane or a file, and not both");
+        }
+        (None, Some(file)) => read_file(&core, file, first, args.last).await?,
+        (pane, None) => {
+            let Some(pane) = pane.or_else(|| seen(&core)) else {
+                return refuse(Reason::NoEditor, NONE_SEEN);
+            };
+            let (pane, editor) = the_editor_of(&core, &pane).await?;
+            let read = editor.read(Which::Pane(pane), first, args.last).await?;
+            read.ok_or_else(|| Refusal::new(Reason::NoEditor, "the pane has no text"))?
+        }
+    };
+    if first > read.lines {
+        let why = format!("the text has only {} lines", read.lines);
+        return refuse(Reason::InvalidParams, why);
+    }
+    let mut notices = Vec::new();
+    if read.cut {
+        notices.push(format!(
+            "cut here: the text goes on after line {}, and has {} lines. '--first' and '--last' choose others",
+            read.last, read.lines
+        ));
+    }
+    let file = match read.holds {
+        Holds::File { file } => Some(file),
+        Holds::Unnamed | Holds::Help { .. } | Holds::Terminal { .. } | Holds::Other { .. } => None,
+    };
+    let result = ReadText {
+        text: Lines(read.text),
+        file,
+        unsaved: read.unsaved,
+        first,
+        last: read.last,
+        lines: read.lines,
+        cut: read.cut,
+    };
+    Ok(Answer { result, notices })
+}
+
+/// Any Neovim can have loaded a file, also without a pane. Two can have it: then the one with text that is
+/// not saved has more to say.
+async fn read_file(
+    core: &Core,
+    file: Text,
+    first: u64,
+    last: Option<u64>,
+) -> Result<Passage, Refusal> {
+    let mut names = vec![file.clone()];
+    let real = real_path(&PathBuf::from(OsString::from(file))).await;
+    names.extend(real.map(|real| Text::from(real.into_os_string())));
+    let mut asked = JoinSet::new();
+    for editor in core.editors() {
+        let names = names.clone();
+        asked.spawn(async move { editor.read(Which::File(&names), first, last).await });
+    }
+    let (mut found, mut trouble) = (None::<Passage>, None);
+    while let Some(answer) = asked.join_next().await {
+        match answer.unwrap_or(Ok(None)) {
+            Ok(Some(read)) if found.as_ref().is_none_or(|_| read.unsaved) => found = Some(read),
+            Ok(_) => {}
+            Err(refusal) => trouble = Some(refusal),
+        }
+    }
+    match (found, trouble) {
+        (Some(read), _) => Ok(read),
+        // That one can have it.
+        (None, Some(refusal)) => Err(refusal),
+        (None, None) => refuse(
+            Reason::NoEditor,
+            "no editor has this file open, so all of it is on the disk: read it there",
+        ),
+    }
+}
+
+async fn the_editor_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, editor::Editor), Refusal> {
+    let editor = editor_of(core, pane).await?;
+    editor.ok_or_else(|| Refusal::new(Reason::NoEditor, "the pane has no editor"))
 }
 
 /// The editor in a pane, when it has one that can be asked.

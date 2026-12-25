@@ -1,7 +1,7 @@
 //! The state of a server as a client keeps it.
 
 use kea_protocol::client::Changed;
-use kea_protocol::state::{PaneStatus, Position, Project, Worker};
+use kea_protocol::state::{PaneStatus, Position, Project, Seen, Worker};
 
 use crate::Error;
 
@@ -14,6 +14,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         mut changed,
         workers,
         statuses,
+        seen,
     } = after;
     for old in before.changed {
         if projects.contains(&old.id) && changed.iter().all(|new| new.id != old.id) {
@@ -26,6 +27,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         changed,
         workers,
         statuses,
+        seen,
     }
 }
 
@@ -37,6 +39,7 @@ pub struct StateCopy {
     projects: Vec<Project>,
     workers: Vec<Worker>,
     statuses: Vec<PaneStatus>,
+    seen: Option<Seen>,
 }
 
 impl StateCopy {
@@ -57,6 +60,11 @@ impl StateCopy {
         &self.statuses
     }
 
+    /// The editor that agents see.
+    pub fn seen(&self) -> Option<&Seen> {
+        self.seen.as_ref()
+    }
+
     /// An error leaves the copy as it was. Then only everything again helps.
     pub fn apply(&mut self, changed: Changed) -> Result<(), Error> {
         let Changed {
@@ -65,6 +73,7 @@ impl StateCopy {
             changed,
             workers,
             statuses,
+            seen,
         } = changed;
         // The new ones come first, so they win.
         let find = |id| changed.iter().chain(&self.projects).find(|p| p.id == id);
@@ -77,6 +86,7 @@ impl StateCopy {
         self.projects = projects;
         self.workers = workers;
         self.statuses = statuses;
+        self.seen = seen;
         Ok(())
     }
 }

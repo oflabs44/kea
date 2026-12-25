@@ -10,9 +10,10 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
-    Agent, Axis, Called, Command, Connection, Contact, Content, Editor, Error, Exit, Field, Kind,
-    Layout, Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project, Reason, Refused,
-    Role, ScreenState, Start, Status, Terminal, Text, Worker, WorkerState,
+    Agent, Axis, Called, Command, Connection, Contact, Content, Editor, EditorView, Error, Exit,
+    Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, Profile, ProgramStatus, Project,
+    Reason, Refused, Role, ScreenState, Selected, Selection, Start, Status, Terminal, Text, Worker,
+    WorkerState,
 };
 use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
@@ -851,7 +852,12 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
         let text = word.to_str().unwrap_or_default();
         let choice = command.args.iter().find(|field| {
             let has = |values: &[String]| values.iter().any(|value| value == text);
-            field.optional && matches!(&field.kind, Kind::Choice(values) if has(values))
+            match &field.kind {
+                Kind::Choice(values) => field.optional && has(values),
+                // `kea editor show 5`. Beside another pane, a second one needs its name.
+                Kind::Pane => is_pane(word) && command.args.iter().all(|field| field.optional),
+                _ => false,
+            }
         });
         match choice {
             Some(field) => set(&mut args, field, word, is_far)?,
@@ -1032,6 +1038,8 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Flag => "true|false".to_owned(),
         Kind::Rows => "rows".to_owned(),
         Kind::EditorPicture => "layers".to_owned(),
+        Kind::EditorView => "editor".to_owned(),
+        Kind::Lines => "lines".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
@@ -1098,12 +1106,21 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
         }
         return;
     }
+    if let Some(field) = command
+        .result
+        .iter()
+        .find(|field| field.kind == Kind::Lines)
+    {
+        *text += &lines_of(result[&field.name].as_str().unwrap_or_default());
+        return;
+    }
     for Field { name, kind, .. } in &command.result {
         // A project from a newer server that this program cannot read is shown by its shape.
         let form = match (kind, result.get(name)) {
             (Kind::WholeProject, Some(value)) => {
                 serde_json::from_value(value.clone()).ok().map(tree)
             }
+            (Kind::EditorView, Some(value)) => serde_json::from_value(value.clone()).ok().map(view),
             (Kind::Exit, Some(value)) => (serde_json::from_value(value.clone()).ok())
                 .map(|exit| format!("{}\n", how_it_ended(exit))),
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
@@ -1191,6 +1208,63 @@ fn rows(command: &Command, result: &Map<String, Value>) -> String {
     match text.trim_end_matches('\n') {
         "" => String::new(),
         rows => format!("{rows}\n"),
+    }
+}
+
+/// The lines of a file as they are, but for what a terminal would obey.
+fn lines_of(text: &str) -> String {
+    let harmless = |c: &char| matches!(c, '\n' | '\t') || !c.is_control();
+    let mut text: String = text.chars().filter(harmless).collect();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
+/// What a person sees in an editor. The text of the selection is the last, as it is.
+fn view(view: EditorView) -> String {
+    let what = match view.holds {
+        Holds::File { file } => folder(file),
+        Holds::Unnamed => "a text without a name".to_owned(),
+        Holds::Help { name } => format!("help, {}", folder(name)),
+        Holds::Terminal { name } => format!("a terminal of Neovim, {}", folder(name)),
+        Holds::Other { name } => format!("no file, but {}", folder(name)),
+    };
+    let unsaved = if view.unsaved { ", not saved" } else { "" };
+    let mut text = format!("pane {}: {what}{unsaved}\n", view.pane.0);
+    if let Some(root) = view.folder {
+        text += &format!("folder: {}\n", folder(root));
+    }
+    text += &format!(
+        "cursor: line {}, column {} (byte {})\nin view: lines {}-{} of {}\nmode: {}\n",
+        view.cursor.line,
+        view.cursor.column,
+        view.cursor.byte,
+        view.in_view.first,
+        view.in_view.last,
+        view.lines,
+        clean(&view.mode)
+    );
+    if let Some(selected) = view.selection {
+        text += &format!("selected: {}\n", selection(&selected.range));
+        text += &lines_of(&selected.text);
+    }
+    text
+}
+
+/// Such as `lines 3-5`.
+pub fn selection(range: &Selection) -> String {
+    let (start, end) = (range.start, range.end);
+    let ends = |what: &str| {
+        format!(
+            "{what} {}:{} to {}:{}",
+            start.line, start.column, end.line, end.column
+        )
+    };
+    match range.kind {
+        Selected::Lines => format!("lines {}-{}", start.line, end.line),
+        Selected::Chars => ends("characters from"),
+        Selected::Block => ends("a block from"),
     }
 }
 

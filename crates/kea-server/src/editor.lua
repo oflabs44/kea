@@ -80,6 +80,62 @@ local function name_of(win)
   return given and given.buf == buf and given.name == name and given.file or name
 end
 
+-- Places in the text that stay right when somebody else changes it meanwhile: where `pause` left each pane.
+local places = api.nvim_create_namespace('kea_paused')
+
+-- What somebody is doing in a window, whether it has the keys or lost them to another pane: the mode, the place
+-- of the cursor, and the other end of a selection, all as `getpos()` gives them.
+local function doing(win)
+  local buf = api.nvim_win_get_buf(win)
+  if win == api.nvim_get_current_win() then
+    return vim.fn.mode(1), vim.fn.getpos('.'), vim.fn.getpos('v')
+  end
+  local cursor = api.nvim_win_get_cursor(win)
+  local at = { buf, cursor[1], cursor[2] + 1, 0 }
+  local pane = pane_of(win)
+  local was = pane and kept.paused[pane]
+  if not was or was.win ~= win or was.buf ~= buf then
+    return 'n', at, at
+  end
+  local function kept_at(id)
+    local mark = api.nvim_buf_get_extmark_by_id(buf, places, id, {})
+    return mark[1] and { buf, mark[1] + 1, mark[2] + 1, 0 } or at
+  end
+  return was.mode, kept_at(2 * pane), kept_at(2 * pane + 1)
+end
+
+-- A place as an agent gets it: line, column in characters, and column in bytes, all from 1.
+local function spot(buf, line, byte)
+  local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+  byte = math.min(byte, #text + 1)
+  return { line, vim.str_utfindex(text, 'utf-32', byte - 1, false) + 1, byte }
+end
+
+local selects = {
+  v = 'chars', s = 'chars',
+  V = 'lines', S = 'lines',
+  ['\22'] = 'block', ['\19'] = 'block',
+}
+
+-- The selection of a window, or nil: its kind, its first and its last place, and both ends for `getregion()`.
+local function selection(win)
+  local mode, a, b = doing(win)
+  local kind = selects[mode:sub(1, 1)]
+  if not kind then
+    return nil
+  end
+  if a[2] > b[2] or (a[2] == b[2] and a[3] > b[3]) then
+    a, b = b, a
+  end
+  local buf = api.nvim_win_get_buf(win)
+  a[1], b[1] = buf, buf
+  local first, last = a[3], b[3]
+  if kind == 'lines' then
+    first, last = 1, math.max(vim.fn.col({ b[2], '$' }, win) - 1, 1)
+  end
+  return { kind, spot(buf, a[2], first), spot(buf, b[2], last) }, a, b
+end
+
 -- What the server heard last of each pane: whether its file has text that is not saved.
 local told = {}
 
@@ -90,7 +146,7 @@ local function tell()
     -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
     told[pane] = is_unsaved(api.nvim_win_get_buf(win))
-    table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane] })
+    table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL })
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
@@ -142,6 +198,30 @@ if vim.fn.exists('##BufModifiedSet') == 1 then
   -- Neovim 0.12. It says nothing of a buffer that is not the current one, so this also looks when it is idle.
   api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
+
+-- Tells it of a selection only when that rests, and looks at the cursor only while there is one: typing costs
+-- nothing.
+local rests = vim.uv.new_timer()
+local moves
+local function selection_changes()
+  rests:stop()
+  rests:start(250, 0, vim.schedule_wrap(tell))
+end
+local function follow_selection()
+  if moves then
+    api.nvim_del_autocmd(moves)
+    moves = nil
+  end
+  if selects[vim.fn.mode():sub(1, 1)] then
+    moves = api.nvim_create_autocmd('CursorMoved', { group = group, callback = selection_changes })
+  end
+  selection_changes()
+end
+api.nvim_create_autocmd('ModeChanged', {
+  group = group,
+  pattern = { '*:[vV\22sS\19]*', '[vV\22sS\19]*:*' },
+  callback = follow_selection,
+})
 
 -- What Kea draws itself, Neovim must not write as text. An option that an autocommand sets has no `OptionSet`.
 -- - `winbar`: a pane has a title of Kea's own. It would also take one of the rows that the server counts on.
@@ -399,8 +479,6 @@ function M.is_idle()
   return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (vim.fn.state('a') ~= '' and not key_runs)
 end
 
--- Places in the text that stay right when somebody else changes it meanwhile.
-local places = api.nvim_create_namespace('kea_paused')
 local function mark(id, line, col)
   local row = math.min(line, api.nvim_buf_line_count(0)) - 1
   local text = api.nvim_buf_get_lines(0, row, row + 1, true)[1]
@@ -574,6 +652,186 @@ function M.grow(win)
   api.nvim_set_option_value('statuscolumn', before.column, { win = win, scope = 'local' })
 end
 
+-- ---- What agents read ----
+--
+-- Nothing here moves, draws, or changes anything: somebody can be in the middle of whatever they do.
+
+-- What a window or a buffer has: a file, or what it is instead, with Neovim's name for it.
+local function holds(buf, file)
+  local kind = vim.bo[buf].buftype
+  if kind == '' then
+    return file ~= '' and 'file' or 'unnamed', file
+  end
+  return (kind == 'help' or kind == 'terminal') and kind or 'other', api.nvim_buf_get_name(buf)
+end
+
+-- A zero byte is a line end in the text that Neovim gives.
+local function joined(lines)
+  for i, line in ipairs(lines) do
+    lines[i] = line:gsub('\n', '\0')
+  end
+  return table.concat(lines, '\n')
+end
+
+-- The first bytes of a text, and never a part of a character.
+local function cut(text, most)
+  if #text <= most then
+    return text, false
+  end
+  return text:sub(1, most + vim.str_utf_start(text, most + 1)), true
+end
+
+-- The last line, up to `last`, with which the text from `first` on has at most `most` bytes. At least `first`.
+local function last_that_fits(buf, first, last, most)
+  local begin = api.nvim_buf_get_offset(buf, first - 1)
+  local low, high = first, last
+  while low < high do
+    local mid = math.ceil((low + high) / 2)
+    if api.nvim_buf_get_offset(buf, mid) - begin <= most then
+      low = mid
+    else
+      high = mid - 1
+    end
+  end
+  return low
+end
+
+-- The lines of a block between two corners, until they have more than `most` bytes. `getregion()` can do it too, but
+-- with `linebreak` it makes Neovim draw the window again. A tab or a wide letter that is only partly in it gives
+-- spaces, as there.
+local function block(win, a, b, most)
+  local buf = a[1]
+  local tab = vim.bo[buf].tabstop
+  -- Each character with its first cell and the one after it, and the cells of all.
+  local function cells(line)
+    local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
+    local found, at, starts = {}, 0, vim.str_utf_pos(text)
+    for i, from in ipairs(starts) do
+      local char = text:sub(from, (starts[i + 1] or #text + 1) - 1)
+      local width = char == '\t' and tab - at % tab or api.nvim_strwidth(char)
+      found[i] = { char = char, from = from, left = at, right = at + width }
+      at = at + width
+    end
+    return found, at
+  end
+  local function corner(at)
+    local found, all = cells(at[2])
+    for i = #found, 1, -1 do
+      if found[i].from <= at[3] and at[3] < found[i].from + #found[i].char then
+        return found[i].left, found[i].right
+      end
+    end
+    return all, all + 1
+  end
+  local left, right = corner(a)
+  local other_left, other_right = corner(b)
+  left, right = math.min(left, other_left), math.max(right, other_right)
+  -- After `$`, each line goes to its end.
+  if win == api.nvim_get_current_win() and vim.fn.winsaveview().curswant == vim.v.maxcol then
+    right = math.huge
+  end
+  local lines, size = {}, 0
+  for line = a[2], b[2] do
+    local parts, is_in = {}, false
+    for _, cell in ipairs((cells(line))) do
+      -- One without a width belongs to the one before it.
+      if cell.left < cell.right then
+        is_in = left <= cell.left and cell.right <= right
+      end
+      if is_in then
+        table.insert(parts, cell.char)
+      elseif cell.left < right and left < cell.right then
+        table.insert(parts, (' '):rep(math.min(right, cell.right) - math.max(left, cell.left)))
+      end
+    end
+    table.insert(lines, table.concat(parts))
+    size = size + #lines[#lines] + 1
+    if size > most + 1 then
+      break
+    end
+  end
+  return lines
+end
+
+local function selected_text(win, most)
+  local found, a, b = selection(win)
+  if not found then
+    return vim.NIL
+  end
+  if found[1] == 'block' then
+    local text, is_cut = cut(joined(block(win, a, b, most)), most)
+    return { found[1], found[2], found[3], text, is_cut }
+  end
+  -- Neovim copies all of it before this can cut it, so it gets only the lines that can have a place.
+  local fits = last_that_fits(a[1], a[2], b[2], most)
+  local is_cut = fits < b[2]
+  if is_cut then
+    b = { b[1], fits, #api.nvim_buf_get_lines(b[1], fits - 1, fits, false)[1] + 1, 0 }
+  end
+  local kind = found[1] == 'lines' and 'V' or 'v'
+  local text, is_long = cut(joined(vim.fn.getregion(a, b, { type = kind })), most)
+  return { found[1], found[2], found[3], text, is_cut or is_long }
+end
+
+-- What the person sees in `pane`.
+function M.see(pane, most)
+  local win = shown()[pane]
+  if not win then
+    error('the pane has no window', 0)
+  end
+  local buf = api.nvim_win_get_buf(win)
+  local kind, name = holds(buf, name_of(win))
+  local mode, at = doing(win)
+  local count = api.nvim_buf_line_count(buf)
+  local view = vim.fn.getwininfo(win)[1]
+  return {
+    kind,
+    name,
+    is_unsaved(buf),
+    mode,
+    spot(buf, at[2], at[3]),
+    count,
+    math.min(view.topline, count),
+    math.max(math.min(view.botline, count), 1),
+    selected_text(win, most),
+  }
+end
+
+-- The lines `first` to `last` of a pane, or else of a file by one of its names. nil: it is not loaded here.
+function M.read(pane, names, first, last, most)
+  local buf, name
+  if pane ~= vim.NIL then
+    local win = shown()[pane]
+    if not win then
+      error('the pane has no window', 0)
+    end
+    buf, name = api.nvim_win_get_buf(win), name_of(win)
+  else
+    for _, loaded in ipairs(api.nvim_list_bufs()) do
+      if api.nvim_buf_is_loaded(loaded) and vim.bo[loaded].buftype == '' then
+        local file = api.nvim_buf_get_name(loaded)
+        if file ~= '' and (vim.list_contains(names, file) or vim.list_contains(names, vim.uv.fs_realpath(file))) then
+          buf, name = loaded, names[1]
+          break
+        end
+      end
+    end
+    if not buf then
+      return vim.NIL
+    end
+  end
+  local kind, called = holds(buf, name)
+  local count = api.nvim_buf_line_count(buf)
+  local ends = last ~= vim.NIL and math.min(last, count) or count
+  local text, is_long = '', false
+  local fits = ends
+  if first <= ends then
+    fits = last_that_fits(buf, first, ends, most)
+    text, is_long = cut(joined(api.nvim_buf_get_lines(buf, first - 1, fits, false)), most)
+  end
+  return { kind, called, is_unsaved(buf), count, fits, text, is_long or fits < ends }
+end
+
 -- The clipboard is the one of the person at the window, on whatever machine that is. The server gives a copy
 -- to the client that typed last, and asks it for a paste.
 --
@@ -670,6 +928,7 @@ local function begin()
   vim.opt.shortmess:append('q')
   keep_names()
   no_text()
+  follow_selection()
   tell()
 end
 if vim.v.vim_did_enter == 1 then
