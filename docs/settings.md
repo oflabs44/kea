@@ -61,6 +61,11 @@ blink = false
 # When the window opens. A key shows and hides it too.
 show = true
 
+[claude]
+# Claude Code in a pane hears by itself which file and lines you select, and sends them to Anthropic with your next message. For this, the server opens a port that only
+# programs of this machine with its secret can use. A change counts from the next start of the server, on each machine.
+link = true
+
 [status_bar]
 show = true
 

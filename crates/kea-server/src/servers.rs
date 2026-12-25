@@ -259,7 +259,7 @@ async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagno
         notices.push("no editor of this project has a file open".to_owned());
     } else if !files.iter().any(is_open) {
         notices.push(
-            "no editor has it open, so no language server was asked. 'kea edit' opens it"
+            "no editor has it open, so an error in it can be missing here. 'kea edit' opens it"
                 .to_owned(),
         );
     }

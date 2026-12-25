@@ -23,6 +23,7 @@ undocumented_unsafe_blocks = "warn"
 debug = false
 
 [workspace.dependencies]
+kea-claude.path = "crates/kea-claude"
 kea-client.path = "crates/kea-client"
 kea-nvim.path = "crates/kea-nvim"
 kea-protocol.path = "crates/kea-protocol"
@@ -36,6 +37,7 @@ grep-matcher = "0.1.10"
 grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
 ignore = "0.4.35"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 libc = "0.2.192"
 # Ghostty's terminal, by its C API. `vendored` downloads the source of libghostty-vt 1.1.0 at the
 # first build, checks its SHA-256, and builds it with Zig (`mise.toml`). Zig downloads five more
@@ -50,4 +52,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Each crate adds the features that it needs.
 tokio = "1.55.0"
+# The WebSocket of `kea-claude`, without a client and without TLS.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

@@ -11,6 +11,11 @@ local kinds = {
   asked = { sends = 300, rest = 1500, thrifty = true, command = true },
   -- As gopls: a change in one file is an error in another one, and that comes late.
   linked = { sends = 20, others = 900 },
+  -- As gopls: a file on the disk that has `breaks`, or that is gone, is an error in the open ones. It only knows
+  -- of it when it is told.
+  told = { sends = 20, reads = true },
+  -- The same, and it registered for some files.
+  globs = { sends = 20, reads = true, globs = '**/lib.*' },
   -- It says that it works, and takes long.
   late = { sends = 1200, works = true },
   -- It never says anything.
@@ -48,6 +53,8 @@ local function start(kind)
   return function(dispatchers)
     local texts, closed, id = {}, false, 0
     local had = {}
+    -- What a file on the disk adds to each text.
+    local broken = ''
     local function send(uri, list)
       local is_new = not kind.thrifty or #list > 0 or had[uri]
       had[uri] = #list > 0
@@ -72,11 +79,10 @@ local function start(kind)
         if texts[uri] ~= text then
           return
         end
-        local list = found(text)
-        send(uri, vim.list_slice(list, 1, 1))
+        send(uri, vim.list_slice(found(text .. broken), 1, 1))
         vim.defer_fn(function()
           if texts[uri] == text then
-            send(uri, list)
+            send(uri, found(text .. broken))
             if kind.works then
               works('end')
             end
@@ -161,6 +167,26 @@ local function start(kind)
             changed(params.textDocument.uri, params.contentChanges[1].text)
           end
         end
+        if method == 'initialized' and kind.globs then
+          local options = { watchers = { { globPattern = kind.globs } } }
+          local one = { id = 'files', method = 'workspace/didChangeWatchedFiles', registerOptions = options }
+          vim.schedule(function()
+            dispatchers.server_request('client/registerCapability', { registrations = { one } })
+          end)
+        elseif method == 'workspace/didChangeWatchedFiles' and kind.reads then
+          for _, change in ipairs(params.changes) do
+            local file = io.open(vim.uri_to_fname(change.uri))
+            broken = (not file or file:read('*a'):find('breaks')) and 'bad' or ''
+            if file then
+              file:close()
+            end
+            vim.defer_fn(function()
+              for uri, text in pairs(texts) do
+                send(uri, found(text .. broken))
+              end
+            end, 100)
+          end
+        end
         if method == 'textDocument/didClose' and kind.thrifty then
           vim.schedule(function()
             had[params.textDocument.uri] = true
@@ -181,7 +207,10 @@ end
 
 for name, kind in pairs(kinds) do
   vim.filetype.add({ extension = { [name] = name } })
-  vim.lsp.config(name, { cmd = start(kind), filetypes = { name } })
+  local root = kind.reads and function(buf, is)
+    is(vim.fs.dirname(vim.api.nvim_buf_get_name(buf)))
+  end
+  vim.lsp.config(name, { cmd = start(kind), filetypes = { name }, root_dir = root or nil })
   vim.lsp.enable(name)
 end
 vim.o.signcolumn = 'yes'

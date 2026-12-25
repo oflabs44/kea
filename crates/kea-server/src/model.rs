@@ -506,6 +506,43 @@ impl Model {
         self.find(id).is_ok_and(|(_, pane)| runs(pane))
     }
 
+    /// The pane whose terminal has this process as its program.
+    pub fn pane_of_process(&self, process: u32) -> Option<PaneId> {
+        let is_it = |pane: &&Pane| matches!(&pane.content, Content::Terminal(t) if t.state == Life::Running { pid: process });
+        let mut projects = 0..self.projects.len();
+        projects.find_map(|at| self.panes_in(at).find(is_it).map(|pane| pane.id))
+    }
+
+    /// The agent in this terminal, when the person did not talk to it last.
+    pub fn newly_talks_to(&self, worker: &WorkerId, program: ProgramId) -> Option<PaneId> {
+        let agent = self
+            .statuses
+            .iter()
+            .map(|status| status.pane)
+            .find(|pane| {
+                let found = self.look(*pane);
+                found.is_ok_and(|(pane, of)| {
+                    of == Some(worker)
+                        && matches!(&pane.content, Content::Terminal(t) if t.program == program)
+                })
+            })?;
+        (self.person.talked_to() != Some(agent)).then_some(agent)
+    }
+
+    /// The agent that the person means when they name none: the one that they talked to last, or the only one.
+    pub fn agent_meant(&self) -> Option<PaneId> {
+        let agents: Vec<_> = self
+            .agents()
+            .iter()
+            .map(|agent| agent.status.pane)
+            .collect();
+        let last = self.person.talked_to().filter(|pane| agents.contains(pane));
+        last.or(match agents[..] {
+            [only] => Some(only),
+            _ => None,
+        })
+    }
+
     /// The process of a program that no pane has.
     pub fn process_of_other(&self, worker: &WorkerId, program: ProgramId) -> Option<u32> {
         let worker = self.workers.iter().find(|known| known.id == *worker)?;
@@ -943,7 +980,18 @@ impl Model {
 
     /// The editor that agents see.
     pub fn seen(&self) -> Option<Seen> {
-        let can_see = |pane| self.is_shown(pane).is_ok() && self.runs_editor(pane);
+        self.seen_where(|_| true)
+    }
+
+    /// The same for an agent that hears it without a question: only the editors of the project of its pane.
+    pub fn seen_from(&self, agent: PaneId) -> Option<Seen> {
+        let project = |pane| self.find(pane).ok().map(|(place, _)| place.project());
+        let own = project(agent)?;
+        self.seen_where(|editor| project(editor) == Some(own))
+    }
+
+    fn seen_where(&self, counts: impl Fn(PaneId) -> bool) -> Option<Seen> {
+        let can_see = |pane| counts(pane) && self.is_shown(pane).is_ok() && self.runs_editor(pane);
         let seen = self.person.sees(can_see)?;
         let folder = match &self.find(seen.pane).ok()?.1.content {
             Content::Editor(editor) => editor.root.clone(),

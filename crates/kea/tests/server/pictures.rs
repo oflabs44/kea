@@ -604,16 +604,23 @@ fn a_pane_without_a_picture_says_so() {
             editors.type_text(&pane, keys);
             editors.kill_server();
             editors.serve(env!("CARGO_BIN_EXE_kea"));
-            let captured = editors.home.kea(&["capture", &pane]);
-            let notice = String::from_utf8_lossy(&captured.stderr).into_owned();
-            let none = "Kea has no picture yet: Neovim waits for a key";
-            assert!(notice.contains(none), "{keys}: {notice}");
-            assert!(notice.contains(said), "{keys}: {notice}");
+            // At first, the new server does not have what Neovim said before.
+            eventually(&format!("the notice after {keys}"), || {
+                let captured = editors.home.kea(&["capture", &pane]);
+                let notice = String::from_utf8_lossy(&captured.stderr).into_owned();
+                let none = "Kea has no picture yet: Neovim waits for a key";
+                assert!(notice.contains(none), "{keys}: {notice}");
+                notice.contains(said)
+            });
             block_on(async {
                 let own = Some(room((60, 20), (100, 30)));
                 let mut window = Window::attach(&open(&editors.home).await, &pane, own).await;
-                let shown = window.screen().pane();
-                assert_eq!((shown.grid, shown.waits), (None, true), "{keys}");
+                assert_eq!(window.screen().pane().grid, None, "{keys}");
+                // The first news can come before Kea knows that Neovim waits.
+                if !window.screen().pane().waits {
+                    let waits = |screen: &Screen| screen.pane().waits;
+                    window.until("the word that it waits", waits).await;
+                }
                 if keys == "q:" {
                     // It goes back to the command line, and drops the keys behind it.
                     window.press(&["ctrl+c"]).await;
