@@ -29,6 +29,8 @@ use crate::model::{Refusal, refuse};
 use crate::nvim::{self, Nvim, Trouble};
 
 const LUA: &str = include_str!("editor.lua");
+/// Kea's defaults, which run before the setup of the person.
+const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
 /// Neovim's own screen, which nobody sees. It must have room for one row of each window.
 const HIDDEN: (u16, u16) = (240, 80);
@@ -119,8 +121,8 @@ fn version_in(line: &str) -> Option<(u64, u64)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// What the worker starts it with.
-pub fn arguments(socket: &Path) -> Vec<Text> {
+/// What the worker starts it with. `in_project`: it is not the one for files outside of all projects.
+pub fn arguments(socket: &Path, in_project: bool) -> Vec<Text> {
     let socket = socket.as_os_str().to_owned();
     let text = |text: &str| Text::Utf8(text.to_owned());
     vec![
@@ -129,6 +131,11 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
         socket.into(),
         text("--cmd"),
         text(WAIT),
+        text("--cmd"),
+        Text::Utf8(format!("let g:kea_in_project = v:{in_project}")),
+        text("--cmd"),
+        // After the wait: a message from before a window attached makes Neovim abort then.
+        text(DEFAULTS),
     ]
 }
 
@@ -340,6 +347,10 @@ impl Editor {
     async fn all_again(&self, nvim: &Nvim) -> Result<(), Trouble> {
         let windows = shown(nvim);
         if windows.is_empty() {
+            // Such as for the Enter after an error in the setup. Still a part of it: no file is open.
+            while nvim.waits().await? {
+                sleep(RETRY).await;
+            }
             return Ok(());
         }
         // What this server does not know by itself.
@@ -641,15 +652,29 @@ impl Editor {
     }
 
     async fn type_one(&self, feed: &mut Feed, pane: PaneId, typed: Typed) -> Result<(), Refusal> {
-        let ready = self.ready().await;
-        let stage = self.stage.borrow().clone();
+        let mut ready = self.ready().await;
+        let mut stage = self.stage.borrow().clone();
+        // Neovim 0.12 does not say which pane waits, and the key can be for another one. So nobody
+        // answers there: the wait ends, and then the key goes to its own pane.
+        if let (Err(_), Stage::SettingUp(nvim)) = (&ready, &stage)
+            && matches!(typed, Typed::Keys(_))
+            && self.has_another_open(pane)
+        {
+            self.end_waits(nvim, feed).await.or_else(refused)?;
+            ready = self.ready().await;
+            stage = self.stage.borrow().clone();
+        }
         let nvim = match (ready, stage) {
             (Ok(nvim), _) => {
                 self.focus(&nvim, feed, pane).await.or_else(refused)?;
                 nvim
             }
             // Its setup asks something, and a key can be the answer.
-            (Err(_), Stage::SettingUp(nvim)) if matches!(typed, Typed::Keys(_)) => nvim,
+            (Err(_), Stage::SettingUp(nvim))
+                if matches!(typed, Typed::Keys(_)) && !self.has_another_open(pane) =>
+            {
+                nvim
+            }
             (Err(_), Stage::Held(nvim)) if matches!(typed, Typed::Keys(_)) => {
                 self.focus(&nvim, feed, pane).await.or_else(refused)?;
                 nvim
@@ -690,6 +715,24 @@ impl Editor {
         if last == Some(pane.0) {
             return Ok(());
         }
+        self.end_waits(nvim, feed).await?;
+        feed.keys("<C-\\><C-n>");
+        empty(nvim, feed)
+            .await
+            .map_err(|why| Trouble::Refused(why.why))?;
+        nvim.lua("focus", vec![pane.0.into()]).await.map(drop)
+    }
+
+    /// Whether this Neovim has a window for another pane than this one. Its setup is done then.
+    fn has_another_open(&self, pane: PaneId) -> bool {
+        let is_open = |editor: &state::Editor| matches!(editor.window, Window::Open);
+        let panes = self.panes();
+        panes
+            .iter()
+            .any(|(id, editor)| *id != pane && is_open(editor))
+    }
+
+    async fn end_waits(&self, nvim: &Nvim, feed: &mut Feed) -> Result<(), Trouble> {
         // Each Escape ends one wait, and another can come after it.
         for _ in 0..10 {
             if !nvim.waits().await? {
@@ -700,11 +743,7 @@ impl Editor {
                 .await
                 .map_err(|why| Trouble::Refused(why.why))?;
         }
-        feed.keys("<C-\\><C-n>");
-        empty(nvim, feed)
-            .await
-            .map_err(|why| Trouble::Refused(why.why))?;
-        nvim.lua("focus", vec![pane.0.into()]).await.map(drop)
+        Ok(())
     }
 }
 
