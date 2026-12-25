@@ -195,6 +195,9 @@ pub(crate) struct Talk {
     asked: Vec<Piece>,
     /// How many command lines and questions have closed.
     closed: u64,
+    /// Somebody types a command. Until it runs, only plugins say something, although Neovim calls that the output of a
+    /// typed command.
+    is_typing: bool,
     is_secret: bool,
     /// What it says about that is not for a person.
     refuses: bool,
@@ -277,7 +280,7 @@ impl Talk {
                     pieces(args.get(1)),
                     flag(4),
                     &id,
-                    text(6) == "typed_cmd",
+                    text(6) == "typed_cmd" && !self.is_typing,
                     level,
                 );
             }
@@ -285,11 +288,14 @@ impl Talk {
             // One of an unfinished key of the last question is not for the next one.
             "cmdline_hide" => {
                 self.closed += 1;
+                // The one below it is still open, such as after `Ctrl+R =`.
+                self.is_typing = args.first().and_then(Value::as_u64) > Some(1);
                 self.is_secret = false;
                 self.asked.clear();
                 return false;
             }
             "cmdline_show" => {
+                self.is_typing = true;
                 let is_question = args.get(2).and_then(Value::as_str) == Some("");
                 // What it said before belongs to what it asks now, such as why it asks.
                 if is_question && !self.output.is_empty() && self.asked.is_empty() {

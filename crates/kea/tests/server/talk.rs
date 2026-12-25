@@ -498,3 +498,83 @@ fn a_function_that_somebody_types_shows_all_its_lines() {
         });
     });
 }
+
+#[test]
+fn what_a_plugin_says_while_somebody_types_a_command_is_no_list() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let mut window = window(&open(&editors.home).await, &pane).await;
+            let says = "for _, n in ipairs({ 1, 2, 3 }) do vim.api.nvim_echo({ { 'p' .. n } }, true, {}) end";
+            let command = format!("lua vim.defer_fn(function() {says} end, 300)");
+            window.command(&command).await;
+            window.press(&[":", "l", "e", "t"]).await;
+            sees(&mut window, "the last one", |s| {
+                last(s) == Some((Level::Info, "p3", 1)) && s.command_line().is_some()
+            })
+            .await;
+            window
+                .press(&["space", "g", ":", "x", "=", "1", "enter"])
+                .await;
+            window.settle().await;
+            assert!(first_row(window.screen()).ends_with("line 1"));
+        });
+    });
+}
+
+#[test]
+fn text_that_no_pane_shows_comes_back_from_its_note() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        let other = editors.edit("shop/b.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut right = window(&connection, &other).await;
+            right
+                .press(&["i", "m", "i", "n", "e", "space", "escape"])
+                .await;
+            right.command("close!").await;
+            let mut window = window(&connection, &pane).await;
+            sees(&mut window, "the note", |s| {
+                s.notes().0.iter().any(|note| note.hidden.is_some())
+            })
+            .await;
+            let hidden = window
+                .screen()
+                .notes()
+                .0
+                .iter()
+                .find_map(|note| note.hidden);
+            let shows = Typed::Show(hidden.unwrap());
+            window.input.send_whole(shows.encode()).await;
+            sees(&mut window, "the text", |s| first_row(s).contains("mine ")).await;
+        });
+    });
+}
+
+#[test]
+fn the_work_of_a_language_server_is_one_line_until_it_ends() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let mut window = window(&open(&editors.home).await, &pane).await;
+            let works = |kind: &str| {
+                let value = format!("{{ kind = '{kind}', title = 'Indexing', percentage = 40 }}");
+                let data =
+                    format!("{{ client_id = 1, params = {{ token = 1, value = {value} }} }}");
+                format!("lua vim.api.nvim_exec_autocmds('LspProgress', {{ data = {data} }})")
+            };
+            window.command(&works("begin")).await;
+            sees(&mut window, "the work", |s| {
+                let last = last(s);
+                last == Some((Level::Progress, "language server: Indexing\u{2026} 40%", 1))
+            })
+            .await;
+            window.command(&works("end")).await;
+            sees(&mut window, "nothing", |s| s.notes().0.is_empty()).await;
+        });
+    });
+}

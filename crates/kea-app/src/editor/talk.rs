@@ -4,7 +4,7 @@
 use kea_nvim::talk::{Answer, Level, Note, Notes, Question};
 use kea_term::Key;
 use rune::text::measure;
-use rune::{El, Tx, col, el, row, text};
+use rune::{Cursor, El, Tx, col, el, row, text};
 
 use crate::agent::DOT;
 use crate::draw::rgb;
@@ -374,12 +374,19 @@ impl Said {
                 .children(dot)
                 .child(says.grow(1.0).min_w(0.0).flex_basis(0.0))
                 .children(times);
-            lines.push(match hidden {
-                Some(buffer) => note.on_press(move |s: &mut Window, tx: &mut Tx| {
-                    s.show_hidden(id, buffer, tx);
-                }),
-                None => note,
-            });
+            lines.push(note);
+            if let Some(buffer) = hidden {
+                let action = text("Show it").font(theme.medium).color(rgb(theme.active));
+                let action = action
+                    .key(format!("show-{buffer}"))
+                    .role("button")
+                    // Under the text, right of the dot.
+                    .ml(DOT + SIDE)
+                    .cursor(Cursor::Pointer);
+                let shows = move |s: &mut Window, tx: &mut Tx| s.show_hidden(id, buffer, tx);
+                lines.push(action.on_press(shows));
+                height += theme.medium.line_height + GAP;
+            }
         }
         if missed > 0 {
             let says = format!("and {missed} more");
