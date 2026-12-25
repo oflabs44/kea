@@ -319,7 +319,10 @@ impl Terminal {
             (x - left) / w,
             (y - top) / h - self.drawn.get_mut().up as f32,
         );
-        let cell = (at.0.floor(), at.1.floor());
+        // Outside, it is the cell at the edge.
+        let (cols, rows) = self.drawn.get_mut().size;
+        let cell = |at: f32, count: u16| at.floor().clamp(0.0, f32::from(count.max(1) - 1));
+        let cell = (cell(at.0, cols), cell(at.1, rows));
         let is_there = std::mem::replace(&mut self.pointed, cell) == cell;
         if is_there && matches!(actions[..], [MouseAction::Move(_)]) {
             return;
@@ -1267,6 +1270,11 @@ mod tests {
         button(&mut back, Phase::Move, (1.6, 2.6), 1, false);
         button(&mut back, Phase::Move, (1.5, 3.5), 1, false);
         assert_eq!(heard(&mut back), "[<0;3;2M[<32;4;2M");
+        button(&mut back, Phase::Move, (80.0, -10.0), 1, false);
+        assert_eq!(heard(&mut back), "[<32;1;24M");
+        // At the edge, it is the same cell.
+        button(&mut back, Phase::Move, (85.0, -15.0), 1, false);
+        assert_eq!(heard(&mut back), "");
         button(&mut back, Phase::Up, (90.0, -20.0), 1, false);
         assert_eq!(heard(&mut back), "[<0;1;24m");
         // In the room beside the text, it is the nearest cell. Where this terminal ends, there is nobody.
