@@ -195,6 +195,7 @@ fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
             missing: Vec::new(),
         });
     }
+    sys::give_memory_back();
 }
 
 fn search(desk: &Desk, wanted: &Wanted) {
@@ -220,7 +221,7 @@ fn search(desk: &Desk, wanted: &Wanted) {
         // The last text, with what it found.
         let mut last: Option<(u64, Found)> = None;
         while let Some((query, turn, listing)) = desk.next(answered.as_ref(), look) {
-            if listing == Listing::Runs {
+            if listing == Listing::Runs && answered.is_some() {
                 look *= 2;
             }
             let is_new = list.add(std::mem::take(&mut *lock(&found)));

@@ -192,3 +192,13 @@ pub fn be_nice() {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
 }
+
+/// Gives the memory that nobody uses any more back to the system. The one of glibc keeps what a thread had,
+/// and each search has new threads.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: It takes a number, and changes nothing that anybody uses.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

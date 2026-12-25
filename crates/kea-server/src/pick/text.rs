@@ -29,8 +29,10 @@ const BEFORE: usize = 60;
 /// that it saw, such as a packed JavaScript file.
 const LONGEST_LINE: usize = 1 << 20;
 
-/// So often a window gets what a long search found until now.
-const TICK: Duration = Duration::from_millis(50);
+/// A window gets what a long search found after this time, then after twice as long, and so on up to
+/// [`TICK`].
+const FIRST_TICK: Duration = Duration::from_millis(10);
+const TICK: Duration = Duration::from_millis(80);
 
 /// A line, as somebody sees it.
 pub struct Line {
@@ -128,7 +130,9 @@ pub fn search(
             });
         }
         drop(runs);
-        while let Err(RecvTimeoutError::Timeout) = all_ended.recv_timeout(TICK) {
+        let mut tick = FIRST_TICK;
+        while let Err(RecvTimeoutError::Timeout) = all_ended.recv_timeout(tick) {
+            tick = TICK.min(tick * 2);
             // Before the lines, so that those of all files before it are there.
             let done = at.iter().map(|at| at.load(SeqCst)).min();
             let mut found = lock(&found);
