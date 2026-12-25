@@ -114,6 +114,8 @@ pub struct Search {
     missing: Vec<Text>,
     /// The chosen row, among all.
     at: usize,
+    /// It, and its place, because the wheel can leave it far behind the rows that are here.
+    kept: Option<(usize, PickRow)>,
     /// The row that was chosen before others came for the same text, and when that was.
     before: Option<(PickRow, f64)>,
     preview: Option<(At, Preview)>,
@@ -165,6 +167,7 @@ impl Search {
             of: None,
             missing: Vec::new(),
             at: 0,
+            kept: None,
             before: None,
             preview: None,
         };
@@ -211,6 +214,7 @@ impl Search {
                 }
             }
         }
+        self.keep();
         self.wants_preview(has_preview);
         let waits = matches!(self.far, Far::Waits | Far::Runs);
         let slow = match waits && now >= self.since + SLOW {
@@ -229,6 +233,7 @@ impl Search {
         }
         self.far = Far::Failed("This project is not there any more.".to_owned());
         (self.rows, self.first, self.total) = (Vec::new(), 0, 0);
+        self.kept = None;
         self.preview = None;
         true
     }
@@ -253,13 +258,13 @@ impl Search {
         if is_other && self.far == Far::Runs && picked.rows.is_empty() {
             return false;
         }
-        let chosen = self.row(self.at).cloned();
+        let chosen = self.picked().cloned();
         self.total = usize::try_from(picked.total).unwrap_or(usize::MAX);
         self.first = self.wants.borrow().first as usize;
         self.rows = picked.rows;
         self.of = Some(text);
         if is_other {
-            (self.at, self.before) = (0, None);
+            (self.at, self.kept, self.before) = (0, None, None);
             return true;
         }
         if let Some(chosen) = chosen {
@@ -283,11 +288,23 @@ impl Search {
         self.rows.get(at.checked_sub(self.first)?)
     }
 
+    fn keep(&mut self) {
+        if let Some(row) = self.row(self.at) {
+            self.kept = Some((self.at, row.clone()));
+        }
+    }
+
+    /// The chosen row. `None`: one went to it, and it is not here yet.
+    fn picked(&self) -> Option<&PickRow> {
+        let kept = self.kept.as_ref().filter(|(at, _)| *at == self.at);
+        self.row(self.at).or(kept.map(|(_, row)| row))
+    }
+
     /// What Enter opens: the row that the person saw.
     pub fn chosen(&self, now: f64) -> Option<&PickRow> {
         match &self.before {
             Some((row, changed)) if now < changed + UNSEEN => Some(row),
-            _ => self.row(self.at),
+            _ => self.picked(),
         }
     }
 
@@ -325,7 +342,7 @@ impl Search {
     }
 
     fn wants_preview(&self, has_preview: bool) {
-        let row = self.row(self.at).filter(|_| has_preview);
+        let row = self.picked().filter(|_| has_preview);
         let at = row.map(|row| At {
             file: row.file.clone(),
             line: row.line,
@@ -552,6 +569,12 @@ mod tests {
         assert_eq!(search.step(1), 0);
         assert_eq!(search.step(-1), 2);
         assert_eq!(search.step(-9), 0);
+        // The wheel went far away, and one can go on from the chosen row.
+        search.take(3.0, false, false);
+        (search.first, search.total) = (100, 200);
+        assert_eq!(enter(&search, 4.0), Some("new"));
+        search.step(1);
+        assert_eq!(enter(&search, 4.0), None);
     }
 
     #[test]

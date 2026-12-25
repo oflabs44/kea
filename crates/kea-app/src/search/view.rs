@@ -215,10 +215,8 @@ impl Search {
             return card;
         };
         // The rows are of the text from before for a moment, and so is the preview.
-        let row = self
-            .rows
-            .iter()
-            .find(|row| row.file == at.file && row.line == at.line);
+        let is_it = |row: &&PickRow| row.file == at.file && row.line == at.line;
+        let row = self.rows.iter().chain(self.picked()).find(is_it);
         let path = row.map(|row| row.detail.as_ref().unwrap_or(&row.text).clone());
         let path = from_end(&path.unwrap_or_default(), width - 2.0 * MARGIN, theme.font);
         let head = text(path).font(theme.font).color(rgb(theme.quiet));

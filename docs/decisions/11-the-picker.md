@@ -142,6 +142,17 @@ While other agents kept the PC about a quarter busy, a letter took up to 2 ms in
 
 What is left of the memory is mostly a list of files for each picker. A queue for searches would be no simpler, and one folder that does not answer would hold up all others.
 
+## The window
+
+Built on 25 December 2026. The panel of Kea has two more lists, `pick.files` and `pick.text`, and each is an action with a key that a person can change (`e` and `t` after the leader).
+
+- **The field is Kea's own,** so a letter shows at once, also over a slow line (1 to 2 ms on this PC, the same with 80 ms each way). The rows from before stay until new ones come.
+- **Enter opens the row that one saw.** When a better row comes less than 0.15 seconds before the key, it is still the one from before.
+- **It opens where the person works:** in the editor pane of the tab that had the keys last, or else in a new one. Ctrl+Enter always makes a new one. It goes through the queue of the editor's keys, because only a key ends Insert mode.
+- **The name of the file itself counts more** than its folders: 6 points when folder and name together have all words, and the name has the last one letter for letter. Without that condition, `terminla` found `terminal-landscape.jpg`. With 30 queries in two trees, 27 instead of 26 have their file in the first three, and none got worse. `timline next` went from place 23 into the first three.
+- **The preview is plain text.** The server reads at most 80 lines, one file at a time, and the list never waits for it. Colours without a second highlighter could come from the Neovim of the folder, which can parse a text without a window (`vim.treesitter.get_string_parser`). Not tried.
+- **After 2 seconds without an answer,** the panel says whether the disk or the line does not answer. One can type on, or close it.
+
 ## What it costs
 
 - Three settings of our own must stay right: no points for case, the shorter path first, and one typing error for each four letters. A test with the queries above guards them.

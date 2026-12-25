@@ -594,7 +594,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
 
 An editor pane shows one window of a Neovim. The worker starts that Neovim with `start_plain`, and it listens on `n<program>` in the folder of the worker. The server is its only client, always with `ext_multigrid`.
 
-- **`pane.edit`** opens `file` in a new pane beside `pane`, with the cursor at `line`. It uses the Neovim of the project's folder that the file is in (the deepest one), and starts it when none runs. Files outside of all folders share one Neovim, where each window has the folder of its file. It answers when Neovim shows the file. When that fails there is no pane. A file that is open already and has text that is not saved is shown as it is.
+- **`pane.edit`** opens `file` in a new pane beside `pane`, with the cursor at `line` and `column` (both from 1, in characters). With `reuse: true` it makes no new pane when the tab has one for the file: `pane` itself when it is empty, or else the editor pane of the same Neovim that had the keys last. What that one showed stays open in its Neovim, also with text that is not saved, and Ctrl+O leads back. While it asks something, it is refused with `no_answer`. It uses the Neovim of the project's folder that the file is in (the deepest one), and starts it when none runs. Files outside of all folders share one Neovim, where each window has the folder of its file. It answers when Neovim shows the file. When that fails there is no pane. A file that is open already and has text that is not saved is shown as it is.
 - **A folder with two names, by a link, has one Neovim.** The server compares the real paths, only to choose. The state has each file by the name that was given. Neovim has one text for both names.
 - **The Neovim is the first `nvim` on the `PATH` of the login environment**, version 0.12 or newer. An older one, or none, is refused with `command`, and the text says what was found and what is needed. Its setup, data, and state are apart from those of the terminal's Neovim: it starts with `NVIM_APPNAME=kea-<profile>/nvim`.
 - **Its setup waits for the server**, for at most 10 seconds, so that it runs with a window attached. A setup that asks a question leaves the pane there and is refused with `no_answer`: `pane.capture` shows the question in `waits`, and `pane.press` answers it.
@@ -1018,6 +1018,8 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 - **Limits:** 10 seconds for the list and for each search, 500,000 files, about 5,000 lines (the first ones, not the fastest), 256 bytes of `text` (the rest is cut off), and 32 pickers in one server, also those of commands: one more is refused with `no_room`. A project without a folder is refused with `folder`.
 
 **`pick.files` and `pick.text`** are the same search as one command, with the same rows in the same order. They wait until it is done. They take one of `project`, `folder`, and `pane`; the command line gives its own pane when none is there. When no folder is there, they are refused with `folder`.
+
+**`pick.preview`** gives a `file` around a `line`, for the place beside the list: `is` (`lines` or `binary`), `first` (the number of the first line), and `rows`, at most 80 lines of 240 characters. It opens nothing in an editor. When the disk does not answer for 2 seconds, it is refused with `no_answer`.
 
 ### Events
 
