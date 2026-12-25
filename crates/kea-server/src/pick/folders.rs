@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 use tokio::time::{timeout, timeout_at};
 
 use super::harmless;
@@ -28,6 +28,9 @@ const LINKS: Duration = Duration::from_millis(500);
 
 /// A thread waits for the disk, and one that does not answer keeps its thread. So there are not more than these.
 static PLACES: Semaphore = Semaphore::const_new(64);
+/// The same for the links. One dead link in the home folder keeps a thread at each look there, and must not take
+/// the places of the folders that answer. Without a place here, links do not show.
+static LINK_PLACES: Semaphore = Semaphore::const_new(64);
 
 pub struct Folders {
     /// The whole path of the folder that they are in.
@@ -51,13 +54,15 @@ pub async fn of(folder: PathBuf, home: &Path, all: bool) -> Result<Folders, Refu
         let why = "too many folders do not answer. Try again later";
         return refuse(Reason::NoRoom, why);
     };
+    let link_place = LINK_PLACES.try_acquire().ok();
     let (tell, mut told) = mpsc::unbounded_channel();
     // Not of the runtime: that would wait for it at the end of the server.
     let started = thread::Builder::new()
         .name("folders".to_owned())
         .spawn(move || {
-            let _place = place;
-            read(folder, all, |found| tell.send(found).is_ok());
+            read(folder, all, (place, link_place), |found| {
+                tell.send(found).is_ok()
+            });
         });
     if let Err(e) = started {
         return refuse(Reason::System, format!("cannot start a thread: {e}"));
@@ -104,12 +109,24 @@ enum Found {
 }
 
 /// `tell` gives whether somebody still listens.
-fn read(folder: PathBuf, all: bool, tell: impl Fn(Found) -> bool) {
+fn read(
+    folder: PathBuf,
+    all: bool,
+    (place, link_place): (SemaphorePermit, Option<SemaphorePermit>),
+    tell: impl Fn(Found) -> bool,
+) {
     let mut links = Vec::new();
     let found = match folders(folder, all, &mut links) {
-        Ok(folders) => Found::Folders(folders),
+        Ok(mut folders) => {
+            if link_place.is_none() && !links.is_empty() {
+                links.clear();
+                folders.is_cut = true;
+            }
+            Found::Folders(folders)
+        }
         Err(why) => Found::Not(why),
     };
+    drop(place);
     if !tell(found) {
         return;
     }
