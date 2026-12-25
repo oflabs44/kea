@@ -31,7 +31,7 @@ leader = "space"
 "p" = "tab.previous"
 "f" = "panel.open"
 "e" = "pick.files"
-"/" = "pick.text"
+"t" = "pick.text"
 "b" = "sidebar.toggle"
 "o" = "project.fold"
 

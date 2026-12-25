@@ -19,6 +19,7 @@ use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
 
 use crate::deaths::{self, Event, Takes};
+use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
 
@@ -458,9 +459,12 @@ impl Model {
         like: Option<Editor>,
         (command, root): (Text, Option<Text>),
         file: Text,
-        line: Option<u64>,
+        at: Option<At>,
     ) -> Result<(), Refusal> {
-        let window = Window::Opening { line };
+        let window = Window::Opening {
+            line: at.map(|(line, _)| line),
+            column: at.map(|(_, column)| column),
+        };
         let editor = match like {
             Some(like) => Editor {
                 file,

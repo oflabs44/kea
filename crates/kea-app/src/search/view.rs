@@ -65,7 +65,11 @@ impl Place {
 impl Search {
     /// How many there are, for the end of the field.
     pub fn count(&self) -> String {
-        if self.of.is_none() {
+        let is_unasked = self
+            .of
+            .as_ref()
+            .is_none_or(|text| self.source == PickSource::Text && text.trim().is_empty());
+        if is_unasked {
             return String::new();
         }
         let mut says = String::new();

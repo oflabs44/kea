@@ -279,7 +279,11 @@ fn a_picked_file_takes_the_editor_or_the_empty_pane_of_the_tab() {
             home.call(&args)["pane"].to_string()
         };
         // No editor is there yet.
-        let pane = pick("shop/a.txt", &[]);
+        let pane = pick("shop/a.txt", &["--line", "2", "--column", "3"]);
+        assert_eq!(
+            show(&pane)["cursor"],
+            json!({"line": 2, "column": 3, "byte": 3})
+        );
         assert!(![&editors.first, &shell].contains(&&pane));
         editors.press(&pane, &["i", "n", "e", "w"]);
         fs::write(home.path.join("shop/b.txt"), "one\n\tzwölf two\n").unwrap();

@@ -5,11 +5,11 @@
 use std::cmp::Reverse;
 
 use kea_client::{Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, TabId, Text};
-use kea_nvim::command::{CommandLine, Kind, List};
+use kea_nvim::command::{CommandLine, Kind, List, Source};
 use kea_nvim::talk::Answer;
 use rune::text::measure;
 use rune::{
-    El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
+    El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
 };
 
 use crate::agent::{self, Sign, word};
@@ -17,6 +17,7 @@ use crate::command::{Action, COMMANDS};
 use crate::draw::rgb;
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
+use crate::files;
 use crate::keys::{Typed, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
@@ -826,10 +827,15 @@ fn offer(list: &List, at: usize, says: &str, shows: &Shows) -> El {
         .role("option")
         .label(says.to_owned())
         .on_press(move |s: &mut Window, tx: &mut Tx| s.step_command(steps, tx));
-    let says = text(says.to_owned()).font(theme.text);
-    // The words stand under those of the command, right of its sign.
-    let says = says.color(rgb(theme.ink)).ml(shows.cell.0);
-    one_of(line, list.chosen == Some(at), theme).child(says.grow(1.0).min_w(0.0).truncate())
+    let name = says.to_owned();
+    let says = text(name.clone()).font(theme.text);
+    let sign = (list.source == Source::Files).then(|| icon(files::sign(&name), 16.0));
+    let says = says.color(rgb(theme.ink));
+    // Else the words stand under those of the command, right of its sign.
+    let says = says.ml(if sign.is_none() { shows.cell.0 } else { 0.0 });
+    let line = one_of(line, list.chosen == Some(at), theme);
+    let line = line.children(sign.map(|sign| el().size(20.0, 20.0).center().child(sign)));
+    line.child(says.grow(1.0).min_w(0.0).truncate())
 }
 
 /// The arrow keys, Page Up and Page Down, and Ctrl+N and Ctrl+P. A Mac gives the last two as text.

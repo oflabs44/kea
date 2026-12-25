@@ -1110,6 +1110,17 @@ local recalled
 -- In milliseconds. Such as `:e **/` in a large folder, which would hold up each key.
 local SLOW = 100
 
+-- Neovim says whether what it completes are files, so nobody has to guess it from the text. The window gives them signs.
+local of_files = { file = true, dir = true, file_in_path = true, dir_in_path = true }
+local offers_files = false
+local function tell_files()
+  local are_files = vim.fn.getcmdtype() == ':' and of_files[vim.fn.getcmdcompltype()] or false
+  if are_files ~= offers_files then
+    offers_files = are_files
+    pcall(vim.rpcnotify, channel, 'kea_files', are_files)
+  end
+end
+
 -- Neovim's own completion, as one types (`:help cmdline-autocompletion`). It inserts nothing before somebody
 -- chooses. With another 'wildmode' it would.
 local function complete()
@@ -1257,6 +1268,9 @@ local function type_soon()
     end
     if line == 'runs' then
       line = 'waits'
+      -- Once more: the server drops what comes before Neovim's own event.
+      offers_files = nil
+      tell_files()
       complete()
     elseif line == 'history' then
       -- The server drops what comes before Neovim's own event.
@@ -1407,6 +1421,7 @@ api.nvim_create_autocmd('CmdlineEnter', {
   callback = function()
     if vim.v.event.cmdlevel == 1 then
       line = 'runs'
+      offers_files = false
     end
     type_soon()
   end,
@@ -1416,6 +1431,7 @@ api.nvim_create_autocmd('CmdlineChanged', {
   callback = function()
     count_matches()
     if line ~= 'history' then
+      tell_files()
       complete()
     elseif vim.v.event.cmdlevel == 1 and not recalls[pressed] then
       find_history()

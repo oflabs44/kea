@@ -636,9 +636,9 @@ impl Editor {
         nvim.has_rows(Rows::Sent);
         for (pane, editor) in self.panes() {
             // Only a server that died in the middle leaves one.
-            if let Window::Opening { line } = editor.window {
+            if let Window::Opening { line, column } = editor.window {
                 let own_folder = editor.root.is_none();
-                let at = line.map(|line| (line, 1));
+                let at = line.map(|line| (line, column.unwrap_or(1)));
                 let _ = (self.show(&nvim, pane, editor.file, at, own_folder)).await;
             }
         }

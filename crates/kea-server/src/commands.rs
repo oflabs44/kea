@@ -2010,7 +2010,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
             }
         };
         let new = (command.clone(), root.clone());
-        model.put_editor(pane, like, new, args.file.clone(), args.line)?;
+        model.put_editor(pane, like, new, args.file.clone(), at)?;
         // A Neovim that runs has its worker already.
         let new_worker = match starts {
             true => Some(model.worker_for(pane, id)?),

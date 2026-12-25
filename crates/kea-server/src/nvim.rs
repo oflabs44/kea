@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use kea_nvim::command::{HISTORY, MATCHES, TYPES};
+use kea_nvim::command::{FILES, HISTORY, MATCHES, TYPES};
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
@@ -618,7 +618,8 @@ impl Shared {
                 drawn.events.push(event);
             }
             Message::Notice { name, args }
-                if [TYPES, HISTORY, MATCHES, PROGRESS, SECRET, REFUSES].contains(&&name[..]) =>
+                if [TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES]
+                    .contains(&&name[..]) =>
             {
                 let event = Value::Array(vec![name.into(), args.into()]);
                 let mut drawn = lock(&self.drawn);
