@@ -222,6 +222,7 @@ profile = "dev"
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
+| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
@@ -398,7 +399,7 @@ After a reboot, projects, tabs, layout, and folders come back from the saved sta
 
 ## 11. Settings and themes
 
-Nothing is hardcoded. Kea has defaults, and the settings override them. The file applies when it is saved. A bad file keeps the last good settings, and the error names the line.
+Nothing is hardcoded. Kea has defaults, and the settings override them. The file applies when it is saved. A bad file keeps the last good settings, and the error names the line. [The settings of the window](settings.md) has all that are built.
 
 ```toml
 theme = "paper"

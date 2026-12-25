@@ -3,6 +3,7 @@
 //!
 //! Adapted from Kea v1 (`src/term.rs` and the row drawing in `src/main.rs`, see `NOTICE.md`).
 
+use kea_client::look::CursorStyle;
 use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
 use rune::{Color, GridRow, Shape, Span, TextDecoration, TextStyle};
 
@@ -19,6 +20,8 @@ pub struct Look {
     pub cell: (f32, f32),
     /// Behind the rows. A cell with this background draws none.
     pub behind: Rgb,
+    /// How a cursor that is a block looks.
+    pub block: CursorStyle,
 }
 
 /// The cursor on a row: at this column, in this colour.
@@ -114,7 +117,7 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) ->
         let mut is_covered = false;
         if let Some(cursor) = cursor.filter(|c| (col..end).contains(&usize::from(c.col))) {
             match cursor.shape {
-                CursorShape::Block => {
+                CursorShape::Block if look.block == CursorStyle::Solid => {
                     style.color = match look.behind == cursor.color {
                         // Text on a background like the cursor would be gone.
                         true => style.background,
@@ -172,21 +175,38 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) ->
     }
     shape = blocks.draw(shape);
     if let Some((cursor, place, color)) = over {
-        shape = draw_cursor(shape, cursor, place, color);
+        shape = draw_cursor(shape, cursor, look.block, place, color);
     }
     row.shape(shape)
 }
 
-/// A cursor that does not cover its cell.
-fn draw_cursor(shape: Shape, cursor: CursorShape, [x, y, w, h]: [f32; 4], color: Color) -> Shape {
-    match cursor {
-        CursorShape::Bar => shape.rect([x, y, CURSOR_LINE, h], color),
-        CursorShape::Underline => shape.rect([x, y + h - CURSOR_LINE, w, CURSOR_LINE], color),
-        CursorShape::Hollow | CursorShape::Block => shape
+/// A cursor that does not cover its cell. `block`: what a block looks like, with the measures of Kea v1.
+fn draw_cursor(
+    shape: Shape,
+    cursor: CursorShape,
+    block: CursorStyle,
+    [x, y, w, h]: [f32; 4],
+    color: Color,
+) -> Shape {
+    let tint = |alpha| shape.clone().rect([x, y, w, h], color.alpha(alpha));
+    let around = |shape: Shape| {
+        shape
             .rect([x, y, w, LINE], color)
             .rect([x, y + h - LINE, w, LINE], color)
             .rect([x, y + LINE, LINE, h - 2.0 * LINE], color)
-            .rect([x + w - LINE, y + LINE, LINE, h - 2.0 * LINE], color),
+            .rect([x + w - LINE, y + LINE, LINE, h - 2.0 * LINE], color)
+    };
+    match cursor {
+        CursorShape::Block => match block {
+            CursorStyle::Soft => tint(0.42),
+            CursorStyle::Underline => tint(0.16).rect([x, y + h - 3.0, w, 3.0], color),
+            CursorStyle::Outline => around(tint(0.3)),
+            // It covers its cell, in `row`.
+            CursorStyle::Solid => shape,
+        },
+        CursorShape::Bar => shape.rect([x, y, CURSOR_LINE, h], color),
+        CursorShape::Underline => shape.rect([x, y + h - CURSOR_LINE, w, CURSOR_LINE], color),
+        CursorShape::Hollow => around(shape),
     }
 }
 
@@ -364,6 +384,7 @@ mod tests {
             font: TextStyle::new(14.0, 400.0),
             cell: (8.0, 20.0),
             behind: BEHIND,
+            block: CursorStyle::Solid,
         };
         let mut first = None;
         view.changed(|_, cells| first = Some(row(cells, cursor, &look, Shape::new())))

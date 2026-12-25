@@ -7,6 +7,7 @@ mod draw;
 mod earlier;
 mod editor;
 mod files;
+mod follow;
 mod footer;
 mod glide;
 mod keys;
@@ -47,6 +48,7 @@ Options:
   -h, --help        Show this help
 
 The keys are yours: 'keys.toml' in the folder of the profile's settings, such as ~/.config/kea-dev.
+Fonts, sizes, the cursor, and more are in 'settings.toml' there: see 'kea settings --help'.
 The window writes that file when it is not there. A change works when you save it.
 ";
 

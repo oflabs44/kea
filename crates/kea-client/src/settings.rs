@@ -1,26 +1,151 @@
-//! The settings file of a profile: the other machines, and the variables for every pane. The person writes it, so
-//! everything in it is checked here, and nothing that makes no sense is skipped.
+//! The settings file of a profile: how the window looks, the other machines, and the variables for every pane. The
+//! person writes it, so everything in it is checked here, and nothing that makes no sense is skipped.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use kea_protocol::text::{Environment, Text};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Profile;
+use crate::look::{
+    self, Bar, CurrentLine, Cursor, Font, ReduceMotion, Scroll, Setting, Terminal, UiFont,
+};
 use crate::machine::{From, Machine};
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    #[serde(default)]
+/// The whole file. What is not in it has its default. The variables can be secrets, so it has no `Debug`, and they
+/// are never written out.
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub line_height: f64,
+    pub current_line: CurrentLine,
+    pub reduce_motion: ReduceMotion,
+    pub font: Font,
+    pub ui_font: UiFont,
+    pub terminal: Terminal,
+    pub cursor: Cursor,
+    pub sidebar: Bar,
+    pub status_bar: Bar,
+    pub scroll: Scroll,
+    #[serde(skip_serializing)]
     machines: BTreeMap<String, Entry>,
-    #[serde(default)]
+    #[serde(skip_serializing)]
     env: Table,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            line_height: 1.618,
+            current_line: CurrentLine::All,
+            reduce_motion: ReduceMotion::System,
+            font: Font::default(),
+            ui_font: UiFont::default(),
+            terminal: Terminal::default(),
+            cursor: Cursor::default(),
+            sidebar: Bar::default(),
+            status_bar: Bar::default(),
+            scroll: Scroll::default(),
+            machines: BTreeMap::new(),
+            env: Table::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Those of the file. An error names it.
+    pub fn of(profile: &Profile) -> Result<Settings, String> {
+        of_file(profile, |text| Settings::read(text, profile))
+    }
+
+    /// The text of the file, with everything in it checked.
+    pub fn read(text: &str, profile: &Profile) -> Result<Settings, String> {
+        let settings = parse(text)?;
+        look::check(&settings, text)?;
+        table(text)?;
+        read(text, profile, Path::new(""))?;
+        Ok(settings)
+    }
+
+    pub fn has_machines(&self) -> bool {
+        !self.machines.is_empty()
+    }
+
+    /// Writes one setting into the file, and leaves all else in it as it is. A file that is wrong stays as it is.
+    pub fn set(profile: &Profile, setting: &Setting, word: &str) -> Result<(), String> {
+        let path = profile.settings()?;
+        let named = |why: String| format!("{}: {why}", path.display());
+        let failed = |e: io::Error| format!("cannot write {}: {e}", path.display());
+        let file = place(&path).map_err(failed)?;
+        // One after the other: agents can do this at the same time. The file itself is a new one each time.
+        let folder = File::open(file.parent().unwrap_or(&file)).map_err(failed)?;
+        folder.lock().map_err(failed)?;
+
+        let old = text_of(&file).map_err(failed)?;
+        let was = Settings::read(&old, profile).map_err(named)?;
+        let new = setting.put(&old, word).map_err(named)?;
+        // In a table without a header of its own, the new line can be wrong, or be another setting.
+        let is_right = |is: Settings| {
+            let mut others = look::ALL.iter().filter(|other| other.name != setting.name);
+            others.all(|other| other.of(&is) == other.of(&was))
+        };
+        if !Settings::read(&new, profile).is_ok_and(is_right) {
+            let name = setting.name;
+            return Err(named(format!(
+                "there is no place for one more line in its table. Write {name} there yourself"
+            )));
+        }
+        write(&file, &old, &new).map_err(failed)
+    }
+}
+
+/// Where the file is, or will be. A link stays one: the file can be in a folder with others of the person.
+fn place(path: &Path) -> io::Result<PathBuf> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    match fs::canonicalize(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => match path.is_symlink() {
+            true => Err(io::Error::other("it is a link to a file that is not there")),
+            false => Ok(path.to_owned()),
+        },
+        file => file,
+    }
+}
+
+/// The new text takes the place of the old one at once, so nobody reads a half of it and none is lost.
+fn write(path: &Path, old: &str, text: &str) -> io::Result<()> {
+    let new = path.with_extension(format!("toml.{}", std::process::id()));
+    let mut file = File::create_new(&new)?;
+    let written = (|| {
+        if let Ok(old) = fs::metadata(path) {
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        // An editor does not wait for this.
+        if text_of(path)? != old {
+            return Err(io::Error::other("it changed just now. Try again"));
+        }
+        fs::rename(&new, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
+}
+
+/// A file that is not there is an empty one.
+fn text_of(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        text => text,
+    }
 }
 
 /// Variables by their names. Kea does not know what they are for.
@@ -57,17 +182,13 @@ pub fn machines(profile: &Profile) -> Result<Vec<Machine>, String> {
     of_file(profile, |text| read(text, profile, &known))
 }
 
-/// An error names the file. One that is not there is an empty one.
+/// An error names the file.
 fn of_file<T>(
     profile: &Profile,
     read: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, String> {
     let path = profile.settings()?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
+    let text = text_of(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     read(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
@@ -110,8 +231,17 @@ fn parse(text: &str) -> Result<Settings, String> {
         let why = match e.message() {
             why if why.starts_with("invalid type") || why.starts_with("invalid value") => {
                 let expected = why.rsplit_once(", expected ").map(|(_, what)| what);
-                format!("expected {}", expected.unwrap_or("something else"))
+                // The words of `serde` for a number and a table are those of Rust.
+                let expected = match expected {
+                    Some("f64") => "a number",
+                    Some(what) if what.starts_with("struct ") => "a table",
+                    Some(what) => what,
+                    None => "something else",
+                };
+                format!("expected {expected}")
             }
+            // One of several words.
+            "wanted string or table" => "expected a string".to_owned(),
             why => why.to_owned(),
         };
         line.unwrap_or_default() + &why
@@ -286,6 +416,137 @@ mod tests {
         ] {
             let why = read(text).err().unwrap_or_else(|| panic!("{text}"));
             assert!(why.contains(names), "{text}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_settings_of_the_window_are_checked_and_an_error_says_what_can_be_there() {
+        let read = |text: &str| Settings::read(text, &Profile::named("dev").unwrap());
+        for (text, says) in [
+            (
+                "\n[font]\nsize = 100",
+                "line 3: font.size must be a number from 6 to 72",
+            ),
+            (
+                "line_height = nan",
+                "line 1: line_height must be a number from 1 to 3",
+            ),
+            ("font.family = ' '", "line 1: font.family must be a font"),
+            (
+                "[cursor]\nstyle = 'round'",
+                "line 2: unknown variant `round`, expected one of `solid`",
+            ),
+            ("[cursor]\nblink = 1", "line 2: expected a boolean"),
+            ("[cursor]\nstyle = 1", "line 2: expected a string"),
+            ("line_height = '2'", "line 1: expected a number"),
+            ("font = 14", "line 1: expected a table"),
+            (
+                "ui_font.size = 19",
+                "line 1: ui_font.size must be a number from 6 to 18",
+            ),
+            ("[font]\nsise = 14", "line 2: unknown field `sise`"),
+            ("[machines.pc]\naddresses = []", "machines.pc.addresses"),
+        ] {
+            let why = read(text).err().unwrap_or_else(|| panic!("{text}"));
+            assert!(why.starts_with(says), "{text}: {why}");
+        }
+        let settings = read("[font]\nsize = 16\n[env]\nKEY = 'xyzzy'").unwrap();
+        assert_eq!((settings.font.size, settings.font.weight), (16.0, 400.0));
+        assert!(!serde_json::to_string(&settings).unwrap().contains("xyzzy"));
+    }
+
+    #[test]
+    fn every_setting_is_in_the_list_and_takes_its_default() {
+        let all = serde_json::to_value(Settings::default()).unwrap();
+        let names = all
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(name, value)| match value {
+                serde_json::Value::Object(table) => {
+                    table.keys().map(|key| format!("{name}.{key}")).collect()
+                }
+                _ => vec![name.clone()],
+            });
+        let mut names: Vec<_> = names.collect();
+        let mut listed: Vec<_> = look::ALL.iter().map(|setting| setting.name).collect();
+        names.sort();
+        listed.sort();
+        assert_eq!(names, listed);
+        for setting in look::ALL {
+            let words = match &setting.takes {
+                look::Takes::One(names) => names.iter().map(|name| (*name).to_owned()).collect(),
+                _ => match setting.of(&Settings::default()) {
+                    serde_json::Value::String(text) => vec![text],
+                    value => vec![value.to_string()],
+                },
+            };
+            for word in words {
+                let text = setting.put("", &word).unwrap();
+                let read = Settings::read(&text, &Profile::named("dev").unwrap());
+                assert!(read.is_ok(), "{text}: {:?}", read.err());
+            }
+        }
+    }
+
+    #[test]
+    fn the_documented_file_has_every_default() {
+        let docs = include_str!("../../../docs/settings.md");
+        let file = docs.split("```toml\n").nth(1).unwrap();
+        let file = file.split("```").next().unwrap();
+        let read = Settings::read(file, &Profile::named("dev").unwrap()).unwrap();
+        let json = |settings: &Settings| serde_json::to_value(settings).unwrap();
+        assert_eq!(json(&read), json(&Settings::default()));
+        let has = |s: &&look::Setting| {
+            let key = s.name.rsplit('.').next().unwrap();
+            file.contains(&format!("\n{key} = "))
+        };
+        assert_eq!(look::ALL.iter().filter(has).count(), look::ALL.len());
+    }
+
+    #[test]
+    fn one_setting_changes_and_the_rest_of_the_file_stays() {
+        let set = |text: &str, name: &str, word: &str| {
+            Setting::named(name).unwrap().put(text, word).unwrap()
+        };
+        let mine = "# Mine.\n[env]\nKEY = 'a' # secret\n\n[font] # code\nsize = 16  # large\n";
+        assert_eq!(set(mine, "font.size", "15.5"), mine.replace("16", "15.5"));
+        assert_eq!(
+            set(mine, "font.family", "Iosevka, \"X\""),
+            mine.replace("# code\n", "# code\nfamily = \"Iosevka, \\\"X\\\"\"\n")
+        );
+        assert_eq!(
+            set(mine, "cursor.blink", "true"),
+            format!("{mine}\n[cursor]\nblink = true\n")
+        );
+        let first = set(mine, "line_height", "1.5");
+        assert_eq!(first, format!("line_height = 1.5\n{mine}"));
+        assert_eq!(
+            set(&first, "current_line", "line"),
+            format!("line_height = 1.5\ncurrent_line = \"line\"\n{mine}")
+        );
+        // The line ends of Windows, and the mark that some of its editors write first.
+        assert_eq!(
+            set("\u{feff}[font]\r\n", "font.size", "14"),
+            "\u{feff}[font]\r\nsize = 14\r\n"
+        );
+        assert_eq!(
+            set("\u{feff}[font]\r\n", "line_height", "1.5"),
+            "\u{feff}line_height = 1.5\r\n[font]\r\n"
+        );
+        assert_eq!(set("[font]", "font.size", "14"), "[font]\nsize = 14\n");
+        assert_eq!(set("", "font.size", "14"), "[font]\nsize = 14\n");
+        for (name, word) in [
+            ("font.size", "100"),
+            ("font.size", "nan"),
+            ("cursor.blink", "yes"),
+            ("cursor.style", "round"),
+            ("font.family", ""),
+        ] {
+            assert!(
+                Setting::named(name).unwrap().put(mine, word).is_err(),
+                "{word}"
+            );
         }
     }
 
