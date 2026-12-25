@@ -124,9 +124,11 @@ impl Home {
         // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
         // machine whose `/tmp` is full, and must be as short.
         let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
+        // Neovim says a file by its real path, and on macOS `/tmp` is a link.
+        let root = fs::canonicalize(root).unwrap();
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let path = PathBuf::from(format!("{root}/kea-s{}-{count}", std::process::id()));
+            let path = root.join(format!("kea-s{}-{count}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => {
                     let profile = profile(count);

@@ -454,6 +454,46 @@ fn a_claude_of_another_project_hears_nothing_of_this_one() {
     });
 }
 
+/// Such as `~/work` for a folder on another disk. Neovim says the real path, and the project has the link.
+#[test]
+fn a_project_behind_a_link_is_the_same_for_the_picker_the_agents_and_claude() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    fs::create_dir(home.path.join(".claude")).unwrap();
+    let disk = home.path.join("disk");
+    fs::create_dir(&disk).unwrap();
+    for name in ["a.txt", "z.txt"] {
+        fs::write(disk.join(name), "line 1\nline 2\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&disk, home.path.join("work")).unwrap();
+    home.run(&["project", "new", "work", "--folder", "work"]);
+    let terminal = home.run(&["tab", "new", "work", "--", "sleep", "1000"])["pane"]
+        .as_u64()
+        .unwrap();
+    let way = way(home);
+    let is_z = |file: &Value| {
+        let real = fs::canonicalize(file.as_str().unwrap()).unwrap();
+        assert_eq!(real, disk.join("z.txt"), "{file}");
+    };
+    block_on(async {
+        let mut claude = Claude::starts(&way, process(home, terminal)).await;
+        claude.sees(Path::new(""), None, "").await;
+        let first = terminal.to_string();
+        let pane = home.run(&["edit", &first, "work/z.txt"])["pane"].to_string();
+        let connection = crate::streams::open(home).await;
+        let room = Some(crate::pictures::room((60, 20), (100, 30)));
+        let mut person = crate::pictures::Window::attach(&connection, &pane, room).await;
+        person.does(&["V"]).await;
+        let shown = home.run(&["editor", "show"]);
+        is_z(&shown["editor"]["file"]);
+        // The open file is the first one.
+        let picked = home.run(&["pick", "files", "", "--project", "work"]);
+        is_z(&picked["rows"][0]["file"]);
+        let file = PathBuf::from(shown["editor"]["file"].as_str().unwrap());
+        claude.sees(&file, Some((0, 1)), "line 1").await;
+    });
+}
+
 #[test]
 fn claude_hears_what_the_language_servers_know_and_never_that_nothing_is_wrong_when_nobody_knows() {
     on_each(|folder| {
