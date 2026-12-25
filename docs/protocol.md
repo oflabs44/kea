@@ -530,7 +530,7 @@ A connection to a server of the same machine does not come back: there, a lost s
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
-| `stream.earlier` | `stream`, `picture`, `skip`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more` |
+| `stream.earlier` | `stream`, `picture`, `part`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more` |
 | `editor.attach` | `stream`, `pane`, and `room`, optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
 
 **A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
@@ -785,17 +785,17 @@ A client that takes nothing at all from its connection gets no answers either: t
 | Field | What |
 | --- | --- |
 | `picture` | Which picture of the stream: the first `stream.screen` is 1 |
-| `skip` | How many rows right above that picture the client has already, from the answers before |
+| `part` | Which part: 0 is right above the picture, 1 right above part 0, and so on. One that came can be asked for again. Then the next one is above the new answer |
 | `rows` | The most that it wants now |
 
-The answer has `rows`, how many came; `output`, which writes them into an empty terminal of `cols` columns, the oldest first, with their colours; and `more`, how many older ones the server still has above these (0: none). So `skip`, `rows`, and `more` together are all rows before the picture, and a scroll bar has its right size from the first answer on.
+The answer has `rows`, how many came; `output`, which writes them into an empty terminal of `cols` columns, the oldest first, with their colours; and `more`, how many older ones the server still has above these (0: none). So the `rows` of all parts and the last `more` together are all rows before the picture, and a scroll bar has its right size from the first answer on.
 
 - **At most 500 rows and 64 KiB of output are in one answer,** whatever the client asks for. When the rows are longer, fewer come. One row that alone is longer comes as plain text, and cut there. So nothing waits long behind it: 64 KiB take a quarter of a second at 2 Mbit/s.
-- **The place stays right while the program writes.** The server marks the last row before each picture, and the mark moves with it, also when a new size wraps the rows in another way. So `skip` counts from the picture, and never from the screen of now.
-- **At a new size, drop them and ask again** with `skip` 0. An answer with other `cols` than the terminal has is from before the new size.
+- **The place stays right while the program writes.** The server marks the text right before the picture and before each part, and the mark moves with it, also when a new size wraps the rows in another way. So the next part ends where the last one begins, at every size.
+- **At a new size, keep them and wrap them again,** as the screen does. A part begins with the begin of a line (when one line alone has more rows than a part, it does not). An answer with other `cols` than the terminal has is from before the new size: write it into a terminal of that width, and then give that one the new size. Its `more` counts rows of the old width.
 - **`more` is 0 and nothing comes** when the program cleared them (`ESC [ 3 J`, as `clear` does), or when they were older than the 10,000 rows that the server keeps. The client cannot see this for rows that it holds. The window drops them when nobody looks at them and the program writes something. It also drops them when its own screen has dropped the row below them, because then lines are missing between the two.
 - **`more` can get smaller than the client expects,** when the server drops its oldest rows between two answers. The newest answer is right, and the scroll bar of the window takes it at the next move of the text. Output moves the bar only then too.
-- **`no_screen`** refuses it for a picture that is not the last one, while a full-screen program covers the rows, and for a picture that began under such a program. In the last case, ask for a new picture (`stream.show`) when the program is gone.
+- **`no_screen`** refuses it for a picture that is not the last one, while a full-screen program covers the rows, for a picture that began under such a program, and for a `part` without the one before it. When it began under such a program, ask for a new picture (`stream.show`) when the program is gone.
 - **After a restart of the server,** there is what [the worker kept](#pictures-for-the-next-server): up to 10,000 rows, or none when the picture with them did not fit in a frame.
 - An older server refuses the method with `unknown_message`. Then a window can scroll back only to its first picture.
 

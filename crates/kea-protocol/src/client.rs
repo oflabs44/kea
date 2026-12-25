@@ -185,8 +185,8 @@ pub enum Ask {
         stream: StreamId,
         /// Which picture: the first [`Event::Screen`] of the stream is 1.
         picture: u64,
-        /// The rows right before the picture that the client has from the answers before.
-        skip: u64,
+        /// Which part: 0 is right before the picture, and each other one right before the one with the number before.
+        part: u64,
         /// The most rows that it wants now. More than [`EARLIER_ROWS`] count as so many.
         rows: u64,
     },

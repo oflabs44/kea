@@ -118,7 +118,7 @@ impl Shown {
     pub fn place(&self) -> Result<[u64; 3], kea_term::Error> {
         let [above, shown, all] = self.screen.place()?;
         let (rows, up) = (self.earlier.rows() as u64, self.earlier.up as u64);
-        let older = self.earlier.older;
+        let older = self.earlier.older.unwrap_or(0);
         Ok([older + above + rows - up, shown, older + all + rows])
     }
 
@@ -144,12 +144,36 @@ impl Shown {
         self.screen.scroll_to_end()
     }
 
-    /// The answer for earlier rows. Not when a new picture or a new size made it one of before. `older`: so many
-    /// the server still has.
-    pub fn came(&mut self, part: Option<Part>, older: u64) -> Result<(), kea_term::Error> {
+    /// The pane has a new size. The text that one reads stays where it is.
+    pub fn resize(&mut self, size: Size) -> Result<(), kea_term::Error> {
+        let (cols, rows) = (size.cols.get(), size.rows.get());
+        // The server answers here too.
+        let cell = (size.cell_width, size.cell_height);
+        let _answers = self.screen.resize(cols, rows, cell)?;
+        self.earlier.resize((cols, rows))?;
+        self.drop_cut();
+        Ok(())
+    }
+
+    /// Without the rows between them and the screen, the earlier ones go.
+    fn drop_cut(&mut self) {
+        if self.earlier.is_cut() {
+            self.earlier = Earlier::new(More::Open);
+        }
+    }
+
+    /// The answer for earlier rows. Not when a new picture made it one of before. `older`: so many the server still
+    /// has, at a width of `cols`.
+    pub fn came(
+        &mut self,
+        part: Option<Part>,
+        older: u64,
+        cols: u16,
+    ) -> Result<(), kea_term::Error> {
         if let More::Asked(_) = self.earlier.more {
             // No server keeps so many. So the sums with it are safe.
-            self.earlier.older = older.min(u32::MAX.into());
+            let is_right = older == 0 || self.screen.size()?.0 == cols;
+            self.earlier.older = is_right.then(|| older.min(u32::MAX.into()));
             self.earlier.more = match older {
                 0 => More::Over,
                 _ => More::Open,
@@ -224,9 +248,7 @@ impl Shown {
             };
             was_held = is_held;
         }
-        if self.earlier.is_cut() {
-            self.earlier = Earlier::new(More::Open);
-        }
+        self.drop_cut();
         Ok(())
     }
 }
@@ -596,12 +618,7 @@ async fn read(
                 }
             }
             Some(Ok(News::Size(size))) => {
-                let cell = (size.cell_width, size.cell_height);
-                // The server answers here too.
-                let _answers = (shown.screen).resize(size.cols.get(), size.rows.get(), cell)?;
-                if shown.earlier.more != More::Covered {
-                    shown.earlier = Earlier::new(More::Open);
-                }
+                shown.resize(size)?;
             }
             Some(Ok(News::Ended(exit))) => {
                 return Ok(Stop::Over(match exit {
@@ -649,25 +666,21 @@ async fn look_back(
 ) -> kea_term::Error {
     loop {
         asks.notified().await;
-        let (picture, skip) = {
+        let (picture, count) = {
             let shown = lock(shown);
-            (shown.pictures, shown.earlier.rows())
+            (shown.pictures, shown.earlier.count())
         };
-        let came = before.next(picture, skip as u64).await;
-        let size = lock(shown).view.size();
-        let (part, older) = match came {
-            Ok(came) => match size.and_then(|size| Part::new(&came, size, colors)) {
-                Ok(Some(part)) => (Some(part), came.more),
-                // None came. Or the pane gets a new size, and one side has it already: the next answer fits.
-                Ok(None) => (None, came.rows.saturating_add(came.more)),
+        let (part, older, cols) = match before.next(picture, count as u64).await {
+            Ok(came) => match Part::new(&came, colors) {
+                Ok(part) => (part, came.more, came.cols.get()),
                 Err(e) => return e,
             },
             // An older server does not know the question. Else the next picture opens it again.
-            Err(_) => (None, 0),
+            Err(_) => (None, 0, 0),
         };
         let mut shown = lock(shown);
-        if (shown.pictures, shown.earlier.rows()) == (picture, skip) {
-            if let Err(e) = shown.came(part, older) {
+        if (shown.pictures, shown.earlier.count()) == (picture, count) {
+            if let Err(e) = shown.came(part, older, cols) {
                 return e;
             }
             drop(shown);

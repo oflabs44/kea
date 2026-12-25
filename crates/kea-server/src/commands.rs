@@ -961,11 +961,11 @@ pub async fn earlier(
     core: &Core,
     stream: Option<Arc<Stream>>,
     picture: u64,
-    skip: u64,
+    part: u64,
     rows: u64,
 ) -> Result<Earlier, Refusal> {
     let gone = || {
-        let why = "this stream has no such picture of a terminal now, or a full-screen program covers its rows";
+        let why = "this stream has no such picture of a terminal now, or no such part, or a full-screen program covers its rows";
         Refusal::new(Reason::NoScreen, why)
     };
     let stream = stream.ok_or_else(gone)?;
@@ -974,7 +974,7 @@ pub async fn earlier(
     };
     let wanted = engine::Wanted {
         picture,
-        skip: usize::try_from(skip).unwrap_or(usize::MAX),
+        part: usize::try_from(part).unwrap_or(usize::MAX),
         rows: rows.min(EARLIER_ROWS) as usize,
         stream: stream.clone(),
     };
@@ -985,6 +985,7 @@ pub async fn earlier(
         rows,
         output,
         more,
+        ..
     } = read.ok_or_else(gone)?;
     Ok(Earlier {
         cols: NonZeroU16::new(cols).ok_or_else(gone)?,

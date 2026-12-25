@@ -116,13 +116,13 @@ pub struct Before {
 }
 
 impl Before {
-    /// The next part. `picture`: the number of a [`News::Screen`] of this stream, from 1. `skip`: the rows of
-    /// the parts before it.
-    pub async fn next(&self, picture: u64, skip: u64) -> Result<Earlier, Error> {
+    /// One part. `picture`: the number of a [`News::Screen`] of this stream, from 1. `part`: how many parts of it
+    /// came before this one.
+    pub async fn next(&self, picture: u64, part: u64) -> Result<Earlier, Error> {
         let ask = Ask::Earlier {
             stream: self.open.id,
             picture,
-            skip,
+            part,
             rows: EARLIER_ROWS,
         };
         let (answer, answered) = oneshot::channel();
