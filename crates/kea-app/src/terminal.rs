@@ -245,7 +245,7 @@ impl Terminal {
             self.pane.tell(Tell::Failed(e.to_string()));
         }
         if lines != 0 {
-            drawn.glide.scrolled(lines, out, now);
+            drawn.glide.scrolled(lines, out, true, now);
             let part = Part {
                 before: to,
                 shown: visible,

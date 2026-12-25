@@ -68,8 +68,6 @@ vim.o.number = true
 vim.o.cursorline = true
 vim.o.signcolumn = 'yes'
 vim.o.scrolloff = 8
--- By a row of a wrapped line, not by all of its rows: the text follows the finger on a trackpad.
-vim.o.smoothscroll = true
 vim.o.linebreak = true
 vim.o.breakindent = true
 
