@@ -195,8 +195,8 @@ pub struct Earlier {
     pub rows: usize,
     /// For a new terminal of that width: it writes these rows and nothing else.
     pub output: Vec<u8>,
-    /// There are older ones.
-    pub more: bool,
+    /// How many older ones there are.
+    pub more: usize,
 }
 
 /// How much a picture has.
@@ -427,7 +427,7 @@ impl Screen {
             cols,
             rows: count,
             output,
-            more: count < end,
+            more: end - count,
         }))
     }
 
@@ -1526,7 +1526,7 @@ mod tests {
                 assert_eq!(rows.len(), part.rows, "{rows:?}");
                 parts.push(rows);
             }
-            if !part.more {
+            if part.more == 0 {
                 return parts.into_iter().rev().flatten().collect();
             }
         }
@@ -1615,7 +1615,7 @@ mod tests {
             look(&screen.terminal, before - 60)
         );
         assert_eq!(again.terminal.colors(), screen.terminal.colors());
-        assert_eq!((part.rows, part.more), (60, true));
+        assert_eq!((part.rows, part.more), (60, before as usize - 60));
         let small = screen.earlier(&mark, 0, 60, 300).unwrap().unwrap();
         assert!(small.output.len() <= 300 && (1..60).contains(&small.rows));
         // One row with more than that comes without its colours, and the rows before it can be read.
@@ -1626,7 +1626,8 @@ mod tests {
         let after = screen.mark().unwrap();
         let long = screen.earlier(&after, 1, 1, 80).unwrap().unwrap();
         assert_eq!((&long.output[..], long.rows), ("1日2日3日".as_bytes(), 1));
-        assert!(long.more);
+        // 40 times a line of two rows and one of one row, and two empty ones.
+        assert_eq!(long.more, 40 * 3 + 2);
         screen.write(b"\x1b[?1049h");
         assert_eq!(screen.earlier(&mark, 0, 60, 300), Ok(None));
         assert!(matches!(screen.mark(), Ok(Mark::Covered)));

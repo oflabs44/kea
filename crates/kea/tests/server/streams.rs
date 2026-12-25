@@ -326,7 +326,7 @@ pub async fn earlier(view: &View) -> Vec<String> {
             parts.push([shown.before.unwrap(), shown.screen].concat());
             assert_eq!(parts.last().unwrap().len() as u64, part.rows);
         }
-        if !part.more {
+        if part.more == 0 {
             return parts.into_iter().rev().flatten().collect();
         }
     }
@@ -363,9 +363,11 @@ fn a_client_gets_the_rows_from_before_its_picture_in_parts() {
         // Never more than asked, whatever a client asks for.
         let before = view.output.before();
         let far = before.next(1, 4970).await.unwrap();
-        assert_eq!((far.rows, far.more), (7, false));
+        assert_eq!((far.rows, far.more), (7, 0));
+        let first = before.next(1, 0).await.unwrap();
+        assert_eq!(first.rows + first.more, 4977);
         let beyond = before.next(1, u64::MAX).await.unwrap();
-        assert_eq!((beyond.rows, beyond.more), (0, false));
+        assert_eq!((beyond.rows, beyond.more), (0, 0));
         for picture in [0, 2, u64::MAX] {
             let refused = before.next(picture, 0).await;
             assert!(matches!(refused, Err(Error::Refused(r)) if r.reason == Reason::NoScreen));

@@ -780,7 +780,7 @@ A client that takes nothing at all from its connection gets no answers either: t
 
 #### Earlier rows
 
-**`stream.earlier` gives the rows from before a picture**, in parts, from the newest. So a slow link carries them only when somebody scrolls back. The window asks when a person first does that, and then whenever fewer than 500 rows are left above those that show.
+**`stream.earlier` gives the rows from before a picture**, in parts, from the newest. So a slow link carries them only when somebody scrolls back. The window asks when a person first does that, also when it has many rows of its own, and then whenever fewer than 500 rows are left above those that show.
 
 | Field | What |
 | --- | --- |
@@ -788,12 +788,13 @@ A client that takes nothing at all from its connection gets no answers either: t
 | `skip` | How many rows right above that picture the client has already, from the answers before |
 | `rows` | The most that it wants now |
 
-The answer has `rows`, how many came; `output`, which writes them into an empty terminal of `cols` columns, the oldest first, with their colours; and `more`, whether there are older ones.
+The answer has `rows`, how many came; `output`, which writes them into an empty terminal of `cols` columns, the oldest first, with their colours; and `more`, how many older ones the server still has above these (0: none). So `skip`, `rows`, and `more` together are all rows before the picture, and a scroll bar has its right size from the first answer on.
 
 - **At most 500 rows and 64 KiB of output are in one answer,** whatever the client asks for. When the rows are longer, fewer come. One row that alone is longer comes as plain text, and cut there. So nothing waits long behind it: 64 KiB take a quarter of a second at 2 Mbit/s.
 - **The place stays right while the program writes.** The server marks the last row before each picture, and the mark moves with it, also when a new size wraps the rows in another way. So `skip` counts from the picture, and never from the screen of now.
 - **At a new size, drop them and ask again** with `skip` 0. An answer with other `cols` than the terminal has is from before the new size.
-- **`more` is false and nothing comes** when the program cleared them (`ESC [ 3 J`, as `clear` does), or when they were older than the 10,000 rows that the server keeps. The client cannot see this for rows that it holds. The window drops them when nobody looks at them and the program writes something. It also drops them when its own screen has dropped the row below them, because then lines are missing between the two.
+- **`more` is 0 and nothing comes** when the program cleared them (`ESC [ 3 J`, as `clear` does), or when they were older than the 10,000 rows that the server keeps. The client cannot see this for rows that it holds. The window drops them when nobody looks at them and the program writes something. It also drops them when its own screen has dropped the row below them, because then lines are missing between the two.
+- **`more` can get smaller than the client expects,** when the server drops its oldest rows between two answers. The newest answer is right, and the scroll bar of the window takes it at the next move of the text. Output moves the bar only then too.
 - **`no_screen`** refuses it for a picture that is not the last one, while a full-screen program covers the rows, and for a picture that began under such a program. In the last case, ask for a new picture (`stream.show`) when the program is gone.
 - **After a restart of the server,** there is what [the worker kept](#pictures-for-the-next-server): up to 10,000 rows, or none when the picture with them did not fit in a frame.
 - An older server refuses the method with `unknown_message`. Then a window can scroll back only to its first picture.

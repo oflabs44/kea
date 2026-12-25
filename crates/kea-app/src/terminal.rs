@@ -232,6 +232,7 @@ impl Terminal {
             self.pane.ask_ahead(&mut shown);
         }
         let waits = rows < 0 && shown.earlier.waits();
+        let is_counting = shown.earlier.is_counting();
         let count = lines.unsigned_abs() as usize;
         let all_rows = drawn.rows.len();
         let out = match lines > 0 {
@@ -246,6 +247,9 @@ impl Terminal {
         }
         if lines != 0 {
             drawn.glide.scrolled(lines, out, true, now);
+        }
+        // Before the count is here, the bar would have another size than right after it.
+        if lines != 0 && !is_counting {
             let part = Part {
                 before: to,
                 shown: visible,
@@ -491,11 +495,10 @@ mod tests {
                 cols: 80.try_into().unwrap(),
                 rows: rows.len() as u64,
                 output: rows.join("\r\n"),
-                more: begin > 0,
+                more: begin as u64,
             };
             let part = Part::new(&came, (80, 24), &Theme::default().terminal()).unwrap();
-            let more = if came.more { More::Open } else { More::Over };
-            shown.came(part, more).unwrap();
+            shown.came(part, came.more).unwrap();
         }
 
         /// Draws the next frame. Gives the line at the upper edge, with the part of it that is out of view, and whether
@@ -543,6 +546,35 @@ mod tests {
             // Only for the first part, and the frames that the text is behind the hand.
             assert!(waited <= late + 5, "{waited} frames");
             assert!(!back.frame().1, "no frames at rest");
+        }
+    }
+
+    #[test]
+    fn the_scroll_bar_goes_with_the_text_alone_when_parts_come() {
+        // The window has no row above the screen, or more than those at which it asks for the next part.
+        for (own, late) in [(0, 1), (0, 20), (600, 1), (600, 20)] {
+            let mut back = Back::new(1000, late);
+            for n in 0..own {
+                back.writes(&format!("\r\n{}", 1024 + n));
+            }
+            back.terminal.take();
+            back.finger(0.0, GesturePhase::Began);
+            let mut seen = 0;
+            for _ in 0..1000 {
+                back.finger(HEIGHT * 2.0, GesturePhase::Moved);
+                let (line, _) = back.frame();
+                let behind = back.terminal.drawn.get_mut().glide.behind();
+                let (top, size) = back.terminal.bar.place(-behind);
+                if size == 0.0 {
+                    continue;
+                }
+                seen += 1;
+                let want = (480.0 - 28.0) * line / (1000 + own) as f64;
+                assert_eq!(size, 28.0);
+                assert!((f64::from(top) - want).abs() < 0.01, "{top}, not {want}");
+            }
+            assert!(seen > 900, "{seen} frames with a bar");
+            assert_eq!(back.frame().0, 0.0);
         }
     }
 

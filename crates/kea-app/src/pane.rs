@@ -113,11 +113,13 @@ impl Shown {
         Ok(())
     }
 
-    /// The rows before those that show, how many show, and all of them, with the earlier ones.
+    /// The rows before those that show, how many show, and all of them, with the earlier ones and those that only
+    /// the server has.
     pub fn place(&self) -> Result<[u64; 3], kea_term::Error> {
         let [above, shown, all] = self.screen.place()?;
         let (rows, up) = (self.earlier.rows() as u64, self.earlier.up as u64);
-        Ok([above + rows - up, shown, all + rows])
+        let older = self.earlier.older;
+        Ok([older + above + rows - up, shown, older + all + rows])
     }
 
     /// Shows older rows when `rows` is negative, and newer ones when not. Gives how far it went.
@@ -129,7 +131,7 @@ impl Shown {
         let [from, ..] = self.screen.place()?;
         self.screen.scroll((rows - down) as isize)?;
         let [to, ..] = self.screen.place()?;
-        let left = (from as i64 - to as i64 - rows).max(0) as usize;
+        let left = (to as i64 - from as i64 - rows).max(0) as usize;
         if rows < 0 {
             self.earlier.up = (self.earlier.up + left).min(self.earlier.rows());
         }
@@ -142,10 +144,16 @@ impl Shown {
         self.screen.scroll_to_end()
     }
 
-    /// The answer for earlier rows. Not when a new picture or a new size made it one of before.
-    pub fn came(&mut self, part: Option<Part>, more: More) -> Result<(), kea_term::Error> {
+    /// The answer for earlier rows. Not when a new picture or a new size made it one of before. `older`: so many
+    /// the server still has.
+    pub fn came(&mut self, part: Option<Part>, older: u64) -> Result<(), kea_term::Error> {
         if let More::Asked(_) = self.earlier.more {
-            self.earlier.more = more;
+            // No server keeps so many. So the sums with it are safe.
+            self.earlier.older = older.min(u32::MAX.into());
+            self.earlier.more = match older {
+                0 => More::Over,
+                _ => More::Open,
+            };
             if let Some(part) = part {
                 self.earlier.add(part, &self.screen)?;
             }
@@ -647,20 +655,19 @@ async fn look_back(
         };
         let came = before.next(picture, skip as u64).await;
         let size = lock(shown).view.size();
-        let (part, more) = match came {
+        let (part, older) = match came {
             Ok(came) => match size.and_then(|size| Part::new(&came, size, colors)) {
-                Ok(Some(part)) if came.more => (Some(part), More::Open),
-                Ok(part) if !came.more => (part, More::Over),
-                // The pane gets a new size, and one side has it already. The next answer fits.
-                Ok(_) => (None, More::Open),
+                Ok(Some(part)) => (Some(part), came.more),
+                // None came. Or the pane gets a new size, and one side has it already: the next answer fits.
+                Ok(None) => (None, came.rows.saturating_add(came.more)),
                 Err(e) => return e,
             },
             // An older server does not know the question. Else the next picture opens it again.
-            Err(_) => (None, More::Over),
+            Err(_) => (None, 0),
         };
         let mut shown = lock(shown);
         if (shown.pictures, shown.earlier.rows()) == (picture, skip) {
-            if let Err(e) = shown.came(part, more) {
+            if let Err(e) = shown.came(part, older) {
                 return e;
             }
             drop(shown);

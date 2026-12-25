@@ -219,8 +219,8 @@ pub struct Earlier {
     pub rows: u64,
     /// As output for an empty terminal of this width, the oldest first.
     pub output: String,
-    /// There are older ones.
-    pub more: bool,
+    /// How many older ones the server has.
+    pub more: u64,
 }
 
 /// What a client says without an answer. One for a stream that is over means nothing: the two can

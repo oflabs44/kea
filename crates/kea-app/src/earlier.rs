@@ -31,6 +31,8 @@ pub enum More {
 
 pub struct Earlier {
     pub more: More,
+    /// How many rows the server has above the parts, as its last answer says. 0 before the first one.
+    pub older: u64,
     /// The newest first.
     parts: Vec<Part>,
     /// So many of their rows are between the first one that shows and the screen.
@@ -98,6 +100,7 @@ impl Earlier {
     pub fn new(more: More) -> Earlier {
         Earlier {
             more,
+            older: 0,
             parts: Vec::new(),
             up: 0,
             below: None,
@@ -108,14 +111,21 @@ impl Earlier {
         self.parts.iter().map(|part| part.rows).sum()
     }
 
-    /// The rows above those that show, when the screen has `above` itself.
+    /// The rows above those that show, when the screen has `above` itself. The first part also says how many rows
+    /// there are, for the scroll bar, so it does not wait until few are left.
     pub fn wants(&self, above: u64) -> bool {
-        self.more == More::Open && above + ((self.rows() - self.up) as u64) < AHEAD
+        let is_near = above + ((self.rows() - self.up) as u64) < AHEAD;
+        self.more == More::Open && (self.parts.is_empty() || is_near)
     }
 
     /// Rows are on their way, and not for too long.
     pub fn waits(&self) -> bool {
         matches!(self.more, More::Asked(since) if since.elapsed().as_secs_f64() < LATE)
+    }
+
+    /// Nobody knows yet how many rows there are, and the server will say it soon.
+    pub fn is_counting(&self) -> bool {
+        self.parts.is_empty() && self.waits()
     }
 
     /// `screen`: the one below them.
@@ -171,7 +181,7 @@ mod tests {
             cols: part.cols.try_into().unwrap(),
             rows: part.rows as u64,
             output: String::from_utf8(part.output).unwrap(),
-            more: part.more,
+            more: part.more as u64,
         };
         let part = Part::new(&came, (100, 37), &Theme::default().terminal());
         let mut earlier = Earlier::new(More::Open);
