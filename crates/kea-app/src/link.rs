@@ -2,16 +2,19 @@
 //! It follows the state of the server, reads the terminals of the panes that the window shows, and calls
 //! commands. The way to another machine, and back to it, is that of `kea-client`.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Profile, Project, Refused, Role,
-    StateCopy, Status,
+    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role, StateCopy,
+    Status,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 use crate::editor::stream as editor;
 use crate::footer;
@@ -20,16 +23,20 @@ use crate::pane::{self, Half, Reader};
 /// Tells the window that there is something to draw.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// The pause between two tries to reach the server of this machine. It does not grow, as the pauses for another
+/// machine do: a try here is one look at a socket, and signs in nowhere.
+const PAUSE_HERE: Duration = Duration::from_secs(1);
+
 /// Where the server is.
 pub enum Way {
-    Here(Profile),
+    /// The socket.
+    Here(PathBuf),
     There(Machine),
 }
 
 /// The server of a machine as the window knows it. `Connecting` becomes one of the others. `Known` and
 /// `Silent` take turns, and become `Away` or `Over` when the connection ends. `Away` becomes `Known`, or
-/// `Over`, which is the end. The server of this machine is never `Away`: one that is gone there is one that
-/// somebody ended.
+/// `Over`, which is the end. The window never starts a server: one that is gone can be one that somebody ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Server {
     Connecting,
@@ -57,8 +64,6 @@ pub enum Server {
 pub enum End {
     AnotherKea,
     NeedsUpdate,
-    /// The server of this machine does not run.
-    NoServer,
 }
 
 /// What there is on the machine.
@@ -95,7 +100,6 @@ impl Server {
             Server::Over { end, .. } => match end {
                 End::AnotherKea => "Another Kea",
                 End::NeedsUpdate => "Needs an update",
-                End::NoServer => "Not connected",
             },
         })
     }
@@ -224,7 +228,7 @@ struct Closed;
 impl Follower {
     async fn run(mut self, way: Way) {
         let end = match way {
-            Way::Here(profile) => self.here(&profile).await,
+            Way::Here(socket) => self.here(&socket).await,
             Way::There(machine) => self.there(&machine).await,
         };
         let Ok((end, why)) = end else { return };
@@ -244,17 +248,33 @@ impl Follower {
         while readers.join_next().await.is_some() {}
     }
 
-    /// A connection that ends does not come back.
-    async fn here(&mut self, profile: &Profile) -> Result<(End, String), Closed> {
-        let connection = match profile.socket() {
-            Ok(socket) => Connection::open(&socket, Role::App).await,
-            Err(why) => return Ok((End::NoServer, why)),
-        };
-        let error = match connection {
-            Ok(connection) => self.follow(&connection).await?,
-            Err(error) => error,
-        };
-        Ok((end(&error), error.to_string()))
+    /// Again and again, but only to the Kea of before: in another one, the same numbers are other panes.
+    async fn here(&mut self, socket: &Path) -> Result<(End, String), Closed> {
+        let mut known = None;
+        let mut since = footer::time();
+        loop {
+            let opens = Connection::open(socket, Role::App);
+            let error = match self.meanwhile(opens).await? {
+                Ok(connection) => {
+                    let met = connection.identity();
+                    if *known.get_or_insert_with(|| met.clone()) != *met {
+                        let why = "another Kea runs on this machine now. Open a new window for it";
+                        return Ok((End::AnotherKea, why.to_owned()));
+                    }
+                    let lost = self.follow(&connection).await?;
+                    since = footer::time();
+                    let says = "Lost the Kea server. The window connects again when it runs";
+                    self.line.send_replace(Line::Down(says.to_owned()));
+                    lost
+                }
+                Err(error) => error,
+            };
+            if let Some(end) = end(&error) {
+                return Ok((end, error.to_string()));
+            }
+            away(&self.tell, &self.wake, since, &error);
+            self.meanwhile(sleep(PAUSE_HERE)).await?;
+        }
     }
 
     async fn there(&mut self, machine: &Machine) -> Result<(End, String), Closed> {
@@ -268,7 +288,10 @@ impl Follower {
         loop {
             let lost = match link {
                 Ok(ref link) => self.follow(link.connection()).await?,
-                Err(error) => return Ok((end(&error), error.to_string())),
+                Err(error) => {
+                    let end = end(&error).expect("else kea-client tries again");
+                    return Ok((end, error.to_string()));
+                }
             };
             let name = machine.name();
             let says = format!("Lost the connection to {name}. Kea connects again by itself");
@@ -400,11 +423,12 @@ fn away(tell: &watch::Sender<Server>, wake: &Wake, since: u64, why: &Error) {
     says(tell, wake, Server::Away { since, why, work });
 }
 
-fn end(error: &Error) -> End {
+/// `None`: another try can help.
+fn end(error: &Error) -> Option<End> {
     match error {
-        Error::WrongMachine(_) => End::AnotherKea,
-        Error::ServerTooOld(_) | Error::ServerTooNew(_) => End::NeedsUpdate,
-        _ => End::NoServer,
+        Error::WrongMachine(_) => Some(End::AnotherKea),
+        Error::ServerTooOld(_) | Error::ServerTooNew(_) => Some(End::NeedsUpdate),
+        _ => None,
     }
 }
 
@@ -427,4 +451,157 @@ pub fn clean(why: &str) -> String {
 pub fn about(pane: PaneId) -> Map<String, Value> {
     let pane = serde_json::json!(PaneName::Id(pane));
     Map::from_iter([("pane".to_owned(), pane)])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::layout::{self, Rect};
+    use crate::pane::{Contact, INPUT_DROPPED, Pane, Tell};
+    use crate::theme::Theme;
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    fn eventually(what: &str, is: impl Fn() -> bool) {
+        let until = Instant::now() + LIMIT;
+        while !is() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A server of this machine that says what the test wants.
+    struct Fake {
+        folder: PathBuf,
+        link: Link,
+    }
+
+    impl Fake {
+        /// The window is there before the server.
+        fn new(name: &str) -> Fake {
+            let folder = std::env::temp_dir().join(format!("kea-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let link = Link::open(Way::Here(folder.join("socket")), Arc::new(|| {})).unwrap();
+            let fake = Fake { folder, link };
+            fake.until(|server| matches!(server, Server::Away { .. }));
+            fake
+        }
+
+        fn until(&self, is: impl Fn(&Server) -> bool) {
+            eventually("the window knows it", || is(&self.link.server.borrow()));
+        }
+
+        /// It starts, the window comes, and both say hello.
+        fn starts(&self, machine: char) -> UnixStream {
+            let socket = self.folder.join("socket");
+            let _ = std::fs::remove_file(&socket);
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let came = std::cell::OnceCell::new();
+            eventually("the window comes", || {
+                listener
+                    .accept()
+                    .is_ok_and(|(stream, _)| came.set(stream).is_ok())
+            });
+            let mut stream = came.into_inner().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(LIMIT)).unwrap();
+            hears(&mut stream).unwrap();
+            let machine = machine.to_string().repeat(32);
+            let hello = format!(
+                r#"{{"versions":{{"version":1,"oldest":1}},"role":"server","machine":"{machine}","build":"7.7.7"}}"#
+            );
+            says(&mut stream, 1, &hello);
+            stream
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.folder.join("socket"));
+            let _ = std::fs::remove_dir(&self.folder);
+        }
+    }
+
+    fn says(stream: &mut UnixStream, kind: u8, text: &str) {
+        let len = u32::try_from(text.len() + 1).unwrap().to_be_bytes();
+        let frame = [&len[..], &[kind], text.as_bytes()].concat();
+        stream.write_all(&frame).unwrap();
+    }
+
+    /// The next message. An error: there is none.
+    fn hears(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
+        let mut len = [0; 4];
+        stream.read_exact(&mut len)?;
+        let mut frame = vec![0; u32::from_be_bytes(len) as usize];
+        stream.read_exact(&mut frame)?;
+        Ok(frame.split_off(1))
+    }
+
+    /// Answers the next question, which is this one.
+    fn answers(stream: &mut UnixStream, method: &str, with: &str) {
+        let asked: Value = serde_json::from_slice(&hears(stream).unwrap()).unwrap();
+        assert_eq!(asked["method"], method);
+        let id = &asked["id"];
+        says(
+            stream,
+            2,
+            &format!(r#"{{"jsonrpc":"2.0","id":{id},{with}}}"#),
+        );
+    }
+
+    const DONE: &str = r#""result":{}"#;
+
+    #[test]
+    fn the_window_comes_back_to_the_server_of_this_machine_but_not_to_another_kea() {
+        let fake = Fake::new("back");
+        for _ in 0..2 {
+            answers(&mut fake.starts('1'), "events.subscribe", DONE);
+        }
+        assert!(hears(&mut fake.starts('2')).is_err(), "it asks another Kea");
+        let is_another = |server: &Server| {
+            matches!(
+                server,
+                Server::Over {
+                    end: End::AnotherKea,
+                    ..
+                }
+            )
+        };
+        fake.until(is_another);
+    }
+
+    /// The server is back, and does not have the worker of the pane yet.
+    #[test]
+    fn what_one_types_in_a_lost_pane_does_not_come_later() {
+        let fake = Fake::new("late");
+        let (pane, reader) = Pane::new(Theme::default().terminal()).unwrap();
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        pane.resize(layout::size(at, (10.0, 20.0), 1.0));
+        assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
+        let mut server = fake.starts('1');
+        answers(&mut server, "events.subscribe", DONE);
+        answers(&mut server, "stream.attach", DONE);
+        drop(server);
+        eventually("it is lost", || {
+            matches!(pane.shown().contact, Contact::Lost(_))
+        });
+        let mut server = fake.starts('1');
+        answers(&mut server, "events.subscribe", DONE);
+        let no = r#""error":{"code":109,"message":"not yet","data":{"reason":"no_answer"}}"#;
+        answers(&mut server, "stream.attach", no);
+        pane.tell(Tell::Input(Box::new(|_| Ok(b"late".to_vec()))));
+        eventually("it is dropped", || {
+            pane.shown().trouble.as_deref() == Some(INPUT_DROPPED)
+        });
+    }
 }

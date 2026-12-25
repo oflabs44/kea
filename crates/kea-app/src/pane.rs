@@ -689,7 +689,7 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
             }
             Line::Up(connection) => {
                 match half.show(&connection, pane, &wake).await {
-                    Ok(Stop::Lost) => {}
+                    Ok(Stop::Lost) => was_there = true,
                     Ok(Stop::Over(why)) => break why,
                     Ok(Stop::Again(why)) => {
                         half.says(Contact::Lost(why));
@@ -701,7 +701,8 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                         continue;
                     }
                     Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
-                        // What somebody types before the first screen waits for it.
+                        // What somebody types before the first screen waits for it. After that, the pane says
+                        // that it is not connected.
                         if !was_there {
                             sleep(EARLY).await;
                         } else if !rest(&mut half, &wake).await {
