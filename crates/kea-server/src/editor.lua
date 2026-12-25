@@ -1829,8 +1829,11 @@ api.nvim_create_autocmd('SwapExists', {
       end
       local says = ('An editor ended before it saved %s. Its text is still there.'):format(name)
       vim.bo[buf].readonly = false
-      -- With several, Neovim asks which one, so nobody knows here which one the text is from.
-      local is_only = #vim.fn.glob(swap:sub(1, -2) .. '?', true, true) == 1
+      -- With several, Neovim asks which one, so nobody knows here which one the text is from. This buffer has one too.
+      local own = vim.fn.swapname(buf)
+      local is_only = vim.iter(vim.fn.glob(swap:sub(1, -2) .. '?', true, true)):all(function(one)
+        return one == swap or one == own
+      end)
       if vim.fn.confirm(says, '&Bring that text back\n&Open the file as it is', 1) == 1 then
         local ok, why = pcall(plainly, vim.cmd, 'silent recover! ' .. vim.fn.fnameescape(file))
         if not ok then
@@ -1843,9 +1846,13 @@ api.nvim_create_autocmd('SwapExists', {
         api.nvim_create_autocmd('BufWritePost', {
           group = group,
           buffer = buf,
-          once = true,
           callback = function()
+            -- It can also be a part of the text, or another file.
+            if vim.bo[buf].modified then
+              return
+            end
             vim.fn.delete(swap)
+            return true
           end,
         })
       end

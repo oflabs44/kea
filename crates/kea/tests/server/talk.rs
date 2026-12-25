@@ -1,7 +1,7 @@
 //! What an editor says and asks: a window gets it as data, and Neovim never waits for "Press ENTER".
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -557,6 +557,12 @@ fn text_that_a_lost_editor_left_comes_back() {
             // After a save, nobody asks again.
             window.command("w").await;
             window.command("bwipe").await;
+            window.settle().await;
+            eventually("the end of the old copy", || {
+                let swaps = fs::read_dir(swap_folder(&editors)).unwrap();
+                let mut names = swaps.map(|one| one.unwrap().file_name());
+                !names.any(|name| name.to_string_lossy().contains("a.txt"))
+            });
             window.command("edit a.txt").await;
             window.settle().await;
             assert_eq!(window.screen().question(), None);
@@ -570,14 +576,16 @@ fn text_that_a_lost_editor_left_comes_back() {
     });
 }
 
+/// Where the Neovim of Kea has its swap files.
+fn swap_folder(editors: &Editors) -> PathBuf {
+    let state = fs::read_dir(editors.home.path.join("state")).unwrap();
+    let mut folders = state.map(|one| one.unwrap().path().join("nvim/swap"));
+    folders.find(|one| one.exists()).unwrap()
+}
+
 /// Another Neovim with a.txt, and with `script` run in it, that has its swap file where Kea has them.
 fn other_neovim(editors: &Editors, folder: &Path, script: &str) -> Child {
-    let state = editors.home.path.join("state");
-    let swap = fs::read_dir(state).unwrap().map(|one| one.unwrap().path());
-    let swap = swap
-        .map(|one| one.join("nvim/swap"))
-        .find(|one| one.exists());
-    let folder_is = format!("set directory={}//", swap.unwrap().display());
+    let folder_is = format!("set directory={}//", swap_folder(editors).display());
     let changes = "call setline(1, 'lost') | preserve";
     Command::new(folder.join("nvim"))
         .args(["--clean", "--headless", "--cmd", &folder_is])
