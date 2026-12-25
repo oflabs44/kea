@@ -5,7 +5,7 @@
 //! Nothing here ends a Neovim that has unsaved text. A server that ends leaves only the connection,
 //! and the next one finds the same Neovim by its socket.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -22,9 +22,9 @@ use kea_protocol::state::{self, Life, PaneId, Window, WorkerId};
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::core::Core;
 use crate::layers;
@@ -33,6 +33,8 @@ use crate::nvim::{self, Nvim, Rows, Trouble, Viewed};
 use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
+/// Kea's defaults, which run before the setup of the person.
+const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
 /// Neovim's own screen, which nobody sees, until a client says how large the area of its tab is: what
 /// Neovim places on its whole screen stands over that. It must have room for one row of each window.
@@ -126,8 +128,8 @@ fn version_in(line: &str) -> Option<(u64, u64)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// What the worker starts it with.
-pub fn arguments(socket: &Path) -> Vec<Text> {
+/// What the worker starts it with. `in_project`: it is not the one for files outside of all projects.
+pub fn arguments(socket: &Path, in_project: bool) -> Vec<Text> {
     let socket = socket.as_os_str().to_owned();
     let text = |text: &str| Text::Utf8(text.to_owned());
     vec![
@@ -136,6 +138,11 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
         socket.into(),
         text("--cmd"),
         text(WAIT),
+        text("--cmd"),
+        Text::Utf8(format!("let g:kea_in_project = v:{in_project}")),
+        text("--cmd"),
+        // After the wait: a message from before a window attached makes Neovim abort then.
+        text(DEFAULTS),
     ]
 }
 
@@ -217,6 +224,83 @@ struct Typing {
     pane: PaneId,
     typed: Typed,
     reply: Reply,
+    since: Instant,
+}
+
+impl Typing {
+    /// `None`: a command, such as one of an agent.
+    fn typist(&self) -> Option<&Arc<Stream>> {
+        match &self.reply {
+            Reply::Stream(stream, _) => Some(stream),
+            Reply::Answer(_) | Reply::Nobody => None,
+        }
+    }
+
+    /// Whether its pane must have the keys. A wheel or a move of the mouse goes to the pane under it, and
+    /// changes nothing else.
+    fn needs_focus(&self) -> bool {
+        match &self.typed {
+            Typed::Keys(_) | Typed::Text { .. } => true,
+            Typed::Mouse(mouse) => mouse.action == "press",
+            Typed::Room(_) => false,
+        }
+    }
+
+    fn refuse(self, refusal: Refusal) {
+        match self.reply {
+            Reply::Answer(reply) => drop(reply.send(Err(refusal))),
+            Reply::Stream(stream, bytes) => stream.passed(bytes, Some(refusal.reason)),
+            Reply::Nobody => {}
+        }
+    }
+}
+
+/// The input that waits for its turn.
+struct Queue {
+    waiting: Mutex<Waiting>,
+    more: Notify,
+}
+
+enum Waiting {
+    Open(VecDeque<Typing>),
+    /// Nothing takes it any more.
+    Over,
+}
+
+impl Queue {
+    fn push(&self, typing: Typing) {
+        if let Waiting::Open(all) = &mut *lock(&self.waiting) {
+            // Only the last size of a pane counts.
+            if matches!(typing.typed, Typed::Room(_)) {
+                all.retain(|old| old.pane != typing.pane || !matches!(old.typed, Typed::Room(_)));
+            }
+            all.push_back(typing);
+        }
+        self.more.notify_one();
+    }
+
+    fn put_back(&self, typing: Typing) {
+        if let Waiting::Open(all) = &mut *lock(&self.waiting) {
+            all.push_front(typing);
+        }
+    }
+
+    /// The first one that is like this.
+    fn take(&self, is_wanted: impl Fn(&Typing) -> bool) -> Option<Typing> {
+        match &mut *lock(&self.waiting) {
+            Waiting::Open(all) => {
+                let at = all.iter().position(is_wanted)?;
+                all.remove(at)
+            }
+            Waiting::Over => None,
+        }
+    }
+}
+
+/// Where the last keys went, and whose they were.
+struct Last {
+    pane: PaneId,
+    typist: Option<Arc<Stream>>,
 }
 
 /// Who wants to know what became of an input.
@@ -229,6 +313,8 @@ enum Reply {
 
 /// How long the keys of one may take before those of another come.
 const SETTLE: Duration = Duration::from_millis(500);
+/// How long input waits for somebody else to end a command in another pane.
+const HELD: Duration = Duration::from_secs(5);
 
 /// The most text of one paste, in bytes.
 const MOST_PASTED: usize = 512 << 10;
@@ -244,6 +330,8 @@ pub struct Picture {
     /// Neovim waits for a key and cannot draw now, so the picture can be an old one. It has what
     /// Neovim shows meanwhile, such as a question.
     pub waits: Option<Vec<String>>,
+    /// Its file has text that is not saved.
+    pub unsaved: bool,
     /// All that a client gets of it, when somebody asked for that.
     pub layers: Option<serde_json::Value>,
 }
@@ -272,7 +360,7 @@ pub struct Editor {
     worker: WorkerId,
     program: ProgramId,
     stage: Arc<watch::Sender<Stage>>,
-    typing: mpsc::UnboundedSender<Typing>,
+    queue: Arc<Queue>,
     /// The size that each pane must have.
     sizes: Arc<Mutex<BTreeMap<PaneId, (u16, u16)>>>,
     /// The size that Neovim's own screen must have.
@@ -288,25 +376,29 @@ pub struct Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);
+        *lock(&self.editor.queue.waiting) = Waiting::Over;
         // Whoever waits for it looks again, and finds what became of it.
         self.editor.stage.send_replace(Stage::Connecting);
     }
 }
 
 pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId) -> Kept {
-    let (typing, typed) = mpsc::unbounded_channel();
+    let queue = Queue {
+        waiting: Mutex::new(Waiting::Open(VecDeque::new())),
+        more: Notify::new(),
+    };
     let editor = Editor {
         core,
         worker,
         program,
         stage: Arc::new(watch::Sender::new(Stage::Connecting)),
-        typing,
+        queue: Arc::new(queue),
         sizes: Arc::default(),
         hidden: Arc::new(Mutex::new(HIDDEN)),
     };
     let tasks = [
         tokio::spawn(editor.clone().stay_connected()),
-        tokio::spawn(editor.clone().type_all(typed)),
+        tokio::spawn(editor.clone().type_all()),
     ];
     Kept { editor, tasks }
 }
@@ -326,6 +418,7 @@ impl Editor {
                     _ = self.talk(nvim.clone()) => {}
                     () = nvim.watch_waits() => {}
                 }
+                nvim.give_up();
                 drop(nvim);
                 let was = self.stage.send_replace(Stage::Connecting);
                 // One that always fails before that must not be asked all the time.
@@ -392,6 +485,10 @@ impl Editor {
     async fn all_again(&self, nvim: &Nvim) -> Result<(), Trouble> {
         let windows = shown(nvim);
         if windows.is_empty() {
+            // Such as for the Enter after an error in the setup. Still a part of it: no file is open.
+            while nvim.waits().await? {
+                sleep(RETRY).await;
+            }
             return Ok(());
         }
         // What this server does not know by itself.
@@ -455,7 +552,7 @@ impl Editor {
     fn learn(&self, nvim: &Nvim) {
         let shown = shown(nvim)
             .into_iter()
-            .map(|shown| (shown.pane, shown.file))
+            .map(|shown| (shown.pane, (shown.file, shown.unsaved)))
             .collect();
         let (worker, program) = (&self.worker, self.program);
         (self.core).learn(|model| model.editors_show(worker, program, &shown));
@@ -582,8 +679,8 @@ impl Editor {
         if !nvim.asks_size(wanted) {
             return Ok(());
         }
-        if nvim.waits().await? {
-            // It does this as soon as it has its key, and answers only then.
+        if nvim.waits().await != Ok(false) {
+            // It does this as soon as it has its key or is not busy, and answers only then.
             let size = vec![wanted.0.into(), wanted.1.into()];
             nvim.tell("nvim_ui_try_resize", size);
             return Ok(());
@@ -623,6 +720,7 @@ impl Editor {
                     cursor: None,
                     mode: screen.mode().to_owned(),
                     waits: Some(screen.messages()),
+                    unsaved: false,
                     layers: None,
                 }))
                 .map(|picture| Picture {
@@ -642,6 +740,7 @@ impl Editor {
                 .find(|shown| shown.pane == pane)
                 .map(|shown| shown.window),
         };
+        let unsaved = (shown(&nvim).iter()).any(|shown| shown.pane == pane && shown.unsaved);
         let picture = nvim.screen(|screen| {
             let (id, grid) = screen.grid_of(window?)?;
             let at = screen.cursor();
@@ -652,6 +751,7 @@ impl Editor {
                 cursor: drawn.map_or_else(old, |(_, cursor)| Some(cursor)),
                 mode: screen.mode().to_owned(),
                 waits: drawn.is_none().then(|| screen.messages()),
+                unsaved,
                 layers: None,
             })
         });
@@ -723,26 +823,38 @@ impl Editor {
     }
 
     fn queue(&self, pane: PaneId, typed: Typed, reply: Reply) {
-        let _ = self.typing.send(Typing { pane, typed, reply });
+        self.queue.push(Typing {
+            pane,
+            typed,
+            reply,
+            since: Instant::now(),
+        });
     }
 
-    async fn type_all(self, mut typing: mpsc::UnboundedReceiver<Typing>) {
+    async fn type_all(self) {
         let mut feed = Feed::default();
-        while let Some(Typing { pane, typed, reply }) = typing.recv().await {
+        let mut last = None;
+        loop {
+            let typing = self.next(last.as_ref()).await;
+            let typist = typing.typist().cloned();
+            let needs_focus = typing.needs_focus();
+            let Typing {
+                pane, typed, reply, ..
+            } = typing;
             let done = match typed {
                 Typed::Room(room) => {
                     self.make_room(pane, room).await;
                     Ok(())
                 }
                 typed => {
-                    let typist = match &reply {
-                        Reply::Stream(stream, _) => Some(stream),
-                        Reply::Answer(_) | Reply::Nobody => None,
-                    };
-                    self.changes_hands(typist).await;
-                    self.type_one(&mut feed, pane, typed).await
+                    self.changes_hands(typist.as_ref()).await;
+                    let from = last.as_ref().map(|last| last.pane);
+                    self.type_one(&mut feed, pane, typed, from).await
                 }
             };
+            if needs_focus && done.is_ok() {
+                last = Some(Last { pane, typist });
+            }
             // The next input must not begin with the rest of this one.
             feed.clear();
             match reply {
@@ -756,6 +868,59 @@ impl Editor {
                 nvim.look_again();
             }
         }
+    }
+
+    /// The next input. What goes to another pane waits while somebody is in the middle of a command that
+    /// Neovim cannot go on with later: the rest of it would do something else.
+    async fn next(&self, last: Option<&Last>) -> Typing {
+        loop {
+            let Some(typing) = self.queue.take(|_| true) else {
+                self.queue.more.notified().await;
+                continue;
+            };
+            let Some(last) = last else {
+                return typing;
+            };
+            if !self.must_wait(last, &typing).await {
+                return typing;
+            }
+            if typing.since.elapsed() >= HELD {
+                typing.refuse(Refusal::new(Reason::NoAnswer, format!(
+                        "somebody is in the middle of a command or a float in pane {}, which has the same \
+                         Neovim. Try again when it is done, or end it: 'kea pane press {} escape'",
+                        last.pane.0, last.pane.0
+                    )));
+                continue;
+            }
+            self.queue.put_back(typing);
+            let ends_it = |next: &Typing| next.pane == last.pane || !next.needs_focus();
+            if let Some(typing) = self.queue.take(ends_it) {
+                return typing;
+            }
+            let _ = timeout(RETRY, self.queue.more.notified()).await;
+        }
+    }
+
+    async fn must_wait(&self, last: &Last, next: &Typing) -> bool {
+        let Some(typist) = &last.typist else {
+            return false;
+        };
+        let is_same = next
+            .typist()
+            .is_some_and(|next| next.is_same_client(typist));
+        if next.pane == last.pane || !next.needs_focus() || is_same {
+            return false;
+        }
+        let Stage::Ready(nvim) = self.stage.borrow().clone() else {
+            return false;
+        };
+        nvim.has_client(typist)
+            && match nvim.lua("pause", vec![next.pane.0.into()]).await {
+                Ok(can_go_on) => can_go_on == Value::Boolean(false),
+                // A message is no command, and Escape only ends it.
+                Err(Trouble::Waits) => nvim.shows_message().await == Ok(false),
+                Err(_) => false,
+            }
     }
 
     fn connected(&self) -> Option<Nvim> {
@@ -774,8 +939,8 @@ impl Editor {
             // Until all of it ran, the clipboard is nobody's. The next input tries again.
             nvim.typed_by(None);
             let settled = async {
-                ran_all(&nvim).await?;
-                // It answers in the middle of a `:sleep` too.
+                // Before it asks, it waits until Neovim ran its keys. It answers in the middle of a
+                // `:sleep` too.
                 while nvim.lua("is_idle", vec![]).await? != Value::Boolean(true) {
                     sleep(RETRY).await;
                 }
@@ -803,22 +968,43 @@ impl Editor {
         }
     }
 
-    async fn type_one(&self, feed: &mut Feed, pane: PaneId, typed: Typed) -> Result<(), Refusal> {
-        let ready = self.ready().await;
-        let stage = self.stage.borrow().clone();
+    /// `from`: the pane that had the keys before.
+    async fn type_one(
+        &self,
+        feed: &mut Feed,
+        pane: PaneId,
+        typed: Typed,
+        from: Option<PaneId>,
+    ) -> Result<(), Refusal> {
+        let mut ready = self.ready().await;
+        let mut stage = self.stage.borrow().clone();
+        // Neovim 0.12 does not say which pane waits, and the key can be for another one. So nobody
+        // answers there: the wait ends, and then the key goes to its own pane.
+        if let (Err(_), Stage::SettingUp(nvim)) = (&ready, &stage)
+            && matches!(typed, Typed::Keys(_))
+            && self.has_another_open(pane)
+        {
+            end_waits(nvim, feed).await.or_else(refused)?;
+            ready = self.ready().await;
+            stage = self.stage.borrow().clone();
+        }
         let nvim = match (ready, stage) {
             // A wheel or a move of the mouse goes to the pane under it, and changes nothing else.
             (Ok(nvim), _) if matches!(&typed, Typed::Mouse(mouse) if mouse.action != "press") => {
                 nvim
             }
             (Ok(nvim), _) => {
-                self.focus(&nvim, feed, pane).await.or_else(refused)?;
+                self.focus(&nvim, feed, pane, from).await.or_else(refused)?;
                 nvim
             }
             // Its setup asks something, and a key can be the answer.
-            (Err(_), Stage::SettingUp(nvim)) if matches!(typed, Typed::Keys(_)) => nvim,
+            (Err(_), Stage::SettingUp(nvim))
+                if matches!(typed, Typed::Keys(_)) && !self.has_another_open(pane) =>
+            {
+                nvim
+            }
             (Err(_), Stage::Held(nvim)) if matches!(typed, Typed::Keys(_)) => {
-                self.focus(&nvim, feed, pane).await.or_else(refused)?;
+                self.focus(&nvim, feed, pane, from).await.or_else(refused)?;
                 nvim
             }
             (Err(refusal), _) => return Err(refusal),
@@ -850,31 +1036,48 @@ impl Editor {
     }
 
     /// Makes the window of a pane the current one, which gets the keys. The mode ends in the one
-    /// before, or a half-typed command there would go on here.
-    async fn focus(&self, nvim: &Nvim, feed: &mut Feed, pane: PaneId) -> Result<(), Trouble> {
+    /// before, or a half-typed command there would go on here. `editor.lua` goes on with it when that
+    /// pane gets the keys again.
+    async fn focus(
+        &self,
+        nvim: &Nvim,
+        feed: &mut Feed,
+        pane: PaneId,
+        from: Option<PaneId>,
+    ) -> Result<(), Trouble> {
         let last = nvim
             .said
             .borrow()
             .as_ref()
             .and_then(|said| said.get(1)?.as_u64());
-        if last == Some(pane.0) {
+        // Neovim itself can have gone to this window, with the keys for another pane.
+        if last == Some(pane.0) && from.is_none_or(|from| from == pane) {
             return Ok(());
         }
         // Each Escape ends one wait, and another can come after it.
         for _ in 0..10 {
-            if !nvim.waits().await? {
-                break;
+            match nvim.lua("pause", vec![pane.0.into()]).await {
+                Err(Trouble::Waits) => escape(nvim, feed).await?,
+                paused => {
+                    paused?;
+                    break;
+                }
             }
-            feed.keys("<Esc>");
-            empty(nvim, feed)
-                .await
-                .map_err(|why| Trouble::Refused(why.why))?;
         }
         feed.keys("<C-\\><C-n>");
         empty(nvim, feed)
             .await
             .map_err(|why| Trouble::Refused(why.why))?;
         nvim.lua("focus", vec![pane.0.into()]).await.map(drop)
+    }
+
+    /// Whether this Neovim has a window for another pane than this one. Its setup is done then.
+    fn has_another_open(&self, pane: PaneId) -> bool {
+        let is_open = |editor: &state::Editor| matches!(editor.window, Window::Open);
+        let panes = self.panes();
+        panes
+            .iter()
+            .any(|(id, editor)| *id != pane && is_open(editor))
     }
 }
 
@@ -984,6 +1187,23 @@ fn is_key(name: &str) -> bool {
     name.parse::<kea_term::Key>().is_ok()
 }
 
+/// Ends what Neovim waits for, before this server could put its script into it.
+async fn end_waits(nvim: &Nvim, feed: &mut Feed) -> Result<(), Trouble> {
+    for _ in 0..10 {
+        if !nvim.waits().await? {
+            break;
+        }
+        escape(nvim, feed).await?;
+    }
+    Ok(())
+}
+
+async fn escape(nvim: &Nvim, feed: &mut Feed) -> Result<(), Trouble> {
+    feed.keys("<Esc>");
+    let sent = empty(nvim, feed).await;
+    sent.map_err(|why| Trouble::Refused(why.why))
+}
+
 /// Gives Neovim all that the queue has.
 async fn empty(nvim: &Nvim, feed: &mut Feed) -> Result<(), Refusal> {
     loop {
@@ -1081,6 +1301,7 @@ struct Shown {
     /// Empty: it has no file.
     file: Text,
     size: (u16, u16),
+    unsaved: bool,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -1099,6 +1320,7 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             window: number(1)?,
             file: file.into(),
             size: (cells(3)?, cells(4)?),
+            unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()

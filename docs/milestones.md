@@ -84,7 +84,7 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
-**Done when:** your own Neovim setup works in it, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
+**Done when:** Kea's own Neovim setup is good without a change (Oladayo, 25 December 2026: "kea's own separate neovim config, and not use plugins tht compete with kea"), your changes to it work, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
 
 ## E. Plugins
 

@@ -1294,8 +1294,9 @@ fn life(state: Life) -> String {
 /// The file of an editor and what became of its Neovim, such as `editor, running: /srv/a.rs`.
 pub fn editor(editor: &Editor) -> String {
     format!(
-        "editor, {}: {}",
+        "editor, {}{}: {}",
         life(editor.state),
+        if editor.unsaved { ", not saved" } else { "" },
         folder(editor.file.clone())
     )
 }

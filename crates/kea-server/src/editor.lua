@@ -8,6 +8,7 @@
 -- - `w:kea_file`: the name by which its file was opened, its buffer, and the name of that buffer.
 -- - `kea_kept.turn`: the last such number. `kea_kept.pane`: the pane that was entered last.
 -- - `kea_kept.copied`: what was copied last, by register: its lines and its type.
+-- - `kea_kept.paused`: what somebody was in the middle of in each pane that lost the keys to another one.
 -- - `kea_kept.sizes`: the columns and rows of each pane, which Neovim's own layout does not change.
 --
 -- A pane shows one window: of those that belong to it, the one that was entered last. A window that
@@ -20,6 +21,7 @@ _G.kea_kept = _G.kea_kept or { turn = 0 }
 local kept = _G.kea_kept
 kept.sizes = kept.sizes or {}
 kept.copied = kept.copied or {}
+kept.paused = kept.paused or {}
 local M = {}
 _G.kea_editor = M
 
@@ -41,6 +43,12 @@ end
 
 local function pane_of(win)
   return vim.w[win].kea_pane
+end
+
+-- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
+local function is_unsaved(buf)
+  local kind = vim.bo[buf].buftype
+  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
 end
 
 -- The window that each pane shows.
@@ -72,13 +80,17 @@ local function name_of(win)
   return given and given.buf == buf and given.name == name and given.file or name
 end
 
+-- What the server heard last of each pane: whether its file has text that is not saved.
+local told = {}
+
 -- Tells the server which pane shows which window, always all of them: so a lost message does no harm.
 local function tell()
   local panes = {}
   for pane, win in pairs(shown()) do
     -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
-    table.insert(panes, { pane, win, name_of(win), size[1], size[2] })
+    told[pane] = is_unsaved(api.nvim_win_get_buf(win))
+    table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane] })
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0)
@@ -117,15 +129,43 @@ api.nvim_create_autocmd({ 'WinNew', 'WinClosed', 'BufWinEnter', 'BufFilePost' },
   group = group,
   callback = tell_soon,
 })
-
--- Whether a buffer has text that would be lost. Adapted from Kea v1 (`src/editor.lua`).
-local function is_unsaved(buf)
-  local kind = vim.bo[buf].buftype
-  return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
+-- It comes only when a file gets its first change, or has none any more, and not at each key.
+local function tell_unsaved()
+  for pane, win in pairs(shown()) do
+    if is_unsaved(api.nvim_win_get_buf(win)) ~= told[pane] then
+      return tell_soon()
+    end
+  end
+end
+api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'modified', callback = tell_unsaved })
+if vim.fn.exists('##BufModifiedSet') == 1 then
+  -- Neovim 0.12. It says nothing of a buffer that is not the current one, so this also looks when it is idle.
+  api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
 
 function M.has_unsaved()
   return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
+end
+
+-- A file opens for `kea edit`, which is no input of a person.
+local opens = false
+
+-- A swap file of the current file in the other folders for them (`setup.lua`). Neovim itself looks only in
+-- the one where it makes its own.
+local function other_swap()
+  -- Neovim names it by the real file, not by a link to it.
+  local file = api.nvim_buf_get_name(0)
+  local name = (vim.uv.fs_realpath(file) or file):gsub('/', '%%')
+  for _, folder in ipairs(vim.list_slice(vim.opt.directory:get(), 2)) do
+    -- A second Neovim with the file made the `.swo`, and it can be the only one that is left.
+    for _, ending in ipairs({ '.swp', '.swo' }) do
+      local swap = vim.fs.joinpath(folder, name .. ending)
+      -- Its own can be there, when Neovim cannot write into the first folder.
+      if vim.uv.fs_stat(swap) and swap ~= vim.fn.swapname('%') then
+        return swap
+      end
+    end
+  end
 end
 
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
@@ -149,6 +189,7 @@ function M.open(pane, file, line, own_folder)
       vim.w[win].kea_swap = vim.v.swapname
     end,
   })
+  opens = true
   local ok, err = pcall(api.nvim_win_call, win, function()
     if own_folder then
       vim.cmd.lcd(vim.fn.fnameescape(vim.fs.dirname(file)))
@@ -159,6 +200,7 @@ function M.open(pane, file, line, own_folder)
       api.nvim_win_set_buf(0, buf)
     else
       plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+      vim.w[win].kea_swap = vim.w[win].kea_swap or other_swap()
     end
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
@@ -167,6 +209,7 @@ function M.open(pane, file, line, own_folder)
       vim.cmd('normal! zz')
     end
   end)
+  opens = false
   api.nvim_del_autocmd(asks)
   if not ok then
     -- The last window cannot go, and the server ends this Neovim then.
@@ -175,20 +218,6 @@ function M.open(pane, file, line, own_folder)
   end
   tell()
   return vim.w[win].kea_swap or vim.NIL
-end
-
-function M.focus(pane)
-  local win = shown()[pane]
-  if not win then
-    error('the pane has no window', 0)
-  end
-  api.nvim_set_current_win(win)
-  -- It can have been the current one already, when the window of another pane closed. Then nothing
-  -- else tells the server, and it would end the mode before each key.
-  if kept.pane ~= pane then
-    kept.pane = pane
-    tell()
-  end
 end
 
 -- Draws the window of `pane`, also in a tab page that is not the current one. Neovim sends the lines
@@ -263,14 +292,129 @@ local function waits_unless(free)
 end
 
 -- Neovim does not draw its windows in a half-typed command, or while a script waits for a key
--- (`getchar()`, the `S` of `state()`).
+-- (`getchar()`, the `S` of `state()`). An open completion menu (`a`) also has the `S`, and it draws then.
 function M.can_draw()
-  waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and vim.fn.state('S') == '')
+  local state = vim.fn.state('Sa')
+  waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and (state == '' or state:find('a') ~= nil))
 end
 
--- Whether it ran all that somebody typed.
+-- Whether the last key still runs. Neovim runs what is scheduled when it waits for the next one.
+local key_runs = false
+
+-- Whether it ran all that somebody typed. For `state()`, a terminal of its own is never idle, and neither is
+-- Insert mode with an open completion menu (`a`), which opens by itself as one types.
 function M.is_idle()
-  return vim.fn.state('S') == ''
+  return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (vim.fn.state('a') ~= '' and not key_runs)
+end
+
+-- Places in the text that stay right when somebody else changes it meanwhile.
+local places = api.nvim_create_namespace('kea_paused')
+local function mark(id, line, col)
+  local row = math.min(line, api.nvim_buf_line_count(0)) - 1
+  local text = api.nvim_buf_get_lines(0, row, row + 1, true)[1]
+  api.nvim_buf_set_extmark(0, places, row, math.min(col, #text), { id = id })
+end
+local function go_to(id)
+  local at = api.nvim_buf_get_extmark_by_id(0, places, id, {})
+  api.nvim_buf_del_extmark(0, places, id)
+  if not at[1] then
+    return false
+  end
+  api.nvim_win_set_cursor(0, { at[1] + 1, at[2] })
+  return at[2] >= #api.nvim_get_current_line()
+end
+
+-- The keys go to `pane`, and the server ends the mode here. This keeps what `resume` needs to go on with it, or
+-- the next text of the person would run as commands. Gives false when it cannot go on later: in the middle of a
+-- command (after `d`), a question, the window with the last commands (`q:`), or a float, which often closes when
+-- the keys leave it.
+function M.pause(pane)
+  -- Neovim itself can have gone to the window of `pane`, which still has to go on with what it was doing.
+  if not kept.pane or kept.pane == pane and kept.paused[pane] then
+    return true
+  end
+  kept.paused[kept.pane] = nil
+  local mode, line = vim.fn.mode(1), vim.fn.getcmdtype()
+  local kind = mode:sub(1, 1)
+  local one = mode:match('^ni') ~= nil
+  if mode == 'r' or mode == 'rm' then
+    -- A message that waits for any key. It is no command.
+    return true
+  elseif not is_real(api.nvim_get_current_win()) then
+    return false
+  elseif mode:match('^no') or mode == 'r?' or vim.fn.getcmdwintype() ~= '' then
+    return false
+  elseif kind == 'c' and not (line == ':' or line == '/' or line == '?') then
+    return false
+  elseif not one and not M.is_idle() then
+    return false
+  elseif kind == 'n' and not one then
+    return true
+  end
+  local was = { win = api.nvim_get_current_win(), buf = api.nvim_get_current_buf(), mode = mode }
+  if kind == 'c' then
+    was.kind, was.line, was.at = line, vim.fn.getcmdline(), vim.fn.getcmdpos()
+  else
+    mark(2 * kept.pane, vim.fn.line('.'), vim.fn.col('.') - 1)
+    if ('vV\22sS\19'):find(kind, 1, true) then
+      local other = vim.fn.getpos('v')
+      mark(2 * kept.pane + 1, other[2], other[3] - 1)
+    end
+  end
+  kept.paused[kept.pane] = was
+  return true
+end
+
+local typed_before
+function M.type_before()
+  vim.fn.setcmdline(typed_before.line, typed_before.at)
+end
+
+local function resume(pane)
+  local was = kept.paused[pane]
+  kept.paused[pane] = nil
+  if not was or was.win ~= api.nvim_get_current_win() or was.buf ~= api.nvim_get_current_buf() then
+    return
+  end
+  local kind = was.mode:sub(1, 1)
+  if kind == 'c' then
+    typed_before = was
+    local rest = api.nvim_replace_termcodes('<Cmd>lua kea_editor.type_before()<CR>', true, false, true)
+    api.nvim_feedkeys(was.kind .. rest, 'n', false)
+  elseif kind == 't' then
+    vim.cmd.startinsert()
+  elseif kind == 'i' or kind == 'R' or kind == 'n' then
+    local starts = { i = 'startinsert', R = 'startreplace', V = 'startgreplace' }
+    local how = kind == 'n' and was.mode:sub(3, 3):gsub('I', 'i') or was.mode:match('^Rv') and 'V' or kind
+    vim.cmd({ cmd = starts[how], bang = go_to(2 * pane) })
+    if kind == 'n' then
+      -- One command, and then the mode goes on.
+      api.nvim_feedkeys('\15', 'n', false)
+    end
+  else
+    go_to(2 * pane + 1)
+    local selects = { s = 'v', S = 'V', ['\19'] = '\22' }
+    vim.cmd.normal({ selects[kind] or kind, bang = true })
+    go_to(2 * pane)
+    if selects[kind] then
+      vim.cmd.normal({ '\7', bang = true })
+    end
+  end
+end
+
+function M.focus(pane)
+  local win = shown()[pane]
+  if not win then
+    error('the pane has no window', 0)
+  end
+  api.nvim_set_current_win(win)
+  -- It can have been the current one already, when the window of another pane closed. Then nothing
+  -- else tells the server, and it would end the mode before each key.
+  if kept.pane ~= pane then
+    kept.pane = pane
+    tell()
+  end
+  resume(pane)
 end
 
 -- Makes the tab page of `win` current for a moment, with no autocommand, and goes back. The server
@@ -340,9 +484,39 @@ end
 
 -- The clipboard is the one of the person at the window, on whatever machine that is. The server gives a copy
 -- to the client that typed last, and asks it for a paste.
+--
+-- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
+-- agent, so it has the clipboard of this Neovim alone.
+local key_mode = ''
+vim.on_key(function()
+  key_mode = vim.fn.mode(1)
+  if not key_runs then
+    key_runs = true
+    vim.schedule(function()
+      key_runs = false
+    end)
+  end
+end, api.nvim_create_namespace('kea_keys'))
+local function is_typed()
+  if opens or M.is_idle() then
+    return false
+  end
+  -- After `d`, or after Ctrl+O in Insert mode, Neovim waits for the rest and is not idle either. Then the last key
+  -- came in the mode before.
+  local mode = vim.fn.mode(1)
+  if mode:match('^no') then
+    return key_mode:match('^no') ~= nil
+  elseif mode:match('^ni') then
+    return not key_mode:match('^[iR]')
+  end
+  return true
+end
 local function copy(register)
   return function(lines, kind)
     kept.copied[register] = { lines, kind }
+    if not is_typed() then
+      return
+    end
     local text = table.concat(lines, '\n')
     -- In JSON, a control character is up to 6 bytes, and a frame has at most 4 MiB.
     local _, controls = text:gsub('%c', '')
@@ -357,6 +531,9 @@ end
 local function paste(register)
   return function()
     local mine = kept.copied[register] or { {}, 'v' }
+    if not is_typed() then
+      return mine
+    end
     local ok, text = pcall(vim.rpcrequest, channel, 'kea_paste', register)
     if not ok or text == vim.NIL or text == nil then
       -- No window typed this, but a command, such as one of an agent.

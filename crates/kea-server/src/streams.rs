@@ -252,6 +252,11 @@ impl Stream {
         }
     }
 
+    /// Whether one client has both, such as a person with two panes.
+    pub fn is_same_client(&self, other: &Stream) -> bool {
+        Arc::ptr_eq(&self.wake, &other.wake)
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }

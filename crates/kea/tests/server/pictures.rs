@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
 use crate::client::eventually;
-use crate::editor::{Editors, SETUP, neovims, rows};
+use crate::editor::{Editors, SETUP, neovims, rows, setup_folder};
 use crate::streams::{block_on, open};
 
 /// `Float` opens one of each kind.
@@ -33,7 +33,7 @@ end
 EOF
 ";
 
-fn room(size: (u16, u16), area: (u16, u16)) -> EditorRoom {
+pub fn room(size: (u16, u16), area: (u16, u16)) -> EditorRoom {
     let cells = |(cols, rows): (u16, u16)| Cells {
         cols: cols.try_into().unwrap(),
         rows: rows.try_into().unwrap(),
@@ -44,16 +44,16 @@ fn room(size: (u16, u16), area: (u16, u16)) -> EditorRoom {
     }
 }
 
-struct Window {
-    output: Output,
-    input: Input,
-    clipboard: Clipboard,
+pub struct Window {
+    pub output: Output,
+    pub input: Input,
+    pub clipboard: Clipboard,
     follower: Follower,
     begins: usize,
 }
 
 impl Window {
-    async fn attach(connection: &Connection, pane: &str, room: Option<EditorRoom>) -> Window {
+    pub async fn attach(connection: &Connection, pane: &str, room: Option<EditorRoom>) -> Window {
         let pane = PaneName::Id(PaneId(pane.parse().unwrap()));
         let stream = connection.attach_editor(pane, room).await.unwrap();
         let EditorStream {
@@ -72,12 +72,12 @@ impl Window {
         window
     }
 
-    fn screen(&self) -> &Screen {
+    pub fn screen(&self) -> &Screen {
         self.follower.screen()
     }
 
     /// Takes the next news. `true`: the picture is whole.
-    async fn next(&mut self) -> bool {
+    pub async fn next(&mut self) -> bool {
         match self.output.next().await.unwrap() {
             News::Screen { .. } => {
                 self.follower.begin();
@@ -89,7 +89,7 @@ impl Window {
         }
     }
 
-    async fn until(&mut self, what: &str, so: impl Fn(&Screen) -> bool) {
+    pub async fn until(&mut self, what: &str, so: impl Fn(&Screen) -> bool) {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             let news = tokio::time::timeout_at(until, self.next()).await;
@@ -106,14 +106,14 @@ impl Window {
     }
 
     /// Takes all that comes until nothing more does.
-    async fn settle(&mut self) {
+    pub async fn settle(&mut self) {
         while timeout(Duration::from_millis(300), self.next())
             .await
             .is_ok()
         {}
     }
 
-    async fn ends(&mut self) -> Reason {
+    pub async fn ends(&mut self) -> Reason {
         loop {
             if let News::Over { reason, .. } = self.output.next().await.unwrap() {
                 return reason;
@@ -121,19 +121,19 @@ impl Window {
         }
     }
 
-    fn text(&self) -> Vec<String> {
+    pub fn text(&self) -> Vec<String> {
         let own = self.screen().pane().grid;
         own.and_then(|own| self.screen().grid(own))
             .map(|grid| grid.text())
             .unwrap_or_default()
     }
 
-    async fn press(&mut self, keys: &[&str]) {
+    pub async fn press(&mut self, keys: &[&str]) {
         let keys = keys.iter().map(|&key| key.to_owned()).collect();
         self.input.send_whole(Typed::Keys(keys).encode()).await;
     }
 
-    async fn command(&mut self, command: &str) {
+    pub async fn command(&mut self, command: &str) {
         let keys: Vec<_> = command.chars().map(String::from).collect();
         let keys: Vec<_> = keys.iter().map(String::as_str).collect();
         self.press(&[&["escape", ":"], &keys[..], &["enter"]].concat())
@@ -195,15 +195,16 @@ impl Window {
     }
 }
 
-fn layers(editors: &Editors, pane: &str) -> Value {
+pub fn layers(editors: &Editors, pane: &str) -> Value {
     let out = editors.home.kea(&["capture", pane, "--layers", "--json"]);
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
 fn with_floats(folder: &Path) -> Editors {
     let editors = Editors::new(folder);
-    let init = editors.home.path.join("config/nvim/init.vim");
-    fs::write(init, format!("{SETUP}{FLOATS}")).unwrap();
+    let init = setup_folder(&editors.home).join("init.vim");
+    // Kea's own default scrolls when the cursor comes near the edge, and these look at single rows.
+    fs::write(init, format!("{SETUP}set scrolloff=0\n{FLOATS}")).unwrap();
     editors
 }
 
@@ -279,13 +280,14 @@ fn every_client_has_the_picture_of_the_server() {
             assert!(slow.begins > 1, "it got a new picture for the old changes");
 
             // The connection goes, and the server too.
+            let rows = one.text();
             drop((one, looks, slow, connection));
             editors.kill_server();
             editors.serve(env!("CARGO_BIN_EXE_kea"));
             let mut again = Window::attach(&open(&editors.home).await, &pane, None).await;
             again.settle().await;
             again.is_the_same_as(&layers(&editors, &pane));
-            assert!(again.text().iter().any(|row| row.contains("fn f")));
+            assert_eq!(again.text(), rows);
         });
     }
 }
@@ -487,7 +489,7 @@ fn a_click_and_a_wheel_reach_the_window_under_them() {
 fn the_clipboard_is_the_one_of_the_client() {
     for folder in neovims() {
         let editors = with_floats(&folder);
-        let init = editors.home.path.join("config/nvim/init.vim");
+        let init = setup_folder(&editors.home).join("init.vim");
         fs::write(init, format!("{SETUP}set clipboard=unnamedplus\n")).unwrap();
         let pane = editors.edit("shop/a.txt", &[]);
         // Nobody is there: a paste has what was copied last.
