@@ -1824,9 +1824,10 @@ impl Window {
     }
 
     /// As far as the person wants the wheel to go. With a key held it can be a mapping, and that runs once for a notch.
-    fn scaled(&self, event: &WheelEvent) -> WheelEvent {
+    /// Not with Shift on a terminal, where it scrolls back.
+    fn scaled(&self, event: &WheelEvent, is_editor: bool) -> WheelEvent {
         let held = event.mods;
-        if held.ctrl || held.alt || held.shift {
+        if held.ctrl || held.alt || (held.shift && is_editor) {
             return *event;
         }
         let by = self.settings.now.scroll.sensitivity as f32;
@@ -1850,7 +1851,7 @@ impl Window {
         let now = tx.clock();
         #[cfg(feature = "timing")]
         crate::timing::wheel::heard(event, tx.input_time());
-        let event = &self.scaled(event);
+        let event = &self.scaled(event, spot.is_some());
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -2558,6 +2559,21 @@ pub mod tests {
         fake.frame();
         fake.frame();
         assert_eq!(kinds(&typed(&mut fake)), [(press, false), (release, true)]);
+    }
+
+    #[test]
+    fn shift_scrolls_a_terminal_back_as_fast_as_the_wheel_alone() {
+        let mut fake = Fake::new(1, nested());
+        fake.window.state.settings.now.scroll.sensitivity = 3.0;
+        let goes = |shift, is_editor| {
+            let mut event = WheelEvent::default();
+            event.ticks = Some(1.0);
+            event.mods.shift = shift;
+            fake.window.state.scaled(&event, is_editor).ticks
+        };
+        assert_eq!(goes(true, false), goes(false, false));
+        // In an editor it can be a mapping.
+        assert_eq!(goes(true, true), Some(1.0));
     }
 
     #[test]
