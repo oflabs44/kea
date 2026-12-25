@@ -29,7 +29,7 @@ They run before your file, so your file wins. They are in `crates/kea-server/src
 
 Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for Svelte.
 
-**Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
+**Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. After that first install, close the files of the project once: the Neovim that installed does not get the finer colours, the next one does. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
 
 ## Language servers
 

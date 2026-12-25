@@ -22,6 +22,8 @@ local start = [=[
 -- Plugins are welcome. Kea brings none and downloads nothing: what you add here, Neovim's own
 -- `vim.pack` gets on this machine. For finer colours, folds, and indent, this is nvim-treesitter.
 -- Its first start needs the network, git, a C compiler, and the `tree-sitter` program, and takes a while.
+-- After that first install, close the files of this project once: the Neovim that installed does not get
+-- the finer colours, the next one does.
 --
 -- vim.pack.add({ { src = 'https://github.com/nvim-treesitter/nvim-treesitter', version = 'main' } }, { confirm = false })
 -- require('nvim-treesitter').install({ 'typescript', 'tsx', 'javascript', 'svelte', 'html', 'css', 'rust', 'go' })
