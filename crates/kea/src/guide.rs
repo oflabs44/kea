@@ -32,7 +32,8 @@ const KEA: &str = "\"$KEA_BIN\"";
 
 /// What an agent hears at its start.
 const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
-                     Run \"$KEA_BIN\" guide before you open panes or files.";
+                     Run \"$KEA_BIN\" guide before you open panes or files. When the person says \
+                     this, here, or the selected code, \"$KEA_BIN\" editor show has what they see.";
 
 /// Which settings file the server of the profile reads.
 pub enum ServerReads {
