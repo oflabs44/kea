@@ -291,10 +291,9 @@ impl Nvim {
             .extract_if(.., |client| !panes.contains(&client.pane))
             .collect::<Vec<_>>();
         for client in gone {
-            client.stream.end(Refusal {
-                reason: Reason::NoSuchPane,
-                why: "the pane is gone".to_owned(),
-            });
+            client
+                .stream
+                .end(Refusal::new(Reason::NoSuchPane, "the pane is gone"));
         }
     }
 
@@ -363,10 +362,13 @@ impl Nvim {
         })
     }
 
-    /// Whether Neovim waits for a key.
+    /// Whether Neovim waits for a key. Neovim 0.14 does requests while it shows a long message until
+    /// Enter (the mode `r`), but draws no window then.
     pub async fn waits(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
-        Ok(field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+        let name = field(&mode, "mode").and_then(Value::as_str);
+        let message = name.is_some_and(|name| name.starts_with('r'));
+        Ok(message || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
     }
 
     /// Whether it shows a message and waits for any key, to go on.
@@ -380,8 +382,7 @@ impl Nvim {
     pub async fn asks(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
         let name = field(&mode, "mode").and_then(Value::as_str);
-        let line = name.is_some_and(|name| name.starts_with('c'));
-        Ok(line || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+        Ok(name.is_some_and(|name| name.starts_with('c')) || self.waits().await?)
     }
 
     /// Refuses while Neovim waits for a key.
@@ -539,10 +540,7 @@ impl Shared {
     fn end_streams(&self, reason: Reason, why: &str) {
         let clients = std::mem::take(&mut lock(&self.drawn).clients);
         for client in clients {
-            client.stream.end(Refusal {
-                reason,
-                why: why.to_owned(),
-            });
+            client.stream.end(Refusal::new(reason, why));
         }
     }
 }

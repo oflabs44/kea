@@ -436,8 +436,14 @@ impl Worker {
             Err(malformed) if unfit => (malformed.id, Err(version())),
             Err(malformed) => (malformed.id, Err(no(malformed.reason, malformed.why))),
         };
-        if let Err(No { reason, why }) = refused {
-            server.say(Refused { id, reason, why }.encode());
+        if let Err(No { reason, cause, why }) = refused {
+            let refused = Refused {
+                id,
+                reason,
+                cause,
+                why,
+            };
+            server.say(refused.encode());
             if reason == Reason::WayBack {
                 server.link = Link::Leaving;
             }

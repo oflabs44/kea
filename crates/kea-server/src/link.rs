@@ -84,7 +84,7 @@ impl From<Trouble> for Refusal {
             Trouble::Gone => (Reason::NoWorker, "the worker went away".to_owned()),
             Trouble::NoWorker(why) => (Reason::NoWorker, why),
         };
-        Refusal { reason, why }
+        Refusal::new(reason, why)
     }
 }
 
@@ -605,10 +605,7 @@ impl Task {
 
     fn close_screen(&mut self, program: ProgramId) {
         if self.given.remove(&program).is_some() {
-            let refusal = Refusal {
-                reason: Reason::NoSuchPane,
-                why: "the terminal is gone".to_owned(),
-            };
+            let refusal = Refusal::new(Reason::NoSuchPane, "the terminal is gone");
             (self.core.streams).close(&self.terminal(program), &refusal);
             self.core.engine.close(self.terminal(program));
         }
@@ -947,11 +944,8 @@ impl Talk<'_> {
         let frame = match (Request { id, ask }).encode() {
             Ok(frame) => frame,
             Err(_) => {
-                let refusal = Refusal {
-                    reason: Reason::InvalidParams,
-                    why: "the arguments and the environment are too long".to_owned(),
-                };
-                let trouble = Trouble::Refused(refusal);
+                let why = "the arguments and the environment are too long";
+                let trouble = Trouble::Refused(Refusal::new(Reason::InvalidParams, why));
                 match reply {
                     Pending::Start(_, _, reply) => drop(reply.send(Err(trouble))),
                     Pending::Ask(reply)
@@ -1039,8 +1033,9 @@ impl Talk<'_> {
             Heard::Refused(Refused {
                 id: Some(id),
                 reason,
+                cause,
                 why,
-            }) => (id, Err(Trouble::Refused(Refusal { reason, why }))),
+            }) => (id, Err(Trouble::Refused(Refusal { reason, cause, why }))),
             Heard::Refused(Refused { id: None, .. }) => return false,
         };
         let Some(Open { reply, .. }) = self.open.remove(&id) else {
@@ -1095,8 +1090,7 @@ impl Talk<'_> {
                     Reason::NoTerminal => "the program has no terminal",
                     _ => "the program did not get it",
                 };
-                let why = why.to_owned();
-                let _ = reply.send(Err(Trouble::Refused(Refusal { reason, why })));
+                let _ = reply.send(Err(Trouble::Refused(Refusal::new(reason, why))));
             }
             Pending::Resize(program, size, reply) => {
                 // A shell that is just drawing its prompt can put the old size back, as bash 3.2
@@ -1183,10 +1177,12 @@ impl Conversation {
                     Ok(said) => Some(what(said)),
                     // The answer to a request that has this number, or to none.
                     Err(malformed) => malformed.id.map(|id| {
-                        let (reason, why) =
-                            (Reason::System, "its answer makes no sense".to_owned());
-                        let id = Some(id);
-                        what(FromWorker::Refused(Refused { id, reason, why }))
+                        what(FromWorker::Refused(Refused {
+                            id: Some(id),
+                            reason: Reason::System,
+                            cause: None,
+                            why: "its answer makes no sense".to_owned(),
+                        }))
                     }),
                 };
                 self.buffer.drain(..len);

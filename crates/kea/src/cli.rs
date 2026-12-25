@@ -317,6 +317,7 @@ async fn in_time<T>(
         Err(Error::Refused(Refused {
             id: None,
             reason: Reason::TimeLimit,
+            cause: None,
             why: "the time was over while there was no connection to the other machine".to_owned(),
         }))
     })
@@ -1323,7 +1324,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
             content,
         }) => {
             let content = match content {
-                Content::Empty => String::new(),
+                Content::Empty => "  empty".to_owned(),
                 Content::Terminal(terminal) => format!("  {}", program(&terminal)),
                 Content::Editor(shown) => format!("  {}", editor(&shown)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),

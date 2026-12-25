@@ -32,13 +32,7 @@ mise exec -- cargo run -p kea -- project show shop
 mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 ```
 
-To try the editor apart from your own Neovim folders, set them in the profile of an empty home, and start the server with nothing else in its environment. What the login shell sets wins, so it is not enough to set them for `kea serve`. Give each later command the same `env -i HOME="$T"` and `KEA_PROFILE`. `:echo stdpath('data')` in the editor shows whether it worked.
-
-```sh
-T=/tmp/kea-apart; mkdir -p $T/bin && ln -sf "$(command -v nvim)" $T/bin/nvim
-echo "export PATH=$T/bin:/usr/bin:/bin XDG_CONFIG_HOME=$T/config XDG_DATA_HOME=$T/data XDG_STATE_HOME=$T/state XDG_CACHE_HOME=$T/cache" > $T/.bash_profile
-env -i HOME="$T" SHELL=/bin/bash PATH=/usr/bin:/bin KEA_PROFILE=apart target/debug/kea serve
-```
+The editor has its own Neovim setup and does not touch yours. [The setup of the editor](docs/editor-setup.md) says where it is and what Kea sets. To try it with nothing from before, use another profile for the server and each command, such as `KEA_PROFILE=apart`.
 
 The window shows the projects, their tabs, and the panes of one tab. It begins with the first tab, or with the one that has the pane whose number you give. The server must run.
 

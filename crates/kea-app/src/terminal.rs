@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kea_client::{PaneId, Size};
+use kea_client::{PaneId, ProgramId, Size};
 use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
 use rune::{El, GridRow, el, grid, text};
 
@@ -22,6 +22,8 @@ const SLOW: f64 = 0.3;
 
 pub struct Terminal {
     pub id: On<PaneId>,
+    /// An empty pane can get one after another.
+    pub program: ProgramId,
     pane: Pane,
     /// That fits in its place.
     size: Option<Size>,
@@ -80,9 +82,10 @@ pub struct Shows<'a> {
 }
 
 impl Terminal {
-    pub fn new(id: On<PaneId>, pane: Pane, now: f64) -> Terminal {
+    pub fn new(id: On<PaneId>, program: ProgramId, pane: Pane, now: f64) -> Terminal {
         Terminal {
             id,
+            program,
             pane,
             size: None,
             contact: Contact::Connecting,

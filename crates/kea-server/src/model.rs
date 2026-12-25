@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_protocol::frame::MAX_JSON;
-use kea_protocol::rpc::Reason;
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus,
     Part, Project, ProjectId, Reported, ScreenState, Tab, TabId, Terminal, Was, Window, Worker,
@@ -52,12 +52,22 @@ const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 #[derive(Debug, Clone)]
 pub struct Refusal {
     pub reason: Reason,
+    pub cause: Option<Cause>,
     pub why: String,
 }
 
+impl Refusal {
+    pub fn new(reason: Reason, why: impl Into<String>) -> Refusal {
+        Refusal {
+            reason,
+            cause: None,
+            why: why.into(),
+        }
+    }
+}
+
 pub fn refuse<T>(reason: Reason, why: impl Into<String>) -> Result<T, Refusal> {
-    let why = why.into();
-    Err(Refusal { reason, why })
+    Err(Refusal::new(reason, why))
 }
 
 /// What a new pane will run.
@@ -165,7 +175,16 @@ impl Model {
 
     fn new_pane(&mut self, folder: Text, runs: Option<Runs>) -> Pane {
         let id = PaneId(self.id());
-        let content = match runs {
+        let content = self.content(runs);
+        Pane {
+            id,
+            folder,
+            content,
+        }
+    }
+
+    fn content(&mut self, runs: Option<Runs>) -> Content {
+        match runs {
             None => Content::Empty,
             Some(Runs {
                 command,
@@ -177,11 +196,36 @@ impl Model {
                 state: Life::Starting,
                 screen: ScreenState::On,
             }),
-        };
-        Pane {
-            id,
-            folder,
-            content,
+        }
+    }
+
+    /// Puts a program into an empty pane that a tab shows.
+    pub fn fill(&mut self, id: PaneId, runs: Option<Runs>) -> Result<(), Refusal> {
+        let (at, tab_at, pane) = self.find_shown(id)?;
+        if !matches!(pane.content, Content::Empty) {
+            let why = format!("pane {} is not empty", id.0);
+            return refuse(Reason::NotEmpty, why);
+        }
+        let content = self.content(runs);
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        if let Some(pane) = pane_mut(layout, id) {
+            pane.content = content;
+        }
+        Ok(())
+    }
+
+    /// The program of this pane did not start, so the pane is empty again. One that somebody closed
+    /// meanwhile is hidden, and goes: nobody wants it back with nothing in it.
+    pub fn empty(&mut self, id: PaneId) -> Result<(), Refusal> {
+        match self.find(id)?.0 {
+            Place::Hidden(..) => self.remove(id),
+            Place::Tab(at, tab_at) => {
+                let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+                if let Some(pane) = pane_mut(layout, id) {
+                    pane.content = Content::Empty;
+                }
+                Ok(())
+            }
         }
     }
 

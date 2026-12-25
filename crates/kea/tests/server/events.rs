@@ -430,8 +430,13 @@ fn a_client_finds_its_answer_by_the_id_and_keeps_the_events() {
             };
             asked += 1;
             let refuse = |id| {
-                let (reason, why) = (Reason::NoSuchPane, "no".to_owned());
-                Refused { id, reason, why }.encode().unwrap()
+                let refused = Refused {
+                    id,
+                    reason: Reason::NoSuchPane,
+                    cause: None,
+                    why: "no".to_owned(),
+                };
+                refused.encode().unwrap()
             };
             let other = || RequestId::Number(99);
             let own = match asked {

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
 use crate::client::eventually;
-use crate::editor::{Editors, SETUP, neovims, rows};
+use crate::editor::{Editors, SETUP, neovims, rows, setup_folder};
 use crate::streams::{block_on, open};
 
 /// `Float` opens one of each kind.
@@ -202,8 +202,9 @@ pub fn layers(editors: &Editors, pane: &str) -> Value {
 
 fn with_floats(folder: &Path) -> Editors {
     let editors = Editors::new(folder);
-    let init = editors.home.path.join("config/nvim/init.vim");
-    fs::write(init, format!("{SETUP}{FLOATS}")).unwrap();
+    let init = setup_folder(&editors.home).join("init.vim");
+    // Kea's own default scrolls when the cursor comes near the edge, and these look at single rows.
+    fs::write(init, format!("{SETUP}set scrolloff=0\n{FLOATS}")).unwrap();
     editors
 }
 
@@ -488,7 +489,7 @@ fn a_click_and_a_wheel_reach_the_window_under_them() {
 fn the_clipboard_is_the_one_of_the_client() {
     for folder in neovims() {
         let editors = with_floats(&folder);
-        let init = editors.home.path.join("config/nvim/init.vim");
+        let init = setup_folder(&editors.home).join("init.vim");
         fs::write(init, format!("{SETUP}set clipboard=unnamedplus\n")).unwrap();
         let pane = editors.edit("shop/a.txt", &[]);
         // Nobody is there: a paste has what was copied last.

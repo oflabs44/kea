@@ -126,13 +126,22 @@ pub fn not_to_give(given: &Environment) -> Option<&str> {
 
 pub fn for_pane(base: &Environment, profile: &str, pane: PaneId, worker: &WorkerId) -> Environment {
     let own = Text::Utf8(own_pane(pane, worker));
-    let mut all = for_editor(base, profile);
+    let mut all = for_program(base, profile);
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
     all
 }
 
-/// Several panes can share one Neovim, so it has no pane of its own.
+/// Several panes can share one Neovim, so it has no pane of its own. Its setup, data, state, and cache
+/// are apart from those of the terminal's Neovim, in the folders of the profile (`Profile` in
+/// `kea-client` names them the same).
 pub fn for_editor(base: &Environment, profile: &str) -> Environment {
+    let name = Text::Utf8("NVIM_APPNAME".to_owned());
+    let folder = Text::Utf8(format!("kea-{profile}/nvim"));
+    let own = Environment(vec![(name, folder)]);
+    with(&for_program(base, profile), own)
+}
+
+fn for_program(base: &Environment, profile: &str) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),

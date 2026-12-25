@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::client::eventually;
-use crate::editor::{Editors, SETUP, neovims};
+use crate::editor::{Editors, SETUP, neovims, rows, setup_folder};
 use crate::pictures::{Window, layers, room};
 use crate::streams::{block_on, open};
 
@@ -19,7 +19,7 @@ const TEXT: &str = "one two three\nfour\nfive\n";
 
 fn with_setup(folder: &Path, more: &str) -> Editors {
     let editors = Editors::new(folder);
-    let init = editors.home.path.join("config/nvim/init.vim");
+    let init = setup_folder(&editors.home).join("init.vim");
     fs::write(init, format!("{SETUP}{more}")).unwrap();
     fs::write(editors.home.path.join("shop/c.txt"), TEXT).unwrap();
     editors
@@ -565,5 +565,83 @@ fn a_client_hears_that_kea_lost_a_neovim_that_lives() {
                 }
             }
         });
+    });
+}
+
+/// Kea's own setup opens the completion menu as one types. Neovim says then that it is not idle.
+#[test]
+fn an_open_menu_is_no_command_and_leaks_no_clipboard() {
+    on_each(|folder| {
+        let editors = with_setup(folder, "");
+        let pane = editors.edit("shop/c.txt", &[]);
+        let other = editors.edit("shop/b.txt", &[]);
+        let later = ":lua vim.defer_fn(function() vim.fn.setreg('+', 'AGENT') \
+                     G = vim.fn.pumvisible() end, 700)";
+        block_on(async {
+            let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+            editors.type_text(&pane, later);
+            editors.press(&pane, &["enter"]);
+            one.press(&["o", "f", "o"]).await;
+            one.asks_nothing(1200).await;
+            // A paste of the person, with the menu open, is still theirs.
+            one.press(&["ctrl+r", "+"]).await;
+            // Neovim asks twice for it.
+            for _ in 0..2 {
+                let wish = timeout(Duration::from_secs(5), one.clipboard.next()).await;
+                let Ok(Some(Wish::Paste { paste, .. })) = wish else {
+                    panic!("{wish:?}");
+                };
+                one.clipboard.give(paste, "MINE f".to_owned());
+            }
+
+            // An agent types elsewhere at once, and the person goes on in Insert mode.
+            one.press(&["o"]).await;
+            one.is_taken().await;
+            sleep(Duration::from_millis(300)).await;
+            let (took, out) = agent(&editors, &["pane", "press", &other, "x"]).await;
+            assert!(out.status.success(), "{out:?}");
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            one.press(&["d", "d", "escape"]).await;
+            assert_eq!(one.value(&editors, "getline(2)").await, "'foMINE fodd'");
+            assert_eq!(one.value(&editors, "luaeval('G')").await, "1");
+        });
+    });
+}
+
+/// A server knows who began a command only when it got the keys itself. So the first key after a restart ends
+/// what Neovim waits for, and from then on a person who is in the middle of a command is not disturbed.
+#[test]
+fn a_restart_forgets_whose_command_waits_and_the_next_one_is_safe() {
+    on_each(|folder| {
+        let mut editors = with_setup(folder, "");
+        let pane = editors.edit("shop/c.txt", &[]);
+        let other = editors.edit("shop/a.txt", &[]);
+        for waits in [&["d"][..], &["g"], &["\"", "a"]] {
+            block_on(async {
+                let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+                one.press(waits).await;
+                one.is_taken().await;
+                let (_, out) = agent(&editors, &["pane", "press", &other, "x"]).await;
+                let said = String::from_utf8_lossy(&out.stderr).into_owned();
+                assert!(
+                    said.contains("in the middle of a command"),
+                    "{waits:?}: {said}"
+                );
+            });
+            editors.kill_server();
+            editors.serve(env!("CARGO_BIN_EXE_kea"));
+            editors.press(&other, &["x"]);
+            block_on(async {
+                let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+                // As a motion for `d`, it would take a line of the person.
+                one.press(&["j"]).await;
+                one.is_taken().await;
+                let text = one.value(&editors, "getline(1, '$')").await;
+                assert_eq!(text, "['one two three', 'four', 'five']", "{waits:?}");
+            });
+        }
+        // Each `x` after a restart arrived, and none of those that were refused.
+        let captured = editors.home.call(&["capture", &other]);
+        assert!(rows(&captured)[0].ends_with(" e 1"), "{captured:#}");
     });
 }

@@ -491,12 +491,12 @@ fn projects_are_shown_for_a_person() {
          \x20 folder: /a\\u{1b}[2J\n\
          \x20 tab 2: none\n\
          \x20   left to right:\n\
-         \x20     50%  pane 3  /a\\u{1b}[2J\n\
+         \x20     50%  pane 3  empty  /a\\u{1b}[2J\n\
          \x20     50%  top to bottom:\n\
-         \x20       50%  pane 4  /a\\u{1b}[2J\n\
-         \x20       50%  pane 5  /b\n\
+         \x20       50%  pane 4  empty  /a\\u{1b}[2J\n\
+         \x20       50%  pane 5  empty  /b\n\
          \x20 tab 6\n\
-         \x20   pane 7  /a\\u{1b}[2J\n"
+         \x20   pane 7  empty  /a\\u{1b}[2J\n"
     );
     // For a program, both have everything.
     let list = home.call(&["project", "list"]);
