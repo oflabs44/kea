@@ -8,21 +8,24 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use kea_protocol::client::{EARLIER_ROWS, Earlier, EditorRoom, PaneName};
+use kea_protocol::client::{
+    EARLIER_ROWS, Earlier, EditorRoom, PICK_TEXT, PaneName, PickRow, PickState, Query,
+};
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Agent, Asked, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId,
-    ScreenState, TabId, Worker, WorkerId, WorkerState,
+    ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
+use crate::claude::Claude;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
@@ -32,6 +35,7 @@ use crate::link::Trouble;
 use crate::login::State;
 use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
 use crate::nvim::Nvim;
+use crate::pick::{self, Pick};
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
 };
@@ -128,6 +132,25 @@ pub fn all() -> Registry {
         "editor.read",
         "Print the text of an editor as it is now, also what is not saved",
         editor_read,
+    );
+    all.add_wait(
+        "pick.files",
+        "Find files of a project by a few letters of their names, the best first, also with a typing error. \
+         A space is between two words that must both be there. `'word` is exact, `^` and `$` are the start \
+         and the end, and `!word` leaves out. `''` gives all, the open ones first",
+        pick_files,
+    );
+    all.add_wait(
+        "pick.text",
+        "Find the lines with a text in the files of a project, in the order of `pick files`. Small letters \
+         also find large ones",
+        pick_text,
+    );
+    all.add_work(
+        "editor.mention",
+        "Write the file and the lines that the person sees into the prompt of an agent, such as \
+         `@/srv/shop/cart.rs#L15-22`. It presses no Enter",
+        editor_mention,
     );
     servers::add(&mut all);
     all.add_work(
@@ -232,8 +255,16 @@ enum UnsavedText {
     Drop,
 }
 
+/// The live link of Claude Code.
+enum ClaudeLink {
+    On,
+    Off,
+    Failed,
+}
+
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
+    ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
     PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
@@ -479,6 +510,10 @@ fields! {
         environment: EnvironmentIs,
         /// Why it is the server's own
         why: Option<String>,
+        /// Whether a Claude Code in a pane sees your selection live (`claude.link` in the settings)
+        claude: ClaudeLink,
+        /// Why it does not work
+        claude_why: Option<String>,
     }
 
     struct PaneResize {
@@ -505,6 +540,18 @@ fields! {
     struct ShownEditor {
         /// What the person sees. Not there when no editor pane with a file had their keys yet
         editor: Option<EditorView>,
+    }
+
+    struct EditorMention {
+        /// The pane of the agent. Without it: the agent that the person typed to last, or the only one
+        pane: Option<PaneRef>,
+    }
+
+    struct Mentioned {
+        /// The pane of the agent
+        pane: PaneId,
+        /// What is in its prompt now
+        text: String,
     }
 
     struct EditorRead {
@@ -583,6 +630,39 @@ fields! {
         layers: Option<EditorPicture>,
     }
 }
+
+fields! {
+    struct PickIn {
+        /// What to look for, at most 256 bytes on one line
+        query: String,
+        /// The project to look in
+        project: Option<ProjectRef>,
+        /// A folder to look in, in place of a project
+        folder: Option<Text>,
+        /// A pane of the project. Without a project or folder either, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
+        /// Also hidden files, and those that `.gitignore` and its like name. Never `.git`
+        all: Option<bool>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
+    struct PickedRows {
+        /// The best first. `file`: the whole path. `text`: its name from the folder on, or the line without its indent, cut to 300 characters around the first match. `marks`: which characters of `text` matched, each from and to before, from 0. For a line also `line` and `column`, from 1, and `detail`: the name of the file
+        rows: Vec<PickRow>,
+        /// How many there are, also those that are not in `rows`
+        total: u64,
+        /// It stopped at a limit: 10 seconds, 500,000 files, or 5,000 lines. So there can be more
+        cut: bool,
+    }
+}
+
+/// The most rows of one command, and about their most bytes, below what a message can have.
+const MOST_PICKED: u64 = 1000;
+const PICKED_BYTES: usize = 2 << 20;
+
+/// Longer than the limits of a search. Only a disk that does not answer takes this long.
+const PICKS: Duration = Duration::from_secs(25);
 
 fields! {
     struct PaneReset {
@@ -1083,6 +1163,113 @@ fn seen(core: &Core) -> Option<PaneRef> {
         .map(|seen| PaneRef::Id(seen.pane))
 }
 
+async fn pick_files(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, Refusal> {
+    pick(&core, pick::Source::Files, args).await
+}
+
+async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, Refusal> {
+    if args.query.trim().is_empty() {
+        return refuse(Reason::InvalidParams, "`query` is empty");
+    }
+    pick(&core, pick::Source::Text, args).await
+}
+
+/// The same search as in the window, until it is done.
+async fn pick(
+    core: &Core,
+    source: pick::Source,
+    args: PickIn,
+) -> Result<Answer<PickedRows>, Refusal> {
+    if args.query.len() > PICK_TEXT || args.query.contains(['\n', '\r']) {
+        let why = format!("`query` must be one line of at most {PICK_TEXT} bytes");
+        return refuse(Reason::InvalidParams, why);
+    }
+    let limit = args.limit.unwrap_or(50);
+    if !(1..=MOST_PICKED).contains(&limit) {
+        let why = format!("`limit` is not from 1 to {MOST_PICKED}");
+        return refuse(Reason::InvalidParams, why);
+    }
+    let (folders, open_files) = core.look(|model| {
+        let folders = match (&args.project, args.folder, &args.pane) {
+            (Some(project), None, None) => model.folders(project)?,
+            (None, Some(folder), None) => vec![folder],
+            (None, None, Some(pane)) => model.folders_of(model.resolve(pane)?)?,
+            _ => {
+                let why = "give one of `project`, `folder`, and `pane`";
+                return refuse(Reason::InvalidParams, why);
+            }
+        };
+        Ok((folders, model.open_files()))
+    })?;
+    if folders
+        .iter()
+        .any(|folder| !Path::new(&OsString::from(folder.clone())).is_absolute())
+    {
+        return refuse(Reason::InvalidParams, "`folder` must be a whole path");
+    }
+    let count = folders.len();
+    let wanted = pick::Wanted {
+        source,
+        folders,
+        open_files,
+        all: args.all.unwrap_or(false),
+        rows: MOST_PICKED,
+        bytes: PICKED_BYTES,
+    };
+    let wake = Arc::new(Notify::new());
+    let pick = Pick::open(wanted, &core.picks, wake.clone())?;
+    pick.ask(Query {
+        number: 0,
+        text: args.query,
+        first: 0,
+        rows: limit,
+    });
+    let done = async {
+        loop {
+            match pick.take() {
+                Some(picked) if picked.state != PickState::Runs => return picked,
+                _ => wake.notified().await,
+            }
+        }
+    };
+    let Ok(picked) = timeout(PICKS, done).await else {
+        return refuse(Reason::NoAnswer, "the disk does not answer");
+    };
+    let names = |folders: &[Text]| {
+        let names = folders.iter().map(|folder| OsString::from(folder.clone()));
+        let names: Vec<_> = names.map(|name| name.display().to_string()).collect();
+        names.join(", ")
+    };
+    let missing = names(&picked.missing);
+    if picked.missing.len() == count {
+        let why = format!("not there, or nobody may read it: {missing}");
+        return refuse(Reason::Folder, why);
+    }
+    let cut = match picked.state {
+        PickState::Failed => return refuse(Reason::System, "the search broke"),
+        PickState::Cut => true,
+        PickState::Runs | PickState::Done => false,
+    };
+    let mut notices = Vec::new();
+    if !picked.missing.is_empty() {
+        notices.push(format!(
+            "not searched, because it is not there or nobody may read it: {missing}"
+        ));
+    }
+    let shown = picked.rows.len() as u64;
+    if cut {
+        notices.push("the search stopped at a limit, so there can be more".to_owned());
+    } else if shown < picked.total {
+        notices.push(format!("{shown} of {}. '--limit' gives more", picked.total));
+    }
+    let result = PickedRows {
+        rows: picked.rows,
+        total: picked.total,
+        cut,
+    };
+    Ok(Answer { result, notices })
+}
+
 const NONE_SEEN: &str = "no editor pane with a file had the keys of the person yet, so nobody knows which \
                          one they mean. 'kea project show' has the panes";
 
@@ -1100,6 +1287,59 @@ async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEd
     Ok(Answer {
         result: ShownEditor { editor: Some(view) },
         notices: notices.into_iter().collect(),
+    })
+}
+
+/// The same for every agent: a paste. It is the whole path, because nobody knows in which folder the agent is.
+async fn editor_mention(
+    core: Arc<Core>,
+    args: EditorMention,
+) -> Result<Answer<Mentioned>, Refusal> {
+    let Some(editor) = seen(&core) else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
+    };
+    let agent = match args.pane {
+        Some(pane) => core.look(|model| model.resolve(&pane))?,
+        None => core.look(Model::agent_meant).ok_or_else(|| {
+            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
+            Refusal::new(Reason::NoSuchPane, why)
+        })?,
+    };
+    let (pane, editor) = the_editor_of(&core, &editor).await?;
+    let view = editor.see(pane).await?;
+    let Holds::File { file } = view.holds else {
+        return refuse(Reason::NoEditor, "the editor shows no file now");
+    };
+    let text = mention(&file, view.selection.map(|selected| selected.range))?;
+    let typed = engine::Typed::Text {
+        text: text.clone(),
+        enter: false,
+    };
+    type_into(&core, &PaneRef::Id(agent), typed).await?;
+    let result = Mentioned { pane: agent, text };
+    Ok(result.into())
+}
+
+/// As Claude Code and others read it, with a space so that the person can type on.
+fn mention(file: &Text, selected: Option<Selection>) -> Result<String, Refusal> {
+    let path = match file {
+        Text::Utf8(path) if !path.contains(|c: char| c.is_control() || c == '"') => path,
+        Text::Utf8(_) | Text::Bytes(_) => {
+            let why =
+                "no prompt can have the name of this file: it has a quote or a control character";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    let lines = selected.map_or(String::new(), |Selection { start, end, .. }| {
+        // Two corners of a block can be the other way round.
+        match (start.line.min(end.line), start.line.max(end.line)) {
+            (first, last) if first == last => format!("#L{first}"),
+            (first, last) => format!("#L{first}-{last}"),
+        }
+    });
+    Ok(match path.contains(char::is_whitespace) {
+        true => format!("@\"{path}{lines}\" "),
+        false => format!("@{path}{lines} "),
     })
 }
 
@@ -1594,7 +1834,7 @@ async fn give(
         command: command.clone(),
         args: args.to_vec(),
         folder,
-        env: environment::for_pane(env, &core.starter, pane, worker),
+        env: environment::for_pane(env, &core.starter, pane, worker, core.claude().port()),
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
     link.start(start, Some(first_size())).await
@@ -2196,6 +2436,11 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
             )
         }
     };
+    let (claude, claude_why) = match core.claude() {
+        Claude::Off => (ClaudeLink::Off, None),
+        Claude::On(_) => (ClaudeLink::On, None),
+        Claude::Failed(why) => (ClaudeLink::Failed, Some(why.clone())),
+    };
     let shown = ShownServer {
         build: env!("CARGO_PKG_VERSION").to_owned(),
         process: std::process::id().to_string(),
@@ -2208,6 +2453,8 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
         lingering,
         environment,
         why,
+        claude,
+        claude_why,
     };
     Ok(shown.into())
 }

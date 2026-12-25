@@ -532,14 +532,15 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 | `stream.earlier` | `stream`, `picture`, `part`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more`, `goes_on` |
 | `editor.attach` | `stream`, `pane`, `room`, and `draws`, the last two optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
+| `pick.open` | `source`, `project`, and `all`, the last one optional | `{}`, and then a [picker](#the-picker) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
 **A command that waits for a worker** runs beside the others of the same client, so answers can come in another order. At most 16 of them run at once for one client, and then the server does not read its next request. A worker that says nothing for 5 seconds makes such a command end with `no_answer`. A command goes on when its client goes.
 
-**A command that waits for something that can never come** (`pane.wait`) changes nothing. So it ends when its client goes, it does not count for the 16, and it has no time limit of its own. One client can have 256 of them at once. One more is refused with `no_room`.
+**A command that waits for something that can never come** (`pane.wait`), or a search (`pick.files`, `pick.text`), changes nothing. So it ends when its client goes, it does not count for the 16, and it has no time limit of its own. One client can have 256 of them at once. One more is refused with `no_room`.
 
 **An optional field of a result that has no value is left out**, as in the state. It is never null. So a client reads a field that is not there as none.
 
@@ -549,7 +550,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 - **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
-- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
+- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). `claude` says if the link for Claude Code is `on`, `off`, or `failed`, and `claude_why` why it failed. Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`. It ends nothing while a Neovim of it has text that is not saved (`unsaved`) or does not answer (`no_answer`). The text of the error says how to save, and how to end that one by its process ID.
 
 ### Commands that arrange panes
@@ -637,6 +638,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - `end` is the last character that is selected, or the place after the line when its end is selected too (`v$`). Of a block, `start` and `end` are two corners.
 - A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
 
+**`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor pane that had the keys of the person last. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
+
 **`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
@@ -669,9 +672,9 @@ Neovim runs the language servers, and Kea asks Neovim. Kea starts no Neovim for 
 
 - The word of a file is the worst one of its servers. A server with `never_sent` does not count beside another one. The word of the whole answer is the worst one of the open files that have a server.
 - **It waits** until no word can get better, or the time is over, and holds up nobody. lua-language-server sends nothing when a file without errors stays so. That costs the whole time, and the word is `not_known`, `silent`. vtsls does the same, but it can be asked, so the answer comes in about half a second.
-- **A changed file that no editor has open:** on Linux, Neovim does not tell the servers of it. vtsls and svelte look at the disk themselves. gopls and lua-language-server do not know of it, and their list is for the old one.
+- **A changed file that no editor has open:** on Linux, Neovim does not tell the servers of it. So Kea does (`workspace/didChangeWatchedFiles`), for each `file` that somebody asked about, now or before, and that changed, came, or went since. A server hears only of files that it registered for. On Linux, most register none, and then it hears of files of its own kind in its folders. gopls needs this. vtsls and svelte look at the disk themselves. lua-language-server does too, but it checks the other open files again only after a save, or with its setting `diagnostics.workspaceEvent = "OnChange"`. Without that, the answer for them is `not_known`, `silent`, and not the old list. **A changed file that nobody ever named** is still not known to gopls.
 - **A file that changed on the disk is read again first**, by Neovim's own `:checktime`, when the editor has no text that is not saved. The cursor and the view stay. The servers hear of one change of the text and of a save, and not of a file that closed and opened, as Neovim says it: vtsls answers a closed file with an empty list, which would look like a good one. Else `disk` is `newer`, a notice says it, and the list is for the text in the editor.
-- A file that no editor has open is in the list when a server told of it by itself, with `not_open`. A server need not know that such a file changed on the disk.
+- A file that no editor has open is in the list when a server told of it by itself, with `not_open`.
 
 **`editor.definition` and `editor.references`** take `file`, `line`, and `column` (in characters), and **`editor.symbols`** takes `file`. They give `places`: `list`, `total`, `cut`, and `servers` with `name` and `reply` (`answered`, `cannot`, `starting`, `silent`, `failed`, `ended`). A row has `file`, `line`, `column`, `byte`, `end`, and `text`, the line, or for a symbol `symbol` with `name`, `kind`, and `within`. When no server answered, the command is refused with `no_answer`. So an empty list always means that a server found nothing.
 
@@ -983,6 +986,39 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 - Notifications, the progress bar, and the folder of the program, which a terminal uses for a new tab.
 - A program cannot change the size of the window, the blinking of the cursor by its mode 12, or how emoji are joined (mode 2027). The terminal does what it does by itself.
 
+### The picker
+
+The search behind one window to pick anything ([decision 11](decisions/11-the-picker.md)). It runs on the machine of the project, and a client gets only the rows that it shows.
+
+1. **`pick.open`** begins one. `source` is `files` (names of files) or `text` (lines in these files), and `project` its ID. A client has one picker: another `pick.open` takes its place, also one that is refused. The files are listed anew each time.
+2. **`pick.query`** (no answer) says what the field has, on each letter and each scroll: `number`, `text`, `first` (a row, from 0), and `rows` (how many, at most 200). `number` is another one each time, and goes on over all pickers of the connection. Send the first one, with an empty `text`, right after `pick.open`.
+3. **`pick.rows`** comes from the server, with the fields below. Its rows take the place of all before. While `state` is `runs`, more events can come. **Skip one whose `number` is not the last that you sent.** The server never sends an older one after a newer one, and joins those that the client did not take yet.
+4. **Another `text` stops the search before it.** The same `text` with another `first` or `rows` only moves in what was found.
+5. **`pick.close`** (no answer) ends it, and so does a lost connection.
+
+| Field of `pick.rows` | What |
+| --- | --- |
+| `number` | That of the query |
+| `state` | `runs`; `done`: this is all; `cut`: it stopped at a limit, so there can be more; `failed`: it broke, and only another `pick.open` helps |
+| `total` | How many there are, also those that are not in `rows` |
+| `rows` | From `first` on. Fewer than wanted at the end, or when they have more than about 64 KiB |
+| `missing` | Folders of the project that are not there, or that nobody may read. Left out when there is none. The others are searched |
+
+| Field of a row | What |
+| --- | --- |
+| `text` | To show: the name of a file from its folder on, or a line without its indent, at most 300 characters around the first match. With several folders, a name begins with that of its folder. What a terminal would obey, and what turns or hides text, is `�`, so it is safe to draw |
+| `marks` | The letters that matched, as pairs: from the first one to before the second, in characters of `text`, from 0 |
+| `detail` | Of a line: the name of its file |
+| `file` | The whole path, exact, to open it |
+| `line`, `column` | Of a line: where the first match is, from 1, the column in characters |
+
+- **Files:** words with a space between them must all match, each with one typing error for every four letters. Large and small letters are the same, until the word has a large one. `'word` is exact, `^` and `$` are the start and the end, and `!word` leaves out. The best match is first. Between two that are as good, a file that an editor pane has comes first (the last one that somebody typed in before the others), and then the shorter name. With an empty `text`, that is the whole order.
+- **Text:** the text as it is, on one line. Small letters find large ones too, until the text has a large one. The lines come in the order of the files above, and a line counts once. Rows never move while it runs. Lines come only when the list of files is done. A binary file is left out from its first zero byte on, and a file with a line longer than 1 MiB from there on.
+- **Hidden and ignored files stay out** (`.ignore`, and in a Git repository also `.gitignore` and Git's own lists), until `all` is true. `.git` always stays out. A link is not followed and is no row, so a circle does no harm.
+- **Limits:** 10 seconds for the list and for each search, 500,000 files, about 5,000 lines (the first ones, not the fastest), 256 bytes of `text` (the rest is cut off), and 32 pickers in one server, also those of commands: one more is refused with `no_room`. A project without a folder is refused with `folder`.
+
+**`pick.files` and `pick.text`** are the same search as one command, with the same rows in the same order. They wait until it is done. They take one of `project`, `folder`, and `pane`; the command line gives its own pane when none is there. When no folder is there, they are refused with `folder`.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -1041,6 +1077,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 | --- | --- |
 | The type of an argument | It shows the command, and refuses only this argument |
 | The type of a result | It shows the value by its shape |
+| The `source` of a picker, for an old server | It refuses it with `invalid_params` |
 | A `choice` in a description, such as the direction of a split or what closing did | It takes the values from the description. In a result, it shows a text that it does not know. |
 | The `content` of a pane | It shows the pane in its place, and says that it does not know what is in it |
 | A method, an event, a reason, a kind of frame | As on the other link: refuse, skip, a refusal like any other, skip |
@@ -1048,7 +1085,7 @@ On this link, plugins and newer servers bring new values, and an old client cann
 
 **An editor was the first new `content`.** A client from before it shows "This needs a newer Kea" in its place. A server from before it does not start with a saved state that has one, because it would lose the pane. So close every editor pane before you go back to such a Kea.
 
-**The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, the `state` and `kind` of a status, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
+**The others are closed**, because nobody could draw or read what is around a new value: the `state` and the `screen` of a terminal, the `state` of a worker, the `state` and `kind` of a status, the `state` of a picker, `axis`, the forms of a layout (`pane` and `split`), the `direction` in `was`, and the two forms of a text and of an `id`. A new value there needs a new version.
 
 ## What a new version may do
 

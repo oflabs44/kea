@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command};
 use kea_protocol::hello::MachineId;
@@ -12,9 +12,10 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::Begun;
+use crate::claude::Claude;
 use crate::commands;
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
@@ -23,6 +24,7 @@ use crate::link::{self, Link, Origin};
 use crate::login::Login;
 use crate::mark;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
+use crate::pick;
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -53,6 +55,8 @@ pub struct Core {
     pub engine: Engine,
     /// What the clients get of them.
     pub streams: Streams,
+    /// The places for open pickers.
+    pub picks: Arc<Semaphore>,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
     /// Each end of a program. A pane that somebody ends goes with it, so the state has no place for
@@ -63,6 +67,7 @@ pub struct Core {
     pub home: PathBuf,
     /// The file with the variables of the person.
     pub settings: PathBuf,
+    claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
     current: Mutex<Current>,
@@ -133,9 +138,11 @@ impl Core {
             begun: login.begun,
             home: login.home.clone(),
             settings,
+            claude: OnceLock::new(),
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
+            picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),
             ends: broadcast::Sender::new(256),
@@ -391,6 +398,22 @@ impl Core {
     pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
         if !self.look(|model| model.person.is_in(pane)) {
             self.learn(|model| model.person.types_in(pane));
+        }
+    }
+
+    /// Once, at the start.
+    pub fn start_claude(self: &Arc<Self>, wanted: Result<bool, String>) {
+        self.claude.get_or_init(|| Claude::start(self, wanted));
+    }
+
+    pub fn claude(&self) -> &Claude {
+        self.claude.get().unwrap_or(&Claude::Off)
+    }
+
+    /// The person types into a terminal. The same as [`Core::person_types_in`], for the agents.
+    pub fn person_talks_to(self: &Arc<Self>, (worker, program): &Terminal) {
+        if let Some(pane) = self.look(|model| model.newly_talks_to(worker, *program)) {
+            self.learn(|model| model.person.talks_to(pane));
         }
     }
 

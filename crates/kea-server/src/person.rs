@@ -13,6 +13,8 @@ use kea_protocol::text::Text;
 pub struct Person {
     /// The editor panes that had the keys. The last one is at the end.
     typed_in: Vec<PaneId>,
+    /// The agent that had the keys last.
+    talked_to: Option<PaneId>,
     /// What each editor pane shows, as its Neovim said it last.
     shown: BTreeMap<PaneId, Shown>,
 }
@@ -36,6 +38,14 @@ impl Person {
         self.typed_in.push(pane);
     }
 
+    pub fn talked_to(&self) -> Option<PaneId> {
+        self.talked_to
+    }
+
+    pub fn talks_to(&mut self, agent: PaneId) {
+        self.talked_to = Some(agent);
+    }
+
     pub fn has(&mut self, pane: PaneId, shown: Shown) {
         self.shown.insert(pane, shown);
     }
@@ -43,6 +53,12 @@ impl Person {
     pub fn keep_only(&mut self, is_there: impl Fn(PaneId) -> bool) {
         self.typed_in.retain(|pane| is_there(*pane));
         self.shown.retain(|pane, _| is_there(*pane));
+    }
+
+    /// The files of the editor panes, the last one that had the keys first.
+    pub fn files(&self) -> impl Iterator<Item = &Text> {
+        let panes = self.typed_in.iter().rev();
+        panes.filter_map(|pane| self.shown.get(pane)?.file.as_ref())
     }
 
     /// The editor that agents see, without its folder. `can_see`: the pane is in a tab, and its Neovim runs.

@@ -1,0 +1,604 @@
+//! The search behind the picker: by a command, as an agent uses it, and as a window does.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, Permissions};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kea_protocol::client::{Ask, Event, FromServer, PickSource, PickState, Picked, Query, Tell};
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::ProjectId;
+use serde_json::{Value, json};
+
+use crate::client::{Client, Home};
+use crate::editor::Editors;
+use crate::turns::on_each;
+
+fn write(folder: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+/// A home with the project 1, `shop`, and its files.
+fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
+    let home = Home::new();
+    let folder = home.path.join("shop");
+    fs::create_dir(&folder).unwrap();
+    write(&folder, files);
+    (home, folder)
+}
+
+fn pick(home: &Home, args: &[&str]) -> Value {
+    let out = home.kea(&[&["pick"], args, &["--json"]].concat());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {error}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn texts(picked: &Value) -> Vec<&str> {
+    let rows = picked["rows"].as_array().unwrap().iter();
+    rows.map(|row| row["text"].as_str().unwrap()).collect()
+}
+
+/// The marked letters of the first row.
+fn marked(picked: &Value) -> String {
+    let row = &picked["rows"][0];
+    let text: Vec<char> = row["text"].as_str().unwrap().chars().collect();
+    let marks = row["marks"].as_array().unwrap().iter();
+    let part = |mark: &Value| {
+        let at = |end: usize| mark[end].as_u64().unwrap() as usize;
+        text[at(0)..at(1)].iter().collect::<String>()
+    };
+    marks.map(part).collect::<Vec<_>>().join("|")
+}
+
+// ---- Files ----
+
+/// The queries of the trial, with the names that came too high there with other settings or libraries.
+#[test]
+fn the_name_that_a_person_means_comes_first() {
+    let names = [
+        "README.ar.md",
+        "README.md",
+        "packages/app/e2e/utils/terminal.ts",
+        "packages/app/src/session/list.test.ts",
+        "packages/app/src/session/list.ts",
+        "packages/cli-rs/crates/cli/tests/fixtures/cli/help/session.list.txt",
+        "packages/cli/dev/tui.ts",
+        "packages/cli/src/commands/handlers/session/list.ts",
+        "packages/client/src/pty-handoff.ts",
+        "packages/desktop/src/main/service/sidecar-credentials.test.ts",
+        "packages/desktop/src/main/service/sidecar-probe.ts",
+        "packages/gui-plugins/src/terminal/label.tsx",
+        "packages/gui-plugins/src/wsl/sidecar.ts",
+        "packages/server/src/handlers/persistent-pty-handoff.ts",
+        "packages/session-ui/component-tests/read-image.spec.ts",
+        "packages/tui/AGENTS.md",
+        "packages/tui/package.json",
+        "services/site/public/media/heroes/terminal-landscape.jpg",
+    ];
+    let (home, _) = shop(&names.map(|name| (name, "")));
+    let _server = home.serve();
+    for (query, first, letters) in [
+        ("readme", "README.md", "README"),
+        ("package tui", "packages/tui/AGENTS.md", "package|tui"),
+        (
+            "sidecar",
+            "packages/gui-plugins/src/wsl/sidecar.ts",
+            "sidecar",
+        ),
+        ("sess list", "packages/app/src/session/list.ts", "sess|list"),
+        (
+            "terminla",
+            "packages/gui-plugins/src/terminal/label.tsx",
+            "termin|la",
+        ),
+        (
+            "pty_handoff",
+            "packages/client/src/pty-handoff.ts",
+            "pty|handoff",
+        ),
+    ] {
+        let picked = pick(&home, &["files", query, "--folder", "shop"]);
+        assert_eq!(texts(&picked)[0], first, "{query}");
+        assert_eq!(marked(&picked), letters, "{query}");
+    }
+}
+
+#[test]
+fn hidden_and_ignored_files_stay_out_until_somebody_asks() {
+    let (home, folder) = shop(&[
+        (".gitignore", "/build\n*.log\n"),
+        (".env", "key"),
+        ("build/out.js", "key"),
+        ("src/main.rs", "key"),
+        ("src/a.log", "key"),
+        // As in a worktree, where it is a file.
+        (".git/config", "key"),
+        ("lib/.git", "key"),
+    ]);
+    // A circle, and a file outside.
+    symlink("..", folder.join("src/up")).unwrap();
+    fs::write(home.path.join("outside"), "key").unwrap();
+    symlink("../outside", folder.join("link")).unwrap();
+    let closed = folder.join("closed");
+    write(&closed, &[("in", "key")]);
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    write(&folder, &[("shut", "key")]);
+    fs::set_permissions(folder.join("shut"), Permissions::from_mode(0o000)).unwrap();
+    let _server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let some = pick(&home, &["files", "", "--project", "shop"]);
+    assert_eq!(texts(&some), ["shut", "src/main.rs"]);
+    assert_eq!((&some["total"], &some["cut"]), (&json!(2), &json!(false)));
+    let all = pick(&home, &["files", "", "--project", "shop", "--all"]);
+    let every = [
+        ".env",
+        "shut",
+        "src/a.log",
+        ".gitignore",
+        "src/main.rs",
+        "build/out.js",
+    ];
+    assert_eq!(texts(&all), every);
+    let lines = pick(&home, &["text", "key", "--project", "shop"]);
+    assert_eq!(lines["rows"][0]["detail"], "src/main.rs");
+    assert_eq!(lines["total"], 1);
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_strange_name_is_safe_to_show_and_can_be_opened() {
+    let (home, folder) = shop(&[("two\nlines \u{1b}[2J", "word"), ("turn\u{202e}ed", "word")]);
+    // macOS has only names in UTF-8.
+    let strange = folder.join(OsStr::from_bytes(b"caf\xe9"));
+    let has_bytes = fs::write(&strange, "word").is_ok();
+    let _server = home.serve();
+    let picked = pick(&home, &["files", "", "--folder", "shop"]);
+    let mut names = vec!["turn\u{fffd}ed", "two\u{fffd}lines \u{fffd}[2J"];
+    if has_bytes {
+        names.insert(0, "caf\u{fffd}");
+        let file = strange.as_os_str().as_bytes();
+        assert_eq!(picked["rows"][0]["file"], json!(file));
+    }
+    assert_eq!(texts(&picked), names);
+    let last = folder.join("two\nlines \u{1b}[2J");
+    assert_eq!(picked["rows"][names.len() - 1]["file"], json!(last));
+    for args in [["files", ""], ["text", "word"]] {
+        let out = home.kea(&[&["pick"], &args[..], &["--folder", "shop"]].concat());
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.lines().count(), names.len(), "{out}");
+        let is_safe = |c: char| c == '\n' || !(c.is_control() || c == '\u{202e}');
+        assert!(out.chars().all(is_safe), "{out:?}");
+    }
+}
+
+#[test]
+fn a_project_with_several_folders_has_each_file_once() {
+    let (home, folder) = shop(&[("a.rs", "x"), ("lib/b.rs", "x")]);
+    write(&home.path.join("site"), &[("c.rs", "x")]);
+    symlink("shop", home.path.join("same")).unwrap();
+    let _server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    // One in another, one that is not there, and a second name for the first.
+    for more in ["shop/lib", "site", "gone", "same"] {
+        home.call(&["folder", "add", "shop", more]);
+    }
+    let out = home.kea(&["pick", "files", "", "--project", "shop", "--json"]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("not searched") && said.contains("gone"),
+        "{said}"
+    );
+    let picked: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(texts(&picked), ["lib/b.rs", "shop/a.rs", "site/c.rs"]);
+    assert_eq!(picked["rows"][0]["file"], json!(folder.join("lib/b.rs")));
+}
+
+#[test]
+fn a_command_says_what_it_cannot_do() {
+    let (home, folder) = shop(&[("a", "x")]);
+    let _server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "talk"]);
+    fs::rename(&folder, home.path.join("moved")).unwrap();
+    let long = "x".repeat(257);
+    for (args, reason) in [
+        (&["files", "a", "--project", "shop"][..], "folder"),
+        (&["files", "a", "--project", "talk"], "folder"),
+        (&["files", "a", "--project", "nope"], "no_such_project"),
+        // Not in a pane of Kea.
+        (&["files", "a"], "invalid_params"),
+        (&["text", " ", "--folder", "."], "invalid_params"),
+        (&["text", "a\nb", "--folder", "."], "invalid_params"),
+        (&["text", &long, "--folder", "."], "invalid_params"),
+        (
+            &["files", "a", "--folder", ".", "--limit", "0"],
+            "invalid_params",
+        ),
+        (
+            &["files", "a", "--folder", ".", "--project", "shop"],
+            "invalid_params",
+        ),
+    ] {
+        let (_, said, why) = home.fails(&[&["pick"], args].concat());
+        assert_eq!(said, reason, "{args:?}: {why}");
+    }
+}
+
+/// Without a folder or a project, it is the project of the pane that the command runs in.
+#[test]
+fn in_a_pane_the_project_is_known_and_its_open_files_come_first() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let shop = editors.home.path.join("shop");
+        write(&shop, &[("a", ""), ("deep/er/c.txt", "")]);
+        let first = editors.edit("shop/deep/er/c.txt", &[]);
+        let picked = pick(&editors.home, &["files", "", "--pane", &first]);
+        assert_eq!(texts(&picked), ["deep/er/c.txt", "a", "a.txt", "b.txt"]);
+        let mut kea = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+        let state = editors.server.as_ref().unwrap().client().state();
+        let worker = state.projects[0].worker.as_ref().unwrap();
+        kea.env("KEA_PANE", format!("{first}@{}", worker.as_str()));
+        let out = kea.args(["pick", "files", "txt"]).output().unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        let shop = shop.display();
+        assert_eq!(
+            out,
+            format!("{shop}/deep/er/c.txt\n{shop}/a.txt\n{shop}/b.txt\n")
+        );
+    });
+}
+
+// ---- Text ----
+
+#[test]
+fn a_line_is_shown_around_its_match() {
+    let far = format!("\t{}é Needle needle", "x".repeat(5000));
+    let huge = format!("needle\n{}\nneedle\n", "y".repeat(2 << 20));
+    let (home, _) = shop(&[
+        ("a", "one\n\t  zwei ü needle\r\n"),
+        ("bb", &far),
+        ("ccc", "needle\0 in a binary\n"),
+        ("dddd", &huge),
+    ]);
+    let _server = home.serve();
+    let picked = pick(&home, &["text", "needle", "--folder", "shop"]);
+    let row = &picked["rows"][0];
+    assert_eq!(row["text"], "zwei ü needle");
+    assert_eq!((&row["line"], &row["column"]), (&json!(2), &json!(11)));
+    assert_eq!(row["marks"], json!([[7, 13]]));
+    let row = &picked["rows"][1];
+    let text = row["text"].as_str().unwrap();
+    assert!(
+        text.ends_with("é Needle needle") && text.len() < 100,
+        "{text}"
+    );
+    assert_eq!(row["column"], 5004);
+    assert_eq!(row["marks"].as_array().unwrap().len(), 2);
+    // Nothing of the binary, and the other one up to its long line.
+    assert_eq!(picked["rows"][2]["detail"], "dddd");
+    assert_eq!(picked["total"], 3);
+    // A large letter is only itself.
+    let picked = pick(&home, &["text", "Needle", "--folder", "shop"]);
+    assert_eq!(picked["total"], 1);
+}
+
+#[test]
+fn a_text_that_ends_with_a_space_finds_the_end_of_a_line() {
+    let (home, _) = shop(&[("a", "one word \nword two\nword\n")]);
+    let _server = home.serve();
+    let picked = pick(&home, &["text", "word ", "--folder", "shop"]);
+    assert_eq!(texts(&picked), ["one word ", "word two"]);
+    assert_eq!(marked(&picked), "word ");
+}
+
+#[test]
+fn the_first_lines_come_and_not_the_fastest() {
+    let (home, folder) = shop(&[]);
+    for at in 0..300 {
+        let file = folder.join(format!("{at:03}"));
+        fs::write(file, "word\n".repeat(at % 7 * 10)).unwrap();
+    }
+    let _server = home.serve();
+    let args = ["text", "word", "--folder", "shop", "--limit", "1000"];
+    let first = pick(&home, &args);
+    let places = first["rows"].as_array().unwrap().iter();
+    let places: Vec<_> = places
+        .map(|row| (row["detail"].as_str().unwrap(), row["line"].as_u64()))
+        .collect();
+    assert_eq!(places.len(), 1000);
+    assert!(places.is_sorted());
+    // The file with the last line that counts is there as a whole.
+    let total = first["total"].as_u64().unwrap();
+    assert!(
+        (5000..5060).contains(&total) && first["cut"] == true,
+        "{total}"
+    );
+    for _ in 0..5 {
+        assert_eq!(pick(&home, &args), first);
+    }
+}
+
+/// Nothing is read of it but its first bytes, which are zero.
+#[test]
+fn a_file_of_a_gigabyte_holds_nothing_up() {
+    let (home, folder) = shop(&[("small", "word")]);
+    File::create(folder.join("sparse"))
+        .and_then(|file| file.set_len(1 << 30))
+        .unwrap();
+    let _server = home.serve();
+    let begun = Instant::now();
+    let picked = pick(&home, &["text", "word", "--folder", "shop"]);
+    assert_eq!(picked["total"], 1);
+    assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");
+}
+
+// ---- As a window ----
+
+fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
+    client.ask(&Ask::OpenPick {
+        source,
+        project: ProjectId(1),
+        all: false,
+    })
+}
+
+fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
+    let query = Query {
+        number,
+        text: text.to_owned(),
+        first,
+        rows,
+    };
+    client.send(&Tell::Query(query).encode().unwrap());
+}
+
+/// The next rows, and it checks that none is of an older query than one before.
+fn picked(client: &mut Client) -> Picked {
+    match client.next() {
+        Some(FromServer::Event(Event::Picked(picked))) => picked,
+        other => panic!("no rows: {other:?}"),
+    }
+}
+
+/// The last rows of a query.
+fn result(client: &mut Client, number: u64) -> Picked {
+    let mut last = 0;
+    loop {
+        let picked = picked(client);
+        assert!(picked.number >= last, "an older answer after a newer one");
+        last = picked.number;
+        if picked.number == number && picked.state != PickState::Runs {
+            return picked;
+        }
+    }
+}
+
+fn names(picked: &Picked) -> Vec<&str> {
+    picked.rows.iter().map(|row| row.text.as_str()).collect()
+}
+
+#[test]
+fn a_window_gets_the_rows_that_it_shows() {
+    let files: Vec<_> = (0..100).map(|at| format!("file-{at:02}")).collect();
+    let files: Vec<_> = files.iter().map(|name| (name.as_str(), "word\n")).collect();
+    let (home, _) = shop(&files);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut client = server.client();
+    // Without a picker, it means nothing.
+    query(&mut client, 1, "file", 0, 3);
+    open(&mut client, PickSource::Files).unwrap();
+    query(&mut client, 2, "", 0, 3);
+    let all = result(&mut client, 2);
+    assert_eq!((all.total, all.state), (100, PickState::Done));
+    assert_eq!(names(&all), ["file-00", "file-01", "file-02"]);
+    // It scrolls, also past the end.
+    query(&mut client, 3, "", 98, 3);
+    assert_eq!(names(&result(&mut client, 3)), ["file-98", "file-99"]);
+    // As fast as nobody types.
+    for (at, end) in (1..=7).enumerate() {
+        query(&mut client, 4 + at as u64, &"file-42"[..end], 0, 1);
+    }
+    let last = result(&mut client, 10);
+    assert_eq!(names(&last), ["file-42"]);
+    assert_eq!(last.rows[0].marks, [(0, 7)]);
+    // Another source takes its place, and nothing of the old one comes.
+    open(&mut client, PickSource::Text).unwrap();
+    query(&mut client, 11, "word", 10, 2);
+    let lines = result(&mut client, 11);
+    assert_eq!(lines.total, 100);
+    assert_eq!(lines.rows[0].detail.as_deref(), Some("file-10"));
+    assert_eq!(lines.rows[0].line, Some(1));
+    client.send(&Tell::ClosePick {}.encode().unwrap());
+    query(&mut client, 12, "word", 0, 2);
+    // The next thing that comes is the answer.
+    let nobody = client.ask(&Ask::OpenPick {
+        source: PickSource::Files,
+        project: ProjectId(9),
+        all: false,
+    });
+    assert_eq!(nobody, Err(Reason::NoSuchProject));
+    assert_eq!(
+        open(&mut client, PickSource::Unknown),
+        Err(Reason::InvalidParams)
+    );
+}
+
+/// The list of a picker can be old.
+#[test]
+fn a_file_that_became_a_link_shows_nothing_from_outside() {
+    let (home, folder) = shop(&[("a", "word"), ("b", "word")]);
+    fs::write(home.path.join("outside"), "word of somebody else").unwrap();
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut client = server.client();
+    open(&mut client, PickSource::Text).unwrap();
+    query(&mut client, 1, "word", 0, 5);
+    assert_eq!(result(&mut client, 1).total, 2);
+    fs::remove_file(folder.join("a")).unwrap();
+    symlink("../outside", folder.join("a")).unwrap();
+    query(&mut client, 2, "wor", 0, 5);
+    let picked = result(&mut client, 2);
+    assert_eq!((picked.total, names(&picked)), (1, vec!["word"]));
+}
+
+#[test]
+fn a_folder_that_is_gone_is_named_and_a_long_name_leaves_rows_out() {
+    let (home, folder) = shop(&[]);
+    let mut deep = folder.clone();
+    for _ in 0..12 {
+        deep.push("d".repeat(250));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    for at in 0..50 {
+        File::create(deep.join(at.to_string())).unwrap();
+    }
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut client = server.client();
+    open(&mut client, PickSource::Files).unwrap();
+    query(&mut client, 1, "", 0, 50);
+    let picked = result(&mut client, 1);
+    assert_eq!(picked.total, 50);
+    assert!(
+        (1..50).contains(&picked.rows.len()),
+        "{}",
+        picked.rows.len()
+    );
+    fs::rename(&folder, home.path.join("moved")).unwrap();
+    open(&mut client, PickSource::Files).unwrap();
+    query(&mut client, 2, "", 0, 50);
+    let picked = result(&mut client, 2);
+    assert_eq!((picked.total, picked.missing.len()), (0, 1));
+}
+
+/// Text that no search is through with in less than a second.
+#[cfg(target_os = "linux")]
+fn slow_files(folder: &Path) {
+    use std::io::Write;
+
+    let line = "the quick brown fox jumps over the lazy dog\n".repeat(1 << 14);
+    for at in 0..4 {
+        let mut file = File::create(folder.join(format!("slow-{at}"))).unwrap();
+        for _ in 0..200 {
+            file.write_all(line.as_bytes()).unwrap();
+        }
+    }
+}
+
+/// How many threads of the server belong to a search.
+#[cfg(target_os = "linux")]
+fn searching(server: &crate::client::Server) -> usize {
+    let tasks = fs::read_dir(format!("/proc/{}/task", server.process.id())).unwrap();
+    let names = tasks.filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok());
+    names.filter(|name| name.trim() == "pick").count()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_letter_a_close_and_a_lost_client_stop_the_search() {
+    use crate::client::eventually;
+
+    let (home, folder) = shop(&[("needle", "needle\n")]);
+    slow_files(&folder);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut client = server.client();
+    open(&mut client, PickSource::Text).unwrap();
+    query(&mut client, 1, "nothing has this", 0, 10);
+    // It runs, and says so.
+    while picked(&mut client).number != 1 {}
+    let begun = Instant::now();
+    query(&mut client, 2, "", 0, 10);
+    assert_eq!(result(&mut client, 2).total, 0);
+    let took = begun.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    let ends = |how: &str| {
+        let begun = Instant::now();
+        eventually(how, || searching(&server) == 0);
+        let took = begun.elapsed();
+        assert!(took < Duration::from_secs(1), "{how}: {took:?}");
+    };
+    query(&mut client, 3, "nothing has this", 0, 10);
+    eventually("it searches", || searching(&server) > 1);
+    client.send(&Tell::ClosePick {}.encode().unwrap());
+    ends("a close");
+    open(&mut client, PickSource::Text).unwrap();
+    query(&mut client, 4, "nothing has this", 0, 10);
+    eventually("it searches", || searching(&server) > 1);
+    drop(client);
+    ends("a lost client");
+    // The same for a command that somebody stops.
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    kea.args(["pick", "text", "nothing has this", "--folder", "shop"]);
+    let mut kea = kea.spawn().unwrap();
+    eventually("it searches", || searching(&server) > 1);
+    kea.kill().unwrap();
+    kea.wait().unwrap();
+    ends("a stopped command");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn many_searches_at_once_share_their_threads() {
+    use crate::client::eventually;
+
+    let (home, folder) = shop(&[]);
+    slow_files(&folder);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut clients: Vec<_> = (0..20)
+        .map(|_| {
+            let mut client = server.client();
+            open(&mut client, PickSource::Text).unwrap();
+            client
+        })
+        .collect();
+    for client in &mut clients {
+        query(client, 1, "nothing has this", 0, 5);
+    }
+    // All of them search: one thread that waits, and at least one that reads.
+    eventually("they search", || searching(&server) >= 40);
+    let most = (0..20).map(|_| {
+        thread::sleep(Duration::from_millis(10));
+        searching(&server)
+    });
+    // Without a limit for all, a machine with 24 cores has 13 for each.
+    let most = most.max().unwrap();
+    assert!(most <= 60, "{most}");
+}
+
+#[test]
+fn twenty_searches_at_once_all_get_their_answer() {
+    let files: Vec<_> = (0..2000).map(|at| format!("d{}/f{at}", at % 50)).collect();
+    let files: Vec<_> = files.iter().map(|name| (name.as_str(), "word\n")).collect();
+    let (home, _) = shop(&files);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    thread::scope(|scope| {
+        for at in 0..20 {
+            let server = &server;
+            scope.spawn(move || {
+                let mut client = server.client();
+                let source = [PickSource::Files, PickSource::Text][at % 2];
+                open(&mut client, source).unwrap();
+                query(&mut client, 1, ["f", "word"][at % 2], 0, 5);
+                let picked = result(&mut client, 1);
+                assert_eq!((picked.total, picked.rows.len()), (2000, 5));
+            });
+        }
+    });
+    // Each has a limit of one, and the server one for all.
+    let mut clients: Vec<_> = (0..33).map(|_| server.client()).collect();
+    let opened = clients.iter_mut().map(|c| open(c, PickSource::Files));
+    let refused: Vec<_> = opened.filter_map(Result::err).collect();
+    assert_eq!(refused, [Reason::NoRoom]);
+}

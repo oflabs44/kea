@@ -137,6 +137,13 @@ pub fn busy() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
+/// The leader of the session that a process is in.
+pub fn session_of(process: u32) -> Option<u32> {
+    let process = i32::try_from(process).ok().filter(|process| *process > 0)?;
+    // SAFETY: It only asks about a process. One that is gone is an error.
+    u32::try_from(unsafe { libc::getsid(process) }).ok()
+}
+
 /// The shell in the user's record.
 pub fn login_shell() -> Option<OsString> {
     // SAFETY: `passwd` is plain data for which zeros are valid.
@@ -176,4 +183,30 @@ pub fn lead_a_session(command: &mut Command) {
 fn setsid() -> i32 {
     // SAFETY: It takes nothing, and changes only this process.
     unsafe { libc::setsid() }
+}
+
+/// Lets this thread work only when no other one has something to do. On Linux, those that it starts get this
+/// from it. On macOS they do not (`sys/qos.h`), so each one says it itself.
+pub fn be_nice() {
+    // An error only means that it stays as it was.
+    #[cfg(target_os = "linux")]
+    // SAFETY: It takes numbers. On Linux, 0 is this thread alone, and new threads get it from it.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    #[cfg(target_os = "macos")]
+    // SAFETY: It changes only the class of this thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// Gives the memory that nobody uses any more back to the system. The one of glibc keeps what a thread had,
+/// and each search has new threads.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: It takes a number, and changes nothing that anybody uses.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }

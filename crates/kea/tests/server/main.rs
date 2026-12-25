@@ -5,6 +5,7 @@ mod agents;
 mod alone;
 mod arrange;
 mod attach;
+mod claude;
 mod client;
 mod command;
 mod crashes;
@@ -14,6 +15,7 @@ mod events;
 mod guard;
 mod knows;
 mod own;
+mod pick;
 mod pictures;
 mod remote;
 #[path = "../common/room.rs"]
@@ -1234,7 +1236,7 @@ fn a_client_that_says_nothing_has_5_seconds() {
 fn too_many_clients_are_told_and_do_not_stop_the_saving() {
     let home = Home::new();
     let mut shell = home.command("sh");
-    let script = r#"ulimit -n 64; exec "$0" serve"#;
+    let script = r#"ulimit -n 104; exec "$0" serve"#;
     shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
     let mut first = server.client();
