@@ -374,6 +374,8 @@ impl<R> Glide<R> {
         let Motion::Moving { left, speed, then } = self.motion else {
             return;
         };
+        // A frame can be for a moment before the last notch. Back from an end of the text would be a step.
+        let now = now.max(then);
         let rest = slow(left.abs(), speed, now - then) * left.signum();
         let mut place = self.wanted() + left - rest;
         self.motion = if rest == 0.0 {
@@ -1032,6 +1034,27 @@ mod tests {
             text.rests();
             assert_eq!(text.place(), text.top as f64 * f64::from(H));
         }
+    }
+
+    #[test]
+    fn at_the_end_a_notch_between_two_frames_does_not_move_the_text_back() {
+        let mut text = Text::new(3, 0.0);
+        text.frames(30, |text| text.notch(-1.0));
+        assert_eq!(text.place(), 0.0);
+        let mut went = Vec::new();
+        for _ in 0..30 {
+            text.now += FRAME;
+            drawn();
+            text.glide.step(text.now);
+            // The picture is not drawn yet, so the next frame is for the same moment, which is before the notch.
+            text.now += FRAME / 4.0;
+            text.notch(-3.0);
+            text.glide.step(text.now);
+            went.push(text.glide.wanted());
+            text.now -= FRAME / 4.0;
+        }
+        // Below 0 is beyond the end, where the line above can have one more row.
+        assert!(went.iter().all(|place| *place <= 0.0), "{went:?}");
     }
 
     #[test]
