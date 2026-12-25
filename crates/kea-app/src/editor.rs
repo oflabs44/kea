@@ -684,7 +684,7 @@ impl Editor {
     }
 }
 
-/// What floats, as the hints and the panel do.
+/// What floats inside a pane: a border and no shadow, since several can be open at once.
 fn card(place: Rect, theme: &Theme) -> El {
     el().absolute(place.x, place.y)
         .size(place.w, place.h)
@@ -693,7 +693,6 @@ fn card(place: Rect, theme: &Theme) -> El {
         .clip_y()
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
-        .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
 }
 
 /// Where the card of messages begins: at the bottom of the pane, or at the top of the pane when it would hide the

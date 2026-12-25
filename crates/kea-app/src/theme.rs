@@ -48,6 +48,10 @@ pub struct Code {
     pub constant: Rgb,
 }
 
+/// The one shadow, for what lies over the whole window: its distance down, its blur, and how dark it is. Quiet on
+/// purpose; the border carries the edge.
+pub const SHADOW: (f32, f32, f32) = (4.0, 16.0, 0.18);
+
 /// The fonts of the design come with the app (see `NOTICE.md`).
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../fonts/InstrumentSans.ttf"),

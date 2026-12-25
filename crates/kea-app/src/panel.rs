@@ -16,7 +16,7 @@ use crate::layout::{LINE, Rect, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
 use crate::shortcuts::Keys;
-use crate::theme::Theme;
+use crate::theme::{SHADOW, Theme};
 use crate::window::Window;
 
 pub struct Panel {
@@ -291,7 +291,7 @@ impl Panel {
             .radius(12.0 + LINE)
             .fill(rgb(theme.surface))
             .border(LINE, rgb(theme.line))
-            .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
+            .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
             // Esc, and a click beside it.
             .modal(true, Window::close_panel)
             .child(self.field(theme))
