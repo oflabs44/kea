@@ -11,6 +11,7 @@ use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::ROOM;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Tell};
+use crate::scrollbar::{Part, ScrollBar};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
@@ -26,6 +27,7 @@ pub struct Terminal {
     /// The part of a row that the wheel moved and that did not scroll yet.
     wheel: f32,
     drawn: RefCell<Drawn>,
+    bar: ScrollBar,
 }
 
 /// The terminal as it was last drawn.
@@ -56,6 +58,8 @@ pub struct Shows<'a> {
     pub composed: &'a str,
     /// For the name of an agent that works.
     pub shimmer: Shimmer,
+    /// The system wants little motion.
+    pub is_calm: bool,
 }
 
 impl Terminal {
@@ -66,6 +70,7 @@ impl Terminal {
             folder: String::new(),
             wheel: 0.0,
             drawn: RefCell::default(),
+            bar: ScrollBar::default(),
         }
     }
 
@@ -155,6 +160,9 @@ impl Terminal {
             // Down moves the rows down, so older ones come.
             Ok(WheelTo::Rows) => {
                 shown.is_new |= shown.screen.scroll(-rows as isize).is_ok();
+                if let Ok([before, shown, all]) = shown.screen.place() {
+                    self.bar.moved(Part { before, shown, all });
+                }
             }
             Ok(WheelTo::Arrows) => {
                 drop(shown);
@@ -212,6 +220,7 @@ impl Terminal {
             }
         });
         let mut cells = grid(cols, w, h, rows.collect()).color(rgb(theme.ink));
+        let height = drawn.rows.len() as f32 * h;
         let [top, _, _, left] = ROOM;
         let mut composed = None;
         if let Some(c) = cursor.filter(|_| shows.has_keys) {
@@ -223,6 +232,7 @@ impl Terminal {
             .h_full()
             .child(cells.absolute(left, top))
             .children(composed)
+            .child((self.bar).view(top, height, shows.is_calm, theme))
     }
 
     /// What the first cell shows.

@@ -16,6 +16,7 @@ mod order;
 mod pane;
 mod panel;
 mod running;
+mod scrollbar;
 mod shortcuts;
 mod sidebar;
 mod terminal;

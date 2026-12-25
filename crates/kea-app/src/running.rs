@@ -62,10 +62,10 @@ impl Running {
     }
 
     /// Takes what is new, and says if there was something.
-    pub fn take(&mut self, theme: &Theme) -> bool {
+    pub fn take(&mut self, theme: &Theme, now: f64) -> bool {
         let new = match &mut self.what {
             What::Terminal(terminal) => terminal.take(),
-            What::Editor(editor) => editor.take(theme),
+            What::Editor(editor) => editor.take(theme, now),
         };
         let is_new = new.is_some();
         if let Some(new) = new {

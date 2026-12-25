@@ -144,6 +144,8 @@ pub struct Screen {
     places: BTreeMap<u64, Place>,
     /// The last `win_viewport` and `win_viewport_margins` of each grid, as they came.
     viewports: BTreeMap<(u64, &'static str), Vec<Value>>,
+    /// How many rows the text of each grid moved up since somebody took it.
+    scrolled: BTreeMap<u64, i64>,
     messages: Option<Messages>,
     cursor: Cursor,
     /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
@@ -214,6 +216,12 @@ impl Screen {
     pub fn viewport(&self, id: u64) -> Option<&[Value]> {
         let args = self.viewports.get(&(id, "win_viewport"))?;
         Some(args)
+    }
+
+    /// How many rows the text of each grid moved up (down when negative) since the last call. A closed fold is one
+    /// row, and a line that wraps is as many as it has.
+    pub fn take_scrolled(&mut self) -> BTreeMap<u64, i64> {
+        std::mem::take(&mut self.scrolled)
     }
 
     /// The floats that are drawn, from the lowest to the highest.
@@ -380,6 +388,7 @@ impl Screen {
             "grid_destroy" => {
                 self.grids.remove(&id);
                 self.places.remove(&id);
+                self.scrolled.remove(&id);
                 self.viewports.retain(|(grid, _), _| *grid != id);
             }
             // `[grid, win, …]`
@@ -403,7 +412,10 @@ impl Screen {
                 }
             }
             "win_close" => drop(self.places.remove(&id)),
-            "win_viewport" => drop(self.viewports.insert((id, "win_viewport"), args.to_vec())),
+            "win_viewport" => {
+                *self.scrolled.entry(id).or_default() += int(7);
+                self.viewports.insert((id, "win_viewport"), args.to_vec());
+            }
             "win_viewport_margins" => {
                 let margins = (id, "win_viewport_margins");
                 self.viewports.insert(margins, args.to_vec());

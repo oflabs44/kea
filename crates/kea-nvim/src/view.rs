@@ -2,7 +2,7 @@
 //! come some with the whole picture, and then one for each time that Neovim finished to draw (`flush`),
 //! with only what this pane shows. [`View`] makes them on the server, and [`Follower`] reads them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use rmpv::Value;
@@ -131,6 +131,11 @@ impl Follower {
 
     pub fn screen(&self) -> &Screen {
         &self.screen
+    }
+
+    /// See [`Screen::take_scrolled`].
+    pub fn take_scrolled(&mut self) -> BTreeMap<u64, i64> {
+        self.screen.take_scrolled()
     }
 }
 

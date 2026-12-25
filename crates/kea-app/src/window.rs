@@ -346,7 +346,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     let ending = s.ending();
     for terminal in &mut s.running {
-        is_new |= terminal.take(&s.theme);
+        is_new |= terminal.take(&s.theme, now);
         let (changed, next) = terminal.wait(ending.contains(&terminal.id), now);
         is_new |= changed;
         if let Some(next) = next {
@@ -393,7 +393,7 @@ fn blink(typed_at: f64, now: f64) -> (bool, f64) {
 }
 
 /// The width of a character and the height of a row.
-fn cell(font: TextStyle) -> (f32, f32) {
+pub fn cell(font: TextStyle) -> (f32, f32) {
     let (_, height) = measure("M", &[], font, None);
     (advance("M", font), height)
 }
@@ -562,6 +562,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         is_lit: s.is_lit,
         composed: &s.composed,
         shimmer,
+        is_calm: cx.is_reduced_motion(),
     };
     // They have their places in the window, and are cut at the edges of the tab.
     let floats = s.floats(&places.panes, area, &shows);

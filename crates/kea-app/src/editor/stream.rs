@@ -1,6 +1,7 @@
 //! The picture of an editor pane, as two halves like those of a terminal ([`crate::pane`]). The [`Reader`] is
 //! on the thread of the connection, and the window has the [`Pane`].
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -53,8 +54,13 @@ pub enum Asks {
 
 impl Shown {
     /// `None`: only a part of it is here, so what the window drew before stays.
-    pub fn picture(&self) -> Option<&Screen> {
-        (self.picture == Picture::Whole).then(|| self.follower.screen())
+    /// With it comes how far each grid scrolled since the last time.
+    pub fn picture(&mut self) -> Option<(&Screen, BTreeMap<u64, i64>)> {
+        if self.picture == Picture::Coming {
+            return None;
+        }
+        let scrolled = self.follower.take_scrolled();
+        Some((self.follower.screen(), scrolled))
     }
 }
 
