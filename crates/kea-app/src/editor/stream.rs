@@ -121,6 +121,21 @@ impl Reader {
         std::iter::from_fn(|| self.told.try_recv().ok()).collect()
     }
 
+    /// An empty picture. `is_current`: Neovim has its keys in this pane.
+    pub fn draws(&self, is_current: bool) {
+        let pane = kea_nvim::screen::Pane {
+            grid: None,
+            is_current,
+            waits: false,
+        };
+        let picture = kea_nvim::view::View::default().picture(&Screen::default(), pane);
+        let mut shown = lock(&self.shown);
+        assert!(shown.follower.push(&picture).unwrap());
+        shown.picture = Picture::Whole;
+        shown.contact = Contact::Showing;
+        shown.is_new = true;
+    }
+
     /// Neovim asks for the clipboard.
     pub fn asks(&self) -> oneshot::Receiver<String> {
         let (answer, text) = oneshot::channel();

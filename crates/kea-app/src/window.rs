@@ -295,6 +295,9 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
             s.is_in_front = has;
+            // Somebody can type in another window meanwhile.
+            s.entered = None;
+            s.enter();
             // An open panel stays.
             if !has && matches!(s.hears, Hears::Leader(_)) {
                 s.hears = Hears::Leader(Leader::Off);
@@ -1582,10 +1585,11 @@ impl Window {
         }
     }
 
-    /// Tells the editor that has the keys now.
+    /// Tells the editor that has the keys now. A window that is not in front takes nothing from who types in
+    /// another one.
     fn enter(&mut self) {
         let focus = self.focus();
-        if focus == self.entered {
+        if focus == self.entered || !self.is_in_front {
             return;
         }
         let editor = match self.focused() {
@@ -2597,6 +2601,28 @@ pub mod tests {
         assert_eq!(fake.typed_into(), [3]);
         assert_eq!(fake.editors[0].1.heard(), []);
         assert_eq!(fake.editors.len(), 1, "it keeps its connection");
+    }
+
+    #[test]
+    fn only_the_window_in_front_moves_neovim_to_the_pane_with_the_keys() {
+        use kea_nvim::input::Input;
+        for is_in_front in [true, false] {
+            let mut fake = fake_shop();
+            fake.has_editor(shop(&[], &[]), 1);
+            fake.window.update(|s, _| {
+                s.is_in_front = is_in_front;
+                s.choose(HERE.on(PaneId(1)));
+            });
+            // Another pane of this Neovim is the current one.
+            fake.editors[0].1.draws(false);
+            fake.window.update(|s, tx| {
+                poll(s, 0.0, tx);
+                poll(s, 0.0, tx);
+            });
+            let heard = fake.editors[0].1.heard();
+            let once = [Input::Keys(Vec::new())];
+            assert_eq!(heard, if is_in_front { &once[..] } else { &[] });
+        }
     }
 
     #[test]
