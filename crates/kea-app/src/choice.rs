@@ -225,7 +225,7 @@ const ABOVE: f32 = 14.0;
 /// From the dot to its text, as in the footer.
 const BESIDE: f32 = 8.0;
 
-/// The title with its plus, and in the middle under it the question, the rows, and what is to say.
+/// The title with its plus, in the middle under it the question and the rows, and under them what is to say.
 pub fn show(shown: Shown, theme: &Theme) -> El {
     let Shown {
         pane,
@@ -269,6 +269,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         tall += height + UNDER + opens.len() as f32 * ROW;
     }
     parts.extend((opens.iter()).map(|opens| line(pane, opens, chosen, theme).w(width)));
+    let rows = tall;
     let has_message = !says.is_empty();
     for says in says {
         let (says, height) = under(says, width - 2.0 * INSIDE, theme);
@@ -276,6 +277,10 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         tall += ABOVE + height;
     }
     let room = (h - TITLE).max(0.0);
+    // The rows stand in the middle as if nothing stood under them: what one is about to click does not move
+    // when a message comes. They go up only as far as the message needs.
+    let still = if opens.is_empty() { tall } else { rows };
+    let top = ((room - still) / 2.0).min(room - tall - MARGIN);
     let list = col()
         .key("opens")
         .role("menu")
@@ -283,7 +288,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         .w_full()
         .h(room)
         .pl(((w - width) / 2.0).floor())
-        .pt(((room - tall) / 2.0).floor().max(MARGIN));
+        .pt(top.floor().max(MARGIN));
     let list = match tall + 2.0 * MARGIN <= room {
         true => list.children(parts),
         // With an area that scrolls, Rune draws the whole window again for each key.
