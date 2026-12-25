@@ -608,6 +608,47 @@ fn a_pane_without_a_picture_says_so() {
     }
 }
 
+/// The window attaches while the setup still runs, as the app does.
+#[test]
+fn an_answer_to_a_question_of_the_setup_arrives_at_once() {
+    for folder in neovims() {
+        block_on(async {
+            let editors = Editors::new(&folder);
+            let setup = setup_folder(&editors.home).join("init.vim");
+            fs::write(setup, "let g:answer = confirm('Sure?', \"&Yes\\n&No\")\n").unwrap();
+            let connection = open(&editors.home).await;
+            let mut edit = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+            let mut edit = (edit.args(["edit", &editors.first, "shop/b.txt"]))
+                .spawn()
+                .unwrap();
+            let mut pane = String::new();
+            eventually("the pane is there", || {
+                let project = &editors.home.client().state().projects[0];
+                let panes = crate::panes(&project.tabs[0].layout, None);
+                let new = panes.iter().map(|pane| pane.id.0.to_string());
+                pane = new.filter(|id| *id != editors.first).collect();
+                !pane.is_empty()
+            });
+            // Its Neovim runs.
+            let name = || PaneName::Id(PaneId(pane.parse().unwrap()));
+            while connection.attach_editor(name(), None).await.is_err() {}
+            let own = Some(room((80, 10), (100, 30)));
+            let mut window = Window::attach(&connection, &pane, own).await;
+            window.settle().await;
+            assert!(window.screen().messages().join(" ").contains("Sure?"));
+            // So the app says that the pane has the keys.
+            window.press(&[]).await;
+            let answered = Instant::now();
+            window.press(&["n"]).await;
+            let is_open = |screen: &Screen| screen.pane().grid.is_some();
+            window.until("the file", is_open).await;
+            let took = answered.elapsed();
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            edit.wait().unwrap();
+        });
+    }
+}
+
 #[test]
 fn a_message_goes_with_the_next_key_and_comes_again() {
     for folder in neovims() {
