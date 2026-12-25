@@ -302,6 +302,11 @@ impl Panel {
         Panel { has, typed }
     }
 
+    #[cfg(feature = "timing")]
+    pub fn text(&self) -> &str {
+        &self.typed.text
+    }
+
     pub fn searches(&self) -> Option<&Search> {
         match &self.has {
             Has::Search(search) => Some(search),
@@ -460,6 +465,8 @@ impl Panel {
 
 impl Window {
     fn typed_in_panel(&mut self, tx: &mut Tx) {
+        #[cfg(feature = "timing")]
+        crate::timing::pressed(tx);
         let Some(panel) = self.panel() else {
             return;
         };

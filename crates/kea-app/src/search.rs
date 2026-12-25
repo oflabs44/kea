@@ -83,6 +83,15 @@ enum Far {
     Lost,
 }
 
+/// What nothing came from for [`SLOW`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slow {
+    No,
+    /// The server is there, so only its disk can keep it.
+    Disk,
+    Line,
+}
+
 /// The half of the window.
 pub struct Search {
     pub source: PickSource,
@@ -96,8 +105,7 @@ pub struct Search {
     far: Far,
     /// When the last text was typed, or something came for it, on the clock of the window.
     since: f64,
-    /// Nothing came for [`SLOW`].
-    is_slow: bool,
+    slow: Slow,
     /// The rows that are here, from `first` on, of `total`, for the text `of`.
     rows: Vec<PickRow>,
     first: usize,
@@ -150,7 +158,7 @@ impl Search {
             told,
             far: Far::Waits,
             since: now,
-            is_slow: false,
+            slow: Slow::No,
             rows: Vec::new(),
             first: 0,
             total: 0,
@@ -181,12 +189,15 @@ impl Search {
         if !matches!(self.far, Far::Failed(_) | Far::Lost) {
             self.far = Far::Waits;
         }
-        self.since = now;
+        // What does not answer goes on to be named.
+        if self.slow == Slow::No {
+            self.since = now;
+        }
     }
 
-    /// Takes what came. The first one says whether there is something new to draw, and the second whether the list goes
+    /// Takes what came. `is_silent`: the connection does not answer. The first one says whether there is something new to draw, and the second whether the list goes
     /// back to its start.
-    pub fn take(&mut self, now: f64, has_preview: bool) -> (bool, bool) {
+    pub fn take(&mut self, now: f64, is_silent: bool, has_preview: bool) -> (bool, bool) {
         let (mut is_new, mut is_other) = (false, false);
         while let Ok(told) = self.told.try_recv() {
             is_new = true;
@@ -202,8 +213,13 @@ impl Search {
         }
         self.wants_preview(has_preview);
         let waits = matches!(self.far, Far::Waits | Far::Runs);
-        let was_slow = std::mem::replace(&mut self.is_slow, waits && now >= self.since + SLOW);
-        (is_new || was_slow != self.is_slow, is_other)
+        let slow = match waits && now >= self.since + SLOW {
+            false => Slow::No,
+            true if is_silent => Slow::Line,
+            true => Slow::Disk,
+        };
+        let was_slow = std::mem::replace(&mut self.slow, slow);
+        (is_new || was_slow != self.slow, is_other)
     }
 
     /// The project is gone, and its files are of no use here. False: it says something already.
@@ -323,7 +339,7 @@ impl Search {
 
     /// When the panel has to say that nothing comes.
     pub fn next_look(&self) -> Option<f64> {
-        let waits = matches!(self.far, Far::Waits | Far::Runs) && !self.is_slow;
+        let waits = matches!(self.far, Far::Waits | Far::Runs) && self.slow == Slow::No;
         waits.then_some(self.since + SLOW)
     }
 }
@@ -451,5 +467,106 @@ fn lines(result: &Map<String, Value>) -> Preview {
             rows,
         },
         _ => Preview::Nothing("This file is not a text."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::HERE;
+
+    fn search() -> (Search, Reader) {
+        let project = HERE.on(ProjectId(1));
+        Search::new(
+            PickSource::Files,
+            project,
+            ("shop", None),
+            String::new(),
+            0.0,
+        )
+    }
+
+    fn row(name: &str) -> PickRow {
+        PickRow {
+            text: name.to_owned(),
+            marks: Vec::new(),
+            detail: None,
+            file: Text::Utf8(format!("/shop/{name}")),
+            line: None,
+            column: None,
+        }
+    }
+
+    impl Reader {
+        fn gives(&self, text: &str, state: PickState, names: &[&str]) {
+            let picked = Picked {
+                number: 1,
+                state,
+                total: names.len() as u64,
+                rows: names.iter().map(|name| row(name)).collect(),
+                missing: Vec::new(),
+            };
+            let _ = self.told.send(Told::Rows(text.to_owned(), picked));
+        }
+    }
+
+    fn enter(search: &Search, now: f64) -> Option<&str> {
+        search.chosen(now).map(|row| &row.text[..])
+    }
+
+    #[test]
+    fn enter_opens_the_row_that_one_saw() {
+        let (mut search, reader) = search();
+        assert_eq!(enter(&search, 0.0), None);
+        reader.gives("", PickState::Done, &["a", "b"]);
+        search.take(0.0, false, false);
+        // The new rows are not here yet, and an empty start of them takes nothing away.
+        search.typed("x", 1.0);
+        reader.gives("x", PickState::Runs, &[]);
+        assert_eq!(search.take(1.0, false, false), (true, false));
+        assert_eq!(enter(&search, 1.0), Some("a"));
+        // Those of a text from before come too late.
+        search.typed("xy", 1.1);
+        reader.gives("x", PickState::Done, &["old"]);
+        search.take(1.2, false, false);
+        assert_eq!(enter(&search, 1.2), Some("a"));
+        reader.gives("xy", PickState::Runs, &["c"]);
+        assert_eq!(search.take(1.3, false, false), (true, true));
+        assert_eq!(enter(&search, 1.3), Some("c"));
+        // A better one comes in the moment of the key.
+        reader.gives("xy", PickState::Done, &["better", "c"]);
+        search.take(2.0, false, false);
+        assert_eq!(enter(&search, 2.1), Some("c"));
+        assert_eq!(enter(&search, 2.2), Some("better"));
+    }
+
+    #[test]
+    fn a_row_that_one_went_to_stays_chosen() {
+        let (mut search, reader) = search();
+        reader.gives("", PickState::Runs, &["a", "b"]);
+        search.take(0.0, false, false);
+        search.step(1);
+        reader.gives("", PickState::Done, &["new", "a", "b"]);
+        search.take(1.0, false, false);
+        assert_eq!((search.at, enter(&search, 1.0)), (2, Some("b")));
+        assert_eq!(search.step(1), 0);
+        assert_eq!(search.step(-1), 2);
+        assert_eq!(search.step(-9), 0);
+    }
+
+    #[test]
+    fn it_says_what_does_not_answer() {
+        let (mut search, reader) = search();
+        assert_eq!(search.next_look(), Some(SLOW));
+        assert_eq!(search.take(1.9, false, false), (false, false));
+        assert_eq!(search.take(2.0, false, false), (true, false));
+        assert_eq!(search.slow, Slow::Disk);
+        // Also while one types on.
+        search.typed("x", 2.1);
+        search.take(2.1, true, false);
+        assert_eq!(search.slow, Slow::Line);
+        reader.gives("x", PickState::Done, &["a"]);
+        search.take(3.0, false, false);
+        assert_eq!((search.slow, search.next_look()), (Slow::No, None));
     }
 }

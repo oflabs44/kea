@@ -8,7 +8,7 @@ use rune::{El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich,
 use kea_client::{PickRow, PickSource, Text};
 use kea_term::Rgb;
 
-use super::{Far, Preview, Search};
+use super::{Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::files::File;
 use crate::layout::LINE;
@@ -69,7 +69,7 @@ impl Search {
             .of
             .as_ref()
             .is_none_or(|text| self.source == PickSource::Text && text.trim().is_empty());
-        if is_unasked {
+        if is_unasked || matches!(self.far, Far::Failed(_)) {
             return String::new();
         }
         let mut says = String::new();
@@ -96,14 +96,19 @@ impl Search {
             Far::Lost => {
                 "Not connected. The search goes on when the connection is back.".to_owned()
             }
-            // The server said that it searches, so only the disk can be slow.
-            Far::Runs if self.is_slow => {
-                "The disk does not answer yet. You can wait, or go on and try later.".to_owned()
+            Far::Waits | Far::Runs if self.slow != Slow::No => {
+                let whose = self.elsewhere.as_ref();
+                match self.slow {
+                    Slow::Line => match whose {
+                        Some(machine) => format!("{machine} does not answer yet."),
+                        None => "Kea does not answer yet.".to_owned(),
+                    },
+                    Slow::No | Slow::Disk => {
+                        let of = whose.map_or(String::new(), |machine| format!(" of {machine}"));
+                        format!("The disk{of} does not answer yet. The files come when it does.")
+                    }
+                }
             }
-            Far::Waits if self.is_slow => match &self.elsewhere {
-                Some(machine) => format!("{machine} does not answer yet."),
-                None => "The search does not answer yet.".to_owned(),
-            },
             Far::Waits | Far::Runs => return None,
             Far::Done | Far::Cut if !self.missing.is_empty() => {
                 let folders: Vec<_> = self.missing.iter().map(written).collect();

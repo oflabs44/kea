@@ -1501,10 +1501,14 @@ impl Window {
             let work = self.machines[machine.0].server.now();
             work.is_some_and(|work| !work.projects.iter().any(|project| project.id == id))
         });
+        let is_silent = self.searches().is_some_and(|search| {
+            let server = &self.machines[search.project.machine.0].server;
+            server.trouble().is_some()
+        });
         let Some(search) = self.search_mut() else {
             return false;
         };
-        let (mut is_new, is_other) = search.take(now, has_preview);
+        let (mut is_new, is_other) = search.take(now, is_silent, has_preview);
         if gone {
             is_new |= search.is_over();
         }
@@ -2409,9 +2413,12 @@ impl Window {
         Some(self.running.iter().find(|t| t.id == focus)?.place())
     }
 
-    /// What the first cell of the active pane shows.
+    /// What the first cell of the active pane shows, or the field of the panel over it.
     #[cfg(feature = "timing")]
     pub fn first(&self) -> Option<String> {
+        if let Hears::Panel(panel) = &self.hears {
+            return Some(panel.text().to_owned());
+        }
         let focus = self.focus()?;
         self.running.iter().find(|t| t.id == focus)?.first()
     }
