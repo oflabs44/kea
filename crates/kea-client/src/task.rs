@@ -456,8 +456,8 @@ impl Task {
                 self.tell(stream, News::Over { reason, why });
                 self.streams.remove(&stream);
             }
-            // That it came is all, or it is from a newer server.
-            Event::Alive {} | Event::Unknown => {}
+            // That it came is all, or nobody here asks for it, or it is from a newer server.
+            Event::Alive {} | Event::Picked(_) | Event::Unknown => {}
         }
     }
 

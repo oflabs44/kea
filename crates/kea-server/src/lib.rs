@@ -6,6 +6,7 @@
 //! - Each Neovim has tasks of its own too ([`editor`]).
 //! - One thread writes the state to disk.
 //! - One thread has the screens of all terminals ([`engine`]).
+//! - Each open picker has a thread of its own, which lists and searches files ([`pick`]).
 //! - The clients get the output of terminals by [`streams`], where nothing waits.
 
 mod background;
@@ -27,6 +28,7 @@ mod mark;
 mod model;
 mod nvim;
 mod person;
+mod pick;
 mod registry;
 mod servers;
 mod shell;
@@ -53,6 +55,7 @@ use kea_protocol::text::Environment;
 
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
+pub use pick::turns_or_hides;
 pub use registry::time;
 
 use crate::core::{Core, Phase};

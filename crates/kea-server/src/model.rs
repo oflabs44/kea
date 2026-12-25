@@ -404,6 +404,20 @@ impl Model {
         Ok(self.projects[self.find(pane)?.0.project()].folders.clone())
     }
 
+    pub fn folders(&self, project: &ProjectRef) -> Result<Vec<Text>, Refusal> {
+        Ok(self.projects[self.position(project)?].folders.clone())
+    }
+
+    /// The files in the editor panes, the last one that somebody typed in first.
+    pub fn open_files(&self) -> Vec<Text> {
+        let panes = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let shown = panes.filter_map(|pane| match &pane.content {
+            Content::Editor(editor) => Some(&editor.file),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+        });
+        self.person.files().chain(shown).cloned().collect()
+    }
+
     /// Makes an empty pane an editor. `like`: the Neovim that runs already, or `None` for a new one.
     pub fn put_editor(
         &mut self,

@@ -35,3 +35,5 @@
 2 {"jsonrpc":"2.0","id":20,"result":{"name":"agent.list","short":"agents","about":"Show the agents","args":[],"result":[{"name":"agents","about":"All","type":{"list":"whole_agent"},"optional":false}]}}
 2 {"jsonrpc":"2.0","id":21,"result":{"cols":80,"rows":2,"output":"\u001b[31mred\u001b[0m\r\nplain","more":4477}}
 2 {"jsonrpc":"2.0","id":22,"result":{"cols":80,"rows":1,"output":"long","more":0,"goes_on":true}}
+2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":1,"state":"runs","total":2,"rows":[{"text":"src/session/list.ts","marks":[[4,8],[12,16]],"file":"/home/me/shop/src/session/list.ts"},{"text":"caf�","marks":[],"file":[47,99,97,102,233]}],"missing":["/gone"]}}
+2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":2,"state":"done","total":1,"rows":[{"text":"let a = b;","marks":[[4,5]],"detail":"src/main.rs","file":"/home/me/shop/src/main.rs","line":20,"column":9}]}}
