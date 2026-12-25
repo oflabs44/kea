@@ -109,6 +109,13 @@ fn an_agent_sees_an_error_repairs_the_file_and_hears_that_it_is_gone() {
             assert!(editors.text(name).starts_with("good\ngood\n"));
             assert_eq!(view(), before, "the person is where they were");
         }
+        // The next Neovim starts its servers again.
+        editors.home.call(&["editor", "restart"]);
+        editors.file("a.pull", "bad\n");
+        let (found, _) = editors.checks("a.pull", &[]);
+        assert_eq!(said(&found), is("fresh", 1), "{found:#}");
+        editors.file("a.pull", "good\n");
+        editors.checks("a.pull", &[]);
         // As a person reads it, and an agent without `--json`.
         let words = ["editor", "diagnostics", &editors.first];
         let out = editors.home.kea(&words);

@@ -15,7 +15,21 @@ On the machine of the project, `<profile>` is `dev` until Kea is ready for daily
 
 The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config')` shows the first one. A `nvim` that you start inside Neovim's own `:terminal` has these folders too, because Neovim passes its variable on. One in a terminal pane of Kea has your own.
 
-**`init.lua` is yours.** Kea writes it once, with comments only, when there is no `init.lua` or `init.vim`. After that it never changes it. It counts when a Neovim starts: one that runs keeps its setup. When it has an error, Kea says so in a note, with the file and the line, and `:messages` has all of it. What the file did before the error counts.
+**`init.lua` is yours.** Kea writes it once, with comments only, when there is no `init.lua` or `init.vim`. After that it never changes it. It counts when a Neovim starts, so [restart the editor](#change-it-from-inside-kea) after a change. When it has an error, Kea says so in a note, with the file and the line, and `:messages` has all of it. What the file did before the error counts.
+
+## Change it from inside Kea
+
+- **Open it:** "Setup of the editor" in the command panel, or `kea editor setup`.
+- **Save it.** Kea says "The setup changed" and offers "Restart the editor". It says nothing when the text is again as it was when you opened it. Only a save in Kea's editor counts; after another change, restart it yourself.
+- **Restart it:** that choice, "Restart the editor" in the command panel, or `kea editor restart`. All editors of this server restart, because they share one setup. `kea editor restart 5` restarts only the Neovim of pane 5.
+
+**What comes back:** the panes, their files, the cursors, and the scroll positions. Undo goes back as far as the undo files, which Neovim writes when you save. **What does not:** folds that you made by hand, files that no pane showed, splits and help inside a pane, and the marks and registers that Neovim does not keep itself.
+
+**Text that is not saved is never lost.** Then Kea names the files, and offers to save them first or to leave it. A command is refused, and no option goes around that. Also nothing restarts while you type, select, or have a question open, or while a program runs in a `:terminal` of an editor.
+
+**When the setup is wrong,** the panes open all the same, with Kea's defaults and what your file did before the error. The note has the file and the line. Mend it, save, and restart again. A loop in Lua that works for more than 5 seconds is stopped and is such an error. When the setup hangs in another way, no file opens: mend the file in a terminal, and `kea editor restart` ends that Neovim.
+
+**Remove a plugin:** delete its line and restart, and it does not load any more. Its files stay in `~/.local/share/kea-<profile>/nvim/site/pack/core/opt`, where you can delete its folder.
 
 ## Kea's defaults
 

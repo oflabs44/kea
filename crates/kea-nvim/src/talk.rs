@@ -270,7 +270,7 @@ fn plain(text: &str) -> &str {
     let mut text = text.trim();
     loop {
         let before = text;
-        for begin in ["Lua: ", "Lua :", "Error in ", "Vim:"] {
+        for begin in ["Lua: ", "Lua chunk: ", "Lua :", "Error in ", "Vim:"] {
             text = text.strip_prefix(begin).unwrap_or(text);
         }
         if let Some((code, rest)) = text.split_once(": ") {
@@ -288,10 +288,17 @@ fn plain(text: &str) -> &str {
     }
 }
 
+/// `/home/me/init.lua:2: boom`: the file, the line, and the rest.
+fn at_line(text: &str) -> Option<(&str, u32, &str)> {
+    let (before, rest) = text.split_once(": ")?;
+    let (file, n) = before.rsplit_once(':')?;
+    Some((file, n.parse().ok()?, rest))
+}
+
 /// The words of an error, and after them the file and the line where it was. Neovim says those first, with the whole
 /// path, and a list of calls at the end.
 fn fault(text: &str) -> String {
-    let text = text.split("\nstack traceback:").next().unwrap_or(text);
+    let (text, calls) = text.split_once("\nstack traceback:").unwrap_or((text, ""));
     let mut lines = text.trim().lines();
     let mut place = None;
     let mut says = Vec::new();
@@ -309,17 +316,23 @@ fn fault(text: &str) -> String {
             continue;
         }
         let mut line = plain(line);
-        line = line.strip_prefix("Lua chunk: ").unwrap_or(line);
         // `/home/me/init.lua:2: `, or `...me/init.lua:2: `.
         if says.is_empty()
             && line.starts_with(['/', '.', '~'])
-            && let Some((before, rest)) = line.split_once(": ")
-            && let Some((file, n)) = before.rsplit_once(':')
-            && let Ok(n) = n.parse()
+            && let Some((file, n, rest)) = at_line(line)
         {
             (place, line) = (Some((file, Some(n))), rest);
         }
         says.push(line.to_owned());
+    }
+    // Lua of Neovim itself found it, such as `vim.keymap.set`: the line that called it is the one to mend.
+    if let Some((_, None)) = place {
+        let mut calls = calls.lines().map(str::trim);
+        let own = calls.find_map(|call| {
+            let (file, n, _) = at_line(call.strip_prefix(['/', '.', '~']).and(Some(call))?)?;
+            (!file.contains("/nvim/runtime/")).then_some((file, Some(n)))
+        });
+        place = own.or(place);
     }
     if let Some((file, at)) = place {
         let file = file.rsplit('/').next().unwrap_or(file);
@@ -941,6 +954,8 @@ mod tests {
         assert_eq!(plain("Error: no such host"), "Error: no such host");
         let lua = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
         assert_eq!(fault(lua), "boom (init.lua, line 2)");
+        let inside = "Error in /a/init.lua:\nE5113: Lua chunk: [string \"vim/keymap\"]:67: modes: expected string\nstack traceback:\n\t[C]: in function 'error'\n\t[string \"vim/keymap\"]:67: in function 'set'\n\t/a/init.lua:3: in main chunk";
+        assert_eq!(fault(inside), "modes: expected string (init.lua, line 3)");
         let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
         assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
         assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");

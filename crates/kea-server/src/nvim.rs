@@ -600,7 +600,9 @@ impl Shared {
                 let mut drawn = lock(&self.drawn);
                 let is_whole = drawn.screen.redraw(&args);
                 drawn.events.extend(args);
-                if is_whole {
+                // What it draws at its end is for nobody: the panes keep their picture until the next one draws. When it
+                // stays after all, this goes out with the next picture.
+                if is_whole && !self.is_leaving.load(Ordering::Relaxed) {
                     let events = std::mem::take(&mut drawn.events);
                     if drawn.publish(&tell.borrow(), &events) {
                         self.late.notify_one();

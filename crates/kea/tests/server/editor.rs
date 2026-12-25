@@ -185,7 +185,7 @@ impl Editors {
     }
 
     /// The same while Neovim waits for a key, which is said beside it.
-    fn capture_waiting(&self, pane: &str) -> Value {
+    pub fn capture_waiting(&self, pane: &str) -> Value {
         let out = self.home.kea(&["capture", pane, "--json"]);
         serde_json::from_slice(&out.stdout).unwrap()
     }

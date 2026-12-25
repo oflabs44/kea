@@ -258,9 +258,18 @@ check, or ask again with '--timeout 60s'.
         }
         false => "",
     };
+    let setup = match (commands.iter()).any(|command| command.name == "editor.restart") {
+        true => {
+            "\
+The setup of the editor is ~/.config/kea-$KEA_PROFILE/nvim/init.lua; after a change: \"$KEA_BIN\" editor restart
+
+"
+        }
+        false => "",
+    };
     text += &format!(
         "
-{sees}{knows}Rules:
+{sees}{knows}{setup}Rules:
 - Do not close, end, or type into a pane that you did not open, and do not answer
   what an editor asks: that is for the person. Do it only when you are asked to.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use

@@ -122,7 +122,7 @@ fn nothing_restarts_that_has_something_to_lose() {
         eventually("the file is there again", || {
             editors.home.path.join("shop/a.txt").exists()
         });
-        editors.type_text(&pane, ":terminal");
+        editors.type_text(&pane, ":terminal cat");
         editors.press(&pane, &["enter"]);
         eventually("the terminal runs", || {
             let shown = editors.home.call(&["editor", "show", &pane]);
@@ -211,5 +211,40 @@ fn a_loop_in_the_setup_is_an_error_with_its_line() {
                 );
             });
         }
+    });
+}
+
+#[test]
+fn a_setup_that_asks_and_a_file_that_is_gone_hold_up_no_pane() {
+    on_each(|editors| {
+        let pane = editors.edit("shop/a.txt", &["--line", "50"]);
+        let gone = editors.edit("shop/b.txt", &[]);
+        fs::write(
+            setup_folder(&editors.home).join("init.vim"),
+            "let g:chose = confirm('Load it?', \"&Yes\\n&No\")\n",
+        )
+        .unwrap();
+        scope(|all| {
+            all.spawn(|| editors.home.call(&["editor", "restart"]));
+            eventually("it asks", || {
+                editors.capture_waiting(&pane)["waits"]
+                    .to_string()
+                    .contains("Load it?")
+            });
+            fs::remove_file(editors.home.path.join("shop/b.txt")).unwrap();
+            editors.press(&pane, &["n"]);
+        });
+        eventually("the panes show their files", || {
+            let shown =
+                [&pane, &gone].map(|pane| editors.home.kea(&["editor", "show", pane, "--json"]));
+            shown
+                .iter()
+                .all(|shown| String::from_utf8_lossy(&shown.stdout).contains(".txt\""))
+        });
+        assert_eq!(
+            editors.lua(&pane, "vim.g.chose .. ' ' .. vim.fn.line('.')"),
+            "2 50"
+        );
+        assert_eq!(editors.lua(&gone, "vim.fn.expand('%:t')"), "b.txt");
     });
 }

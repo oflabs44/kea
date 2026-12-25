@@ -1678,15 +1678,15 @@ end
 -- - `{ 'unsaved', { { buffer, file }, … } }`: this text would be lost, whether a pane shows it or not.
 -- - `{ 'can', { { pane, line, column, view }, … }, pane with the keys }`.
 function M.restarts()
-  -- The rest of what somebody types would do something else in the next one.
-  if vim.fn.mode(1) ~= 'n' then
-    error('somebody is in the middle of typing or of a selection in this editor', 0)
-  end
   local bufs = api.nvim_list_bufs()
   for _, buf in ipairs(bufs) do
     if runs(buf) then
       error('a program still runs in a terminal of this editor', 0)
     end
+  end
+  -- The rest of what somebody types would do something else in the next one.
+  if vim.fn.mode(1) ~= 'n' then
+    error('somebody is in the middle of typing or of a selection in this editor', 0)
   end
   local texts = {}
   for _, buf in ipairs(bufs) do
