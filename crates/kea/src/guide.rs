@@ -1,0 +1,313 @@
+//! `kea guide`: what an agent in a pane needs to know, made from the commands of the server, so that it
+//! names none that is not there. Adapted from Kea v1 (`src/skill.rs`), which had a skill and a hook.
+
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+
+use kea_client::{Command, Layout, Profile, Project};
+use serde_json::json;
+
+use crate::cli::{Failure, Found, clean, find};
+
+pub const HELP: &str = "\
+Tells an agent how to work with the panes and files of this Kea.
+
+Usage: kea guide [--json]
+       kea guide claude
+
+In a pane of Kea, it also says which pane that is.
+
+'kea guide claude' lets each Claude Code in a pane of this profile know that it
+runs in Kea, also one that you type in a shell. It writes a small plugin for
+Claude Code in the state folder of the profile, and names it in 'settings.toml'
+when you have no such file. Else it says which line to add. Your own setup of
+Claude Code does not change. Run it on each machine.
+";
+
+/// How an agent calls the `kea` of its pane, in the shell.
+const KEA: &str = "\"$KEA_BIN\"";
+
+/// What an agent hears at its start.
+const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
+                     Run \"$KEA_BIN\" guide before you open panes or files.";
+
+/// Which settings file the server of the profile reads.
+pub enum ServerReads {
+    /// The next one reads the file of this program, when it gets the same environment.
+    NoServer,
+    /// It can be another one than ours: the server has the `XDG_CONFIG_HOME` of whoever started it.
+    File(PathBuf),
+    /// It is older than the variables for every pane.
+    NoVariables,
+}
+
+/// Writes a plugin for Claude Code, and the variable that names its folder for every pane. A settings file
+/// that exists is the person's, so then the text says what to add.
+pub fn set_up_claude(
+    profile: &Profile,
+    server: ServerReads,
+    json: bool,
+) -> Result<String, Failure> {
+    let folder = profile.folder().map_err(Failure::Other)?;
+    let folder = folder.join("claude-plugin");
+    let ours = profile.settings().map_err(Failure::Other)?;
+    let (settings, is_old) = match server {
+        ServerReads::NoServer => (ours.clone(), false),
+        ServerReads::File(file) => (file, false),
+        ServerReads::NoVariables => (ours.clone(), true),
+    };
+    let failed = |path: &std::path::Path| {
+        let path = path.display().to_string();
+        move |e: std::io::Error| Failure::Other(format!("cannot write {path}: {e}"))
+    };
+    let about = "Tells Claude Code in a pane of Kea where it runs";
+    let manifest = json!({ "name": "kea", "description": about });
+    // At each start, also after a compaction. The text has no single quote.
+    let says = json!({ "type": "command", "command": format!("echo '{HELLO}'") });
+    let hooks = json!({ "hooks": { "SessionStart": [{ "hooks": [says] }] } });
+    for (file, text) in [
+        (".claude-plugin/plugin.json", manifest),
+        ("hooks/hooks.json", hooks),
+    ] {
+        let path = folder.join(file);
+        let around = path.parent().expect("it is in the folder");
+        let made = DirBuilder::new().recursive(true).mode(0o700).create(around);
+        made.and_then(|()| fs::write(&path, format!("{text:#}\n")))
+            .map_err(failed(&path))?;
+    }
+    // Claude Code knows `~`, and so the same line is right on each machine.
+    let home = kea_client::home().map_err(Failure::Other)?;
+    let shown = match folder.strip_prefix(home) {
+        Ok(below) => format!("~/{}", below.display()),
+        Err(_) => folder.display().to_string(),
+    };
+    let line = format!("CLAUDE_CODE_PLUGIN_DIRS = {{ add = {shown:?} }}");
+    if let Some(around) = settings.parent() {
+        fs::create_dir_all(around).map_err(failed(around))?;
+    }
+    let is_there = match File::create_new(&settings) {
+        Ok(mut file) => {
+            let text = format!("# Variables for every pane.\n[env]\n{line}\n");
+            file.write_all(text.as_bytes()).map_err(failed(&settings))?;
+            true
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let text = fs::read_to_string(&settings).map_err(failed(&settings))?;
+            // With other spaces, or a comment behind it, it is the same line.
+            let bare = |line: &str| line.split_whitespace().collect::<String>();
+            text.lines().any(|has| bare(has).starts_with(&bare(&line)))
+        }
+        Err(e) => return Err(failed(&settings)(e)),
+    };
+    let (plugin, file) = (folder.display(), settings.display());
+    if json {
+        let add = (!is_there).then_some(&line);
+        let all =
+            json!({ "plugin": folder, "settings": settings, "add": add, "old_server": is_old });
+        return Ok(format!("{all}\n"));
+    }
+    let mut text = format!("The plugin is in {plugin}.\n");
+    if settings != ours {
+        let ours = ours.display();
+        text += &format!("The server reads the settings in {file}, and not in {ours}.\n");
+    }
+    text += &match is_there {
+        true => format!("{file} names the plugin.\n"),
+        false => format!(
+            "One step is yours. Add this line to {file}, below [env]. Make [env] if there is none:\n\n\
+             {line}\n\n"
+        ),
+    };
+    text += match (is_old, is_there) {
+        (true, _) => {
+            "The server that runs is older and reads no variables. Start it again with this Kea: \
+             'kea server stop', then 'kea server start'.\n"
+        }
+        (false, true) => "Each Claude Code that starts in a new pane knows Kea now.\n",
+        (false, false) => "After that, each Claude Code that starts in a new pane knows Kea.\n",
+    };
+    Ok(text)
+}
+
+struct Example {
+    about: &'static str,
+    /// What the shell has around the command.
+    around: [&'static str; 2],
+    /// The command, as somebody types it after `kea`.
+    words: &'static str,
+}
+
+const fn plain(about: &'static str, words: &'static str) -> Example {
+    let around = ["", ""];
+    Example {
+        about,
+        around,
+        words,
+    }
+}
+
+const EXAMPLES: [Example; 14] = [
+    plain("See the projects", "project list"),
+    plain(
+        "See the tabs and panes of one, by its name",
+        "project show shop",
+    ),
+    plain(
+        "Open a pane beside yours with a program. It prints 'pane: 7', and 7 is the new pane",
+        "split -- npm test",
+    ),
+    plain(
+        "The same with a shell, below yours",
+        "split --direction down",
+    ),
+    plain(
+        "Start a program in an empty pane",
+        "pane start 7 -- npm test",
+    ),
+    plain(
+        "Type a line into a pane, with Enter",
+        "pane send 7 'echo hello' --enter",
+    ),
+    plain("Press keys in it", "pane press 7 ctrl+c"),
+    plain("Read its screen", "capture 7"),
+    plain("Read also 200 rows from before it", "capture 7 --lines 200"),
+    plain(
+        "Wait until its program ends. It ends with the same exit code, or 124 when the time is over",
+        "wait 7 --timeout 5m",
+    ),
+    Example {
+        about: "Wait for a text on its screen, 60 seconds at most",
+        around: [
+            "for i in $(seq 60); do ",
+            " | grep -q 'ready' && break; sleep 1; done",
+        ],
+        words: "capture 7",
+    },
+    plain(
+        "Open a file at a line, in an editor beside your pane",
+        "edit src/main.rs --line 20",
+    ),
+    plain("Hide a pane. What runs in it goes on", "pane hide 7"),
+    plain("End a pane that you opened, and all in it", "pane end 7"),
+];
+
+fn words(example: &Example) -> Vec<OsString> {
+    // Enough for the lines above: no quoted word begins or ends inside another one.
+    let parts = example.words.split('\'').enumerate();
+    let words = parts.flat_map(|(at, part)| match at % 2 {
+        0 => part.split_whitespace().map(OsString::from).collect(),
+        _ => vec![part.into()],
+    });
+    words.collect()
+}
+
+/// `place`: where the agent is, from [`place`].
+pub fn text(commands: &[Command], place: Option<String>) -> String {
+    let place = place.map_or(String::new(), |place| format!("{place}\n"));
+    let mut text = format!(
+        "\
+Kea is a development environment: projects have tabs, and tabs have panes with
+terminals and editors. You can do there all that a person can, with commands.
+{place}
+Call it as {KEA}. A plain 'kea' can be another one. Where that variable is not set,
+use 'kea'.
+Without a pane, a command that needs one takes yours.
+
+"
+    );
+    // The server can be older than this program.
+    let known =
+        |example: &&Example| matches!(find(commands, &words(example)), Ok(Found::Command(..)));
+    for example in EXAMPLES.iter().filter(known) {
+        let [before, after] = example.around;
+        text += &format!(
+            "{}:\n  {before}{KEA} {}{after}\n",
+            example.about, example.words
+        );
+    }
+    text += &format!(
+        "
+Rules:
+- Do not close, end, or type into a pane that you did not open, unless you are
+  asked to.
+- Every pane is on this machine. Only '--on <machine>' reaches another one, so use
+  it only when you are asked to. A pane number is then one of that machine.
+
+All commands. '{KEA} <command> --help' explains one, and '--json' after a command
+gives its result as JSON:
+"
+    );
+    let names: Vec<_> = (commands.iter())
+        .map(|command| clean(&command.name.replace('.', " ")))
+        .collect();
+    let mut line = String::new();
+    for name in names {
+        if line.len() + name.len() > 76 {
+            text += &format!(" {line}\n");
+            line.clear();
+        }
+        line += &format!(" {name},");
+    }
+    text + &format!(" {}\n", line.trim_end_matches(','))
+}
+
+/// Says where the pane of `KEA_PANE` is. Nothing when this server does not have it.
+pub fn place(projects: &[Project], own: &str) -> Option<String> {
+    let (id, worker) = own.split_once('@')?;
+    let id: u64 = id.parse().ok()?;
+    let is_own =
+        |project: &&Project| (project.worker.as_ref()).is_some_and(|w| w.as_str() == worker);
+    let project = projects.iter().find(is_own)?;
+    let name = clean(&project.name);
+    if project.hidden.iter().any(|hidden| hidden.pane.id.0 == id) {
+        return Some(format!(
+            "You are in pane {id} of the project '{name}'. It is hidden: no tab shows it."
+        ));
+    }
+    let tab = (project.tabs.iter()).find(|tab| has(&tab.layout, id))?;
+    let called = tab
+        .name
+        .as_ref()
+        .map(|name| format!(" ('{}')", clean(name)));
+    Some(format!(
+        "You are in pane {id} of tab {}{} of the project '{name}'.",
+        tab.id.0,
+        called.unwrap_or_default()
+    ))
+}
+
+fn has(layout: &Layout, id: u64) -> bool {
+    match layout {
+        Layout::Pane(pane) => pane.id.0 == id,
+        Layout::Split { parts, .. } => parts.iter().any(|part| has(&part.layout, id)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::arguments;
+
+    /// A command that gets another name or other arguments must take the guide with it.
+    #[test]
+    fn each_example_is_a_command_that_works() {
+        let commands = kea_server::commands();
+        for example in &EXAMPLES {
+            let words = words(example);
+            let Ok(Found::Command(command, rest)) = find(&commands, &words) else {
+                panic!("'{}' is no command", example.words);
+            };
+            // Those without a pane take the one that they run in, and here is none.
+            let with_pane = [&["7".into()], rest].concat();
+            let reads = |words: &[OsString]| arguments(command, words, false).map(|_| ());
+            if let Err(why) = reads(rest).or_else(|_| reads(&with_pane)) {
+                panic!("'{}': {why}", example.words);
+            }
+        }
+        let guide = text(&commands, Some("You are here.".to_owned()));
+        assert!(guide.lines().count() < 60, "{guide}");
+    }
+}

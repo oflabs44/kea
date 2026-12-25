@@ -45,6 +45,7 @@ pub use copy::StateCopy;
 pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
+pub use settings::Variables;
 pub use stream::{Input, News, Output, Stream};
 use task::{Carrier, Job, Listener, Shared, Task};
 

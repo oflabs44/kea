@@ -11,6 +11,7 @@ mod editor;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+mod own;
 mod remote;
 #[path = "../common/room.rs"]
 mod room;

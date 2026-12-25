@@ -93,7 +93,7 @@ A running shell or Claude Code ends when the owner of its terminal ends. So:
 - Apple's manual advises against a job that starts another process and ends, so a new macOS can break this. [Decision 4](decisions/4-workers-outlive-server.md#macos-the-group-of-an-app) has the evidence, and how to see the group.
 - A `kea serve` that somebody runs by hand is in the group of its terminal app, and can end when that app is quit. Its workers are not in that group.
 - On Linux, the user's services must be allowed to run after logout (lingering). Kea checks this and tells the user. It does not change it. Without a systemd user manager, or on a Mac where the user is not logged in at the screen, a worker starts as a child of the server in a session of its own. `kea server show` says which way is used.
-- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered. The folder also has `machine`, which says which Kea this is, and `w/<worker>/`, one folder for each worker. `machine` is apart from the saved state, so when that is lost, the running workers still belong to this server. `screen-at-work` says on which screen the server works at this moment.
+- At start, the server reads its saved state, finds the running workers, and reconnects. It handles a worker with no saved project and a project with no worker, and never ends a worker by itself. A lock on the folder with Kea's state (one for each profile, such as `dev`) allows one server. The profile is the one of `--profile`, else of `KEA_PROFILE`, else `dev` until milestone G. The folder is `~/.local/state/kea-<profile>` on Linux and macOS (or in `$XDG_STATE_HOME`), and the server's socket is in it. The server opens before all workers have answered. The folder also has `machine`, which says which Kea this is, and `w/<worker>/`, one folder for each worker, and `bin/kea`, a link to the `kea` of the server for the programs in its panes. Each server sets it at its start, so a pane from before an update finds the new one. `machine` is apart from the saved state, so when that is lost, the running workers still belong to this server. `screen-at-work` says on which screen the server works at this moment.
 
 **What the screens cost.** The server has one for each terminal: about 2 MB when it is empty, 7 MB with 10,000 plain rows of 80 columns, and about 16 MB at most for the rows before the screen. There is no limit for all of them together. They take turns on one thread, and a program whose output costs far more than normal [loses some of it on its screen](protocol.md#output-that-costs-too-much), so that it stops no other.
 
@@ -191,7 +191,7 @@ profile = "dev"
 - Keys, clicks, menus, the command line, agents, and plugins all call it.
 - **A feature without a command is not finished.** The main tests drive Kea only through commands.
 - Every state that a person can see, an agent can read.
-- `kea skill` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
+- `kea guide` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
 - MCP can come later, as a thin layer over the same commands.
 
 ### The command line
@@ -305,7 +305,7 @@ The core stays small because everything else is a plugin. You describe what you 
 
 **The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
 
-- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea skill`, and the documentation are written for an agent that has never seen Kea.
+- **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
@@ -421,7 +421,7 @@ command = ["claude"]
 | Group | Lives on | Has |
 | --- | --- | --- |
 | **Yours** | The machine you sit at | Theme, fonts, keys |
-| **The server's** | Each machine | Shell, Neovim and its setup for Kea, plugins and their settings |
+| **The server's** | Each machine | Shell, Neovim and its setup for Kea, plugins and their settings, variables for every pane |
 
 Agents can change settings with a command. They cannot grant access.
 

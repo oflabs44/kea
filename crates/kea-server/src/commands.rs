@@ -410,6 +410,8 @@ fields! {
         profile: String,
         /// The folder with its state, and `server.log` when it started by itself
         folder: Text,
+        /// The settings file that it reads, with the variables for every pane. It need not be there
+        settings: Text,
         /// How it was started: with `kea serve`, or by itself as a service of systemd, with a job of launchd, or as a process in a session of its own
         begun: Begun,
         /// How the workers start: as services of systemd, with jobs of launchd, or as processes in sessions of their own
@@ -1109,7 +1111,7 @@ async fn open<R>(
         );
         return refuse(Reason::InvalidParams, why);
     }
-    let (login, failed) = core.login.get().await;
+    let (login, mut notices) = core.login.get().await;
     let env = environment::with(&login, env);
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
@@ -1129,14 +1131,7 @@ async fn open<R>(
         core.settled().await;
         match give(&core, pane, &worker, &command, &args, &env).await {
             Ok(()) => {
-                let short = failed.map(|why| {
-                    format!(
-                        "the login environment could not be read ({why}), so this program has a \
-                         short one. Kea tries again, for programs that start later"
-                    )
-                });
-                let lingering = lingering_notice(&core).await;
-                let notices = short.into_iter().chain(lingering).collect();
+                notices.extend(lingering_notice(&core).await);
                 return Ok(Answer {
                     result: new,
                     notices,
@@ -1208,7 +1203,7 @@ async fn give(
         command: command.clone(),
         args: args.to_vec(),
         folder,
-        env: environment::for_pane(env, &core.starter.profile, pane, worker),
+        env: environment::for_pane(env, &core.starter, pane, worker),
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
     link.start(start, Some(first_size())).await
@@ -1298,7 +1293,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     let root = root_of(folders, &file).await;
     let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
     let folder = root.clone().unwrap_or_else(|| around.into());
-    let (login, _) = core.login.get().await;
+    let (login, mut notices) = core.login.get().await;
     let command = editor::find(&login, &PathBuf::from(OsString::from(folder.clone()))).await?;
     let id = new_worker_id()?;
     let direction = args.direction.unwrap_or(Direction::Right);
@@ -1317,8 +1312,10 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         Ok((pane, new_worker))
     })?;
     let opened = async {
-        if let Some(worker) = new_worker {
-            start_neovim(&core, pane, worker, &login).await?;
+        match new_worker {
+            Some(worker) => start_neovim(&core, pane, worker, &login).await?,
+            // The one that runs has the environment from its start.
+            None => notices.clear(),
         }
         let Some((_, editor)) = editor_of(&core, &PaneRef::Id(pane)).await? else {
             return refuse(
@@ -1332,9 +1329,9 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     };
     let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
     match opened {
-        Ok(notices) => Ok(Answer {
+        Ok(said) => Ok(Answer {
             result: NewPane { pane },
-            notices,
+            notices: notices.into_iter().chain(said).collect(),
         }),
         // A key can be the answer that its setup waits for.
         Err(NotOpen::Yet(refusal)) => {
@@ -1428,7 +1425,7 @@ async fn start_neovim(
                 Some(_) => folder.clone(),
                 None => core.home.clone().into_os_string().into(),
             },
-            env: environment::for_editor(login, &core.starter.profile),
+            env: environment::for_editor(login, &core.starter),
         };
         let link = core.link(&worker).ok_or(Trouble::Gone)?;
         match link.start(start, None).await {
@@ -1766,6 +1763,7 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
         process: std::process::id().to_string(),
         profile: core.starter.profile.clone(),
         folder: core.starter.folder.clone().into_os_string().into(),
+        settings: core.settings.clone().into_os_string().into(),
         begun: core.begun,
         workers,
         workers_why,
