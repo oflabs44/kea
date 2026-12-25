@@ -346,11 +346,13 @@ fn known(name: &str) -> Option<Role> {
             Role::Type
         }
         "String" | "Character" | "@string" | "@character" | "@markup.raw" => Role::String,
-        "Constant" | "Number" | "Boolean" | "Float" | "Special" | "SpecialChar" | "Debug"
-        | "@constant" | "@number" | "@boolean" | "@string.escape" | "@string.regexp"
-        | "@string.special" | "@character.special" | "@enumMember" => Role::Constant,
-        "Operator" | "Delimiter" | "@operator" | "@punctuation" | "@constructor.lua"
-        | "@tag.delimiter" => Role::Punctuation,
+        "Constant" | "Number" | "Boolean" | "Float" | "SpecialChar" | "Debug" | "@constant"
+        | "@number" | "@boolean" | "@string.escape" | "@string.regexp" | "@string.special"
+        | "@character.special" | "@enumMember" => Role::Constant,
+        // Neovim says only where a chain of links ends, and many end at `Special`: braces of Lua and
+        // doc comments of Rust. So it is quiet.
+        "Special" | "Operator" | "Delimiter" | "@operator" | "@punctuation"
+        | "@constructor.lua" | "@tag.delimiter" => Role::Punctuation,
         "Title" | "FloatTitle" | "@markup.heading" => Role::Heading,
         "Underlined" | "@markup.link" | "@string.special.url" => Role::Link,
         "LineNr" | "LineNrAbove" | "LineNrBelow" | "FoldColumn" | "CursorLineFold" => {

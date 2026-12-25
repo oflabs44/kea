@@ -98,6 +98,8 @@ pub struct Window {
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
     is_in_front: bool,
+    /// The pane that last heard that it has the keys.
+    entered: Option<On<PaneId>>,
     /// Text that an input method has not finished. Empty: none.
     composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
@@ -349,6 +351,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         }
     }
     s.answer(tx);
+    s.enter();
     let blinks = s.focused().is_some_and(Running::blinks);
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
@@ -696,6 +699,7 @@ impl Window {
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
+            entered: None,
             composed: String::new(),
             typed_at: 0.0,
             is_lit: true,
@@ -1575,6 +1579,25 @@ impl Window {
             terminal.send(did);
             tx.hold_frame(ANSWER);
             self.typed_at = tx.clock();
+        }
+    }
+
+    /// Tells the editor that has the keys now.
+    fn enter(&mut self) {
+        let focus = self.focus();
+        if focus == self.entered {
+            return;
+        }
+        let editor = match self.focused() {
+            Some(running) if *running.contact() != Contact::Showing => return,
+            Some(running) => match &mut running.what {
+                What::Editor(editor) => Some(editor),
+                What::Terminal(_) => None,
+            },
+            None => None,
+        };
+        if editor.is_none_or(Editor::enter) {
+            self.entered = focus;
         }
     }
 

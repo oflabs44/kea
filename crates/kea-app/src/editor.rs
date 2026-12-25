@@ -65,7 +65,7 @@ struct Drawn {
     floats: Vec<Float>,
     messages: Messages,
     cursor: Option<At>,
-    keys: Option<KeysGoTo>,
+    keys: Option<Keys>,
     /// The mode, the line, and the column, for the footer.
     says: Option<String>,
 }
@@ -91,18 +91,17 @@ impl Messages {
         }
     }
 
-    /// `is_command`: somebody types a command, or answers a question.
-    fn next(self, sheet: Sheet, is_command: bool) -> Messages {
+    /// `has_cursor`: somebody types a command in it, or answers a question.
+    fn next(self, sheet: Sheet, has_cursor: bool) -> Messages {
         let says = sheet.text();
         let done = match &self {
             Self::Nothing | Self::Says(_) => None,
-            // What one typed is no message, after the command ran.
             Self::Asks(sheet) => Some(sheet.text()),
             Self::Done(done) => Some(done.clone()),
         };
         match () {
-            () if is_command => Self::Asks(sheet),
-            () if is_only_mode(&says) => Self::Nothing,
+            () if has_cursor => Self::Asks(sheet),
+            () if is_no_message(&says) => Self::Nothing,
             () if done.as_ref() == Some(&says) => Self::Done(says),
             // Only a question makes it larger. Neovim takes that away itself.
             () if sheet.rows.len() > 1 => Self::Asks(sheet),
@@ -118,15 +117,15 @@ impl Messages {
     }
 }
 
-/// Nothing, or the mode, which the footer has. What comes after the mode is something else, such as
-/// that keys are recorded.
-fn is_only_mode(says: &str) -> bool {
+/// Nothing, or a command that ran, or the mode, which the footer has. What comes after the mode is
+/// something else, such as that keys are recorded.
+fn is_no_message(says: &str) -> bool {
     let says = says.trim();
     let after = says.strip_prefix("-- ").map(|mode| mode.rsplit_once(" --"));
     match after {
         Some(Some((_, after))) => after.is_empty(),
         Some(None) => true,
-        None => says.is_empty(),
+        None => says.is_empty() || (says.starts_with(':') && !says.contains('\n')),
     }
 }
 
@@ -142,6 +141,14 @@ fn message(cells: &[screen::Cell]) -> usize {
         }
     }
     end.checked_sub(11).filter(|at| is_free(*at)).unwrap_or(end)
+}
+
+/// What gets the next key.
+#[derive(Clone, Copy, PartialEq)]
+enum Keys {
+    To(KeysGoTo),
+    /// Another pane is the current one of this Neovim, until somebody types in this one.
+    Other,
 }
 
 /// What is in the pane.
@@ -252,7 +259,19 @@ impl Editor {
 
     /// The keys go to something that is not in the picture.
     pub fn is_elsewhere(&self) -> bool {
-        self.drawn.borrow().keys == Some(KeysGoTo::Elsewhere)
+        self.drawn.borrow().keys == Some(Keys::To(KeysGoTo::Elsewhere))
+    }
+
+    /// The pane has the keys of the window now, so Neovim shows its cursor in it. Without this, it does only with the
+    /// next key. `false`: it is too early.
+    pub fn enter(&mut self) -> bool {
+        match self.drawn.get_mut().keys {
+            None => return false,
+            // An input without a key in it only goes to the pane.
+            Some(Keys::Other) => self.pane.send(Input::Keys(Vec::new())),
+            Some(Keys::To(_)) => {}
+        }
+        true
     }
 
     /// The pane and the tab have this room.
@@ -544,18 +563,19 @@ impl Drawn {
             None if pane.waits => Body::Waits(screen.messages().join("\n")),
             None => Body::Nothing,
         };
-        let is_command = screen.mode().starts_with("cmdline");
         let before = std::mem::take(&mut self.messages);
+        let on = screen.cursor().grid;
         self.messages = match messages {
             Some((id, grid, count)) => {
+                let has_cursor = on == id || screen.mode().starts_with("cmdline");
                 let mut sheet = sheet(id, grid, count, false);
-                if let ([row], false) = (&mut sheet.rows[..], is_command) {
+                if let ([row], false) = (&mut sheet.rows[..], has_cursor) {
                     let end = message(&row.from);
                     row.cells[end..]
                         .iter_mut()
                         .for_each(|cell| cell.text.clear());
                 }
-                before.next(sheet, is_command)
+                before.next(sheet, has_cursor)
             }
             None => Messages::Nothing,
         };
@@ -576,7 +596,10 @@ impl Drawn {
             })
             .collect();
         self.cursor = cursor(screen);
-        self.keys = Some(screen.keys_go_to());
+        self.keys = Some(match pane.is_current {
+            true => Keys::To(screen.keys_go_to()),
+            false => Keys::Other,
+        });
         self.says = says(screen);
     }
 }
@@ -892,7 +915,8 @@ mod tests {
         let mut messages = Messages::Nothing.next(sheet(":w"), true);
         assert_eq!(shows(&mut messages).as_deref(), Some(":w"));
         // It ran. Neovim leaves it there, and then writes its message.
-        messages = messages.next(sheet(":w"), false);
+        // One can type faster than the pictures come.
+        messages = messages.next(sheet(":wa"), false);
         assert_eq!(shows(&mut messages), None);
         messages = messages.next(sheet("3L written"), false);
         assert_eq!(shows(&mut messages).as_deref(), Some("3L written"));
