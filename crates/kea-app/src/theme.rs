@@ -1,5 +1,7 @@
-//! The look of the app: a colour for each role. Nothing else in the app names a colour.
+//! The look of the app: a colour for each role, and the fonts of the settings. Nothing else in the app names a colour.
 
+use kea_client::Settings;
+use kea_client::look::{CurrentLine, CursorStyle};
 use kea_term::{Colors, Rgb};
 use rune::{Family, TextStyle};
 
@@ -32,10 +34,16 @@ pub struct Theme {
     pub strong: TextStyle,
     /// For the name of what one chose in a list.
     pub medium: TextStyle,
+    /// For what one asks a person, larger than the rest.
+    pub question: TextStyle,
+    /// For the name of a key.
+    pub key: TextStyle,
     /// For terminals.
     pub mono: TextStyle,
-    /// For editors: the same with more room between the rows.
+    /// For editors: the same with other room between the rows.
     pub text: TextStyle,
+    pub current_line: CurrentLine,
+    pub block: CursorStyle,
 }
 
 /// The colours of code that are not of the window. Its other ones are made from those of the window
@@ -64,7 +72,8 @@ pub const FONTS: &[&[u8]] = &[
     include_bytes!("../fonts/JetBrainsMono-Italic.ttf"),
 ];
 
-/// The first one comes with the app. The others have the icons that prompts use, where one is installed.
+/// After the font of the person. The first one comes with the app. The others have the icons that prompts use, where
+/// one is installed.
 const MONO: &str = "JetBrains Mono, JetBrainsMono Nerd Font Mono, JetBrainsMono NFM, \
     JetBrainsMono Nerd Font, JetBrainsMono NF, Symbols Nerd Font Mono";
 
@@ -73,18 +82,37 @@ const fn hex(color: u32) -> Rgb {
     [r, g, b]
 }
 
-/// "Kea dark" of the design (`docs/design/app.css`). It has no blue and no magenta, and only one of
-/// each other colour, so the rest of the 16 is made to go with them.
+#[cfg(test)]
 impl Default for Theme {
     fn default() -> Theme {
-        let font = TextStyle {
-            line_height: 18.0,
-            ..TextStyle::new(13.0, 400.0).family(Family::Named("Instrument Sans"))
+        Theme::new(&Settings::default())
+    }
+}
+
+/// Every row begins on a whole point, so that lines stay sharp.
+fn row(size: f64, line_height: f64) -> f32 {
+    (size * line_height).floor() as f32
+}
+
+impl Theme {
+    /// "Kea dark" of the design (`docs/design/app.css`). It has no blue and no magenta, and only one of
+    /// each other colour, so the rest of the 16 is made to go with them.
+    pub fn new(settings: &Settings) -> Theme {
+        let family = Family::intern(&settings.ui_font.family);
+        let ui = |more, weight| {
+            let size = settings.ui_font.size + more;
+            // As in the design: 13 has rows of 18.
+            let style = TextStyle::new(size as f32, weight).family(family);
+            style.lh(row(size, 18.0 / 13.0))
         };
-        // Its ligatures are as wide as their characters, so each stays in its cells.
-        let mono = |line_height| TextStyle {
-            line_height,
-            ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
+        let font = ui(0.0, 400.0);
+        // The ligatures of the font that comes with the app are as wide as their characters, so each stays in its
+        // cells.
+        let code = Family::intern(&format!("{}, {MONO}", settings.font.family));
+        let mono = |line_height| {
+            let size = settings.font.size;
+            let style = TextStyle::new(size as f32, settings.font.weight as f32).family(code);
+            style.lh(row(size, line_height))
         };
         Theme {
             surface: hex(0x1b1f18),
@@ -112,21 +140,17 @@ impl Default for Theme {
                 constant: hex(0xcf9ed1),
             },
             font,
-            strong: TextStyle {
-                weight: 600.0,
-                ..font
-            },
-            medium: TextStyle {
-                weight: 500.0,
-                ..font
-            },
-            mono: mono(20.0),
-            text: mono(21.0),
+            strong: ui(0.0, 600.0),
+            medium: ui(0.0, 500.0),
+            question: ui(2.0, 600.0),
+            key: ui(0.0, 600.0).family(code),
+            mono: mono(settings.terminal.line_height),
+            text: mono(settings.line_height),
+            current_line: settings.current_line,
+            block: settings.cursor.style,
         }
     }
-}
 
-impl Theme {
     /// The colours of a terminal. After the first 16 come the cube and the greys that every
     /// terminal has.
     pub fn terminal(&self) -> Colors {

@@ -71,6 +71,7 @@ enum Wanted {
     /// With the words after it.
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
+    Settings(crate::settings::Wanted),
 }
 
 pub struct Invocation {
@@ -111,6 +112,13 @@ impl Invocation {
         wanted: crate::machines::Wanted,
     ) -> Result<Invocation, String> {
         Invocation::new(options, Wanted::Machines(wanted))
+    }
+
+    pub fn settings(
+        options: Options,
+        wanted: crate::settings::Wanted,
+    ) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Settings(wanted))
     }
 
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
@@ -258,7 +266,8 @@ pub fn run(invocation: Invocation) -> ExitCode {
         | Wanted::Events
         | Wanted::Guide
         | Wanted::GuideClaude
-        | Wanted::Machines(_) => false,
+        | Wanted::Machines(_)
+        | Wanted::Settings(_) => false,
     };
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -355,6 +364,9 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Machines(wanted) => {
             return crate::machines::run(&profile, wanted, json).map(Done::said);
         }
+        Wanted::Settings(wanted) => {
+            return crate::settings::run(&profile, wanted, json).map(Done::said);
+        }
         Wanted::GuideClaude => {
             let server = settings_of_server(&profile).await?;
             return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
@@ -430,7 +442,7 @@ fn without_server(
             let guide = crate::guide::text(&kea_server::commands(), None);
             return Ok(Alone::Says(says_guide(guide, json)));
         }
-        Wanted::Events | Wanted::GuideClaude | Wanted::Machines(_) => {
+        Wanted::Events | Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) => {
             return Err(Failure::NoServer(why));
         }
         // Its program can go on without a server, and the next server finds it.
@@ -519,7 +531,9 @@ async fn once(
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
-        Wanted::GuideClaude | Wanted::Machines(_) => return Ok(Done::said("")),
+        Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) => {
+            return Ok(Done::said(""));
+        }
         Wanted::Attach(words) => {
             let pane = crate::attach::read(words, place.is_far()).map_err(Failure::Usage)?;
             let attached = crate::attach::run(met?.0, pane).await;
@@ -604,9 +618,11 @@ pub const STARTS: usize = 5;
 async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec<Command>), Error> {
     let line = place.connect(start).await?;
     let commands = match wanted {
-        Wanted::Events | Wanted::Attach(_) | Wanted::GuideClaude | Wanted::Machines(_) => {
-            Vec::new()
-        }
+        Wanted::Events
+        | Wanted::Attach(_)
+        | Wanted::GuideClaude
+        | Wanted::Machines(_)
+        | Wanted::Settings(_) => Vec::new(),
         Wanted::Help(_) | Wanted::Guide | Wanted::Call(_) => {
             match (line.connection().commands().await, place) {
                 (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
