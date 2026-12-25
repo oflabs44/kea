@@ -126,6 +126,13 @@ impl Editors {
         self.home.call(&[&["pane", "press", pane], keys].concat());
     }
 
+    /// Answers the question that is open in the pane.
+    pub fn answer(&self, pane: &str, answer: &str) {
+        let shown = self.home.call(&["editor", "show", pane]);
+        let number = shown["editor"]["question"]["number"].to_string();
+        (self.home).call(&["editor", "answer", pane, &number, answer]);
+    }
+
     /// Presses the keys of a text one by one.
     pub fn type_text(&self, pane: &str, text: &str) {
         let keys: Vec<_> = (text.chars())

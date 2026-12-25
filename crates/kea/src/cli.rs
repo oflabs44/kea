@@ -1284,10 +1284,10 @@ fn view(view: EditorView) -> String {
     text
 }
 
-/// Such as `asks: Save a.txt?`, and a line for each choice.
+/// Such as `asks (question 3): Save a.txt?`, and a line for each choice.
 fn question(asked: &kea_client::Asked) -> String {
     let text: Vec<_> = asked.text.lines().map(clean).collect();
-    let mut all = format!("asks: {}\n", text.join("\n  "));
+    let mut all = format!("asks (question {}): {}\n", asked.number, text.join("\n  "));
     for (at, choice) in asked.choices.iter().enumerate() {
         all += &format!("  {}. {}\n", at + 1, clean(choice));
     }

@@ -494,7 +494,7 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
                     .contains("Save a.txt before it closes?")
             })
             .await;
-            (editors.home).call(&["editor", "answer", &pane, "close without saving"]);
+            editors.answer(&pane, "close without saving");
             gone(&pane, "all").await;
             gone(&other, "all").await;
 
@@ -505,7 +505,7 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
             own.press(&["i", "x", "escape", ":", "q", "enter"]).await;
             question(&mut own, "This text has no file name").await;
             // The safe one is the first.
-            (editors.home).call(&["editor", "answer", &pane, "keep it open"]);
+            editors.answer(&pane, "keep it open");
             assert_eq!(panes(&editors).0, [pane]);
         });
     }
@@ -596,10 +596,10 @@ fn a_question_that_named_less_than_there_is_now_comes_again() {
                 own.command("q").await;
                 question(&mut own, "Save a.txt before it closes?").await;
                 sleep(Duration::from_millis(1500)).await;
-                (editors.home).call(&["editor", "answer", &pane, choice]);
+                editors.answer(&pane, choice);
                 question(&mut own, "Save a.txt and b.txt before they close?").await;
                 assert_eq!(on_disk(&editors, "b.txt"), before);
-                (editors.home).call(&["editor", "answer", &pane, choice]);
+                editors.answer(&pane, choice);
                 until_gone(&editors, &pane).await;
                 let is_saved = on_disk(&editors, "b.txt").starts_with("UNSEEN");
                 assert_eq!(is_saved, choice == "save and close");
@@ -651,7 +651,7 @@ fn a_mapping_to_quit_asks_and_a_script_hides_no_text_without_a_word() {
                 question(&mut own, "Save a.txt before it closes?").await;
                 let said = own.screen().messages().join(" ");
                 assert!(!said.contains("E37"), "{mapping}: {said}");
-                (editors.home).call(&["editor", "answer", &pane, "keep it open"]);
+                editors.answer(&pane, "keep it open");
                 sees(&mut own, "no question", |screen| {
                     !screen.messages().join(" ").contains("Save a.txt")
                 })

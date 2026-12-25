@@ -236,14 +236,17 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
             let out = editors.home.kea(&["capture", &pane, "--json"]);
             let captured: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(captured["question"], asked);
-            let (_, reason, why) = editors.home.fails(&["editor", "answer", &pane, "maybe"]);
+            let (_, reason, why) =
+                editors
+                    .home
+                    .fails(&["editor", "answer", &pane, &open.number.to_string(), "maybe"]);
             assert_eq!(
                 (&reason[..], why.contains("Yes | No")),
                 ("invalid_params", true)
             );
             let old = (open.number + 1).to_string();
-            (editors.home).fails(&["editor", "answer", &pane, "yes", "--question", &old]);
-            editors.home.call(&["editor", "answer", &pane, "no"]);
+            (editors.home).fails(&["editor", "answer", &pane, &old, "yes"]);
+            editors.answer(&pane, "no");
             sees(&mut window, "no question", |s| s.question().is_none()).await;
             assert_eq!(editors.lua(&pane, "Said"), "2");
 
@@ -283,9 +286,7 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
             assert_eq!(editors.lua(&pane, "Said"), "a bc");
             window.command("lua Said = vim.fn.input('Name: ')").await;
             asks(&mut window, "Name").await;
-            editors
-                .home
-                .call(&["editor", "answer", &pane, "two <words>"]);
+            editors.answer(&pane, "two <words>");
             sees(&mut window, "no question", |s| s.question().is_none()).await;
             assert_eq!(editors.lua(&pane, "Said"), "two <words>");
 
@@ -391,6 +392,42 @@ fn a_replace_asks_about_each_match() {
                 ),
                 "row 1,line 2,row 3,line 4"
             );
+
+            // The file changes meanwhile. The command goes on with the text that it began with.
+            window.command("w").await;
+            window.command("%s/row/line/c").await;
+            let open = asks(&mut window, "Replace this with \u{201c}line\u{201d}?").await;
+            let file = editors.home.path.join("shop/a.txt");
+            fs::write(&file, "agent\nrow\n").unwrap();
+            sleep(Duration::from_millis(400)).await;
+            answer(&mut window, &open, Some(0)).await;
+            sees(&mut window, "the next match", |s| s.match_row() == Some(2)).await;
+            let open = asks(&mut window, "Replace this with \u{201c}line\u{201d}?").await;
+            answer(&mut window, &open, None).await;
+            let open = asks(
+                &mut window,
+                "a.txt changed on the disk, and your text is not saved.",
+            )
+            .await;
+            assert!(first_row(window.screen()).ends_with("line 1"));
+            answer(&mut window, &open, Some(1)).await;
+            sees(&mut window, "the new file", |s| {
+                first_row(s).ends_with("agent")
+            })
+            .await;
+
+            // Without a change of theirs, the new file comes when the question is answered.
+            window.command("%s/row/line/c").await;
+            let open = asks(&mut window, "Replace this with \u{201c}line\u{201d}?").await;
+            fs::write(&file, "agent 2\n").unwrap();
+            sleep(Duration::from_millis(400)).await;
+            window.settle().await;
+            assert!(first_row(window.screen()).ends_with("agent"));
+            answer(&mut window, &open, None).await;
+            sees(&mut window, "the new file", |s| {
+                first_row(s).ends_with("agent 2")
+            })
+            .await;
         });
     });
 }

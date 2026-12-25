@@ -1760,6 +1760,9 @@ local function watch(buf)
           -- Neovim says it, and the person gets a question or a note (`FileChangedShell`).
           if how == 'gone' or how == 'newer' and vim.bo[buf].modified then
             pcall(vim.cmd, 'silent! checktime ' .. buf)
+          elseif how == 'newer' then
+            -- After the question that is open now.
+            changed[buf] = true
           end
         end
       end

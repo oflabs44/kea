@@ -254,6 +254,12 @@ api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, {
   end,
 })
 
+-- Whether Neovim asks something in the middle of a command, such as `:s///c`. That goes on with the text that it began
+-- with, and would write an old line into a new text.
+local function is_asking()
+  return vim.fn.mode(1):find('^r') ~= nil or vim.list_contains({ '@', '-' }, vim.fn.getcmdtype())
+end
+
 -- Whether Neovim can read it now. If not, to read it again would empty the text.
 function M.can_read(buf)
   return vim.uv.fs_access(api.nvim_buf_get_name(buf), 'R') == true
@@ -277,7 +283,7 @@ function M.read_again(buf)
     return 'same'
   elseif not is then
     return 'gone'
-  elseif vim.bo[buf].modified or not M.can_read(buf) then
+  elseif vim.bo[buf].modified or not M.can_read(buf) or is_asking() then
     return 'newer'
   end
   local views = {}

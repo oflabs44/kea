@@ -993,7 +993,8 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         };
         notices.push(format!(
             "The editor asks the person: {text} {choices}. Leave the answer to them, unless they want it from you: \
-             'kea editor answer'"
+             'kea editor answer <pane> {} <answer>'",
+            asked.number
         ));
     } else if let (None, Some(line)) = (&picture.waits, &picture.command_line) {
         notices.push(format!(
@@ -1037,10 +1038,10 @@ fields! {
     struct EditorAnswer {
         /// The pane of the editor
         pane: PaneRef,
+        /// The number of the question, from `editor show`. Another one that opened meanwhile gets no answer
+        question: u64,
         /// One of the choices: its words or its number, from 1. Or the text, when the question wants one
         answer: String,
-        /// The number of the question, from `editor show --json`. Another one is not answered then
-        question: Option<u64>,
     }
 
     struct EditorMessages {

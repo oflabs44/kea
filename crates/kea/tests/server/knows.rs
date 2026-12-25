@@ -222,9 +222,7 @@ fn a_file_that_changed_is_one_change_for_a_server_however_it_is_read_again() {
         editors.press(&pane, &["i", "x", "escape"]);
         fs::write(&path, "good\n").unwrap();
         editors.until_asked(&pane, "Take the new file");
-        editors
-            .home
-            .call(&["editor", "answer", &pane, "take the new file"]);
+        editors.answer(&pane, "take the new file");
         hears("Open Change Save Change Save Change Change Save");
         assert_eq!(said(&editors.checks("a.push", &[]).0), is("settled", 0));
     });
@@ -304,7 +302,7 @@ fn text_that_is_not_saved_stays_and_the_newer_file_is_named() {
         editors.press(&pane, &["escape"]);
         // The person has to say what becomes of both, and an agent has its answer meanwhile.
         editors.until_asked(&pane, "Take the new file");
-        for _ in 0..2 {
+        for is_open in [true, false] {
             let (found, notices) = editors.checks("a.pull", &[]);
             assert_eq!(said(&found), is("fresh", 2));
             let file = &found["files"][0];
@@ -313,7 +311,9 @@ fn text_that_is_not_saved_stays_and_the_newer_file_is_named() {
                 (&json!(true), &json!("newer"))
             );
             assert!(notices.contains("newer on the disk"), "{notices}");
-            let _ = (editors.home).kea(&["editor", "answer", &pane, "keep mine"]);
+            if is_open {
+                editors.answer(&pane, "keep mine");
+            }
         }
         assert_eq!(editors.text("a.pull"), "bad\nbad");
         // Nothing asks the person again.

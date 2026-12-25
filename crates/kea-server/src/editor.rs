@@ -234,9 +234,9 @@ pub enum Typed {
         enter: bool,
     },
     Mouse(Mouse),
-    /// To the question with this number, or to the one that is open.
+    /// To the question with this number.
     Answer {
-        number: Option<u64>,
+        number: u64,
         answer: Said,
     },
     /// Show the last messages.
@@ -1344,13 +1344,9 @@ impl Editor {
                 let why = "the editor asks something, so nothing was pasted";
                 return refuse(Reason::NoAnswer, why);
             }
-            (
-                Typed::Answer {
-                    number: Some(number),
-                    ..
-                },
-                open,
-            ) if open.as_ref().is_none_or(|open| open.number != *number) => {
+            (Typed::Answer { number, .. }, open)
+                if open.as_ref().is_none_or(|open| open.number != *number) =>
+            {
                 return refuse(Reason::NoAnswer, "this question is not open any more");
             }
             _ => {}
@@ -1566,7 +1562,7 @@ impl Shows {
             Some(Input::Keys(names)) if names.iter().all(|name| is_key(name)) => Typed::Keys(names),
             Some(Input::Mouse(mouse)) => Typed::Mouse(mouse),
             Some(Input::Answer { question, choice }) => Typed::Answer {
-                number: Some(question),
+                number: question,
                 answer: Said::Choice(choice),
             },
             Some(Input::Messages) => Typed::Messages,
