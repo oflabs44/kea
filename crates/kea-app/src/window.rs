@@ -9,8 +9,9 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use kea_client::{
-    Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, Profile, ProgramStatus, Project,
-    Reason, Register, Reported, Settings, Size, Tab, TabId, look::ReduceMotion,
+    Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
+    ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId,
+    look::ReduceMotion,
 };
 use rune::text::{advance, measure};
 use rune::{
@@ -37,8 +38,9 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{self, Choice, Home, Lists, Panel};
+use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
 use crate::running::{Running, What};
+use crate::search::{self, Search};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -71,6 +73,7 @@ const ZOOMED: f32 = 14.0;
 /// The timer for the footer's next minute, and for the keys that wait.
 const MINUTE: WakeKey = WakeKey::new(1);
 const ORDER: WakeKey = WakeKey::new(2);
+const SEARCH: WakeKey = WakeKey::new(3);
 
 pub struct Window {
     /// This one first.
@@ -91,6 +94,8 @@ pub struct Window {
     settings: Kept<Settings>,
     changes: Changes,
     hears: Hears,
+    /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
+    pub sought: String,
     clicked: Clicked,
     order: Order,
     /// `None`: a pane with a program has the keys, or there is no pane.
@@ -377,6 +382,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
+    is_new |= s.take_search(now, tx);
     s.reveal(shown, tx);
     let (changed, next) = s.order.look(now);
     is_new |= changed;
@@ -756,6 +762,7 @@ impl Window {
             time: footer::time(),
             home: std::env::home_dir(),
             hears: Hears::Leader(Leader::Off),
+            sought: String::new(),
             order: Order::Direct,
             empty: None,
             moving: Moving::No,
@@ -1128,7 +1135,10 @@ impl Window {
     /// wait for another pane.
     fn does(&mut self, did: Did, tx: &mut Tx) {
         // The panel is of the window, and the next keys are for its field.
-        if let Did::Chose(Choice::Act(action @ (Action::Find | Action::Hidden))) = did {
+        if let Did::Chose(Choice::Act(
+            action @ (Action::Find | Action::Files | Action::Text | Action::Hidden),
+        )) = did
+        {
             return self.act(action, tx);
         }
         let is_early = self.order.awaits_empty();
@@ -1168,6 +1178,7 @@ impl Window {
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
                 Choice::Close(pane) => self.close(pane, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
+                Choice::Edit(edit) => self.edit(edit, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
         }
@@ -1446,6 +1457,82 @@ impl Window {
         }
     }
 
+    /// Opens the panel with a search in the project of the active pane.
+    fn search(&mut self, source: PickSource, tx: &mut Tx) {
+        let Some((project, _)) = self.project() else {
+            return;
+        };
+        let machine = &self.machines[project.machine.0];
+        let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
+        let text = match source {
+            PickSource::Text => self.sought.clone(),
+            PickSource::Files | PickSource::Unknown => String::new(),
+        };
+        let name = (&project.id.name[..], elsewhere);
+        let id = project.machine.on(project.id.id);
+        let (search, reader) = Search::new(source, id, name, text.clone(), tx.clock());
+        // Without a connection, the search says so.
+        machine.link.want(Want::Pick(Box::new(reader)));
+        self.composed.clear();
+        self.hears = Hears::Panel(Box::new(Panel::search(search, text)));
+    }
+
+    /// Of the panel, when it searches.
+    pub fn search_mut(&mut self) -> Option<&mut Search> {
+        self.panel().and_then(Panel::search_mut)
+    }
+
+    pub fn searches(&self) -> Option<&Search> {
+        match &self.hears {
+            Hears::Panel(panel) => panel.searches(),
+            Hears::Leader(_) => None,
+        }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// What came for the search. Gives whether there is something new to draw.
+    fn take_search(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let has_preview = self.size.is_some_and(|(size, _)| search::has_preview(size));
+        let gone = self.searches().is_some_and(|search| {
+            let On { machine, id } = search.project;
+            let work = self.machines[machine.0].server.now();
+            work.is_some_and(|work| !work.projects.iter().any(|project| project.id == id))
+        });
+        let Some(search) = self.search_mut() else {
+            return false;
+        };
+        let (mut is_new, is_other) = search.take(now, has_preview);
+        if gone {
+            is_new |= search.is_over();
+        }
+        if let Some(next) = search.next_look() {
+            tx.wake_at_key(SEARCH, next);
+        }
+        if is_other {
+            tx.scroll_into_view("found-0");
+        }
+        is_new
+    }
+
+    fn edit(&mut self, edit: Edit, tx: &mut Tx) {
+        let Some(pane) = self.focus().filter(|pane| pane.machine == edit.machine) else {
+            return;
+        };
+        let mut args = about(pane.id);
+        args.insert("file".to_owned(), json!(edit.file));
+        args.insert("reuse".to_owned(), json!(!edit.is_split));
+        args.extend(edit.line.map(|line| ("line".to_owned(), json!(line))));
+        args.extend(
+            edit.column
+                .map(|column| ("column".to_owned(), json!(column))),
+        );
+        let answer = self.call("pane.edit", pane.machine, Some(pane), args);
+        self.wait(To::NewPane, pane.machine, answer, tx);
+    }
+
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
@@ -1657,6 +1744,8 @@ impl Window {
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
+            Action::Files => self.search(PickSource::Files, tx),
+            Action::Text => self.search(PickSource::Text, tx),
             Action::Hidden => {
                 if let Some((project, _)) = self.project() {
                     self.find(Lists::Hidden(project.machine.on(project.id.id)));
@@ -2588,6 +2677,7 @@ pub mod tests {
                 match want {
                     Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
                     Want::Edit(pane, reader) => self.editors.push((pane.0, *reader)),
+                    Want::Pick(_) => {}
                     Want::Call {
                         command,
                         args,
@@ -3275,7 +3365,11 @@ pub mod tests {
             vec![shop]
         };
         let field = |fake: &mut Fake| {
-            let panel = fake.window.state.panel().map(|panel| panel.chosen());
+            let panel = fake
+                .window
+                .state
+                .panel()
+                .map(|panel| panel.chosen(false, 0.0));
             panel.flatten()
         };
         fake.has(projects(vec![tab(10, &[1]), tab(11, &[2])], &[3, 4]));
@@ -3488,7 +3582,7 @@ pub mod tests {
             while let Ok(want) = self.other_wants.try_recv() {
                 match want {
                     Want::Show(_, reader) => readers.push(*reader),
-                    Want::Edit(..) => {}
+                    Want::Edit(..) | Want::Pick(_) => {}
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
                         called.push(command);

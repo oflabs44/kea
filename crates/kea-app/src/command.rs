@@ -17,6 +17,10 @@ pub enum Action {
     Messages,
     /// Opens the panel.
     Find,
+    /// Opens the panel with the files of the project.
+    Files,
+    /// Opens the panel with the lines in them that have a text.
+    Text,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
     /// Goes to the next agent that waits for the person.
@@ -84,6 +88,8 @@ pub const COMMANDS: &[Command] = &[
     command("tab.next", "Next tab", Action::NextTab),
     command("tab.previous", "Previous tab", Action::PreviousTab),
     command("panel.open", "Find anything", Action::Find),
+    command("pick.files", "Find a file", Action::Files),
+    command("pick.text", "Find text in all files", Action::Text),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
     // Nobody looks for these in the panel, so they come last.

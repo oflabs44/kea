@@ -19,6 +19,7 @@ use tokio::time::sleep;
 use crate::editor::stream as editor;
 use crate::footer;
 use crate::pane::{self, Half, Reader};
+use crate::search;
 
 /// Tells the window that there is something to draw.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -135,6 +136,8 @@ pub enum Want {
     Show(PaneId, Box<Reader>),
     /// The same for a pane with an editor.
     Edit(PaneId, Box<editor::Reader>),
+    /// Searches until the panel closes.
+    Pick(Box<search::Reader>),
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
         command: &'static str,
@@ -321,6 +324,7 @@ impl Follower {
                     None => return Err(Closed),
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
+                    Some(Want::Pick(reader)) => self.pick(*reader),
                     Some(Want::Call { .. }) => (self.wake)(),
                 },
             }
@@ -330,6 +334,11 @@ impl Follower {
     fn show(&mut self, pane: PaneId, reader: impl Half) {
         let (line, wake) = (self.line.subscribe(), self.wake.clone());
         self.readers.spawn(pane::keep(reader, line, pane, wake));
+    }
+
+    fn pick(&mut self, reader: search::Reader) {
+        let (line, wake) = (self.line.subscribe(), self.wake.clone());
+        self.readers.spawn(search::keep(reader, line, wake));
     }
 
     fn says(&self, now: Server) {
@@ -379,6 +388,7 @@ impl Follower {
                     None => return Err(Closed),
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
+                    Some(Want::Pick(reader)) => self.pick(*reader),
                     Some(Want::Call { command, args, failed, done }) => {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();
