@@ -18,9 +18,9 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 ## How an agent learns of it
 
-`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself. These are the ways to tell one at its start:
+`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself, but for the [link of Claude Code](#claude-code-hears-it-by-itself). These are the ways to tell one at its start:
 
-- **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. After an update of Kea, run it again: the text can be new. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
+- **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. The plugin runs `kea guide hello`, so its words are always those of the Kea that is installed. One from before 25 December 2026 has fixed words: run `kea guide claude` once more. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. After an update of Kea, run it again: the text can be new. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
 - **Pi has no such way.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
 
   ```toml
@@ -42,15 +42,35 @@ Say "this function", "here", or "the selected code": the guide tells the agent t
 
 It moves nothing for you. In the middle of a command, or at a question of Neovim, the agent hears that it must try again. Details: [the protocol](protocol.md#what-agents-see-of-an-editor).
 
+**To point an agent at some lines,** select them and press the leader and then `m`, or run `kea editor mention`. The place comes into its prompt, such as `@/home/you/shop/src/cart.rs#L15-22`, and you write on. It works for every agent that knows `@file`. Kea takes the agent that you typed to last. Your own `keys.toml` from before does not have the key: add `"m" = "editor.mention"`.
+
+## Claude Code hears it by itself
+
+A Claude Code in a terminal pane gets this without asking, also one that you type in a shell:
+
+- **Your selection:** with each message that you send, Claude gets the lines that you have selected, or the name of the file that you are in. Claude Code shows it under its prompt. Only from the editors of its own project: a Claude in one project hears nothing of another one.
+- **What an edit broke:** Claude Code asks for the errors before and after each of its edits, and Claude hears of the new ones. This can take up to 2 seconds for each edit when a language server is slow.
+- **The errors on demand,** as `kea editor diagnostics` gives them.
+
+It is on after Kea is installed, on each machine for the panes there. What you should know:
+
+- **Selected text goes to Anthropic with your next message,** also when you selected it for another reason. Also from a file such as `.env`. A `Read` deny rule in the settings of Claude Code, such as `Read(.env)`, keeps the text and the name of those files back (tried with Claude Code 2.1.356).
+- **To switch it off:** `kea settings set claude.link false`, then `kea server stop` and `kea server start`. Your programs go on.
+- **A Claude Code that already runs** when Kea gets this does not have it. Start it again. After a restart of the server, it comes back by itself when the server is there again within about 20 seconds, and else with `/ide`.
+- **In `tmux` in a pane,** Kea does not know the pane, and so not the project. Then no selection comes, and only errors of a named file.
+- `kea server show` says if the link is `on`. The safety of the port is in [decision 12](decisions/12-claude-link.md).
+
 ## What an agent learns from your language servers
 
 `kea editor diagnostics --file src/cart.rs` gives the errors and warnings of a file that an editor has open. Without `--file`, it is the whole project of the agent's pane: all files that its editors have open, and what a server told by itself of others. The first word says what the list is worth:
 
 - **fresh**: the servers were asked, and looked at exactly this text. An empty list is good.
-- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure: gopls and lua-language-server do not hear of a changed file that no editor has open.
+- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure: gopls does not know of a changed file that no editor has open and that no agent named.
 - **not known**: the list says nothing, also when it is empty. The reason is beside it, such as that no server runs.
 
 **After an agent changed a file, it asks again.** The command makes the editor read the file again, unless you have text there that is not saved: that text stays, and the answer says that the file on the disk is newer. It waits 10 seconds at most, or `--timeout`, and you go on typing meanwhile. Kea starts no editor of its own for this.
+
+**A changed file that no editor has open:** the agent asks about that file once, with `--file`. Kea then tells the language servers of it, and of each later change. This is what makes gopls right about your open files. For Lua, set `diagnostics.workspaceEvent` to `OnChange` in the settings of lua-language-server: else it does not check the open files again, and the answer is `not known` after 10 seconds. Claude Code names each file before it edits it, so its link needs nothing more.
 
 `kea editor definition`, `references`, and `symbols` ask the same servers. Details: [the protocol](protocol.md#what-the-language-servers-know).
 

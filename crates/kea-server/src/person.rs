@@ -13,6 +13,8 @@ use kea_protocol::text::Text;
 pub struct Person {
     /// The editor panes that had the keys. The last one is at the end.
     typed_in: Vec<PaneId>,
+    /// The agent that had the keys last.
+    talked_to: Option<PaneId>,
     /// What each editor pane shows, as its Neovim said it last.
     shown: BTreeMap<PaneId, Shown>,
 }
@@ -34,6 +36,14 @@ impl Person {
     pub fn types_in(&mut self, pane: PaneId) {
         self.typed_in.retain(|before| *before != pane);
         self.typed_in.push(pane);
+    }
+
+    pub fn talked_to(&self) -> Option<PaneId> {
+        self.talked_to
+    }
+
+    pub fn talks_to(&mut self, agent: PaneId) {
+        self.talked_to = Some(agent);
     }
 
     pub fn has(&mut self, pane: PaneId, shown: Shown) {
