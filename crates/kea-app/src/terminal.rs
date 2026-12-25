@@ -159,6 +159,20 @@ pub struct Shows<'a> {
     pub is_calm: bool,
 }
 
+/// The pane hides or closes. A program that still runs must not think that the button is down for ever.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if let Button::Program(button) = self.button {
+            let (col, row) = self.pointed;
+            self.tell_mouse(
+                vec![MouseAction::Release(button)],
+                (col + 0.5, row + 0.5),
+                Mods::default(),
+            );
+        }
+    }
+}
+
 impl Terminal {
     pub fn new(pane: Pane) -> Terminal {
         Terminal {
@@ -212,6 +226,15 @@ impl Terminal {
         for row in &mut drawn.rows {
             row.drawn = None;
         }
+    }
+
+    /// The program writes this, and the pane has its connection.
+    #[cfg(test)]
+    pub fn writes(&self, output: &str) {
+        let mut shown = self.pane.shown();
+        shown.contact = Contact::Showing;
+        shown.read(output.as_bytes()).unwrap();
+        shown.is_new = true;
     }
 
     /// What [`Screen::folder`] says.
@@ -290,9 +313,6 @@ impl Terminal {
 
     /// Tells the program what the mouse did here, in points from the corner of the pane.
     fn report(&mut self, actions: Vec<MouseAction>, (x, y): (f32, f32), held: Mods) {
-        if self.pane.shown().contact != Contact::Showing {
-            return;
-        }
         let [top, _, _, left] = ROOM;
         let (w, h) = self.cell;
         let at = (
@@ -302,6 +322,14 @@ impl Terminal {
         let cell = (at.0.floor(), at.1.floor());
         let is_there = std::mem::replace(&mut self.pointed, cell) == cell;
         if is_there && matches!(actions[..], [MouseAction::Move(_)]) {
+            return;
+        }
+        self.tell_mouse(actions, at, held);
+    }
+
+    /// `at`: in cells. Without a connection, nobody hears it.
+    fn tell_mouse(&mut self, actions: Vec<MouseAction>, at: (f32, f32), held: Mods) {
+        if self.pane.shown().contact != Contact::Showing {
             return;
         }
         let event = |action| MouseEvent {
@@ -837,9 +865,7 @@ mod tests {
         }
 
         fn writes(&self, output: &str) {
-            let mut shown = self.terminal.pane.shown();
-            shown.read(output.as_bytes()).unwrap();
-            shown.is_new = true;
+            self.terminal.writes(output);
         }
 
         fn finger(&mut self, down: f32, phase: GesturePhase) {

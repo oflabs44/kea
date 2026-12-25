@@ -2498,6 +2498,69 @@ pub mod tests {
     }
 
     #[test]
+    fn a_program_gets_the_click_that_gives_it_the_keys_and_the_release_when_it_hides() {
+        let mut fake = Fake::new(1, nested());
+        fake.frame();
+        fake.mouse((900.0, 400.0), (900.0, 400.0));
+        let four = fake.window.state.focus().unwrap();
+        fake.mouse((100.0, 400.0), (100.0, 400.0));
+        assert_ne!(fake.window.state.focus(), Some(four));
+        let Some(What::Terminal(terminal)) = fake.window.state.what(four) else {
+            panic!("no terminal");
+        };
+        terminal.writes("\x1b[?1002h\x1b[?1006h");
+        fake.frame();
+        fake.heard();
+        let typed = |fake: &mut Fake| {
+            let heard = fake.heard().into_iter();
+            let heard = heard.filter(|(_, _, typed)| !typed.is_empty());
+            let heard: Vec<_> = heard.map(|(pane, _, typed)| (pane, typed)).collect();
+            assert!(heard.iter().all(|(pane, _)| *pane == 4), "{heard:?}");
+            heard
+                .into_iter()
+                .map(|(_, typed)| typed)
+                .collect::<String>()
+        };
+        // From there to another pane.
+        fake.mouse((900.0, 400.0), (100.0, 400.0));
+        let got = typed(&mut fake);
+        let kinds = |got: &str| {
+            let events = got.split('\x1b').skip(1);
+            let kind = |event: &str| {
+                (
+                    event.split(';').next().unwrap().to_owned(),
+                    event.ends_with('m'),
+                )
+            };
+            events.map(kind).collect::<Vec<_>>()
+        };
+        let [press, drag, release] = ["[<0", "[<32", "[<0"].map(str::to_owned);
+        assert_eq!(
+            kinds(&got),
+            [
+                (press.clone(), false),
+                (drag, false),
+                (release.clone(), true)
+            ],
+        );
+        assert_eq!(fake.window.state.focus(), Some(four));
+        // The right button too.
+        fake.window.secondary_down(SIDE + 900.0, 400.0);
+        fake.frame();
+        fake.window.secondary_up(SIDE + 900.0, 400.0);
+        fake.frame();
+        let got = kinds(&typed(&mut fake));
+        assert_eq!(got, [("[<2".to_owned(), false), ("[<2".to_owned(), true)]);
+        // It hides while the button is down.
+        fake.window.pointer_down(SIDE + 900.0, 400.0);
+        fake.frame();
+        fake.shows(1, pane(1));
+        fake.frame();
+        fake.frame();
+        assert_eq!(kinds(&typed(&mut fake)), [(press, false), (release, true)]);
+    }
+
+    #[test]
     fn a_click_gives_the_keys_to_its_pane_at_once() {
         let mut fake = Fake::new(1, nested());
         fake.types("a");
