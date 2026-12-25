@@ -390,6 +390,14 @@ impl Screen {
         })
     }
 
+    /// The rows before those that it shows, how many it shows, and all of them.
+    pub fn place(&self) -> Result<[u64; 3], Error> {
+        // SAFETY: SCROLLBAR is this struct.
+        let bar: ffi::TerminalScrollbar =
+            unsafe { self.terminal.get(ffi::TerminalData::SCROLLBAR)? };
+        Ok([bar.offset, bar.len, bar.total])
+    }
+
     /// Shows older rows when `rows` is negative, and newer ones when not.
     pub fn scroll(&mut self, rows: isize) -> Result<(), Error> {
         self.show_rows(ffi::TerminalScrollViewport {

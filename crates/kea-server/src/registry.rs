@@ -406,6 +406,23 @@ impl Argument for Rows {
     }
 }
 
+/// What [`crate::layers`] makes.
+pub struct EditorPicture(pub Value);
+
+impl Argument for EditorPicture {
+    fn kind() -> Kind {
+        Kind::EditorPicture
+    }
+
+    fn read(value: Value) -> Option<EditorPicture> {
+        Some(EditorPicture(value))
+    }
+
+    fn write(self) -> Value {
+        self.0
+    }
+}
+
 fn json(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("the state has only string keys")
 }

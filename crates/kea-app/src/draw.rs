@@ -93,13 +93,13 @@ pub fn rgb([r, g, b]: Rgb) -> Color {
 }
 
 /// One row. Its line has one byte for each column: ASCII, and a space under every other character,
-/// which is pinned to its column so that it cannot move those after it.
-pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look) -> GridRow {
+/// which is pinned to its column so that it cannot move those after it. `shape`: what else is drawn on it.
+pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) -> GridRow {
     let (w, h) = look.cell;
     let mut line = String::with_capacity(cells.len());
     let mut runs: Vec<(usize, usize, Style)> = Vec::new();
     let mut pinned = Vec::new();
-    let (mut shape, mut blocks) = (Shape::new(), Blocks::default());
+    let (mut shape, mut blocks) = (shape, Blocks::default());
     let mut over = None;
     let mut col = 0;
     while col < cells.len() {
@@ -111,20 +111,24 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look) -> GridRow {
         let end = col + width;
         let mut style = Style::of(cell);
         let place = [col as f32 * w, 0.0, width as f32 * w, h];
+        let mut is_covered = false;
         if let Some(cursor) = cursor.filter(|c| (col..end).contains(&usize::from(c.col))) {
             match cursor.shape {
                 CursorShape::Block => {
-                    style.color = match style.background == cursor.color {
+                    style.color = match look.behind == cursor.color {
                         // Text on a background like the cursor would be gone.
-                        true => look.behind,
-                        false => style.background,
+                        true => style.background,
+                        // Not the background of the cell: on a match of a search nobody could read it.
+                        false => look.behind,
                     };
                     style.background = cursor.color;
+                    is_covered = true;
                 }
                 shape => over = Some((shape, place, rgb(cursor.color))),
             }
         }
-        if width == 1 && cell.text.len() == 1 {
+        // Under a block, a character is by itself: half of a ligature would have the colour of the block's text.
+        if width == 1 && cell.text.len() == 1 && !is_covered {
             line.push_str(&cell.text);
         } else {
             line.extend(std::iter::repeat_n(' ', width));
@@ -362,7 +366,7 @@ mod tests {
             behind: BEHIND,
         };
         let mut first = None;
-        view.changed(|_, cells| first = Some(row(cells, cursor, &look)))
+        view.changed(|_, cells| first = Some(row(cells, cursor, &look, Shape::new())))
             .unwrap();
         first.unwrap()
     }

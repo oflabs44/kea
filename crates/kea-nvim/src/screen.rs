@@ -1,9 +1,14 @@
 //! What Neovim draws, as grids: `:help ui-linegrid` and `:help ui-multigrid`. Adapted from Kea v1
 //! (`src/cells.rs`, see `NOTICE.md`), without colours and panes.
+//!
+//! The server reads Neovim's own events with this, and a client those of a stream: they are the same
+//! events ([`crate::view`]), and two more that only Kea has, `kea_pane` ([`Pane`]) and `kea_folds` ([`FOLDS`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rmpv::Value;
+
+use crate::field;
 
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
 /// and what is beyond this has no cells: they would take all the memory of the server.
@@ -32,11 +37,12 @@ pub struct Grid {
     cells: Vec<Vec<Cell>>,
 }
 
-/// Where the grid of the messages is on the whole screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Messages {
-    grid: u64,
-    row: usize,
+/// The grid of the command line and the messages. It covers the whole screen from `row` on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Messages {
+    pub grid: u64,
+    pub row: usize,
+    args: Vec<Value>,
 }
 
 /// The place of the cursor.
@@ -47,17 +53,117 @@ pub struct Cursor {
     pub col: usize,
 }
 
+/// What a grid is for.
+#[derive(Debug, Clone, PartialEq)]
+enum Place {
+    /// A window of the layout.
+    Window {
+        window: u64,
+        args: Vec<Value>,
+    },
+    Float {
+        float: Float,
+        args: Vec<Value>,
+    },
+    /// A window that is not drawn now.
+    Hidden {
+        window: u64,
+    },
+}
+
+/// A window over the others, or the menu of a completion, which has the window 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Float {
+    pub window: u64,
+    /// The corner of it that stands at `row` and `col` of the grid `to`, such as `NW`.
+    pub anchor: String,
+    pub to: u64,
+    pub row: f64,
+    pub col: f64,
+    /// Whether it takes the mouse.
+    pub mouse: bool,
+    pub zindex: i64,
+    /// Among those with the same `zindex`.
+    pub order: i64,
+    /// The row and column on Neovim's whole screen, where Neovim keeps it inside. Right only for one that
+    /// stands on that screen: the windows of the layout are elsewhere for Kea.
+    on_screen: (f64, f64),
+    /// The pane that had the keys when it came. Only the server knows it.
+    owner: Option<u64>,
+}
+
+/// What a float stands over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// Neovim's whole screen, which is the area of the tab.
+    Area,
+    /// This grid of a window.
+    Window(u64),
+}
+
+/// Where the first cell of a float is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub over: Over,
+    pub row: f64,
+    pub col: f64,
+}
+
+/// What only Kea knows of the pane that a stream shows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pane {
+    /// Its own grid. `None`: it has no window yet.
+    pub grid: Option<u64>,
+    /// Whether it is the one of this Neovim that has the keys.
+    pub is_current: bool,
+    /// Neovim waits for a key, and can draw nothing until it comes.
+    pub waits: bool,
+    /// The register that Neovim records the keys into.
+    pub records: Option<char>,
+}
+
+/// What gets the next key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysGoTo {
+    Pane,
+    /// The float with this grid.
+    Float(u64),
+    CommandLine,
+    /// Something that is not in the picture, such as another pane of the same Neovim.
+    Elsewhere,
+}
+
+/// Neovim's whole screen.
+pub const WHOLE: u64 = 1;
+/// The deepest chain of floats that stand on floats.
+const DEEPEST: usize = 32;
+
 /// Every grid of one Neovim, changed by its `redraw` events. Grid 1 is the whole screen. Each
 /// window has one of its own, and so have the messages.
 #[derive(Default)]
 pub struct Screen {
     grids: BTreeMap<u64, Grid>,
-    /// The window of each grid that has one, also of one that is not drawn now.
-    windows: BTreeMap<u64, u64>,
+    places: BTreeMap<u64, Place>,
+    /// The last `win_viewport` and `win_viewport_margins` of each grid, as they came.
+    viewports: BTreeMap<(u64, &'static str), Vec<Value>>,
+    /// How many rows the text of each grid moved up since somebody took it.
+    scrolled: BTreeMap<u64, i64>,
     messages: Option<Messages>,
     cursor: Cursor,
-    /// Such as `normal`, `insert`, or `cmdline_normal`.
-    mode: String,
+    /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
+    mode: (String, usize),
+    /// The arguments of events that hold until the next one with the same name: `mode_info_set`,
+    /// `default_colors_set`.
+    latest: BTreeMap<&'static str, Vec<Value>>,
+    /// The arguments of `hl_attr_define`, by the ID of the highlight.
+    highlights: BTreeMap<u64, Vec<Value>>,
+    /// Which highlight a group has now (`hl_group_set`).
+    groups: BTreeMap<String, u64>,
+    options: BTreeMap<String, Value>,
+    /// How many lines each closed fold has that a window shows, from top to bottom.
+    folds: BTreeMap<u64, Vec<u64>>,
+    is_busy: bool,
+    pane: Pane,
 }
 
 impl Screen {
@@ -66,12 +172,164 @@ impl Screen {
     }
 
     pub fn mode(&self) -> &str {
-        &self.mode
+        &self.mode.0
+    }
+
+    /// The form of the cursor in this mode, as in `mode_info_set`: `cursor_shape`, `cell_percentage`,
+    /// `attr_id`, and more.
+    pub fn cursor_form(&self) -> Option<&Value> {
+        let modes = self.latest.get("mode_info_set")?.get(1)?.as_array()?;
+        modes.get(self.mode.1)
+    }
+
+    /// Neovim works, and wants no cursor meanwhile.
+    pub fn is_busy(&self) -> bool {
+        self.is_busy
+    }
+
+    /// The pane of a stream. The server's own picture has none.
+    pub fn pane(&self) -> Pane {
+        self.pane
+    }
+
+    pub fn grid(&self, id: u64) -> Option<&Grid> {
+        self.grids.get(&id)
+    }
+
+    /// The attributes of a highlight, and what it means: the list `info` of `hl_attr_define`, with
+    /// the names of its groups (`:help ui-hlstate`).
+    pub fn highlight(&self, id: u64) -> Option<(&Value, &Value)> {
+        let args = self.highlights.get(&id)?;
+        Some((args.get(1)?, args.get(3)?))
+    }
+
+    /// The highlight that a group has now, such as `Normal`.
+    pub fn group(&self, name: &str) -> Option<u64> {
+        self.groups.get(name).copied()
+    }
+
+    /// The text, background, and special colour that Neovim takes where a highlight has none. -1: none.
+    pub fn default_colors(&self) -> Option<[i64; 3]> {
+        let args = self.latest.get("default_colors_set")?;
+        let color = |i: usize| args.get(i).and_then(Value::as_i64).unwrap_or(-1);
+        Some([color(0), color(1), color(2)])
+    }
+
+    /// The last `win_viewport` of a grid: grid, window, first and last line, line and column of the
+    /// cursor, number of lines, and how far it scrolled.
+    pub fn viewport(&self, id: u64) -> Option<&[Value]> {
+        let args = self.viewports.get(&(id, "win_viewport"))?;
+        Some(args)
+    }
+
+    /// How many lines each closed fold of a grid has, from top to bottom.
+    pub fn folds(&self, id: u64) -> &[u64] {
+        let place = self.places.get(&id);
+        let folds = place.and_then(|place| self.folds.get(&place.window()));
+        folds.map_or(&[], Vec::as_slice)
+    }
+
+    /// How many rows the text of each grid moved up (down when negative) since the last call. A closed fold is one
+    /// row, and a line that wraps is as many as it has.
+    pub fn take_scrolled(&mut self) -> BTreeMap<u64, i64> {
+        std::mem::take(&mut self.scrolled)
+    }
+
+    /// The floats that are drawn, from the lowest to the highest.
+    pub fn floats(&self) -> Vec<(u64, &Float)> {
+        let mut floats: Vec<_> = (self.places.iter())
+            .filter_map(|(id, place)| match place {
+                Place::Float { float, .. } => Some((*id, float)),
+                Place::Window { .. } | Place::Hidden { .. } => None,
+            })
+            .collect();
+        floats.sort_by_key(|(id, float)| (float.zindex, float.order, *id));
+        floats
+    }
+
+    /// Where a float stands. `None`: it is no float, or stands on something that is not there.
+    ///
+    /// One on a window keeps the place that its anchor gives, also outside of that window. Whoever draws
+    /// it keeps it in the area.
+    pub fn placed(&self, id: u64) -> Option<Placed> {
+        self.placed_in(id, DEEPEST)
+    }
+
+    fn placed_in(&self, id: u64, deepest: usize) -> Option<Placed> {
+        let Some(Place::Float { float, .. }) = self.places.get(&id) else {
+            return None;
+        };
+        if float.to == WHOLE {
+            let (row, col) = float.on_screen;
+            let over = Over::Area;
+            return Some(Placed { over, row, col });
+        }
+        let below = match self.places.get(&float.to)? {
+            Place::Window { .. } | Place::Hidden { .. } => Placed {
+                over: Over::Window(float.to),
+                row: 0.0,
+                col: 0.0,
+            },
+            Place::Float { .. } => self.placed_in(float.to, deepest.checked_sub(1)?)?,
+        };
+        let grid = self.grids.get(&id)?;
+        let up = match float.anchor.contains('S') {
+            true => grid.cells.len(),
+            false => 0,
+        };
+        let left = match float.anchor.contains('E') {
+            true => grid.cols,
+            false => 0,
+        };
+        Some(Placed {
+            row: below.row + float.row - up as f64,
+            col: below.col + float.col - left as f64,
+            ..below
+        })
+    }
+
+    /// What gets the next key, for the pane of a stream.
+    pub fn keys_go_to(&self) -> KeysGoTo {
+        let at = self.cursor.grid;
+        match self.places.get(&at) {
+            _ if !self.pane.is_current => KeysGoTo::Elsewhere,
+            _ if self.mode.0.starts_with("cmdline") => KeysGoTo::CommandLine,
+            _ if self.pane.grid == Some(at) => KeysGoTo::Pane,
+            Some(Place::Float { .. }) => KeysGoTo::Float(at),
+            _ => KeysGoTo::Elsewhere,
+        }
+    }
+
+    /// The command line and the messages, when some of their rows are shown.
+    pub fn message_rows(&self) -> Option<&Messages> {
+        let height = self.grids.get(&WHOLE)?.cells.len();
+        self.messages.as_ref().filter(|at| at.row < height)
+    }
+
+    /// Neovim shows a message that is longer than the rows for it, and waits for any key. Then the last row only says
+    /// so, in the language of Neovim.
+    pub fn is_long_message(&self) -> bool {
+        let is_question = |cell: &Cell| {
+            let info = self.highlight(cell.highlight).map(|(_, info)| info);
+            let mut items = info.and_then(Value::as_array).into_iter().flatten();
+            items.any(|item| field(item, "hi_name").and_then(Value::as_str) == Some("Question"))
+        };
+        let Some(messages) = self.message_rows() else {
+            return false;
+        };
+        let height = self.grids.get(&WHOLE).map_or(0, |whole| whole.cells.len());
+        let last = (self.grids.get(&messages.grid))
+            .and_then(|grid| grid.cells.get((height - messages.row).checked_sub(1)?));
+        // A question has the mode of the command line.
+        !self.mode.0.starts_with("cmdline")
+            && self.cursor.grid == messages.grid
+            && last.and_then(|row| row.first()).is_some_and(is_question)
     }
 
     /// The grid of a window. Neovim can say it before it draws there.
     pub fn id_of(&self, window: u64) -> Option<u64> {
-        let (id, _) = self.windows.iter().find(|(_, win)| **win == window)?;
+        let is_it = |place: &Place| place.window() == window;
+        let (id, _) = self.places.iter().find(|(_, place)| is_it(place))?;
         Some(*id)
     }
 
@@ -82,10 +340,10 @@ impl Screen {
 
     /// What the messages say, such as a question. Without the empty rows.
     pub fn messages(&self) -> Vec<String> {
-        let Some(messages) = self.messages else {
+        let Some(messages) = &self.messages else {
             return Vec::new();
         };
-        let height = self.grids.get(&1).map_or(0, |whole| whole.cells.len());
+        let height = self.grids.get(&WHOLE).map_or(0, |whole| whole.cells.len());
         let Some(grid) = self.grids.get(&messages.grid) else {
             return Vec::new();
         };
@@ -117,13 +375,17 @@ impl Screen {
         let index = |i: usize| usize::try_from(int(i)).unwrap_or(0);
         let id = int(0).unsigned_abs();
         match name {
-            "mode_change" => {
-                self.mode = args
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
+            "mode_change" => self.mode = (text(args.first()), index(1)),
+            "mode_info_set" => drop(self.latest.insert("mode_info_set", args.to_vec())),
+            "default_colors_set" => drop(self.latest.insert("default_colors_set", args.to_vec())),
+            "hl_attr_define" => drop(self.highlights.insert(id, args.to_vec())),
+            "hl_group_set" => drop(self.groups.insert(text(args.first()), index(1) as u64)),
+            "option_set" => {
+                let value = args.get(1).cloned().unwrap_or(Value::Nil);
+                self.options.insert(text(args.first()), value);
             }
+            "busy_start" => self.is_busy = true,
+            "busy_stop" => self.is_busy = false,
             "grid_cursor_goto" => {
                 self.cursor = Cursor {
                     grid: id,
@@ -156,28 +418,262 @@ impl Screen {
             }
             "grid_destroy" => {
                 self.grids.remove(&id);
-                self.windows.remove(&id);
+                self.places.remove(&id);
+                self.scrolled.remove(&id);
+                self.viewports.retain(|(grid, _), _| *grid != id);
             }
-            // `[grid, win, …]`. `win_hide` keeps the window, which is only not drawn now.
-            "win_pos" | "win_float_pos" | "win_external_pos" => {
-                self.windows.insert(id, handle(args.get(1)));
+            // `[grid, win, …]`
+            "win_pos" | "win_external_pos" => {
+                let (window, args) = (handle(args.get(1)), args.to_vec());
+                self.places.insert(id, Place::Window { window, args });
+            }
+            "win_float_pos" => {
+                let mut float = Float::read(args);
+                if let Some(Place::Float { float: before, .. }) = self.places.get(&id) {
+                    float.owner = before.owner;
+                }
+                let args = args.to_vec();
+                self.places.insert(id, Place::Float { float, args });
+            }
+            // The window stays, and is only not drawn now.
+            "win_hide" => {
+                if let Some(place) = self.places.get_mut(&id) {
+                    let window = place.window();
+                    *place = Place::Hidden { window };
+                }
             }
             "win_close" => {
-                self.windows.remove(&id);
+                if let Some(place) = self.places.remove(&id) {
+                    self.folds.remove(&place.window());
+                }
+            }
+            "win_viewport" => {
+                *self.scrolled.entry(id).or_default() += int(7);
+                self.viewports.insert((id, "win_viewport"), args.to_vec());
+            }
+            "win_viewport_margins" => {
+                let margins = (id, "win_viewport_margins");
+                self.viewports.insert(margins, args.to_vec());
             }
             // `[grid, row, scrolled, …]`
             "msg_set_pos" => {
                 self.messages = Some(Messages {
                     grid: id,
                     row: index(1),
+                    args: args.to_vec(),
                 });
             }
+            FOLDS => {
+                let folds = args.get(1).and_then(Value::as_array);
+                let folds = folds.into_iter().flatten().filter_map(Value::as_u64);
+                self.folds.insert(id, folds.collect());
+            }
+            PANE => {
+                self.pane = Pane {
+                    grid: args.first().and_then(Value::as_u64),
+                    is_current: args.get(1).and_then(Value::as_bool) == Some(true),
+                    waits: args.get(2).and_then(Value::as_bool) == Some(true),
+                    records: text(args.get(3)).chars().next(),
+                };
+            }
             _ => {}
+        }
+    }
+
+    // ---- The same picture as events ----
+
+    /// Each float that is new belongs to this pane, which has the keys, and so does one whose pane is gone.
+    /// Neovim does not say which pane one on its whole screen came from, and another tab must not show it.
+    pub fn adopt(&mut self, pane: u64, panes: &[u64]) {
+        for place in self.places.values_mut() {
+            if let Place::Float { float, .. } = place
+                && float.owner.is_none_or(|owner| !panes.contains(&owner))
+            {
+                float.owner = Some(pane);
+            }
+        }
+    }
+
+    /// The grids that the picture of a pane has: that of its window, the messages, and its floats.
+    pub(crate) fn grids_of(&self, pane: u64, own: Option<u64>) -> BTreeSet<u64> {
+        let floats =
+            (self.floats().into_iter()).filter_map(|(id, float)| match self.placed(id)?.over {
+                Over::Area => float.owner.is_none_or(|owner| owner == pane).then_some(id),
+                Over::Window(grid) => (Some(grid) == own).then_some(id),
+            });
+        let messages = self.messages.as_ref().map(|messages| messages.grid);
+        let all = floats.chain(own).chain(messages);
+        all.filter(|id| self.grids.contains_key(id)).collect()
+    }
+
+    /// Everything but the grids. Of the whole screen only its size, because nobody sees it.
+    pub(crate) fn base(&self) -> Vec<Value> {
+        let mut events = Vec::new();
+        for (name, value) in &self.options {
+            events.push(event(
+                "option_set",
+                vec![name.as_str().into(), value.clone()],
+            ));
+        }
+        for (name, args) in &self.latest {
+            events.push(event(name, args.clone()));
+        }
+        for args in self.highlights.values() {
+            events.push(event("hl_attr_define", args.clone()));
+        }
+        for (name, id) in &self.groups {
+            events.push(event(
+                "hl_group_set",
+                vec![name.as_str().into(), (*id).into()],
+            ));
+        }
+        for (window, folds) in &self.folds {
+            let folds = folds.iter().map(|lines| Value::from(*lines)).collect();
+            events.push(event(FOLDS, vec![(*window).into(), Value::Array(folds)]));
+        }
+        if let Some(whole) = self.grids.get(&WHOLE) {
+            events.push(whole.size_event(WHOLE));
+        }
+        let (mode, at) = &self.mode;
+        events.push(event(
+            "mode_change",
+            vec![mode.as_str().into(), (*at as u64).into()],
+        ));
+        if self.is_busy {
+            events.push(event("busy_start", vec![]));
+        }
+        events.push(self.cursor_event());
+        events
+    }
+
+    pub(crate) fn cursor_event(&self) -> Value {
+        let Cursor { grid, row, col } = self.cursor;
+        let at = vec![grid.into(), (row as u64).into(), (col as u64).into()];
+        event("grid_cursor_goto", at)
+    }
+
+    /// A grid with all its cells, for somebody who does not have it.
+    pub(crate) fn again(&self, id: u64) -> Vec<Value> {
+        let Some(grid) = self.grids.get(&id) else {
+            return Vec::new();
+        };
+        let mut events = vec![grid.size_event(id), event("grid_clear", vec![id.into()])];
+        events.extend(grid.lines(id));
+        match self.places.get(&id) {
+            Some(Place::Window { args, .. }) => events.push(event("win_pos", args.clone())),
+            Some(Place::Float { args, .. }) => events.push(event("win_float_pos", args.clone())),
+            Some(Place::Hidden { .. }) | None => {}
+        }
+        for ((_, name), args) in self.viewports.range((id, "")..(id + 1, "")) {
+            events.push(event(name, args.clone()));
+        }
+        if let Some(messages) = &self.messages
+            && messages.grid == id
+        {
+            events.push(event("msg_set_pos", messages.args.clone()));
+        }
+        events
+    }
+}
+
+/// The event that Kea adds to those of Neovim: grid or nil, whether it is the current pane, and whether
+/// Neovim waits for a key.
+pub(crate) const PANE: &str = "kea_pane";
+
+/// Another event of Kea: a window, and how many lines each of its closed folds has. `editor.lua` sends it.
+pub const FOLDS: &str = "kea_folds";
+
+impl Pane {
+    pub(crate) fn event(self) -> Value {
+        let grid = self.grid.map_or(Value::Nil, Value::from);
+        event(
+            PANE,
+            vec![
+                grid,
+                self.is_current.into(),
+                self.waits.into(),
+                self.records.map(String::from).unwrap_or_default().into(),
+            ],
+        )
+    }
+}
+
+pub(crate) fn event(name: &str, args: Vec<Value>) -> Value {
+    Value::Array(vec![name.into(), Value::Array(args)])
+}
+
+fn text(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+impl Place {
+    fn window(&self) -> u64 {
+        match self {
+            Place::Window { window, .. } | Place::Hidden { window } => *window,
+            Place::Float { float, .. } => float.window,
+        }
+    }
+}
+
+impl Float {
+    /// `[grid, win, anchor, anchor_grid, anchor_row, anchor_col, mouse, zindex, compindex, screen_row,
+    /// screen_col]`
+    fn read(args: &[Value]) -> Float {
+        let number = |i: usize| args.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+        let whole = |i: usize| args.get(i).and_then(Value::as_i64).unwrap_or(0);
+        Float {
+            window: handle(args.get(1)),
+            anchor: text(args.get(2)),
+            to: whole(3).unsigned_abs(),
+            row: number(4),
+            col: number(5),
+            mouse: args.get(6).and_then(Value::as_bool) == Some(true),
+            zindex: whole(7),
+            order: whole(8),
+            on_screen: (number(9), number(10)),
+            owner: None,
         }
     }
 }
 
 impl Grid {
+    /// These rows in `cols` columns: what does not fit into one goes on in the next. `at`: the row and the column of
+    /// the cursor in them, which comes back as where it is then.
+    pub fn wrap(rows: &[&[Cell]], cols: usize, at: (usize, usize)) -> (Grid, (usize, usize)) {
+        let cols = cols.max(2);
+        let mut grid = Grid {
+            cols,
+            cells: Vec::new(),
+        };
+        let mut cursor = (rows.len(), 0);
+        for (y, row) in rows.iter().enumerate() {
+            let is_text = |cell: &Cell| cell.text != " ";
+            let mut end = row.iter().rposition(is_text).map_or(0, |last| last + 1);
+            if y == at.0 {
+                end = end.max(at.1 + 1).min(row.len());
+            }
+            let mut from = 0;
+            loop {
+                let mut to = (from + cols).min(end);
+                // Not between the halves of a wide character.
+                if to < end && row[to].text.is_empty() {
+                    to -= 1;
+                }
+                if y == at.0 && (from..to.max(from + 1)).contains(&at.1) {
+                    cursor = (grid.cells.len(), at.1 - from);
+                }
+                let mut cells = row[from..to].to_vec();
+                cells.resize_with(cols, Cell::blank);
+                grid.cells.push(cells);
+                from = to;
+                if from >= end {
+                    break;
+                }
+            }
+        }
+        (grid, cursor)
+    }
+
     pub fn cols(&self) -> usize {
         self.cols
     }
@@ -193,6 +689,28 @@ impl Grid {
             text.trim_end().to_owned()
         };
         self.cells.iter().map(row).collect()
+    }
+
+    fn size_event(&self, id: u64) -> Value {
+        let (cols, rows) = (self.cols as u64, self.cells.len() as u64);
+        event("grid_resize", vec![id.into(), cols.into(), rows.into()])
+    }
+
+    /// Its rows as `grid_line` events, without those that are blank.
+    fn lines(&self, id: u64) -> impl Iterator<Item = Value> {
+        let is_blank = |row: &Vec<Cell>| row.iter().all(|cell| *cell == Cell::blank());
+        let rows = self.cells.iter().enumerate();
+        rows.filter(move |(_, row)| !is_blank(row))
+            .map(move |(at, row)| {
+                let cells = row.chunk_by(|a, b| a == b).map(|same| {
+                    let Cell { text, highlight } = &same[0];
+                    let many = same.len() as u64;
+                    Value::Array(vec![text.as_str().into(), (*highlight).into(), many.into()])
+                });
+                let cells = Value::Array(cells.collect());
+                let args = vec![id.into(), (at as u64).into(), 0.into(), cells, false.into()];
+                event("grid_line", args)
+            })
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {

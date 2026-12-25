@@ -80,9 +80,27 @@ Neovim, drawn natively, one per folder, with Kea's layout. The shared leader wit
 
 From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
+Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the sliding wheel, the scroll bar, and the dot for unsaved text.
+
+**The rule (architecture, section 7): Kea draws everything.** Still Neovim's own rows or layout, each with its step:
+
+| What | Step |
+| --- | --- |
+| Command line, and its list while you type | 4a |
+| Messages, their history, questions, the file that changed on disk | 4b |
+| Hover and diagnostic cards | 4c |
+| Signature help, keys in a card | 4d |
+| Completion menu and its documentation | 4e |
+| Key hints with your own mappings | 4f |
+| A list to choose from, a field to type in (`vim.ui.select`, `vim.ui.input`) | 4g |
+| Help, quickfix, and `:terminal` as panes of Kea | 5 |
+| In the text: virtual text of diagnostics, inlay hints, the marks of wrapped and cut lines, `listchars`, hidden text | The text area, after step 5 |
+
+Each part of step 4 has its commands and its state for agents. The order after step 2: step 4, the list for files and search, the Markdown page, step 3 (what the person sees).
+
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 
-**Done when:** Kea's own Neovim setup is good without a change (Oladayo, 25 December 2026: "kea's own separate neovim config, and not use plugins tht compete with kea"), your changes to it work, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
+**Done when:** no row of the table above is still Neovim's, Kea's own Neovim setup is good without a change (Oladayo, 25 December 2026: "kea's own separate neovim config, and not use plugins tht compete with kea"), your changes to it work, the `:split` family and `Ctrl+W` work as you expect, and it is at least as fast as `kea-v1` by the same timing tool.
 
 ## E. Plugins
 

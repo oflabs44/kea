@@ -1,4 +1,7 @@
-//! The terminal of one pane, as two halves. The [`Reader`] is on the thread of the connection and reads
+//! What one pane shows, as two halves. Here is what every pane does, and that of a terminal. The one of an
+//! editor is in `editor/stream.rs`.
+//!
+//! A terminal: the [`Reader`] is on the thread of the connection and reads
 //! the output, so a program that writes a lot does not stop the window. The window has the [`Pane`], and
 //! takes what there is when it draws.
 
@@ -6,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kea_client::{Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream};
+use kea_client::{
+    Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream,
+};
 use kea_term::{Colors, Screen, View};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -17,14 +22,14 @@ use crate::link::{Line, Wake};
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
 
 /// The least time between two new sizes, for a window that somebody resizes. The last one counts.
-const SIZES: Duration = Duration::from_millis(50);
+pub const SIZES: Duration = Duration::from_millis(50);
 
 /// A server that just started can still look for the worker of the pane. Then it is asked again after this.
 const EARLY: Duration = Duration::from_millis(500);
 
 pub const INPUT_DROPPED: &str = "Some of the input did not reach the program.";
 /// It was on its way when the connection ended.
-const INPUT_UNSURE: &str = "Some of the input may not have reached the program.";
+pub const INPUT_UNSURE: &str = "Some of the input may not have reached the program.";
 
 /// What a program sends when it begins to draw.
 const BEGIN: &[u8] = b"\x1b[?2026h";
@@ -225,82 +230,32 @@ impl Reader {
         }
         (size, String::from_utf8(typed).unwrap())
     }
+}
 
-    /// Shows the pane, from when it has a size until the window drops its half. When the connection comes
-    /// back, so does the pane.
-    pub async fn run(mut self, mut line: watch::Receiver<Line>, pane: PaneId, wake: Wake) {
-        if self.size.wait_for(Option::is_some).await.is_err() {
-            return;
-        }
-        let why = loop {
-            let now = line.borrow_and_update().clone();
-            match now {
-                Line::Over(why) => break why,
-                Line::Down(why) => {
-                    self.says(Contact::Lost(why), &wake);
-                    if !self.waits(&mut line, &wake).await {
-                        return;
-                    }
-                }
-                Line::Up(connection) => {
-                    let size = *self.size.borrow_and_update();
-                    match connection.attach(PaneName::Id(pane), size, None).await {
-                        Ok(stream) => match self.show(stream, &wake).await {
-                            Stop::Lost => {}
-                            Stop::Over(why) => break why,
-                        },
-                        Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
-                            sleep(EARLY).await;
-                            continue;
-                        }
-                        Err(why @ Error::Refused(_)) if !why.is_lost() => {
-                            break format!("Not connected: {why}");
-                        }
-                        Err(_) => {}
-                    }
-                    // With the connection. The next state of the line says how it goes on.
-                    drop(connection);
-                    if !self.waits(&mut line, &wake).await {
-                        return;
-                    }
-                }
-            }
-        };
-        self.says(Contact::Over(why), &wake);
+impl Half for Reader {
+    async fn has_size(&mut self) -> bool {
+        self.size.wait_for(Option::is_some).await.is_ok()
     }
 
-    fn says(&self, contact: Contact, wake: &Wake) {
-        let mut shown = lock(&self.shown);
-        shown.contact = contact;
-        shown.is_new = true;
-        drop(shown);
-        wake();
-    }
-
-    fn trouble(&self, says: &str, wake: &Wake) {
-        let mut shown = lock(&self.shown);
-        shown.trouble = Some(says.to_owned());
-        shown.is_new = true;
-        drop(shown);
-        wake();
-    }
-
-    /// Until the line changes. False: the window is gone.
-    async fn waits(&mut self, line: &mut watch::Receiver<Line>, wake: &Wake) -> bool {
+    async fn misses(&mut self) -> bool {
         loop {
-            tokio::select! {
-                changed = line.changed() => return changed.is_ok(),
-                tell = self.told.recv() => match tell {
-                    Some(Tell::Input(_)) => self.trouble(INPUT_DROPPED, wake),
-                    // The next screen can be drawn again.
-                    Some(Tell::Failed(_)) => {}
-                    None => return false,
-                },
+            match self.told.recv().await {
+                Some(Tell::Input(_)) => return true,
+                // The next screen can be drawn again.
+                Some(Tell::Failed(_)) => {}
+                None => return false,
             }
         }
     }
 
-    async fn show(&mut self, stream: Stream, wake: &Wake) -> Stop {
+    async fn show(
+        &mut self,
+        connection: &Connection,
+        pane: PaneId,
+        wake: &Wake,
+    ) -> Result<Stop, Error> {
+        let size = *self.size.borrow_and_update();
+        let stream = connection.attach(PaneName::Id(pane), size, None).await?;
         let Stream { output, mut input } = stream;
         let (whole, is_whole) = watch::channel(false);
         // Input that waits for the first screen.
@@ -318,21 +273,147 @@ impl Reader {
             }
             why = send(shown, &mut input, told, size, is_whole, &holds) => Stop::Over(why),
         };
-        if matches!(stop, Stop::Lost) {
-            if holds.load(Ordering::Relaxed) {
-                self.trouble(INPUT_DROPPED, wake);
-            } else if !input.is_taken() {
-                self.trouble(INPUT_UNSURE, wake);
+        if matches!(stop, Stop::Lost)
+            && let Some(says) = unsure(&holds, &input)
+        {
+            self.trouble(says);
+            wake();
+        }
+        Ok(stop)
+    }
+
+    fn says(&self, contact: Contact) {
+        let mut shown = lock(&self.shown);
+        shown.contact = contact;
+        shown.is_new = true;
+    }
+
+    fn trouble(&self, says: &str) {
+        let mut shown = lock(&self.shown);
+        shown.trouble = Some(says.to_owned());
+        shown.is_new = true;
+    }
+}
+
+/// After a lost connection: what became of the input. `holds`: some still waited to be sent.
+pub fn unsure(holds: &AtomicBool, input: &Input) -> Option<&'static str> {
+    if holds.load(Ordering::Relaxed) {
+        return Some(INPUT_DROPPED);
+    }
+    (!input.is_taken()).then_some(INPUT_UNSURE)
+}
+
+/// The half of a pane that reads, on the thread of the connection.
+pub trait Half: Send + 'static {
+    /// Until the window knows the size of the pane. False: the window is gone.
+    fn has_size(&mut self) -> impl Future<Output = bool> + Send;
+    /// Until the window tells something that needs a connection. False: the window is gone.
+    fn misses(&mut self) -> impl Future<Output = bool> + Send;
+    /// Shows the pane until its stream ends.
+    fn show(
+        &mut self,
+        connection: &Connection,
+        pane: PaneId,
+        wake: &Wake,
+    ) -> impl Future<Output = Result<Stop, Error>> + Send;
+    fn says(&self, contact: Contact);
+    fn trouble(&self, says: &str);
+}
+
+/// Shows the pane, from when it has a size until the window drops its half. When the connection comes
+/// back, so does the pane.
+pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: PaneId, wake: Wake) {
+    if !half.has_size().await {
+        return;
+    }
+    let mut was_there = false;
+    let why = loop {
+        let now = line.borrow_and_update().clone();
+        match now {
+            Line::Over(why) => break why,
+            Line::Down(why) => {
+                half.says(Contact::Lost(why));
+                wake();
+                if !next(&mut half, &mut line, &wake).await {
+                    return;
+                }
+            }
+            Line::Up(connection) => {
+                match half.show(&connection, pane, &wake).await {
+                    Ok(Stop::Lost) => {}
+                    Ok(Stop::Over(why)) => break why,
+                    Ok(Stop::Again(why)) => {
+                        half.says(Contact::Lost(why));
+                        wake();
+                        was_there = true;
+                        if !rest(&mut half, &wake).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
+                        // What somebody types before the first screen waits for it.
+                        if !was_there {
+                            sleep(EARLY).await;
+                        } else if !rest(&mut half, &wake).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(why @ Error::Refused(_)) if !why.is_lost() => {
+                        break format!("Not connected: {why}");
+                    }
+                    Err(_) => {}
+                }
+                // With the connection. The next state of the line says how it goes on.
+                drop(connection);
+                if !next(&mut half, &mut line, &wake).await {
+                    return;
+                }
             }
         }
-        stop
+    };
+    half.says(Contact::Over(why));
+    wake();
+}
+
+/// Until the line changes. False: the window is gone.
+async fn next(half: &mut impl Half, line: &mut watch::Receiver<Line>, wake: &Wake) -> bool {
+    drop_until(async { line.changed().await.is_ok() }, half, wake).await
+}
+
+/// Before the pane is asked for again. False: the window is gone.
+async fn rest(half: &mut impl Half, wake: &Wake) -> bool {
+    let early = async {
+        sleep(EARLY).await;
+        true
+    };
+    drop_until(early, half, wake).await
+}
+
+/// Until `end`, what somebody types is dropped. False: the window is gone, or `end` says so.
+async fn drop_until(end: impl Future<Output = bool>, half: &mut impl Half, wake: &Wake) -> bool {
+    let mut end = std::pin::pin!(end);
+    loop {
+        tokio::select! {
+            goes_on = &mut end => return goes_on,
+            is_there = half.misses() => match is_there {
+                true => {
+                    half.trouble(INPUT_DROPPED);
+                    wake();
+                }
+                false => return false,
+            },
+        }
     }
 }
 
 /// Why a stream ended.
-enum Stop {
+pub enum Stop {
     /// With its connection.
     Lost,
+    /// Only the stream, for this reason. The pane is still there, so ask for it again.
+    Again(String),
     Over(String),
 }
 

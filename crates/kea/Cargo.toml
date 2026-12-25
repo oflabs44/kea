@@ -17,5 +17,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "time"] }
 
 [dev-dependencies]
+kea-nvim.workspace = true
 kea-protocol.workspace = true
 kea-term.workspace = true

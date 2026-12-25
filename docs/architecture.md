@@ -166,7 +166,7 @@ profile = "dev"
 | `commands.list`, `.describe`, `.call` | Every action |
 | `state.get` | The whole state, with a revision number |
 | `events.subscribe` | Changes after a revision |
-| `stream.attach` | The content of a pane: terminal bytes, or the editor's grids |
+| `stream.attach`, `editor.attach` | The content of a pane: terminal bytes, or the editor's grids |
 
 **Reconnecting is normal.** After sleep or lost Wi-Fi, a client says the last revision it saw. It gets the changes since then, or the whole state again. A terminal comes back as its full state, then live output. An editor comes back as its full grids from the server, then the changes. Neither SSH nor TCP notices a lost network quickly. So both sides check that the other one is alive, and give up after about 5 seconds.
 
@@ -281,7 +281,11 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 ### Editor
 
-Neovim runs in the background, and Kea draws its text, cursor, command line, messages, and menus. It never shows a terminal grid look.
+**Kea draws everything that you see in an editor pane** ([decision 9](decisions/9-kea-draws-the-editor.md); Oladayo, 25 December 2026: "i want everything drawn by kea!", "neovim is only backend"). Neovim runs in the background and gives the text of the code, its highlights, and data. Nothing that Neovim lays out as interface reaches the screen as its own rows, also not in a nicer frame: the command line, messages, questions, menus, cards, hints, signs, folds, and the status and tab lines are Kea's.
+
+Two exceptions: the inside of a float that a plugin of the person fills, and a terminal buffer that a plugin makes. Kea draws their letters, frame, and colours, and the layout is the plugin's. Kea's own parts never use them.
+
+**Stand-ins, until step 4 of the editor:** the command line, messages, and questions are still Neovim's own rows, on a card of Kea (`Messages` in `crates/kea-app/src/editor.rs`), and menus and cards (completion, hover, signature, diagnostics) are Neovim's rows in Kea's frame. `docs/milestones.md` has the list of what is still Neovim's.
 
 - **One Neovim per folder**, started when a file there is first opened. Each has its own language servers and working folder. Registers and undo are not shared between them. A file outside the project's folders opens in the Neovim that asked for it, or else in one Neovim for the project's loose files, where each pane has the folder of its file.
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.

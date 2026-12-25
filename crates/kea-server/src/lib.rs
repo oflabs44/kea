@@ -20,6 +20,7 @@ mod environment;
 mod file;
 mod launch;
 mod launchd;
+mod layers;
 mod link;
 mod login;
 mod mark;

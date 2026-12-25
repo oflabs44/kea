@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU16;
 
-use kea_client::{Axis, Direction, Layout, Pane, PaneId, Size};
+use kea_client::{Axis, Cells, Direction, Layout, Pane, PaneId, Size};
 
 /// The whole of a split, in the shares of the server.
 const WHOLE: f32 = 10_000.0;
@@ -202,7 +202,7 @@ pub fn frame(pane: Rect) -> Rect {
     }
 }
 
-/// The size of the terminal in a pane. `cell` is in points, and `scale` has the pixels of one.
+/// The size of the terminal or the editor in a pane. `cell` is in points, and `scale` has the pixels of one.
 pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
     let count = |room: f32, one: f32| {
         // As a cast stops at the limits of the type, only 0 is left to avoid.
@@ -215,6 +215,16 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
         cell_width: (cell.0 * scale).round() as u16,
         cell_height: (cell.1 * scale).round() as u16,
     }
+}
+
+/// What fits over the whole tab, with the room around it that a pane has.
+pub fn cells(area: Rect, cell: (f32, f32)) -> Cells {
+    let below_title = Rect {
+        h: area.h + TITLE,
+        ..area
+    };
+    let Size { cols, rows, .. } = size(below_title, cell, 1.0);
+    Cells { cols, rows }
 }
 
 /// The pane on this side of a place: of those that touch it there, the one beside most of it, and

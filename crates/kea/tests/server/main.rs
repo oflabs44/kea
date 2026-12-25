@@ -12,12 +12,14 @@ mod events;
 #[path = "../common/guard.rs"]
 mod guard;
 mod own;
+mod pictures;
 mod remote;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;
 mod strange;
 mod streams;
+mod turns;
 mod typing;
 mod workers;
 

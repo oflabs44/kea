@@ -21,9 +21,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Changed, Command, Commands, Field, Kind, PaneName, Role,
+    Ask, Called, Cells, Changed, Command, Commands, EditorRoom, Field, Kind, MOST_COPIED, PaneName,
+    Register, Role,
 };
-use kea_protocol::client::{FromServer, Hello, RequestId, VERSIONS};
+use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
@@ -46,7 +47,7 @@ pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use settings::Variables;
-pub use stream::{Input, News, Output, Stream};
+pub use stream::{Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared, Task};
 
 /// A command that the server did not do.
@@ -254,19 +255,40 @@ impl Connection {
         size: Option<Size>,
         from: Option<String>,
     ) -> Result<Stream, Error> {
+        let (stream, _) = self.open_stream(task::attach(pane, size, from)).await?;
+        Ok(stream)
+    }
+
+    /// Shows the editor of a pane. `room`: that of this client, or nothing for one that only looks.
+    pub async fn attach_editor(
+        &self,
+        pane: PaneName,
+        room: Option<EditorRoom>,
+    ) -> Result<EditorStream, Error> {
+        let ask = move |stream| Ask::AttachEditor { stream, pane, room };
+        let (stream, wishes) = self.open_stream(Box::new(ask)).await?;
+        Ok(EditorStream::new(stream, wishes))
+    }
+
+    async fn open_stream(
+        &self,
+        ask: Box<dyn FnOnce(StreamId) -> Ask + Send>,
+    ) -> Result<(Stream, mpsc::UnboundedReceiver<Wish>), Error> {
         let (tell_news, news) = mpsc::unbounded_channel();
         let (tell_taken, taken) = watch::channel(0);
+        let (tell_wishes, wishes) = mpsc::unbounded_channel();
         let listener = Listener {
             news: tell_news,
             taken: tell_taken,
+            wishes: tell_wishes,
         };
-        let ask = task::attach(pane, size, from);
         let open = self.wait(|answer| Job::Attach {
             ask,
             listener,
             answer,
         });
-        Ok(Stream::new(open.await?, news, taken, self.shared.clone()))
+        let stream = Stream::new(open.await?, news, taken, self.shared.clone());
+        Ok((stream, wishes))
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&self, ask: Ask) -> Result<T, Error> {

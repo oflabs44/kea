@@ -1,11 +1,13 @@
-//! Neovim, for both sides: the server is its client and keeps its picture, and the app will draw
-//! from the same picture. Nothing in here reads or writes a socket, and nothing knows of colours
+//! Neovim, for both sides: the server is its client and keeps its picture, and the app draws from the
+//! same picture, which it gets as a stream ([`view`]). Nothing in here reads or writes a socket, and nothing knows of colours
 //! or panes.
 
 pub mod feed;
+pub mod input;
 pub mod keys;
 pub mod rpc;
 pub mod screen;
+pub mod view;
 
 pub use rmpv::Value;
 

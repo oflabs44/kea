@@ -1,0 +1,181 @@
+//! A pane where something runs, as the window shows it: a terminal or an editor. Both have a connection that
+//! can end and come back, and say in the same words what is wrong with it.
+
+use std::borrow::Cow;
+
+use kea_client::{PaneId, ProgramId};
+
+use crate::editor::Editor;
+use crate::machine::On;
+use crate::order::Did;
+use crate::pane::Contact;
+use crate::terminal::Terminal;
+use crate::theme::Theme;
+
+/// The pane says that it waits only after this time, in seconds. Mostly it is over before.
+const SLOW: f64 = 0.3;
+
+pub struct Running {
+    pub id: On<PaneId>,
+    /// An empty pane can get one after another. For an editor it is its Neovim.
+    pub program: ProgramId,
+    pub what: What,
+    contact: Contact,
+    trouble: Option<String>,
+    waits: Waits,
+    /// Since when, on the clock of the window.
+    since: f64,
+    /// It has been waiting for [`SLOW`].
+    is_slow: bool,
+}
+
+pub enum What {
+    Terminal(Terminal),
+    Editor(Box<Editor>),
+}
+
+/// For what the pane waits.
+#[derive(Clone, Copy, PartialEq)]
+enum Waits {
+    Nothing,
+    /// The first screen.
+    Screen,
+    /// The end of its programs.
+    End,
+    /// Neovim gives the keys to something that this pane does not have. This can be over at once, when
+    /// the keys only go from one pane to another.
+    Elsewhere,
+}
+
+impl Running {
+    pub fn new(id: On<PaneId>, program: ProgramId, what: What, now: f64) -> Running {
+        Running {
+            id,
+            program,
+            what,
+            contact: Contact::Connecting,
+            trouble: None,
+            waits: Waits::Screen,
+            since: now,
+            is_slow: false,
+        }
+    }
+
+    /// Takes what is new, and says if there was something.
+    pub fn take(&mut self, theme: &Theme, now: f64) -> bool {
+        let new = match &mut self.what {
+            What::Terminal(terminal) => terminal.take(),
+            What::Editor(editor) => editor.take(theme, now),
+        };
+        let is_new = new.is_some();
+        if let Some(new) = new {
+            (self.contact, self.trouble) = new;
+        }
+        is_new
+    }
+
+    /// Whether what it says beside its picture changed, and when that changes next.
+    pub fn wait(&mut self, is_ending: bool, now: f64) -> (bool, Option<f64>) {
+        let waits = match (&self.contact, &self.what) {
+            _ if is_ending => Waits::End,
+            (Contact::Connecting, _) => Waits::Screen,
+            (Contact::Showing, What::Editor(editor)) if editor.is_elsewhere() => Waits::Elsewhere,
+            (Contact::Showing | Contact::Lost(_) | Contact::Over(_), _) => Waits::Nothing,
+        };
+        if waits != self.waits {
+            (self.waits, self.since) = (waits, now);
+        }
+        let due = self.since + SLOW;
+        let is_slow = waits != Waits::Nothing && now >= due;
+        let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
+        let next = (waits != Waits::Nothing && !is_slow).then_some(due);
+        let (changed, other) = match &mut self.what {
+            What::Editor(editor) => editor.look(now),
+            What::Terminal(_) => (false, None),
+        };
+        let next = next.into_iter().chain(other).reduce(f64::min);
+        (changed || is_slow != was_slow, next)
+    }
+
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
+    pub fn blinks(&mut self) -> bool {
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.blinks(),
+            What::Editor(editor) => editor.blinks(),
+        }
+    }
+
+    pub fn trouble(&self) -> Box<dyn FnOnce(String) + Send> {
+        match &self.what {
+            What::Terminal(terminal) => Box::new(terminal.trouble()),
+            What::Editor(editor) => Box::new(editor.trouble()),
+        }
+    }
+
+    /// Sends what somebody typed.
+    pub fn send(&mut self, did: Did) {
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.send(did, self.contact == Contact::Showing),
+            What::Editor(editor) => editor.send(did),
+        }
+    }
+
+    /// For the right end of the footer: where the cursor is.
+    pub fn says(&self) -> Option<String> {
+        if self.contact != Contact::Showing {
+            return None;
+        }
+        match &self.what {
+            What::Terminal(terminal) => {
+                let (row, col) = terminal.cursor()?;
+                Some(format!("{row}:{col}"))
+            }
+            What::Editor(editor) => editor.says(),
+        }
+    }
+
+    /// The folder that its program reported ([`kea_term::Screen::folder`]), or nothing.
+    pub fn folder(&self) -> &str {
+        match &self.what {
+            What::Terminal(terminal) => terminal.folder(),
+            What::Editor(_) => "",
+        }
+    }
+
+    /// What went wrong last.
+    #[cfg(test)]
+    pub fn wrong(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// What Kea says at the bottom of the pane. `has_keys`: they go to this pane.
+    pub fn notice(&self, has_keys: bool) -> Option<Cow<'_, str>> {
+        let says = match (&self.contact, self.waits) {
+            // Nothing else: how its program ended would only flash before the pane goes.
+            (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
+            (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
+            (Contact::Lost(why) | Contact::Over(why), _) => {
+                return Some(match &self.trouble {
+                    Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
+                    None => why.into(),
+                });
+            }
+            (_, Waits::Elsewhere) if self.is_slow && has_keys && self.trouble.is_none() => {
+                Some("What you type goes to a part of Neovim that Kea does not show yet.")
+            }
+            _ => self.trouble.as_deref(),
+        };
+        says.map(Cow::from)
+    }
+
+    #[cfg(feature = "timing")]
+    pub fn first(&self) -> Option<String> {
+        match &self.what {
+            What::Terminal(terminal) => terminal.first(),
+            What::Editor(editor) => editor.first(),
+        }
+    }
+}

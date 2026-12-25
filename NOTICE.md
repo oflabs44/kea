@@ -15,6 +15,8 @@ Code in this repository that comes from other projects.
 | `crates/kea-app/src/keys.rs`, `crates/kea-app/src/timing.rs` | Kea v1: `src/keys.rs` and `src/timing.rs`, changed |
 | `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
 | `crates/kea-nvim/src/feed.rs`, `crates/kea-nvim/src/screen.rs` | Kea v1: `Feed` in `src/nvim.rs`, and the grids of `src/cells.rs`, changed |
+| `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/editor/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
+| `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
 | `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
@@ -58,6 +60,7 @@ SOFTWARE.
 | [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 | [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
+| The file icons in `crates/kea-app/files/`, from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) | MIT: `docs/design/licences/MaterialIconTheme-LICENSE.txt` |
 
 The MIT licence of all that have it:
 

@@ -1,22 +1,38 @@
-//! The connection to one Neovim: requests, and the picture that it draws. It knows no panes.
+//! The connection to one Neovim: requests, the picture that it draws, and the clients that see it.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use kea_nvim::rpc::{self, Message, Reader};
-use kea_nvim::screen::Screen;
+use kea_nvim::screen::{FOLDS, Pane, Screen};
+use kea_nvim::view::{Follower, View};
 use kea_nvim::{Value, field};
+use kea_protocol::client::{Cells, EditorRoom, Event, MOST_COPIED, Register};
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
+use kea_protocol::worker::{Place, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
+
+use crate::model::Refusal;
+use crate::streams::Stream;
 
 /// How long Neovim may do something else, such as a long search, before a request gives up.
 const SILENT: Duration = Duration::from_secs(5);
+/// The same when it did not answer the request before either. It still gets this one.
+const STILL_SILENT: Duration = Duration::from_millis(20);
 /// The pause between two looks whether Neovim waits for a key.
 const LOOK: Duration = Duration::from_millis(100);
+/// How long a client may take to say what is in its clipboard. Neovim does nothing else meanwhile.
+const PASTE: Duration = Duration::from_secs(2);
+
+const ENDED: &str = "Neovim has ended";
 
 /// Why a request has no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +75,67 @@ pub struct Nvim {
 struct Shared {
     out: mpsc::UnboundedSender<Vec<u8>>,
     open: Mutex<Open>,
-    screen: Mutex<Screen>,
+    drawn: Mutex<Drawn>,
+    /// The requests of Neovim for a clipboard that wait for this client.
+    pastes: Mutex<BTreeMap<u32, Arc<Stream>>>,
+    /// Neovim can have begun or stopped to wait for a key, which it does not say.
+    look: Notify,
+    /// The size that its whole screen was asked to have last. It can have another one: it keeps room for
+    /// its windows.
+    asked: Mutex<(u16, u16)>,
+    /// It did not answer a request in time, and none since then.
+    is_silent: AtomicBool,
+}
+
+/// What Neovim draws, and who sees it.
+#[derive(Default)]
+struct Drawn {
+    screen: Screen,
+    /// The events since the last `flush`. While there are some, the picture is not whole.
+    events: Vec<Value>,
+    waits: bool,
+    rows: Rows,
+    /// Whoever used this Neovim last is at the end.
+    clients: Vec<Client>,
+    /// The client that the last input came from. `None`: from a command, such as one of an agent.
+    typist: Option<Weak<Stream>>,
+}
+
+/// Whether Neovim sent the rows of its windows to this server.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Rows {
+    #[default]
+    NotYet,
+    /// It had a server before, and sends them only after somebody ends a command.
+    Held,
+    Sent,
+}
+
+struct Client {
+    stream: Arc<Stream>,
+    pane: PaneId,
+    /// `None`: it only looks.
+    room: Option<EditorRoom>,
+    has: Has,
+    clipboard: Gives,
+    /// How many bytes were made for it.
+    at: u64,
+}
+
+/// Whether a client is asked for its clipboard.
+#[derive(Clone, Copy, PartialEq)]
+enum Gives {
+    Asked,
+    /// It did not answer. Each time holds up Neovim, so it is not asked again before its next input.
+    Silent,
+}
+
+/// What a client has.
+enum Has {
+    Nothing,
+    /// It gets a picture as soon as there is a whole one.
+    Wants,
+    Picture(View),
 }
 
 /// The requests that wait for their answer.
@@ -88,7 +164,11 @@ impl Nvim {
                 last: 0,
                 waiting: BTreeMap::new(),
             }),
-            screen: Mutex::default(),
+            drawn: Mutex::default(),
+            pastes: Mutex::default(),
+            look: Notify::new(),
+            asked: Mutex::new((0, 0)),
+            is_silent: AtomicBool::new(false),
         });
         let reads = Arc::downgrade(&shared);
         tokio::spawn(async move {
@@ -120,6 +200,7 @@ impl Nvim {
             if let Some(shared) = reads.upgrade() {
                 // Whoever waits hears it, because its reply is dropped.
                 *lock(&shared.open) = Open::Over;
+                shared.end_streams(Reason::Ended, ENDED);
             }
         });
         Nvim { shared, said }
@@ -127,7 +208,124 @@ impl Nvim {
 
     /// The picture, as far as Neovim sent it.
     pub fn screen<R>(&self, look: impl FnOnce(&Screen) -> R) -> R {
-        look(&lock(&self.shared.screen))
+        look(&lock(&self.shared.drawn).screen)
+    }
+
+    /// Whether its whole screen must be asked for this size now.
+    pub fn asks_size(&self, size: (u16, u16)) -> bool {
+        std::mem::replace(&mut *lock(&self.shared.asked), size) != size
+    }
+
+    /// The connection ends here, and Neovim can live.
+    pub fn give_up(&self) {
+        // When Neovim ended it, nobody is left to hear this.
+        if matches!(*lock(&self.shared.open), Open::Live { .. }) {
+            self.shared.end_streams(
+                Reason::NoAnswer,
+                "Kea lost its connection to this Neovim, which can still run, and tries again",
+            );
+        }
+    }
+
+    // ---- Clients ----
+
+    pub fn has_client(&self, stream: &Arc<Stream>) -> bool {
+        lock(&self.shared.drawn).client(stream).is_some()
+    }
+
+    /// Shows a pane to a client. The stream then asks for its first picture.
+    pub fn show(&self, stream: Arc<Stream>, pane: PaneId, room: Option<EditorRoom>) -> Viewed {
+        let mut drawn = lock(&self.shared.drawn);
+        drawn.clients.push(Client {
+            stream: stream.clone(),
+            pane,
+            room,
+            has: Has::Nothing,
+            clipboard: Gives::Asked,
+            at: 0,
+        });
+        drop(drawn);
+        stream.begin(Place(0), None);
+        self.shared.look.notify_one();
+        self.viewed()
+    }
+
+    pub fn viewed(&self) -> Viewed {
+        Viewed(Arc::downgrade(&self.shared))
+    }
+
+    pub fn has_rows(&self, rows: Rows) {
+        let mut drawn = lock(&self.shared.drawn);
+        if std::mem::replace(&mut drawn.rows, rows) != rows && drawn.events.is_empty() {
+            drawn.publish(&self.said.borrow(), &[]);
+        }
+        drop(drawn);
+        self.look_again();
+    }
+
+    /// Whether the last input came from somebody else than the next one.
+    pub fn changes_typist(&self, next: Option<&Arc<Stream>>) -> bool {
+        let last = lock(&self.shared.drawn).typist.clone();
+        last.as_ref().map(Weak::as_ptr) != next.map(Arc::as_ptr)
+    }
+
+    pub fn typed_by(&self, typist: Option<&Arc<Stream>>) {
+        lock(&self.shared.drawn).typist = typist.map(Arc::downgrade);
+    }
+
+    /// What a client that comes now would get of a pane.
+    pub fn picture(&self, pane: PaneId, waits: bool) -> io::Result<Follower> {
+        let drawn = lock(&self.shared.drawn);
+        let id = pane.0;
+        let pane = Pane {
+            waits,
+            ..drawn.pane(&self.said.borrow(), pane)
+        };
+        let mut client = Follower::default();
+        client.push(&View::new(id).picture(&drawn.screen, pane))?;
+        Ok(client)
+    }
+
+    /// Ends the streams of the panes that are gone.
+    pub fn keep_only(&self, panes: &[PaneId]) {
+        let gone = (lock(&self.shared.drawn).clients)
+            .extract_if(.., |client| !panes.contains(&client.pane))
+            .collect::<Vec<_>>();
+        for client in gone {
+            client
+                .stream
+                .end(Refusal::new(Reason::NoSuchPane, "the pane is gone"));
+        }
+    }
+
+    /// Input went to Neovim, so it can wait for a key now, or not any more.
+    pub fn look_again(&self) {
+        self.shared.look.notify_one();
+    }
+
+    /// Tells the clients when Neovim waits for a key. It never ends.
+    pub async fn watch_waits(&self) {
+        loop {
+            self.shared.look.notified().await;
+            let rows = {
+                let drawn = lock(&self.shared.drawn);
+                if drawn.clients.is_empty() {
+                    continue;
+                }
+                drawn.rows
+            };
+            let waits = match rows {
+                Rows::Sent => self.waits().await,
+                Rows::NotYet | Rows::Held => self.asks().await,
+            };
+            let Ok(waits) = waits else {
+                continue;
+            };
+            let mut drawn = lock(&self.shared.drawn);
+            if std::mem::replace(&mut drawn.waits, waits) != waits && drawn.events.is_empty() {
+                drawn.publish(&self.said.borrow(), &[]);
+            }
+        }
     }
 
     /// Sends at once, and gives what waits for the answer. For one of the few requests that Neovim
@@ -154,8 +352,15 @@ impl Nvim {
     /// The same for one of the few requests that Neovim always does. Only one that is stuck, as in a
     /// loop without an end, does not answer in time. It can still do it later.
     pub async fn send_soon(&self, method: &str, params: Vec<Value>) -> Result<Value, Trouble> {
-        let answer = timeout(SILENT, self.send(method, params)).await;
-        answer.unwrap_or(Err(Trouble::Silent))
+        let limit = match self.shared.is_silent.load(Ordering::Relaxed) {
+            true => STILL_SILENT,
+            false => SILENT,
+        };
+        let answer = timeout(limit, self.send(method, params)).await;
+        answer.unwrap_or_else(|_| {
+            self.shared.is_silent.store(true, Ordering::Relaxed);
+            Err(Trouble::Silent)
+        })
     }
 
     /// Whether Neovim waits for a key. Neovim 0.14 does requests while it shows a long message until
@@ -165,6 +370,23 @@ impl Nvim {
         let name = field(&mode, "mode").and_then(Value::as_str);
         let message = name.is_some_and(|name| name.starts_with('r'));
         Ok(message || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Whether it shows a message and waits for any key, to go on.
+    pub async fn shows_message(&self) -> Result<bool, Trouble> {
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        let name = field(&mode, "mode").and_then(Value::as_str);
+        Ok(matches!(name, Some("r" | "rm")))
+    }
+
+    /// Whether it shows a message that is longer than its rows, and any key ends that. While it shows only a part of
+    /// one, the keys go through it (`rm`).
+    pub async fn shows_long_message(&self) -> Result<bool, Trouble> {
+        if !self.screen(Screen::is_long_message) {
+            return Ok(false);
+        }
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        Ok(field(&mode, "mode").and_then(Value::as_str) == Some("r"))
     }
 
     /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
@@ -223,9 +445,10 @@ pub fn lua(name: &str, args: Vec<Value>) -> Vec<Value> {
 }
 
 impl Shared {
-    fn hear(&self, message: Message, tell: &watch::Sender<Said>) {
+    fn hear(self: &Arc<Self>, message: Message, tell: &watch::Sender<Said>) {
         match message {
             Message::Answer { id, result } => {
+                self.is_silent.store(false, Ordering::Relaxed);
                 if let Open::Live { waiting, .. } = &mut *lock(&self.open)
                     && let Some(reply) = waiting.remove(&id)
                 {
@@ -233,12 +456,295 @@ impl Shared {
                 }
             }
             Message::Notice { name, args } if name == "redraw" => {
-                lock(&self.screen).redraw(&args);
+                let mut drawn = lock(&self.drawn);
+                let is_whole = drawn.screen.redraw(&args);
+                drawn.events.extend(args);
+                if is_whole {
+                    let events = std::mem::take(&mut drawn.events);
+                    drawn.publish(&tell.borrow(), &events);
+                    if !drawn.clients.is_empty() {
+                        self.look.notify_one();
+                    }
+                }
             }
             Message::Notice { name, args } if name == "kea_panes" => {
                 tell.send_replace(Some(args));
+                let mut drawn = lock(&self.drawn);
+                if drawn.events.is_empty() {
+                    drawn.publish(&tell.borrow(), &[]);
+                }
+            }
+            // It comes while Neovim draws, so a `flush` is behind it.
+            Message::Notice { name, args } if name == FOLDS => {
+                let event = Value::Array(vec![name.into(), args.into()]);
+                let mut drawn = lock(&self.drawn);
+                drawn.screen.redraw(std::slice::from_ref(&event));
+                drawn.events.push(event);
+            }
+            Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
+            Message::Request { id, name, args } if name == "kea_paste" => {
+                self.wants_paste(id, register(args.first()));
+            }
+            Message::Request { id, .. } => {
+                let _ = self.out.send(rpc::answer(id, Value::Nil));
             }
             Message::Notice { .. } | Message::Other => {}
+        }
+    }
+
+    // ---- The clipboard ----
+
+    /// Whose clipboard it is: the client that typed last. What a command types, such as one of an agent,
+    /// must not read or change the clipboard of a person.
+    fn person(&self) -> Option<Arc<Stream>> {
+        let mut drawn = lock(&self.drawn);
+        let typist = drawn.typist.as_ref()?.upgrade()?;
+        drawn.client(&typist)?.room?;
+        Some(typist)
+    }
+
+    fn copied(&self, args: &[Value]) {
+        let text = match args.get(1) {
+            Some(Value::String(text)) => String::from_utf8_lossy(text.as_bytes()).into_owned(),
+            _ => return,
+        };
+        // `editor.lua` has said so to the person.
+        if text.len() > MOST_COPIED {
+            return;
+        }
+        if let Some(client) = self.person() {
+            client.say(Event::Copied {
+                stream: client.id,
+                register: register(args.first()),
+                text,
+            });
+        }
+    }
+
+    /// Neovim waits until it has an answer: a text, nil when nobody could be asked, or false when nobody
+    /// answered.
+    fn wants_paste(self: &Arc<Self>, id: u32, register: Register) {
+        let Some(client) = self.person() else {
+            let _ = self.out.send(rpc::answer(id, Value::Nil));
+            return;
+        };
+        let gives = lock(&self.drawn)
+            .client(&client)
+            .map(|client| client.clipboard);
+        if gives != Some(Gives::Asked) {
+            let _ = self.out.send(rpc::answer(id, false.into()));
+            return;
+        }
+        lock(&self.pastes).insert(id, client.clone());
+        client.say(Event::PasteWanted {
+            stream: client.id,
+            paste: id.into(),
+            register,
+        });
+        let shared = Arc::downgrade(self);
+        tokio::spawn(async move {
+            sleep(PASTE).await;
+            if let Some(shared) = shared.upgrade()
+                && let Some(stream) = lock(&shared.pastes).remove(&id)
+            {
+                if let Some(client) = lock(&shared.drawn).client(&stream) {
+                    client.clipboard = Gives::Silent;
+                }
+                let _ = shared.out.send(rpc::answer(id, false.into()));
+            }
+        });
+    }
+
+    fn end_streams(&self, reason: Reason, why: &str) {
+        let clients = std::mem::take(&mut lock(&self.drawn).clients);
+        for client in clients {
+            client.stream.end(Refusal::new(reason, why));
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.end_streams(Reason::Ended, ENDED);
+    }
+}
+
+fn register(name: Option<&Value>) -> Register {
+    match name.and_then(Value::as_str) {
+        Some("*") => Register::Selection,
+        _ => Register::Clipboard,
+    }
+}
+
+impl Drawn {
+    /// What Kea knows of a pane. `said`: see [`Said`].
+    fn pane(&self, said: &Said, pane: PaneId) -> Pane {
+        let said = said.as_deref().unwrap_or_default();
+        let panes = said.first().and_then(Value::as_array);
+        let window = panes.into_iter().flatten().find_map(|entry| {
+            let entry = entry.as_array()?;
+            (entry.first()?.as_u64() == Some(pane.0)).then(|| entry.get(1)?.as_u64())?
+        });
+        Pane {
+            // Without its rows it would look like an empty file.
+            grid: window
+                .filter(|_| self.rows == Rows::Sent)
+                .and_then(|window| self.screen.id_of(window)),
+            // Before the first pane is there, only a question of the setup can want keys.
+            is_current: match said.get(1).and_then(Value::as_u64) {
+                Some(current) => current == pane.0,
+                None => true,
+            },
+            waits: self.waits || self.rows == Rows::Held,
+            records: (said.get(2).and_then(Value::as_str))
+                .and_then(|register| register.chars().next()),
+        }
+    }
+
+    /// Gives each client what changed for it. `events`: those since the last time.
+    fn publish(&mut self, said: &Said, events: &[Value]) {
+        if let Some([panes, current, ..]) = said.as_deref()
+            && let (Some(panes), Some(current)) = (panes.as_array(), current.as_u64())
+        {
+            let number = |entry: &Value| entry.as_array()?.first()?.as_u64();
+            let panes: Vec<_> = panes.iter().filter_map(number).collect();
+            self.screen.adopt(current, &panes);
+        }
+        let mut clients = std::mem::take(&mut self.clients);
+        for client in &mut clients {
+            let pane = self.pane(said, client.pane);
+            match &mut client.has {
+                Has::Nothing => {}
+                Has::Wants => client.give_picture(&self.screen, pane),
+                Has::Picture(view) => {
+                    if let Some(bytes) = view.change(&self.screen, events, pane) {
+                        let at = Place(client.at);
+                        client.at += bytes.len() as u64;
+                        client.stream.output(at, bytes);
+                    }
+                }
+            }
+        }
+        self.clients = clients;
+    }
+
+    fn client(&mut self, stream: &Arc<Stream>) -> Option<&mut Client> {
+        let mut clients = self.clients.iter_mut();
+        clients.find(|client| Arc::ptr_eq(&client.stream, stream))
+    }
+
+    /// The size that a pane must have now, and the area: of the client that used each last.
+    fn room(&self, pane: PaneId) -> Option<EditorRoom> {
+        let mut rooms = (self.clients.iter().rev())
+            .filter_map(|client| Some((client.pane, client.room?)))
+            .peekable();
+        let area = rooms.peek()?.1.area;
+        let (_, EditorRoom { size, .. }) = rooms.find(|(of, _)| *of == pane)?;
+        Some(EditorRoom { size, area })
+    }
+}
+
+impl Client {
+    fn give_picture(&mut self, screen: &Screen, pane: Pane) {
+        let mut view = View::new(self.pane.0);
+        let picture = view.picture(screen, pane);
+        self.has = Has::Picture(view);
+        let cells = |n: usize| u16::try_from(n).ok().and_then(NonZeroU16::new);
+        let grid = pane.grid.and_then(|id| screen.grid(id));
+        let size = grid.and_then(|grid| {
+            let (cols, rows) = (cells(grid.cols())?, cells(grid.rows().len())?);
+            Some(Cells { cols, rows })
+        });
+        // It has no window yet.
+        let one = NonZeroU16::MIN;
+        let Cells { cols, rows } = size.unwrap_or(Cells {
+            cols: one,
+            rows: one,
+        });
+        let size = Size {
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        (self.stream).pictured(Place(self.at), size, false, &picture);
+    }
+}
+
+/// The Neovim of a stream. It keeps no connection open.
+#[derive(Clone)]
+pub struct Viewed(Weak<Shared>);
+
+impl Viewed {
+    fn drawn<R>(&self, act: impl FnOnce(&mut Drawn) -> R) -> Option<R> {
+        let shared = self.0.upgrade()?;
+        let mut drawn = lock(&shared.drawn);
+        Some(act(&mut drawn))
+    }
+
+    /// The stream needs a whole picture now.
+    pub fn give_picture(&self, stream: &Arc<Stream>, said: &Said) {
+        self.drawn(|drawn| {
+            let is_whole = drawn.events.is_empty();
+            if let Some(client) = drawn.client(stream) {
+                client.has = Has::Wants;
+                if is_whole {
+                    drawn.publish(said, &[]);
+                }
+            }
+        });
+    }
+
+    /// The client wants the whole picture again.
+    pub fn again(&self, stream: &Arc<Stream>) {
+        let at = self.drawn(|drawn| drawn.client(stream).map(|client| client.at));
+        if let Some(at) = at.flatten() {
+            stream.miss(Place(at));
+        }
+    }
+
+    /// The client did something, or has a new room. Gives what the pane must have now.
+    pub fn used(&self, stream: &Arc<Stream>, room: Option<EditorRoom>) -> Option<EditorRoom> {
+        self.drawn(|drawn| {
+            let at = (drawn.clients.iter()).position(|one| Arc::ptr_eq(&one.stream, stream))?;
+            let mut client = drawn.clients.remove(at);
+            if room.is_none() {
+                client.clipboard = Gives::Asked;
+            }
+            client.room = room.or(client.room);
+            let (pane, looks) = (client.pane, client.room.is_none());
+            drawn.clients.push(client);
+            // One that only looks changes nothing.
+            if looks { None } else { drawn.room(pane) }
+        })?
+    }
+
+    /// Gives what the pane must have without this client.
+    pub fn leave(&self, stream: &Arc<Stream>) -> Option<EditorRoom> {
+        self.drawn(|drawn| {
+            let pane = drawn.client(stream)?.pane;
+            (drawn.clients).retain(|client| !Arc::ptr_eq(&client.stream, stream));
+            drawn.room(pane)
+        })?
+    }
+
+    pub fn pasted(&self, stream: &Arc<Stream>, paste: u64, text: String) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let Ok(id) = u32::try_from(paste) else {
+            return;
+        };
+        let mut pastes = lock(&shared.pastes);
+        // Only the one that was asked.
+        let is_asked = |asked: &Arc<Stream>| Arc::ptr_eq(asked, stream);
+        if pastes.get(&id).is_some_and(is_asked) {
+            pastes.remove(&id);
+            let text = match text.len() > MOST_COPIED {
+                true => String::new(),
+                false => text,
+            };
+            let _ = shared.out.send(rpc::answer(id, text.into()));
         }
     }
 }

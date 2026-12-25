@@ -1,10 +1,11 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
-use kea_client::{Content, Need, ProgramStatus, Reported, Terminal};
+use kea_client::{Content, Editor, Need, ProgramStatus, Reported, Terminal};
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
+use crate::files::File;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
@@ -46,7 +47,17 @@ pub fn title(content: &Content, agent: Option<&Reported>) -> String {
             name.to_string_lossy().into_owned()
         }
         Content::Empty => crate::choice::NAME.to_owned(),
-        Content::Editor(_) | Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+        Content::Editor(editor) => file(editor),
+        Content::Unknown(_) => "This needs a newer Kea".to_owned(),
+    }
+}
+
+/// The name of the file, without its folder.
+fn file(editor: &Editor) -> String {
+    let path = std::ffi::OsString::from(editor.file.clone());
+    match std::path::Path::new(&path).file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => "No name".to_owned(),
     }
 }
 
@@ -80,13 +91,17 @@ pub enum Sign {
     Terminal,
     Agent,
     Pi,
+    File(File),
 }
 
 impl Sign {
     pub fn of(content: &Content, agent: Option<&Reported>) -> Self {
         match agent.map(|agent| agent.app.as_deref()) {
-            None if matches!(content, Content::Empty) => Self::Empty,
-            None => Self::Terminal,
+            None => match content {
+                Content::Empty => Self::Empty,
+                Content::Editor(editor) => Self::File(File::of(&file(editor))),
+                Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
+            },
             Some(Some("pi")) => Self::Pi,
             Some(_) => Self::Agent,
         }
@@ -120,8 +135,60 @@ impl Sign {
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask.
             Self::Pi => icon(&PI, 12.0),
+            Self::File(file) => icon(file.icon(), 16.0),
         };
         el().size(20.0, 20.0).center().child(sign)
+    }
+}
+
+/// Whether the files that some panes show are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Files {
+    /// They show none.
+    None,
+    Saved,
+    /// At least one has text that would be lost.
+    Unsaved,
+}
+
+/// The dot for [`Files::Unsaved`], and the space before it.
+const UNSAVED: (f32, f32) = (6.0, 8.0);
+
+impl Files {
+    pub fn of<'a>(panes: impl IntoIterator<Item = &'a Content>) -> Files {
+        panes
+            .into_iter()
+            .fold(Files::None, |all, content| match content {
+                Content::Editor(editor) if editor.unsaved => Files::Unsaved,
+                Content::Editor(_) if all == Files::None => Files::Saved,
+                _ => all,
+            })
+    }
+
+    /// The room that it takes after a name.
+    pub fn width(self) -> f32 {
+        match self {
+            Files::None => 0.0,
+            Files::Saved | Files::Unsaved => UNSAVED.0 + UNSAVED.1,
+        }
+    }
+
+    /// What stands after the name. A saved file has the room too, so that the name does not move with a dot.
+    pub fn view(self, theme: &Theme) -> Option<El> {
+        let (size, before) = UNSAVED;
+        let room = el().size(size, size).ml(before);
+        match self {
+            Files::None => None,
+            Files::Saved => Some(room),
+            Files::Unsaved => Some(room.radius(size / 2.0).fill(rgb(theme.quiet))),
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Files::None | Files::Saved => "",
+            Files::Unsaved => ", not saved",
+        }
     }
 }
 

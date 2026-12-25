@@ -20,7 +20,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::ssh::Ssh;
-use crate::stream::{News, Open};
+use crate::stream::{News, Open, Wish};
 use crate::{Error, copy};
 
 pub type Answer<T> = oneshot::Sender<Result<T, Error>>;
@@ -45,6 +45,8 @@ pub struct Listener {
     pub news: mpsc::UnboundedSender<News>,
     /// All input that the server took.
     pub taken: watch::Sender<u64>,
+    /// What an editor wants of the clipboard.
+    pub wishes: mpsc::UnboundedSender<Wish>,
 }
 
 /// The changes that nobody took yet. One and not a list: nobody may ever take it, and the server
@@ -436,6 +438,16 @@ impl Task {
                 bytes,
                 reason,
             } => self.tell(stream, News::InputDropped { bytes, reason }),
+            Event::Copied {
+                stream,
+                register,
+                text,
+            } => self.wish(stream, Wish::Copy { register, text }),
+            Event::PasteWanted {
+                stream,
+                paste,
+                register,
+            } => self.wish(stream, Wish::Paste { paste, register }),
             Event::Over {
                 stream,
                 reason,
@@ -446,6 +458,12 @@ impl Task {
             }
             // That it came is all, or it is from a newer server.
             Event::Alive {} | Event::Unknown => {}
+        }
+    }
+
+    fn wish(&self, stream: StreamId, wish: Wish) {
+        if let Some(listener) = self.streams.get(&stream) {
+            let _ = listener.wishes.send(wish);
         }
     }
 

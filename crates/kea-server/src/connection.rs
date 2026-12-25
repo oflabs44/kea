@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Event, FromClient, PaneName, Piece,
-    RequestId, StreamId, Tell, encode_answer,
+    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, EditorRoom, Event, FromClient,
+    PaneName, Piece, RequestId, StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::Position;
+use kea_protocol::state::{PaneId, Position};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -27,8 +27,11 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
 use crate::commands;
 use crate::core::{Core, Phase, Takes};
+use crate::editor::Editor;
+use crate::engine::Terminal;
 use crate::model::Refusal;
-use crate::streams::{Next, Stream};
+use crate::nvim::Nvim;
+use crate::streams::{Next, Source, Stream};
 
 /// How long a client has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -45,7 +48,7 @@ const MOST_WAITING: usize = 256;
 /// more answer can come on top, and those of the slow commands.
 const MOST_WAITS: usize = 1 << 20;
 
-/// So many terminals can one client show, because each can keep some output for it.
+/// So many panes can one client show, because each can keep some output for it.
 const MOST_STREAMS: usize = 256;
 
 /// What the client gets without asking.
@@ -174,6 +177,13 @@ enum Finished {
     Command(RequestId, Result<Called, Refusal>),
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
+    /// The same for an editor.
+    AttachEditor {
+        id: RequestId,
+        stream: StreamId,
+        room: Option<EditorRoom>,
+        found: Result<(PaneId, Editor, Nvim), Refusal>,
+    },
 }
 
 /// What a client wants to show.
@@ -365,12 +375,19 @@ impl Connection {
                 }),
             };
             let Some(stream) = stream else { continue };
-            match stream.next(&self.core.engine) {
+            match stream.next() {
                 Next::Frame(frame) => {
                     self.streams.typed_had_its_turn = turn == 0;
                     self.write(frame)?;
                     return Ok(None);
                 }
+                Next::Picture(seen) => match &stream.source {
+                    Source::Terminal(terminal) => {
+                        (self.core.engine).show(terminal.clone(), seen, stream.clone());
+                    }
+                    // It wakes this again.
+                    Source::Editor(shows) => shows.give_picture(&stream),
+                },
                 Next::Nothing(until) => {
                     pause = [pause, until].into_iter().flatten().min();
                 }
@@ -412,15 +429,38 @@ impl Connection {
             }
             Tell::Show { stream } => {
                 if let Some(stream) = self.streams.find(stream) {
-                    self.core.streams.show(stream);
+                    match &stream.source {
+                        Source::Terminal(terminal) => self.core.streams.show(terminal, stream),
+                        Source::Editor(shows) => shows.again(stream),
+                    }
                 }
             }
             Tell::Resize { stream, size } => {
                 if let Some(stream) = self.streams.find(stream)
+                    && let Source::Terminal(terminal) = &stream.source
                     && commands::is_possible(size)
                 {
-                    let wanted = self.core.streams.used(stream, Some(size));
-                    self.resize(&stream.clone(), wanted);
+                    let wanted = self.core.streams.used(terminal, stream, Some(size));
+                    self.resize(terminal, wanted);
+                }
+            }
+            Tell::ResizeEditor { stream, room } => {
+                if let Some(stream) = self.streams.find(stream)
+                    && let Source::Editor(shows) = &stream.source
+                    && commands::is_possible_room(room)
+                {
+                    shows.used(stream, Some(room));
+                }
+            }
+            Tell::Pasted {
+                stream,
+                paste,
+                text,
+            } => {
+                if let Some(stream) = self.streams.find(stream)
+                    && let Source::Editor(shows) = &stream.source
+                {
+                    shows.pasted(stream, paste, text);
                 }
             }
             Tell::Detach { stream } => self.detach(stream),
@@ -437,17 +477,20 @@ impl Connection {
             return;
         }
         self.streams.typed = Some(stream.id);
+        let terminal = match &stream.source {
+            Source::Terminal(terminal) => terminal,
+            Source::Editor(shows) => return shows.types(&stream, &bytes),
+        };
         // The size first, so that the program answers the key in it.
-        let wanted = self.core.streams.used(&stream, None);
-        self.resize(&stream, wanted);
-        match self.core.link(&stream.terminal.0) {
-            Some(link) => link.types(bytes, stream),
+        let wanted = self.core.streams.used(terminal, &stream, None);
+        self.resize(terminal, wanted);
+        match self.core.link(&terminal.0) {
+            Some(link) => link.types(terminal.1, bytes, stream.clone()),
             None => stream.passed(bytes.len(), Some(Reason::NoWorker)),
         }
     }
 
-    fn resize(&self, stream: &Stream, wanted: Option<Size>) {
-        let (worker, program) = &stream.terminal;
+    fn resize(&self, (worker, program): &Terminal, wanted: Option<Size>) {
         if let Some(size) = wanted
             && let Some(link) = self.core.link(worker)
         {
@@ -457,8 +500,13 @@ impl Connection {
 
     fn detach(&mut self, id: StreamId) {
         if let Some(stream) = self.streams.take(id) {
-            let wanted = self.core.streams.detach(&stream);
-            self.resize(&stream, wanted);
+            match &stream.source {
+                Source::Terminal(terminal) => {
+                    let wanted = self.core.streams.detach(terminal, &stream);
+                    self.resize(terminal, wanted);
+                }
+                Source::Editor(shows) => shows.leave(&stream),
+            }
         }
     }
 
@@ -477,25 +525,44 @@ impl Connection {
         } = attach;
         let (terminal, ended) = commands::to_show(&self.core, &pane, from.as_deref())?;
         let wake = self.streams.wake.clone();
-        let stream = Arc::new(Stream::new(stream, terminal, size, wake));
-        let wanted = self.core.streams.attach(&stream, ended)?;
-        self.resize(&stream, wanted);
+        let source = Source::Terminal(terminal.clone());
+        let stream = Arc::new(Stream::new(stream, source, size, wake));
+        let wanted = self.core.streams.attach(&terminal, &stream, ended)?;
+        self.resize(&terminal, wanted);
         self.streams.turns.push_back(stream);
         Ok(Done {})
     }
 
+    fn attach_editor(
+        &mut self,
+        stream: StreamId,
+        room: Option<EditorRoom>,
+        (pane, editor, nvim): (PaneId, Editor, Nvim),
+    ) -> Done {
+        let source = Source::Editor(editor.shows(&nvim, pane));
+        let wake = self.streams.wake.clone();
+        let stream = Arc::new(Stream::new(stream, source, None, wake));
+        nvim.show(stream.clone(), pane, room);
+        if let Source::Editor(shows) = &stream.source {
+            shows.used(&stream, None);
+        }
+        self.streams.turns.push_back(stream);
+        Done {}
+    }
+
     /// Whether a stream with this number can begin.
-    fn can_attach(&mut self, stream: StreamId, size: Option<Size>) -> Result<(), Refusal> {
+    /// `fits`: whether a pane can have the size that it gave.
+    fn can_attach(&mut self, stream: StreamId, fits: bool) -> Result<(), Refusal> {
         let refuse = |reason, why: &str| Err(Refusal::new(reason, why));
         if self.streams.last >= Some(stream) {
             let why = "the number of a new stream must be higher than all before";
             return refuse(Reason::InvalidParams, why);
         }
-        if !size.is_none_or(commands::is_possible) {
-            return refuse(Reason::InvalidParams, "a terminal cannot have this size");
+        if !fits {
+            return refuse(Reason::InvalidParams, "a pane cannot have this size");
         }
         if self.streams.turns.len() >= MOST_STREAMS {
-            return refuse(Reason::NoRoom, "one client can show at most 256 terminals");
+            return refuse(Reason::NoRoom, "one client can show at most 256 panes");
         }
         self.streams.last = Some(stream);
         Ok(())
@@ -510,9 +577,19 @@ impl Connection {
                 let attached = match self.stage {
                     Stage::Talks => found.and_then(|()| self.attach(attach)),
                     // Nobody would take its output.
-                    Stage::OnlyListens | Stage::Closes => {
-                        Err(Refusal::new(Reason::Stopped, "the connection ends"))
-                    }
+                    Stage::OnlyListens | Stage::Closes => Err(connection_ends()),
+                };
+                self.done(id, attached)
+            }
+            Finished::AttachEditor {
+                id,
+                stream,
+                room,
+                found,
+            } => {
+                let attached = match self.stage {
+                    Stage::Talks => found.map(|found| self.attach_editor(stream, room, found)),
+                    Stage::OnlyListens | Stage::Closes => Err(connection_ends()),
                 };
                 self.done(id, attached)
             }
@@ -565,7 +642,9 @@ impl Connection {
                 size,
                 from,
             } => {
-                if let Err(refusal) = self.can_attach(stream, size) {
+                if let Err(refusal) =
+                    self.can_attach(stream, size.is_none_or(commands::is_possible))
+                {
                     return self.done(id, Err::<Done, _>(refusal));
                 }
                 let tell = self.slow.tell.clone();
@@ -579,6 +658,25 @@ impl Connection {
                         from,
                     };
                     let _ = tell.send(Finished::Attach(id, attach, found)).await;
+                });
+                Ok(())
+            }
+            Ask::AttachEditor { stream, pane, room } => {
+                let fits = room.is_none_or(commands::is_possible_room);
+                if let Err(refusal) = self.can_attach(stream, fits) {
+                    return self.done(id, Err::<Done, _>(refusal));
+                }
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let found = commands::editor_to_show(&core, &pane).await;
+                    let attach = Finished::AttachEditor {
+                        id,
+                        stream,
+                        room,
+                        found,
+                    };
+                    let _ = tell.send(attach).await;
                 });
                 Ok(())
             }
@@ -652,6 +750,10 @@ async fn next(
         }
         *heard = true;
     }
+}
+
+fn connection_ends() -> Refusal {
+    Refusal::new(Reason::Stopped, "the connection ends")
 }
 
 fn refused_hello(refused: Refused<RequestId>) -> io::Error {
