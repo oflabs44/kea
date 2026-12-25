@@ -18,6 +18,7 @@ mod own;
 mod pick;
 mod pictures;
 mod remote;
+mod restart;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;

@@ -126,6 +126,14 @@ impl Place {
     }
 }
 
+/// A Neovim, as its panes have it.
+pub struct Neovim {
+    pub state: Life,
+    pub worker: Option<WorkerId>,
+    /// At least one.
+    pub panes: Vec<(PaneId, Editor)>,
+}
+
 /// Cheap to copy, because only the projects that change are copied whole.
 #[derive(Clone)]
 pub struct Model {
@@ -385,7 +393,7 @@ impl Model {
                 Ok(None)
             }
             (Some(Life::Ending), _) => Ok(Some(id)),
-            (Some(Life::Starting | Life::Running { .. } | Life::Ended(_)), Some(worker)) => {
+            (Some(_), Some(worker)) => {
                 self.usable(worker)?;
                 self.set(id, Life::Ending);
                 Ok(Some(id))
@@ -415,8 +423,12 @@ impl Model {
             Content::Editor(editor) => Some(editor),
             Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
         });
-        let lives =
-            |editor: &&Editor| matches!(editor.state, Life::Starting | Life::Running { .. });
+        let lives = |editor: &&Editor| match editor.state {
+            Life::Starting | Life::Running { .. } => true,
+            // It comes back, and opens this file too.
+            Life::Restarting { .. } | Life::StartingAgain => true,
+            Life::Ended(_) | Life::Ending | Life::Lost => false,
+        };
         Ok(editors
             .find(|editor| editor.root.as_ref() == root && lives(editor))
             .cloned())
@@ -588,6 +600,88 @@ impl Model {
         self.find_shown(id).map(drop)
     }
 
+    /// The panes of a Neovim, whatever worker it has. Not there: no pane has it.
+    pub fn neovim(&self, program: ProgramId) -> Option<Neovim> {
+        let all = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let of_it = |pane: &Pane| match &pane.content {
+            Content::Editor(editor) if editor.program == program => Some((pane.id, editor.clone())),
+            _ => None,
+        };
+        let panes: Vec<_> = all.filter_map(of_it).collect();
+        let (first, editor) = panes.first()?;
+        let project = &self.projects[self.find(*first).ok()?.0.project()];
+        Some(Neovim {
+            state: editor.state,
+            worker: project.worker.clone(),
+            panes,
+        })
+    }
+
+    /// Every Neovim that is in this state.
+    pub fn neovims_that(&self, are: impl Fn(Life) -> bool) -> Vec<ProgramId> {
+        let all = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let programs = all.filter_map(|pane| match &pane.content {
+            Content::Editor(editor) if are(editor.state) => Some(editor.program),
+            _ => None,
+        });
+        programs.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// A Neovim that runs is to restart, and its panes open again at these places. `process`: the one that somebody asked
+    /// for these. False: it does not run any more, such as when somebody else restarts it.
+    pub fn restarts(
+        &mut self,
+        program: ProgramId,
+        process: u32,
+        places: &BTreeMap<PaneId, At>,
+    ) -> bool {
+        let Some(Neovim {
+            state: Life::Running { pid },
+            panes,
+            ..
+        }) = self.neovim(program)
+        else {
+            return false;
+        };
+        if pid != process {
+            return false;
+        }
+        for (id, _) in &panes {
+            self.change_editor(*id, |editor| {
+                let at = places.get(id);
+                if editor.window == Window::Open {
+                    editor.window = Window::Opening {
+                        line: at.map(|(line, _)| *line),
+                        column: at.map(|(_, column)| *column),
+                    };
+                }
+            });
+        }
+        self.set(panes[0].0, Life::Restarting { pid });
+        true
+    }
+
+    /// The restart did not work: the old one stays, or no new one started.
+    pub fn restarts_not(&mut self, program: ProgramId) {
+        match self.neovim(program) {
+            Some(Neovim {
+                state: Life::Restarting { pid },
+                panes,
+                ..
+            }) => {
+                self.set(panes[0].0, Life::Running { pid });
+            }
+            Some(Neovim {
+                state: Life::StartingAgain,
+                panes,
+                ..
+            }) => {
+                self.set(panes[0].0, Life::Lost);
+            }
+            _ => {}
+        }
+    }
+
     /// Every Neovim that runs.
     pub fn neovims(&self) -> BTreeSet<(WorkerId, ProgramId)> {
         let mut found = BTreeSet::new();
@@ -596,8 +690,9 @@ impl Model {
                 continue;
             };
             for pane in self.panes_in(at) {
+                // One that is to restart must first say what it has.
                 if let Content::Editor(editor) = &pane.content
-                    && let Life::Running { .. } = editor.state
+                    && let Life::Running { .. } | Life::Restarting { .. } = editor.state
                 {
                     found.insert((worker.clone(), editor.program));
                 }
@@ -633,6 +728,10 @@ impl Model {
             return;
         }
         for (id, editor) in self.editors(worker, program) {
+            // What the next one opens is settled.
+            if let Life::Restarting { .. } = editor.state {
+                continue;
+            }
             match (shown.get(&id), editor.window) {
                 (Some((shown, unsaved)), _) => {
                     self.change_editor(id, |editor| {
@@ -753,6 +852,14 @@ impl Model {
         refuse(Reason::NoWorker, why)
     }
 
+    /// The server starts the program of this pane. In a restart, the next server must know that it is one.
+    fn starts(&mut self, pane: PaneId) {
+        let restarts = |pane: &Pane| matches!(&pane.content, Content::Editor(editor) if editor.state == Life::StartingAgain);
+        if !self.find(pane).is_ok_and(|(_, pane)| restarts(pane)) {
+            self.set(pane, Life::Starting);
+        }
+    }
+
     /// Gives a pane whose program will start the worker for it: the one of the project, or a new
     /// one with this ID.
     pub fn worker_for(&mut self, pane: PaneId, new: WorkerId) -> Result<WorkerId, Refusal> {
@@ -760,10 +867,10 @@ impl Model {
         if let Some(worker) = &self.projects[at].worker {
             self.usable(worker)?;
             let worker = worker.clone();
-            self.set(pane, Life::Starting);
+            self.starts(pane);
             return Ok(worker);
         }
-        self.set(pane, Life::Starting);
+        self.starts(pane);
         let project = Arc::make_mut(&mut self.projects[at]);
         project.worker = Some(new.clone());
         self.workers.push(Worker {
@@ -830,6 +937,8 @@ impl Model {
                 .position(|other| id_of(other) == Some(program));
             match (place.map(|place| others.remove(place)), state) {
                 (Some(_), Life::Ending) => ending.push(program),
+                // Whoever restarts it goes on with that.
+                (Some(_), Life::Restarting { .. }) => {}
                 (Some(Listed::Program(found)), _) => {
                     self.set(pane, life_of(&found));
                     if let Life::Ended(exit) = life_of(&found)
@@ -937,7 +1046,9 @@ impl Model {
     }
 
     pub fn program_started(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
-        if let Some((pane, Life::Starting | Life::Lost)) = self.terminal(worker, program) {
+        if let Some((pane, Life::Starting | Life::Lost | Life::StartingAgain)) =
+            self.terminal(worker, program)
+        {
             self.set(pane, Life::Running { pid });
         }
     }
@@ -945,7 +1056,7 @@ impl Model {
     /// `true`: nobody needs what is left of it, so the worker can forget it.
     pub fn program_ended(&mut self, worker: &WorkerId, program: ProgramId, exit: Exit) -> bool {
         match self.terminal(worker, program) {
-            Some((_, Life::Ending)) => {}
+            Some((_, Life::Ending | Life::Restarting { .. })) => {}
             Some((pane, _)) => {
                 self.set(pane, Life::Ended(exit));
                 return self.neovim_ended(pane, exit);
@@ -1096,6 +1207,9 @@ impl Model {
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
         if let Some((pane, state)) = self.terminal(worker, program) {
+            if let Life::Restarting { .. } = state {
+                return self.set(pane, Life::StartingAgain);
+            }
             // The pane of a Neovim that did not end by itself says so until somebody closes it.
             if !(matches!(state, Life::Ended(_)) && self.is_editor(pane)) {
                 self.remove_all(pane);
@@ -1144,7 +1258,8 @@ impl Model {
             Life::Starting | Life::Running { .. } => self.set(pane, Life::Lost),
             // Nothing is left to end.
             Life::Ending => self.remove_all(pane),
-            Life::Ended(_) | Life::Lost => {}
+            Life::Restarting { .. } => self.set(pane, Life::StartingAgain),
+            Life::Ended(_) | Life::Lost | Life::StartingAgain => {}
         }
     }
 
@@ -1437,7 +1552,8 @@ pub enum Closed {
 fn has_status(state: Life) -> bool {
     match state {
         Life::Starting | Life::Running { .. } | Life::Ending => true,
-        Life::Ended(_) | Life::Lost => false,
+        // Only a Neovim restarts, and it has none.
+        Life::Ended(_) | Life::Lost | Life::Restarting { .. } | Life::StartingAgain => false,
     }
 }
 

@@ -642,6 +642,16 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 
+**`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
+
+**`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again.
+
+- **All or nothing.** It is refused, and nothing ends, when one of them has text that is not saved (`unsaved`, and the message names the files), waits for a key or an answer, is not in Normal mode, or runs a program in a terminal of its own. A buffer whose file is gone from the disk counts as not saved. No argument goes around that.
+- **Neovim looks once more itself,** in the same step in which it ends. One that began to end and hangs is killed after 10 seconds. So is one at once that never showed a file, because its setup hangs: it has nothing to lose.
+- **The Neovim keeps its ID** as a `program`, and its panes their numbers. A stream of an editor pane ends with the reason `restarting`: attach again, and the answer comes when there is a picture.
+- **Two at the same time** are one restart for each Neovim.
+- **A server that dies in the middle** leaves the state on the disk, and the next one goes on. The panes then come back at their lines, but not at the same scroll position.
+
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
 
 - **One text has at most 64 KiB.** Then `cut` is true, `last` is the last line that is there, and a notice says "cut here". Whole lines, but for one line that is longer than that.
@@ -782,7 +792,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | Part | `share`, `layout` |
 | Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, `{"editor":…}`, and [others later](#choices-that-can-grow) |
 | Terminal | `program`: its ID on the link to the worker, `command`, `state`, `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out, and `screen`: [what is wrong with its screen](#when-the-terminal-engine-crashes), left out when nothing is |
-| Editor | `program`: the ID of its Neovim, which other panes can have too, `command`: its path, `root`, optional: the folder of the project that it is for, `state`: of the Neovim, as for a terminal, `file`, `unsaved`, optional: `true` while that file has text that is not saved, and `window`: `{"opening":{"line":…}}` or `"open"` |
+| Editor | `program`: the ID of its Neovim, which other panes can have too, `command`: its path, `root`, optional: the folder of the project that it is for, `state`: of the Neovim, as for a terminal, or `{"restarting":{"pid":…}}` (it is to end, and another one starts for the same panes) and then `"starting_again"`, `file`, `unsaved`, optional: `true` while that file has text that is not saved, and `window`: `{"opening":{"line":…}}` or `"open"` |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share`, and `stale`, optional |
 
 - **The `state` of a terminal** is `"starting"`, `{"running":{"pid":…}}`, `{"ended":…}` (as in [the states of a program](#the-states-of-a-program)), `"ending"` (somebody ended the pane, and it goes when nothing is left), or `"lost"` (its worker is gone, and nobody saw the end). It is what the server last knew. If the worker can confirm it is in the state of the worker. The arguments are not in it, because they can hold secrets.
@@ -910,7 +920,7 @@ The output has the questions that a program asks its terminal, such as the place
 - **The command line is `kea_command`**, for a client that says in `draws` that it draws it: `[sign, prompt, in_command, text, at, pending, list, matches, has_more, before]`, whole each time it changes, and `[]` when it closes. `sign` is `:`, `/`, `?`, or `=` (after `Ctrl+R =`; `in_command`: over a command). `at` is the place of the cursor in the bytes of `text`. `pending` is the sign of a key that Neovim waits for, such as `"`. `list` is nil or `[source, all, before, chosen, rows]`: what can take the place of the text, from the `completion` of Neovim, `files` when those are names of files (a folder has a `/` at its end), or the `history`, at most 50 rows around the chosen one. `matches` is how many places have what one searches. It comes only when a person sees it: a mapping that types a whole command sends nothing. Its keys go to the pane as all others.
   `before`, the last value, has the lines before it of a command that takes several, such as `:function`.
 - **What Neovim says and asks is `kea_notes`, `kea_question`, and `kea_foot`**, for a client that says in `draws` that it draws `messages`. Each comes whole when it changed.
-  - `kea_notes`: the last 3 notes of this pane, the newest at the end, each `[number, level, text, times, hidden]`. `level` is `progress` (it stays until it is done, and its number is 0), `info`, `warning`, or `error`. `number` grows with each new note, and `times` counts the same one in a row. `hidden` is the number of a buffer with unsaved text that no pane shows, or nil: `["show", buffer]` brings it back. It comes at most 10 times a second, and a client that comes new gets no note that is older than 10 seconds. The server decides what is a note at all: `shows` in `crates/kea-nvim/src/talk.rs` is the one table.
+  - `kea_notes`: the last 3 notes of this pane, the newest at the end, each `[number, level, text, times, offer]`. `level` is `progress` (it stays until it is done, and its number is 0), `info`, `warning`, or `error`. `number` grows with each new note, and `times` counts the same one in a row. `offer` is what the person can do about it, or nil: the number of a buffer with unsaved text that no pane shows (`["show", buffer]` brings it back), or `"restart"` after a change of the setup (`["restart"]`). It comes at most 10 times a second, and a client that comes new gets no note that is older than 10 seconds. The server decides what is a note at all: `shows` in `crates/kea-nvim/src/talk.rs` is the one table.
   - `kea_question`: `[number, says, kind, …]`, or `[]` when none is open. `choice` and `replace` (`:s///c`) have `[[label, key], …]` and the place of the first choice. `text` and `secret` have the text and the place of the cursor in its bytes. The letters of a secret never leave Neovim: its text is only `*`.
   - `kea_foot`: `[keys, found]`, the keys of a command that is not whole, and nil or `[this, all]` for the match of a search.
   - **Such a client answers a question with choices only by `answer`.** The server drops its keys while one is open: somebody typed them before they saw it.
@@ -935,6 +945,7 @@ The output has the questions that a program asks its terminal, such as the place
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
 | `["answer", number, choice]` | The answer to the question with this number: the place of a choice from 0, or nil for none of them (Esc). Another question gets nothing. |
 | `["messages"]` | Shows the last messages as a list |
+| `["restart"]` | Restarts all editors. With text that is not saved, the person gets a question first |
 | `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
@@ -1074,6 +1085,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 117 | `time_limit` | What the client waited for did not come in the time that it gave |
 | 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
 | 119 | `no_editor` | The pane has no editor, or no editor has the file |
+| 120 | `restarting` | The Neovim of this pane restarts. Ask for the pane again |
 
 ### Choices that can grow
 

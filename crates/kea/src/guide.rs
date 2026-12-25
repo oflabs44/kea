@@ -218,8 +218,7 @@ Kea is a development environment: projects have tabs, and tabs have panes with
 terminals and editors. You can do there all that a person can, with commands.
 {place}
 Call it as {KEA}. A plain 'kea' can be another one. Where that variable is not set,
-use 'kea'.
-Without a pane, a command that needs one takes yours.
+use 'kea'. Without a pane, a command that needs one takes yours.
 
 "
     );
@@ -258,6 +257,14 @@ check, or ask again with '--timeout 60s'.
         }
         false => "",
     };
+    let setup = match (commands.iter()).any(|command| command.name == "editor.restart") {
+        true => {
+            "\
+- Editor setup: ~/.config/kea-$KEA_PROFILE/nvim/init.lua, then 'editor restart'.
+"
+        }
+        false => "",
+    };
     text += &format!(
         "
 {sees}{knows}Rules:
@@ -265,7 +272,7 @@ check, or ask again with '--timeout 60s'.
   what an editor asks: that is for the person. Do it only when you are asked to.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use
   it only when you are asked to. A pane number is then one of that machine.
-
+{setup}
 All commands. '{KEA} <command> --help' explains one, and '--json' after a command
 gives its result as JSON:
 "
