@@ -8,7 +8,9 @@ use kea_client::{
     Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, StateCopy,
     Stream,
 };
-use kea_protocol::client::{Ask, Event, FromServer, RequestId, StreamId, Tell, WINDOW};
+use kea_protocol::client::{
+    Ask, EARLIER_BYTES, EARLIER_ROWS, Event, FromServer, RequestId, StreamId, Tell, WINDOW,
+};
 use kea_protocol::client::{encode_input, encode_output};
 #[cfg(target_os = "linux")]
 use kea_protocol::frame;
@@ -305,6 +307,90 @@ fn what_cannot_be_shown_is_refused() {
                 Ok(_) => panic!("{pane:?} is shown"),
             }
         }
+    });
+}
+
+// ---- The rows before the picture ----
+
+/// All rows before the picture that the stream has now, in parts, as a client puts them together.
+pub async fn earlier(view: &View) -> Vec<String> {
+    let (before, mut parts) = (view.output.before(), Vec::new());
+    loop {
+        let part = before.next(view.begins as u64, parts.len() as u64).await;
+        let part = part.unwrap();
+        assert!(part.rows <= EARLIER_ROWS && part.output.len() <= EARLIER_BYTES);
+        if part.rows > 0 {
+            let mut screen = Screen::new(part.cols.get(), 1).unwrap();
+            screen.write(part.output.as_bytes());
+            let shown = screen.shown(usize::MAX, Wrapped::Rows).unwrap();
+            parts.push([shown.before.unwrap(), shown.screen].concat());
+            assert_eq!(parts.last().unwrap().len() as u64, part.rows);
+        }
+        if part.more == 0 {
+            return parts.into_iter().rev().flatten().collect();
+        }
+    }
+}
+
+pub fn numbers(range: std::ops::RangeInclusive<u32>) -> Vec<String> {
+    range.map(|n| n.to_string()).collect()
+}
+
+#[test]
+fn a_client_gets_the_rows_from_before_its_picture_in_parts() {
+    let (home, server) = home();
+    // More after the picture, then `clear`, and a full-screen program.
+    let script = r#"wait() { until [ -e "$0$1" ]; do sleep 0.02; done; }
+        seq 5000; wait more; seq 5001 5100; wait clear; printf '\033[H\033[2J\033[3Jcleared\n'
+        seq 300; printf '\033[?1049hfull'; wait leave; printf '\033[?1049l'; echo left; sleep 1000"#;
+    let pane = tab(&home, script);
+    shows(&home, pane, "5000");
+    let go = |name: &str| fs::write(home.path.join(name), "").unwrap();
+    // The next server has them from the worker.
+    drop(server);
+    let _server = home.serve();
+    block_on(async {
+        let connection = open(&home).await;
+        let mut view = View::attach(&connection, pane, None).await;
+        view.shows("5000").await;
+        // The screen has 23 of them, and the empty row of the cursor.
+        let all = earlier(&view).await;
+        assert!(all == numbers(1..=4977), "{} rows", all.len());
+        go("more");
+        view.shows("5100").await;
+        assert_eq!(earlier(&view).await.len(), 4977, "the same picture");
+
+        // Never more than asked, whatever a client asks for.
+        let before = view.output.before();
+        let first = before.next(1, 0).await.unwrap();
+        assert_eq!(first.rows + first.more, 4977);
+        let second = before.next(1, 1).await.unwrap();
+        assert_eq!(second.rows + second.more, first.more);
+        assert_eq!(before.next(1, 0).await.unwrap(), first, "it can ask again");
+        for (picture, part) in [(0, 0), (2, 0), (u64::MAX, 0), (1, 2), (1, u64::MAX)] {
+            let refused = before.next(picture, part).await;
+            assert!(matches!(refused, Err(Error::Refused(r)) if r.reason == Reason::NoScreen));
+        }
+
+        go("clear");
+        view.shows("full").await;
+        // The program covers them, also for a client that comes now.
+        let mut late = View::attach(&connection, pane, None).await;
+        late.shows("full").await;
+        assert!(late.output.before().next(1, 0).await.is_err());
+        go("leave");
+        view.shows("left").await;
+        assert!(earlier(&view).await.is_empty(), "they are cleared");
+        // It needs a picture without that program.
+        late.shows("left").await;
+        late.output.show();
+        while late.begins < 2 {
+            late.next().await;
+        }
+        let rows = earlier(&late).await;
+        assert_eq!(rows[..2], ["cleared", "1"]);
+        late.shows("left").await;
+        assert_eq!([rows, late.rows()].concat().len(), 302);
     });
 }
 

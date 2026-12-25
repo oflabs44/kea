@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use kea_protocol::client::{EditorRoom, Register, StreamId, TELL_AFTER, Tell, WINDOW};
+use kea_protocol::client::{
+    Ask, EARLIER_ROWS, Earlier, EditorRoom, Register, StreamId, TELL_AFTER, Tell, WINDOW,
+};
 use kea_protocol::rpc::Reason;
 use kea_protocol::worker::{Exit, Size};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::Error;
-use crate::task::{Job, Shared};
+use crate::task::{self, Job, Shared};
 
 /// Nothing goes between the two halves, so one can wait while the other works. The stream ends when
 /// both are dropped.
@@ -107,6 +109,38 @@ pub struct Output {
     told: u64,
 }
 
+/// Asks for the rows of a terminal from before a picture.
+pub struct Before {
+    open: Arc<Open>,
+    shared: Arc<Shared>,
+}
+
+impl Before {
+    /// Asks for the whole screen again.
+    pub fn show(&self) {
+        let stream = self.open.id;
+        let _ = (self.open.jobs).send(Job::Tell(Tell::Show { stream }));
+    }
+
+    /// One part. `picture`: the number of a [`News::Screen`] of this stream, from 1. `part`: how many parts of it
+    /// came before this one.
+    pub async fn next(&self, picture: u64, part: u64) -> Result<Earlier, Error> {
+        let ask = Ask::Earlier {
+            stream: self.open.id,
+            picture,
+            part,
+            rows: EARLIER_ROWS,
+        };
+        let (answer, answered) = oneshot::channel();
+        let _ = self.open.jobs.send(Job::Ask(ask, answer));
+        task::read(
+            answered
+                .await
+                .unwrap_or_else(|_| Err(self.shared.ended()))?,
+        )
+    }
+}
+
 pub struct Input {
     open: Arc<Open>,
     sent: u64,
@@ -155,6 +189,19 @@ impl EditorStream {
 }
 
 impl Output {
+    pub fn before(&self) -> Before {
+        Before {
+            open: self.open.clone(),
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// Asks for the whole screen again.
+    pub fn show(&self) {
+        let stream = self.open.id;
+        let _ = (self.open.jobs).send(Job::Tell(Tell::Show { stream }));
+    }
+
     /// The next news. Whoever asks for it is done with the output before, so the server can send
     /// more. It can be dropped at any moment without losing anything.
     pub async fn next(&mut self) -> Result<News, Error> {
@@ -230,11 +277,5 @@ impl Input {
     pub fn resize(&self, size: Size) {
         let stream = self.open.id;
         let _ = (self.open.jobs).send(Job::Tell(Tell::Resize { stream, size }));
-    }
-
-    /// Asks for the whole screen again.
-    pub fn show(&self) {
-        let stream = self.open.id;
-        let _ = (self.open.jobs).send(Job::Tell(Tell::Show { stream }));
     }
 }

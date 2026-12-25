@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, EditorRoom, Event, FromClient,
+    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Earlier, EditorRoom, Event, FromClient,
     PaneName, Piece, RequestId, StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
@@ -177,6 +177,7 @@ enum Finished {
     Command(RequestId, Result<Called, Refusal>),
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
+    Earlier(RequestId, Result<Earlier, Refusal>),
     /// The same for an editor.
     AttachEditor {
         id: RequestId,
@@ -573,6 +574,7 @@ impl Connection {
     fn finish(&mut self, finished: Finished) -> io::Result<()> {
         match finished {
             Finished::Command(id, called) => self.done(id, called),
+            Finished::Earlier(id, earlier) => self.done(id, earlier),
             Finished::Attach(id, attach, found) => {
                 let attached = match self.stage {
                     Stage::Talks => found.and_then(|()| self.attach(attach)),
@@ -658,6 +660,21 @@ impl Connection {
                         from,
                     };
                     let _ = tell.send(Finished::Attach(id, attach, found)).await;
+                });
+                Ok(())
+            }
+            Ask::Earlier {
+                stream,
+                picture,
+                part,
+                rows,
+            } => {
+                let stream = self.streams.find(stream).cloned();
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let earlier = commands::earlier(&core, stream, picture, part, rows).await;
+                    let _ = tell.send(Finished::Earlier(id, earlier)).await;
                 });
                 Ok(())
             }

@@ -195,16 +195,33 @@ impl View {
     }
 
     /// Gives each row that changed since the last call, with its number from the top.
-    pub fn changed(&mut self, mut row: impl FnMut(u16, &[Cell])) -> Result<(), Error> {
+    pub fn changed(&mut self, row: impl FnMut(u16, &[Cell])) -> Result<(), Error> {
+        self.each(false, row)
+    }
+
+    /// Gives every row.
+    pub fn all(&mut self, row: impl FnMut(u16, &[Cell])) -> Result<(), Error> {
+        self.each(true, row)
+    }
+
+    fn each(&mut self, all: bool, mut row: impl FnMut(u16, &[Cell])) -> Result<(), Error> {
         // SAFETY: ROW_ITERATOR fills the iterator that it gets, and the state does not change
         // while the iterator is used.
         check("ghostty_render_state_get", unsafe {
             let to = (&raw mut self.rows).cast();
             ffi::ghostty_render_state_get(self.state, ffi::RenderStateData::ROW_ITERATOR, to)
         })?;
-        let (mut cells, mut y) = (Vec::new(), 0);
+        let (mut cells, mut y, mut next) = (Vec::new(), 0, 0);
         // SAFETY: The iterator was filled above, and the pointer to write to is valid.
-        while unsafe { ffi::ghostty_render_state_row_iterator_next_dirty(self.rows, &raw mut y) } {
+        while unsafe {
+            match all {
+                true => ffi::ghostty_render_state_row_iterator_next(self.rows),
+                false => ffi::ghostty_render_state_row_iterator_next_dirty(self.rows, &raw mut y),
+            }
+        } {
+            if all {
+                (y, next) = (next, next + 1);
+            }
             // SAFETY: The iterator is on a row, and CELLS fills the cells that it gets.
             check("ghostty_render_state_row_get", unsafe {
                 let to = (&raw mut self.cells).cast();
