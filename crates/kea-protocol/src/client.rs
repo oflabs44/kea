@@ -221,8 +221,8 @@ pub struct Earlier {
     pub output: String,
     /// How many older ones the server has.
     pub more: u64,
-    /// The line of the last one goes on in the row below it. An older server does not say it.
-    #[serde(default)]
+    /// The line of the last one goes on in the row below it. An older server never says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes_on: bool,
 }
 
