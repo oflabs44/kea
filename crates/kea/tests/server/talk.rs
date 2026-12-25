@@ -259,6 +259,19 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
             answer(&mut window, &open, None).await;
             assert_eq!(editors.lua(&pane, "Said"), "0");
 
+            // A letter that is no answer changes nothing, also when a person or an agent presses it often.
+            window
+                .command("lua Said = vim.fn.confirm('Which\\none?', '&Keep\\n&Take\\n&Compare', 1)")
+                .await;
+            let open = asks(&mut window, "Which\none?").await;
+            sleep(Duration::from_millis(500)).await;
+            window.press(&["j", "x", "down", "j"]).await;
+            let _ = (editors.home).kea(&["pane", "press", &pane, "j"]);
+            window.settle().await;
+            assert_eq!(window.screen().question(), Some(open.clone()));
+            answer(&mut window, &open, Some(1)).await;
+            assert_eq!(editors.lua(&pane, "Said"), "2");
+
             // A list of rows, and a text.
             window
                 .command("lua Said = vim.fn.inputlist({'Which one?', '1. red', '2. blue'})")

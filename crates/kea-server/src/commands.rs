@@ -46,6 +46,12 @@ use crate::{editor, ending, engine, environment, file, servers, shell};
 pub fn all() -> Registry {
     let mut all = Registry::default();
     all.add("project.new", "Make a project", project_new);
+    all.add(
+        "project.open",
+        "Go to the project that has a folder, or make one with the name of the folder. It has a tab then: \
+         a new one has an empty pane",
+        project_open,
+    );
     all.add("project.list", "Show every project", project_list);
     all.add(
         "project.show",
@@ -146,6 +152,11 @@ pub fn all() -> Registry {
         "Find the lines with a text in the files of a project, in the order of `pick files`. Small letters \
          also find large ones",
         pick_text,
+    );
+    all.add_wait(
+        "pick.folders",
+        "Show the folders in a folder, such as to open one as a project",
+        pick_folders,
     );
     all.add_wait(
         "pick.preview",
@@ -300,6 +311,18 @@ fields! {
     struct NewProject {
         /// The new project
         project: ProjectId,
+    }
+
+    struct ProjectOpen {
+        /// The folder. The server does not check that it exists
+        folder: Text,
+    }
+
+    struct OpenedProject {
+        /// The first project with this folder, or a new one. When another project has the name of the folder, it gets a number: `shop 2`
+        project: ProjectId,
+        /// Its first tab
+        tab: TabId,
     }
 
     struct Projects {
@@ -681,6 +704,22 @@ enum PreviewOf {
 }
 
 fields! {
+    struct FoldersIn {
+        /// The folder to look in, as a whole path. Without it: the home folder of the server
+        folder: Option<Text>,
+        /// Also those with a dot at the front
+        all: Option<bool>,
+    }
+
+    struct FoundFolders {
+        /// The whole path of the folder that they are in
+        folder: Text,
+        /// The folders, by their names, and links to folders. `text`: its name. `file`: its whole path
+        rows: Vec<PickRow>,
+        /// There can be more: it stopped at a limit (5,000 folders, 1 second), or a link leads to a disk that does not answer
+        cut: bool,
+    }
+
     struct PreviewIn {
         /// The file, as a whole path
         file: Text,
@@ -1223,6 +1262,22 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
     pick(&core, pick::Source::Text, args).await
 }
 
+async fn pick_folders(core: Arc<Core>, args: FoldersIn) -> Result<Answer<FoundFolders>, Refusal> {
+    let folder = args.folder.map_or("~".into(), OsString::from);
+    let all = args.all.unwrap_or(false);
+    let found = pick::folders::of(folder.into(), &core.home, all).await?;
+    let mut notices = Vec::new();
+    if found.is_cut {
+        notices.push("it stopped at a limit, so there can be more".to_owned());
+    }
+    let result = FoundFolders {
+        folder: found.folder.into_os_string().into(),
+        rows: found.rows,
+        cut: found.is_cut,
+    };
+    Ok(Answer { result, notices })
+}
+
 /// The file and the line of a preview.
 fn place_of(args: PreviewIn) -> Result<(PathBuf, u64), Refusal> {
     let file = PathBuf::from(OsString::from(args.file));
@@ -1724,6 +1779,30 @@ fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusa
     let folders = args.folder.into_iter().collect();
     let project = draft.model.new_project(args.name, folders);
     Ok(NewProject { project })
+}
+
+fn project_open(draft: &mut Draft, args: ProjectOpen) -> Result<OpenedProject, Refusal> {
+    let path = |folder: &Text| PathBuf::from(OsString::from(folder.clone()));
+    // Without a `/` at its end.
+    let own: PathBuf = path(&args.folder).components().collect();
+    let folder = Text::from(own.clone().into_os_string());
+    let mut projects = draft.model.projects.iter();
+    let found = projects.find(|project| project.folders.iter().any(|folder| path(folder) == own));
+    let (project, tab) = match found {
+        Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
+        None => {
+            let name = draft.model.name_for(&own);
+            (draft.model.new_project(name, vec![folder.clone()]), None)
+        }
+    };
+    let tab = match tab {
+        Some(tab) => tab,
+        None => {
+            let project = ProjectRef::Id(project);
+            draft.model.new_tab(&project, None, folder, None)?.0
+        }
+    };
+    Ok(OpenedProject { project, tab })
 }
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {

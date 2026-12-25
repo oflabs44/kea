@@ -493,3 +493,37 @@ fn a_file_that_is_read_again_leaves_the_person_where_they_are() {
         assert!(editors.text("a.pull").contains("\nXline 70\n"));
     });
 }
+
+#[test]
+fn a_language_server_that_does_not_start_says_why_once() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        for name in ["one.broken", "two.broken"] {
+            editors.file(name, "a\n");
+        }
+        let pane = editors.edit("shop/one.broken", &[]);
+        let setup = editors.file(
+            "broken.lua",
+            r#"Told = {}
+            local tells = kea_kept.notify
+            kea_kept.notify = function(text, ...) table.insert(Told, text) return tells(text, ...) end
+            vim.filetype.add({ extension = { broken = 'broken' } })
+            vim.lsp.config('broken', { filetypes = { 'broken' }, cmd = { 'sh', '-c',
+              'echo "No \\"version\\" is set" >&2; echo more >&2; exit 1' } })
+            vim.lsp.enable('broken')
+            return 1"#,
+        );
+        editors.lua(&pane, &format!("dofile('{}')", setup.display()));
+        editors.lua(&pane, "vim.cmd('edit') or 1");
+        eventually("what is wrong", || editors.lua(&pane, "#Told") == "1");
+        editors.lua(&pane, "vim.cmd('edit two.broken') or 1");
+        thread::sleep(Duration::from_millis(700));
+        let says = editors.lua(&pane, "table.concat(Told, '|')");
+        assert!(
+            says.contains("The language server broken does not start: No \"version\" is set")
+                && !says.contains('|')
+                && !says.contains("more"),
+            "{says}"
+        );
+    });
+}

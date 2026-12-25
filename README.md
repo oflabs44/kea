@@ -25,7 +25,8 @@ To try the server, start it, and use it from a second terminal. It keeps its sta
 ```sh
 mise exec -- cargo run -p kea -- serve
 mise exec -- cargo run -p kea -- --help             # with every command of the server
-mise exec -- cargo run -p kea -- project new shop --folder .
+mise exec -- cargo run -p kea -- project open .      # makes a project of this folder, or goes to it
+mise exec -- cargo run -p kea -- project new shop   # one without a folder
 mise exec -- cargo run -p kea -- tab new shop
 mise exec -- cargo run -p kea -- project list
 mise exec -- cargo run -p kea -- project show shop
@@ -34,7 +35,7 @@ mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 
 The editor has its own Neovim setup and does not touch yours. [The setup of the editor](docs/editor-setup.md) says where it is and what Kea sets. [The settings of the window](docs/settings.md) lists fonts, sizes, the cursor, and more. To try it with nothing from before, use another profile for the server and each command, such as `KEA_PROFILE=apart`.
 
-The window shows the projects, their tabs, and the panes of one tab. It begins with the first tab, or with the one that has the pane whose number you give. The server must run.
+The window shows the projects, their tabs, and the panes of one tab. It begins with the first tab, or with the one that has the pane whose number you give. The server must run. Without a project, it has one row: Enter or a click opens a folder. The command panel has the same as "Open a folder as a project".
 
 ```sh
 mise exec -- cargo run --release -p kea-app -- 3
