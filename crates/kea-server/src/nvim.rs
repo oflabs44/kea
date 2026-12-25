@@ -149,7 +149,7 @@ enum Has {
     Nothing,
     /// It gets a picture as soon as there is a whole one.
     Wants,
-    Picture(View),
+    Picture(Box<View>),
 }
 
 /// The requests that wait for their answer.
@@ -721,7 +721,7 @@ impl Client {
     fn give_picture(&mut self, screen: &Screen, pane: Pane) {
         let mut view = View::new(self.pane.0, self.draws_command);
         let picture = view.picture(screen, pane);
-        self.has = Has::Picture(view);
+        self.has = Has::Picture(Box::new(view));
         let cells = |n: usize| u16::try_from(n).ok().and_then(NonZeroU16::new);
         let grid = pane.grid.and_then(|id| screen.grid(id));
         let size = grid.and_then(|grid| {

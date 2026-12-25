@@ -156,6 +156,8 @@ fn a_command_line_is_data_and_stays_the_work_of_neovim() {
             })
             .await;
             until_closed(&mut window).await;
+            // One that nobody ran leaves no pattern, which would light up its matches.
+            assert_eq!(editors.lua(&pane, "vim.fn.getreg('/')"), "");
 
             // A register, and an expression over the command.
             window.press(&[":", "ctrl+r"]).await;

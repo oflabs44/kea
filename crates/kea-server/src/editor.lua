@@ -1049,6 +1049,11 @@ local function complete()
   if line ~= 'waits' or vim.fn.getcmdtype() ~= ':' or typed == '' or recalls[pressed] then
     return
   end
+  -- In the pattern of a `:s` there is nothing to offer, and to ask for it there would leave the matches of the live
+  -- preview lit after `Esc`.
+  if vim.fn.getcmdcompltype() == '' then
+    return
+  end
   -- The programs of `:!` can be in many folders, and to read them takes too long for each key.
   if vim.startswith(vim.o.wildmode, 'noselect') and not typed:find('^[^%a]*!') then
     vim.fn.wildtrigger()
