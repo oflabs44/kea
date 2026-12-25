@@ -300,6 +300,16 @@ fn a_picked_file_takes_the_editor_or_the_empty_pane_of_the_tab() {
             shown["file"].as_str().unwrap().ends_with("shop/a.txt") && shown["unsaved"] == true
         });
 
+        // The same text by a link to it, also when a key of before waits for one more.
+        std::os::unix::fs::symlink("a.txt", home.path.join("shop/link.txt")).unwrap();
+        editors.press(&pane, &["i", "ctrl+r"]);
+        assert_eq!(pick("shop/link.txt", &["--line", "1"]), pane);
+        let shown = show(&pane);
+        assert_eq!(
+            (&shown["mode"], &shown["unsaved"]),
+            (&json!("normal"), &json!(true))
+        );
+
         // A repository can have such a name, and its second line is no command.
         let odd = "shop/x\nlet g:ran = 1";
         fs::write(home.path.join(odd), "odd\n").unwrap();

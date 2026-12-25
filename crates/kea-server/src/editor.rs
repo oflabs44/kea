@@ -1419,8 +1419,9 @@ impl Editor {
                 );
             }
             Typed::File { file, at } => {
-                // As a key, because only a key ends Insert mode or a selection.
-                feed.keys("<C-\\><C-n>");
+                // As a key, because only a key ends Insert mode or a selection. Twice, because a command that waits
+                // for its last letter, such as Ctrl+R, takes the first one.
+                feed.keys("<C-\\><C-n><C-\\><C-n>");
                 empty(&nvim, feed).await?;
                 let args = vec![path(file), line_of(at), column_of(at)];
                 nvim.lua("turn_to", args).await.or_else(refused)?;

@@ -427,9 +427,15 @@ function M.turn_to(file, line, column)
   vim.cmd("normal! m'")
   local win = api.nvim_get_current_win()
   if name_of(win) ~= file then
-    -- Never as one string: the second line of a file name would run as a command.
-    plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { hide = true } })
-    local buf = api.nvim_get_current_buf()
+    -- A link can lead to a text that is open and not saved. To read it again would lose that, so Neovim refuses it.
+    local buf = vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
+    if buf and is_unsaved(buf) then
+      api.nvim_win_set_buf(win, buf)
+    else
+      -- Never as one string: the second line of a file name would run as a command.
+      plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { hide = true } })
+    end
+    buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
   end
   if line ~= vim.NIL then
