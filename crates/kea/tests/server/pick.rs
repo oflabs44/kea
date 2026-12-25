@@ -291,6 +291,15 @@ fn a_line_is_shown_around_its_match() {
 }
 
 #[test]
+fn a_text_that_ends_with_a_space_finds_the_end_of_a_line() {
+    let (home, _) = shop(&[("a", "one word \nword two\nword\n")]);
+    let _server = home.serve();
+    let picked = pick(&home, &["text", "word ", "--folder", "shop"]);
+    assert_eq!(texts(&picked), ["one word ", "word two"]);
+    assert_eq!(marked(&picked), "word ");
+}
+
+#[test]
 fn the_first_lines_come_and_not_the_fastest() {
     let (home, folder) = shop(&[]);
     for at in 0..300 {
@@ -423,6 +432,24 @@ fn a_window_gets_the_rows_that_it_shows() {
     );
 }
 
+/// The list of a picker can be old.
+#[test]
+fn a_file_that_became_a_link_shows_nothing_from_outside() {
+    let (home, folder) = shop(&[("a", "word"), ("b", "word")]);
+    fs::write(home.path.join("outside"), "word of somebody else").unwrap();
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut client = server.client();
+    open(&mut client, PickSource::Text).unwrap();
+    query(&mut client, 1, "word", 0, 5);
+    assert_eq!(result(&mut client, 1).total, 2);
+    fs::remove_file(folder.join("a")).unwrap();
+    symlink("../outside", folder.join("a")).unwrap();
+    query(&mut client, 2, "wor", 0, 5);
+    let picked = result(&mut client, 2);
+    assert_eq!((picked.total, names(&picked)), (1, vec!["word"]));
+}
+
 #[test]
 fn a_folder_that_is_gone_is_named_and_a_long_name_leaves_rows_out() {
     let (home, folder) = shop(&[]);
@@ -517,6 +544,36 @@ fn a_new_letter_a_close_and_a_lost_client_stop_the_search() {
     kea.kill().unwrap();
     kea.wait().unwrap();
     ends("a stopped command");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn many_searches_at_once_share_their_threads() {
+    use crate::client::eventually;
+
+    let (home, folder) = shop(&[]);
+    slow_files(&folder);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let mut clients: Vec<_> = (0..20)
+        .map(|_| {
+            let mut client = server.client();
+            open(&mut client, PickSource::Text).unwrap();
+            client
+        })
+        .collect();
+    for client in &mut clients {
+        query(client, 1, "nothing has this", 0, 5);
+    }
+    // All of them search: one thread that waits, and at least one that reads.
+    eventually("they search", || searching(&server) >= 40);
+    let most = (0..20).map(|_| {
+        thread::sleep(Duration::from_millis(10));
+        searching(&server)
+    });
+    // Without a limit for all, a machine with 24 cores has 13 for each.
+    let most = most.max().unwrap();
+    assert!(most <= 60, "{most}");
 }
 
 #[test]

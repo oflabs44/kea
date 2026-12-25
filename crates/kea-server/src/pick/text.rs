@@ -16,7 +16,8 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 
 use super::names::File;
-use super::{Stop, harmless, join, lock, path, threads};
+use super::{Stop, harmless, join, lock, path};
+use crate::sys;
 
 /// After so many lines, the search stops: nobody reads them all.
 const MOST_LINES: usize = 5_000;
@@ -97,13 +98,14 @@ pub fn search(
     let end = AtomicUsize::new(files.len());
     let was_late = AtomicBool::new(false);
     // Each thread is done with all files before this.
-    let at: Vec<_> = (0..threads()).map(|_| AtomicUsize::new(0)).collect();
+    let at: Vec<_> = (0..stop.threads()).map(|_| AtomicUsize::new(0)).collect();
     thread::scope(|scope| {
         let (runs, all_ended) = mpsc::channel::<()>();
         for at in &at {
             let runs = runs.clone();
             let (found, next, end, was_late, matcher) = (&found, &next, &end, &was_late, &matcher);
             scope.spawn(move || {
+                sys::be_nice();
                 let mut searcher = SearcherBuilder::new()
                     .binary_detection(BinaryDetection::quit(0))
                     .heap_limit(Some(LONGEST_LINE))
@@ -156,10 +158,10 @@ fn in_file(searcher: &mut Searcher, matcher: &RegexMatcher, path: &Path, stop: &
         matcher,
         lines: Vec::new(),
     };
-    // It can be a pipe by now, and nobody writes to it.
+    // It can be a pipe by now, and nobody writes to it, or a link to a file outside.
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path);
     if let Ok(file) = file {
         // After an error in the middle, the lines before it count.
@@ -200,8 +202,10 @@ impl Sink for Found<'_> {
 
 /// The part of a line around its first match.
 fn show(matcher: &RegexMatcher, number: u64, line: &[u8]) -> Option<Line> {
-    let line = line.trim_ascii_end();
-    let first = matcher.find(line).ok()??.start();
+    // The text can end with a space, and the line with it.
+    let first = matcher.find(line).ok()??;
+    let line = &line[..line.trim_ascii_end().len().max(first.end())];
+    let first = first.start();
     let indent = line.len() - line.trim_ascii_start().len();
     let chars = |part: &[u8]| String::from_utf8_lossy(part).chars().count();
     // Without the indent, and without what is far before the match.

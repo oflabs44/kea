@@ -89,7 +89,7 @@ It is the folder `pick` in `kea-server`, and no new crate, because only the serv
 
 - **One thread for each open picker,** which nobody waits for. It lists the files, answers the last query, and ends when the picker is closed or its client is gone. A client has one picker, so it needs no number for it.
 - **A search looks at one number to know if it is still wanted,** after each file, each part of the names, and each 8 KB of a file's text. So a new letter, a close, and the time limit all stop it in the same way, also inside a very large file.
-- **Half of the cores, at a low priority.** The trial had only the first half of this rule. With 20 searches at once, that was not enough: see below.
+- **Half of the cores for all open pickers together, at a low priority.** At first each search had half of the cores for itself. With 20 at once, that was 287 threads: see below.
 - **The rows of a text search never move.** They show only files before which every file is done. Else a line could go down just as somebody presses Enter.
 - **The open files come first.** The server knows the files in the editor panes, and in which pane somebody typed last. It does not know files that were closed, so those have no place of their own.
 - **Memory goes back to the system** when a picker closes. Each search has new threads, and glibc keeps what a thread had.
@@ -132,6 +132,16 @@ While other agents kept the PC about a quarter busy, a letter took up to 2 ms in
 
 **Memory** of the whole server: 9 MB at its start, about 35 after pickers in the small tree, and 80 in the big one. After 20 at once in the big tree it was 850 MB at most, and then 157. Without giving it back, 592 stayed.
 
+**The review, on the same day,** let all open pickers share the threads that one had before. The same measurement with 250 keys for each number, a busier PC for the second program, once each:
+
+| Searches at once | Threads for each: median, p95, most; threads; most memory | Shared (built) |
+| --- | --- | --- |
+| 1 | 0.30, 0.46, 0.7; 15; 170 MB | 0.22, 0.38, 0.6; 13; 83 MB |
+| 5 | 0.54, 2.35, 13.9; 75; 340 MB | 0.24, 0.39, 0.5; 20; 266 MB |
+| 20 | 0.47, 3.84, 11.5; 287; 774 MB | 0.27, 0.58, 3.7; 56; 639 MB |
+
+What is left of the memory is mostly a list of files for each picker. A queue for searches would be no simpler, and one folder that does not answer would hold up all others.
+
 ## What it costs
 
 - Three settings of our own must stay right: no points for case, the shorter path first, and one typing error for each four letters. A test with the queries above guards them.
@@ -142,7 +152,8 @@ While other agents kept the PC about a quarter busy, a letter took up to 2 ms in
 
 ## Not checked
 
-- macOS: there, a low priority is a class of the first thread, and the threads that it starts may not get it.
-- A file system that is not in the cache, and a network drive. One that does not answer keeps the thread of its picker until it does; a command gives up after 25 seconds.
+- macOS at run time. There a new thread does not get the class of the one that starts it (Apple's `sys/qos.h`), so our own threads each ask for the low one. Those of `ignore` and `frizbee` keep the usual one.
+- A file system that is not in the cache, and a network drive. One that does not answer keeps the thread and the place of its picker until it does, also after a close; a command gives up after 25 seconds, and a window hears nothing. After 32 of them, no picker opens.
 - Typing over a slow link: there is no window yet.
-- The `unsafe` code of `frizbee`, and the reports in the repositories.
+- The `unsafe` code of `frizbee`, line by line. A minute of odd names and queries (920,000 rounds, each name between two pages that nobody may read) read nothing outside. In 22 rounds it named a letter after the end of a name, which `in_name` leaves out.
+- The reports in the repositories.

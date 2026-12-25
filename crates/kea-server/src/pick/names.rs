@@ -14,7 +14,7 @@ use frizbee::{Config, Match, Matcher, Pattern, Scoring};
 use ignore::{WalkBuilder, WalkState};
 use kea_protocol::text::Text;
 
-use super::{Listing, Stop, harmless, join, lock, path, threads};
+use super::{Listing, Stop, harmless, join, lock, path};
 
 /// More files than any project has. A list of them takes about 100 MB.
 const MOST_FILES: usize = 500_000;
@@ -74,6 +74,7 @@ pub struct Listed {
 pub fn list(
     folders: &[Folder],
     all: bool,
+    threads: usize,
     stops: impl Fn() -> bool + Sync,
     found: &Mutex<Vec<Listed>>,
 ) -> Listing {
@@ -86,7 +87,7 @@ pub fn list(
             .filter(|other| *other != folder.real)
             .collect();
         walk.standard_filters(!all)
-            .threads(threads())
+            .threads(threads)
             .filter_entry(move |entry| {
                 entry.file_name() != ".git" && !others.iter().any(|other| other == entry.path())
             });
@@ -166,6 +167,12 @@ impl<'a> List<'a> {
         let mut open = HashMap::new();
         for (place, file) in open_files.iter().enumerate() {
             let file = path(file);
+            // One of another project can be on a disk that does not answer, so nobody asks that disk.
+            let is_here =
+                |folder: &Folder| file.starts_with(&folder.given) || file.starts_with(&folder.real);
+            if !folders.iter().any(is_here) {
+                continue;
+            }
             let file = fs::canonicalize(&file).unwrap_or(file);
             for (at, folder) in folders.iter().enumerate() {
                 if let Ok(below) = file.strip_prefix(&folder.real) {
@@ -243,7 +250,7 @@ pub fn search(files: &[File], query: &str, stop: &Stop) -> Option<Vec<Match>> {
         if stop.is_old() {
             return None;
         }
-        let mut found = matcher.match_list_parallel(part, threads());
+        let mut found = matcher.match_list_parallel(part, stop.threads());
         for one in &mut found {
             one.index += (at * PART) as u32;
         }

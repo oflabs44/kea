@@ -32,10 +32,12 @@ const TIME: Duration = Duration::from_secs(10);
 /// A window sees the first rows of a long list after this time, then after twice as long, and so on.
 const FIRST_LOOK: Duration = Duration::from_millis(10);
 
-/// The threads of one search: half of the cores, so that the terminals have the others.
-fn threads() -> usize {
+/// The threads of one search: all open pickers share half of the cores, so that the terminals have the
+/// others, and many searches at once do not take the memory of many threads each.
+fn threads(places: &Semaphore) -> usize {
     let cores = thread::available_parallelism().map_or(2, |cores| cores.get());
-    (cores / 2).clamp(1, 12)
+    let open = MOST_OPEN - places.available_permits();
+    ((cores / 2).min(12) / open.max(1)).max(1)
 }
 
 /// Where rows come from. A new source is a new line here, and what makes its rows.
@@ -73,6 +75,8 @@ struct Desk {
     answer: Mutex<Option<Picked>>,
     /// The client has an answer to take.
     wake: Arc<Notify>,
+    /// Of all pickers of the server.
+    places: Arc<Semaphore>,
 }
 
 const CLOSED: u64 = u64::MAX;
@@ -105,6 +109,10 @@ struct Stop<'a> {
 }
 
 impl Stop<'_> {
+    fn threads(&self) -> usize {
+        threads(&self.desk.places)
+    }
+
     /// Nobody wants the result any more.
     fn is_old(&self) -> bool {
         self.desk.turn.load(SeqCst) != self.turn
@@ -137,6 +145,7 @@ impl Pick {
             turn: AtomicU64::new(0),
             answer: Mutex::new(None),
             wake,
+            places: places.clone(),
         });
         let own = desk.clone();
         let thread = thread::Builder::new().name("pick".to_owned());
@@ -180,7 +189,6 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The thread of a picker. `_place` is given back when really nothing of it runs any more.
 fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
-    // The threads of the search get this from here.
     sys::be_nice();
     if catch_unwind(AssertUnwindSafe(|| search(desk, wanted))).is_err() {
         let number = match &lock(&desk.now).asked {
@@ -208,9 +216,10 @@ fn search(desk: &Desk, wanted: &Wanted) {
     let found = Mutex::new(Vec::new());
     thread::scope(|scope| {
         scope.spawn(|| {
+            sys::be_nice();
             let until = Instant::now() + TIME;
             let stops = || desk.turn.load(SeqCst) == CLOSED || Instant::now() >= until;
-            let list = || names::list(&folders, wanted.all, stops, &found);
+            let list = || names::list(&folders, wanted.all, threads(&desk.places), stops, &found);
             let listing = catch_unwind(AssertUnwindSafe(list)).unwrap_or(Listing::Cut);
             lock(&desk.now).listing = listing;
             desk.changed.notify_all();

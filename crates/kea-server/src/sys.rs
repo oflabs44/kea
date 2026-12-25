@@ -178,7 +178,8 @@ fn setsid() -> i32 {
     unsafe { libc::setsid() }
 }
 
-/// Lets this thread, and those that it starts, work only when no other one has something to do.
+/// Lets this thread work only when no other one has something to do. On Linux, those that it starts get this
+/// from it. On macOS they do not (`sys/qos.h`), so each one says it itself.
 pub fn be_nice() {
     // An error only means that it stays as it was.
     #[cfg(target_os = "linux")]
