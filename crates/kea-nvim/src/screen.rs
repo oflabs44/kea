@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rmpv::Value;
 
+use crate::field;
+
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
 /// and what is beyond this has no cells: they would take all the memory of the server.
 const MOST: (usize, usize) = (1000, 500);
@@ -302,6 +304,26 @@ impl Screen {
     pub fn message_rows(&self) -> Option<&Messages> {
         let height = self.grids.get(&WHOLE)?.cells.len();
         self.messages.as_ref().filter(|at| at.row < height)
+    }
+
+    /// Neovim shows a message that is longer than the rows for it, and waits for any key. Then the last row only says
+    /// so, in the language of Neovim.
+    pub fn is_long_message(&self) -> bool {
+        let is_question = |cell: &Cell| {
+            let info = self.highlight(cell.highlight).map(|(_, info)| info);
+            let mut items = info.and_then(Value::as_array).into_iter().flatten();
+            items.any(|item| field(item, "hi_name").and_then(Value::as_str) == Some("Question"))
+        };
+        let Some(messages) = self.message_rows() else {
+            return false;
+        };
+        let height = self.grids.get(&WHOLE).map_or(0, |whole| whole.cells.len());
+        let last = (self.grids.get(&messages.grid))
+            .and_then(|grid| grid.cells.get((height - messages.row).checked_sub(1)?));
+        // A question has the mode of the command line.
+        !self.mode.0.starts_with("cmdline")
+            && self.cursor.grid == messages.grid
+            && last.and_then(|row| row.first()).is_some_and(is_question)
     }
 
     /// The grid of a window. Neovim can say it before it draws there.
@@ -615,6 +637,43 @@ impl Float {
 }
 
 impl Grid {
+    /// These rows in `cols` columns: what does not fit into one goes on in the next. `at`: the row and the column of
+    /// the cursor in them, which comes back as where it is then.
+    pub fn wrap(rows: &[&[Cell]], cols: usize, at: (usize, usize)) -> (Grid, (usize, usize)) {
+        let cols = cols.max(2);
+        let mut grid = Grid {
+            cols,
+            cells: Vec::new(),
+        };
+        let mut cursor = (rows.len(), 0);
+        for (y, row) in rows.iter().enumerate() {
+            let is_text = |cell: &Cell| cell.text != " ";
+            let mut end = row.iter().rposition(is_text).map_or(0, |last| last + 1);
+            if y == at.0 {
+                end = end.max(at.1 + 1).min(row.len());
+            }
+            let mut from = 0;
+            loop {
+                let mut to = (from + cols).min(end);
+                // Not between the halves of a wide character.
+                if to < end && row[to].text.is_empty() {
+                    to -= 1;
+                }
+                if y == at.0 && (from..to.max(from + 1)).contains(&at.1) {
+                    cursor = (grid.cells.len(), at.1 - from);
+                }
+                let mut cells = row[from..to].to_vec();
+                cells.resize_with(cols, Cell::blank);
+                grid.cells.push(cells);
+                from = to;
+                if from >= end {
+                    break;
+                }
+            }
+        }
+        (grid, cursor)
+    }
+
     pub fn cols(&self) -> usize {
         self.cols
     }

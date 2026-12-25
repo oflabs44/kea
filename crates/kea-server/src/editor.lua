@@ -212,7 +212,7 @@ api.nvim_set_decoration_provider(api.nvim_create_namespace('kea_folds'), {
 -- gets a copy of what it resolves to: it looks the same in Neovim, and arrives by its own name. From Kea v1
 -- (`src/chrome.lua`).
 local own_names = vim.split(
-  'Macro StorageClass Character SpecialComment SpecialKey Tag @attribute @character @constructor @constructor.lua '
+  'Question Macro StorageClass Character SpecialComment SpecialKey Tag @attribute @character @constructor @constructor.lua '
     .. '@function.builtin @type.builtin @module.builtin @variable.builtin @punctuation.special @string.special.url '
     .. '@tag @tag.builtin @tag.delimiter @markup @markup.quote @markup.raw @markup.link '
     .. 'DiagnosticSignError DiagnosticSignWarn DiagnosticSignInfo DiagnosticSignHint '

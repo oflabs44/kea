@@ -379,6 +379,16 @@ impl Nvim {
         Ok(matches!(name, Some("r" | "rm")))
     }
 
+    /// Whether it shows a message that is longer than its rows, and any key ends that. While it shows only a part of
+    /// one, the keys go through it (`rm`).
+    pub async fn shows_long_message(&self) -> Result<bool, Trouble> {
+        if !self.screen(Screen::is_long_message) {
+            return Ok(false);
+        }
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        Ok(field(&mode, "mode").and_then(Value::as_str) == Some("r"))
+    }
+
     /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
     pub async fn asks(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;

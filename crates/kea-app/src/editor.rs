@@ -101,6 +101,8 @@ struct Drawn {
     messages: Messages,
     foot: Foot,
     cursor: Option<At>,
+    /// Where it was last in the text of the pane.
+    home: Option<At>,
     keys: Keys,
     mode: Mode,
     /// The line and the column of the cursor, from 1.
@@ -132,12 +134,14 @@ impl Messages {
         }
     }
 
-    /// `has_cursor`: somebody types a command in it, or answers a question.
-    fn of(sheet: Sheet, has_cursor: bool) -> Messages {
+    /// `has_cursor`: somebody types a command in it, or answers a question. `is_long`: it is a message of some rows,
+    /// and nothing else.
+    fn of(sheet: Sheet, has_cursor: bool, is_long: bool) -> Messages {
         match () {
+            () if is_long => Self::Says(sheet),
             () if has_cursor => Self::Asks(sheet),
             () if is_no_message(&sheet.text()) => Self::Nothing,
-            // Only a question makes it larger.
+            // Else only a question makes it larger.
             () if sheet.rows.len() > 1 => Self::Asks(sheet),
             () => Self::Says(sheet),
         }
@@ -376,7 +380,12 @@ impl Editor {
                 &scrolled,
                 slides.then_some((now, cell(theme.text).1)),
             );
-            drawn.take(screen, theme);
+            drawn.take(
+                screen,
+                theme,
+                self.room
+                    .map(|room| (room.size.cols.get().into(), room.size.rows.get().into())),
+            );
         }
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
@@ -626,11 +635,16 @@ impl Editor {
         if let Some(sheet) = messages.sheet().filter(|_| shows_messages) {
             let from = (ROOM[3] - MARGIN, 8.0);
             let height = sheet.rows.len() as f32 * shows.cell.1 + 2.0 * from.1;
+            let own = own.filter(|own| {
+                let is_narrow = f32::from(sheet.cols) * shows.cell.0 <= own.w;
+                is_narrow && layout::TITLE + height + 2.0 * MARGIN <= own.h
+            });
+            let pane = own.unwrap_or(area);
             let own = own.zip(*lowest);
             let place = Rect {
-                x: area.x + MARGIN,
-                y: message_top(height, own, area, shows.cell.1),
-                w: area.w - 2.0 * MARGIN,
+                x: pane.x + MARGIN,
+                y: message_top(height, own, pane, shows.cell.1).max(0.0),
+                w: pane.w - 2.0 * MARGIN,
                 h: height,
             };
             let view = card(place, theme).children(sheet.view(
@@ -670,7 +684,7 @@ fn card(place: Rect, theme: &Theme) -> El {
         .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
 }
 
-/// Where the card of messages begins: at the bottom of the tab, or at the top of the pane when it would hide the
+/// Where the card of messages begins: at the bottom of the pane, or at the top of the pane when it would hide the
 /// line with the cursor. Neovim does not know that the card is there, and scrolls what it finds to a row under it.
 /// `own`: the pane, and the last row where that line can be.
 fn message_top(height: f32, own: Option<(Rect, usize)>, area: Rect, row: f32) -> f32 {
@@ -779,7 +793,8 @@ impl Drawn {
         }
     }
 
-    fn take(&mut self, screen: &Screen, theme: &Theme) {
+    /// `size`: the columns and rows of the pane.
+    fn take(&mut self, screen: &Screen, theme: &Theme, size: Option<(usize, usize)>) {
         let pane = screen.pane();
         let own = pane.grid.and_then(|id| Some((id, screen.grid(id)?)));
         let floats = match pane.is_current {
@@ -822,11 +837,23 @@ impl Drawn {
             old.extend(self.floats.drain(..).map(|float| float.sheet));
         }
         self.looks = looks;
+        let is_long = screen.is_long_message();
         self.cursor = cursor(screen);
+        match own {
+            // It waits at the end of the message, which Kea does not say.
+            _ if is_long => self.cursor = self.home.filter(|at| Some(at.grid) == pane.grid),
+            _ => {
+                self.home = self
+                    .cursor
+                    .filter(|at| Some(at.grid) == pane.grid)
+                    .or(self.home)
+            }
+        }
+        let on_line = self.cursor;
         let mut sheet = |id, grid: &Grid, count, has_ring| {
             let at = old.iter().position(|sheet| sheet.grid == id);
             let old = at.map(|at| old.swap_remove(at));
-            let this = self.cursor.filter(|cursor| cursor.grid == id);
+            let this = on_line.filter(|cursor| cursor.grid == id);
             let this = this.map(|cursor| usize::from(cursor.row));
             let folds = screen.folds(id);
             Sheet::new(
@@ -844,7 +871,13 @@ impl Drawn {
 
         self.body = match own {
             Some((id, grid)) => Body::Text(sheet(id, grid, grid.rows().len(), false)),
-            None if pane.waits => Body::Waits(screen.messages().join("\n")),
+            None if pane.waits => {
+                let mut says = screen.messages();
+                if is_long {
+                    says.pop();
+                }
+                Body::Waits(says.join("\n"))
+            }
             None => Body::Nothing,
         };
         let on = screen.cursor().grid;
@@ -853,32 +886,53 @@ impl Drawn {
             ..Foot::default()
         };
         self.messages = match messages {
+            // It says it in the pane.
+            Some(_) if matches!(self.body, Body::Waits(_)) => Messages::Nothing,
             Some((id, grid, count)) => {
-                let has_cursor = on == id || screen.mode().starts_with("cmdline");
-                let mut sheet = sheet(id, grid, count, false);
-                if let ([row], false) = (&mut sheet.rows[..], has_cursor) {
-                    let end = message(&row.from);
+                let has_cursor = !is_long && (on == id || screen.mode().starts_with("cmdline"));
+                let count = if is_long { count - 1 } else { count };
+                let rows = grid.rows().iter().take(count);
+                let mut rows: Vec<&[screen::Cell]> = rows.map(Vec::as_slice).collect();
+                if let ([row], false, false) = (&mut rows[..], has_cursor, is_long) {
+                    let end = message(row);
                     let text = |cells: &[screen::Cell]| {
                         cells
                             .iter()
                             .map(|cell| cell.text.as_str())
                             .collect::<String>()
                     };
-                    self.foot.found = found(&text(&row.from[..end]));
-                    let rest = text(&row.from[end..]);
+                    self.foot.found = found(&text(&row[..end]));
+                    let rest = text(&row[end..]);
                     let keys = rest.get(..11).unwrap_or(&rest).trim();
                     // With a selection, Neovim has its size there.
                     let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
                     if !(selects && keys.bytes().all(is_size)) {
                         self.foot.keys = keys.to_owned();
                     }
-                    row.cells[end..]
-                        .iter_mut()
-                        .for_each(|cell| cell.text.clear());
+                    *row = &row[..end];
                 }
+                let at = self.cursor.filter(|at| at.grid == id);
+                let mut at = at.map_or((count, 0), |at| (at.row.into(), at.col.into()));
+                // Neovim begins a question with an empty row.
+                let is_empty = |row: &[screen::Cell]| row.iter().all(|cell| cell.text == " ");
+                while rows.len() > 1 && at.0 > 0 && is_empty(rows[0]) {
+                    rows.remove(0);
+                    at.0 -= 1;
+                }
+                // Neovim has the width of the whole tab for it, and the card has that of the pane. What is too long for
+                // the pane then stays as it is, and lies over the tab.
+                let in_pane = size.map(|(cols, most)| (Grid::wrap(&rows, cols, at), most));
+                let (grid, at) = match in_pane {
+                    Some((wrapped, most)) if wrapped.0.rows().len() < most => wrapped,
+                    _ => Grid::wrap(&rows, grid.cols(), at),
+                };
+                if let Some(cursor) = self.cursor.as_mut().filter(|cursor| cursor.grid == id) {
+                    (cursor.row, cursor.col) = (at.0 as u16, at.1 as u16);
+                }
+                let sheet = sheet(id, &grid, grid.rows().len(), false);
                 match self.foot.found {
                     Some(_) => Messages::Nothing,
-                    None => Messages::of(sheet, has_cursor),
+                    None => Messages::of(sheet, has_cursor, is_long),
                 }
             }
             None => Messages::Nothing,
@@ -900,6 +954,8 @@ impl Drawn {
             })
             .collect();
         self.keys = match pane.is_current {
+            // The next key ends the message, and then does its own work.
+            true if is_long => Keys::To(KeysGoTo::Pane),
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
         };
@@ -1325,7 +1381,7 @@ mod tests {
             }
         };
         let shows = |says, has_cursor| {
-            let mut messages = Messages::of(sheet(says), has_cursor);
+            let mut messages = Messages::of(sheet(says), has_cursor, false);
             messages.sheet().map(|sheet| sheet.text())
         };
         assert_eq!(shows(":w", true).as_deref(), Some(":w"));
@@ -1361,7 +1417,7 @@ mod tests {
     fn only_the_pane_with_the_keys_of_its_neovim_draws_what_floats() {
         for (is_current, count) in [(true, 1), (false, 0)] {
             let mut drawn = Drawn::default();
-            drawn.take(&screen(10, is_current), &Theme::default());
+            drawn.take(&screen(10, is_current), &Theme::default(), None);
             assert_eq!(drawn.floats.len(), count);
         }
     }
@@ -1376,7 +1432,7 @@ mod tests {
         };
         let top = |line| {
             let mut drawn = Drawn::default();
-            drawn.take(&screen(line, true), &Theme::default());
+            drawn.take(&screen(line, true), &Theme::default(), None);
             message_top(36.0, drawn.lowest.map(|lowest| (area, lowest)), area, 20.0)
         };
         // Of the four rows, it covers the last two.

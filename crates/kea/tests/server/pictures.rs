@@ -847,3 +847,50 @@ fn a_fold_and_a_diff_have_no_text_of_neovim() {
         });
     }
 }
+
+/// Neovim asks for a key after a message of some rows. The key also does its own work.
+#[test]
+fn a_key_after_a_long_message_is_not_lost() {
+    for folder in neovims() {
+        let editors = with_floats(&folder);
+        fs::write(editors.home.path.join("shop/a.txt"), "one\ntwo\nthree\n").unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, None).await;
+            let line = |screen: &Screen| {
+                let own = screen.pane().grid;
+                (own == Some(screen.cursor().grid)).then(|| screen.cursor().row)
+            };
+            window.command("lua print('a\\nb\\nc')").await;
+            window.until("the message", Screen::is_long_message).await;
+            window.press(&["j"]).await;
+            let is_next = |screen: &Screen| !screen.is_long_message() && line(screen) == Some(1);
+            window.until("the next line", is_next).await;
+
+            // Enter only ends it.
+            window.command("lua print('a\\nb\\nc')").await;
+            window.until("the message", Screen::is_long_message).await;
+            window.press(&["enter"]).await;
+            window
+                .until("the end of it", |screen| !screen.is_long_message())
+                .await;
+            window.settle().await;
+            assert_eq!(line(window.screen()), Some(1));
+
+            // A question is none, and its answer arrives.
+            window
+                .command("let g:said = confirm('Sure?', \"&Yes\\n&No\")")
+                .await;
+            let asks = |screen: &Screen| screen.mode().starts_with("cmdline");
+            window.until("the question", asks).await;
+            window.settle().await;
+            assert!(!window.screen().is_long_message());
+            window.press(&["n"]).await;
+            window.settle().await;
+            window.command("call setline(1, g:said)").await;
+            window.settle().await;
+            assert_eq!(window.text()[0].trim(), "1 2");
+        });
+    }
+}
