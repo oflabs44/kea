@@ -82,7 +82,7 @@ fn show(editors: &Editors, pane: &str) -> Value {
 
 impl Window {
     /// Presses keys, and waits until Neovim took them.
-    async fn does(&mut self, keys: &[&str]) {
+    pub async fn does(&mut self, keys: &[&str]) {
         self.press(keys).await;
         while !self.input.is_taken() {
             let _ = timeout(Duration::from_millis(10), self.next()).await;

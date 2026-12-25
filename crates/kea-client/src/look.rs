@@ -88,6 +88,19 @@ pub struct Scroll {
     pub sensitivity: f64,
 }
 
+/// The live link of Claude Code, which the server has.
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Claude {
+    pub link: bool,
+}
+
+impl Default for Claude {
+    fn default() -> Claude {
+        Claude { link: true }
+    }
+}
+
 impl Default for Font {
     fn default() -> Font {
         Font {
@@ -155,7 +168,7 @@ const fn setting(name: &'static str, takes: Takes, says: &'static str) -> Settin
     Setting { name, says, takes }
 }
 
-/// Every setting of the window.
+/// Every setting, but the machines and the variables.
 pub const ALL: &[Setting] = &[
     setting(
         "line_height",
@@ -219,6 +232,11 @@ pub const ALL: &[Setting] = &[
         "scroll.sensitivity",
         Takes::Number(0.1, 10.0),
         "How far the wheel scrolls, as so many times the usual",
+    ),
+    setting(
+        "claude.link",
+        Takes::Switch,
+        "Whether a Claude Code in a pane of this machine sees your selection live, from the next start of the server",
     ),
 ];
 

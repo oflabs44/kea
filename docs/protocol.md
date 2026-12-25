@@ -549,7 +549,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 - **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
-- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
+- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). `claude` says if the link for Claude Code is `on`, `off`, or `failed`, and `claude_why` why it failed. Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`. It ends nothing while a Neovim of it has text that is not saved (`unsaved`) or does not answer (`no_answer`). The text of the error says how to save, and how to end that one by its process ID.
 
 ### Commands that arrange panes
@@ -634,6 +634,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - When nobody had the keys in an editor yet, `editor` is not there, and a notice says so. That is no error.
 - `end` is the last character that is selected, or the place after the line when its end is selected too (`v$`). Of a block, `start` and `end` are two corners.
 - A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
+
+**`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor pane that had the keys of the person last. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
 
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
 

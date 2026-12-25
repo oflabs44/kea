@@ -137,6 +137,13 @@ pub fn busy() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
+/// The leader of the session that a process is in.
+pub fn session_of(process: u32) -> Option<u32> {
+    let process = i32::try_from(process).ok().filter(|process| *process > 0)?;
+    // SAFETY: It only asks about a process. One that is gone is an error.
+    u32::try_from(unsafe { libc::getsid(process) }).ok()
+}
+
 /// The shell in the user's record.
 pub fn login_shell() -> Option<OsString> {
     // SAFETY: `passwd` is plain data for which zeros are valid.

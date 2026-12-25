@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kea_client::{Profile, Start, Variables};
+use kea_client::{Profile, Settings, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
@@ -292,6 +292,7 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
         begun,
         more: Box::new(move |login| variables.add_to(login)),
         settings: profile.settings()?,
+        claude: Settings::of(profile).map(|settings| settings.claude.link),
     })
 }
 
