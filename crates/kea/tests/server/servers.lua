@@ -7,6 +7,10 @@ local kinds = {
   push = { sends = 20 },
   -- As vtsls: it empties the list of a file that closes, and says nothing when it stays empty.
   thrifty = { sends = 300, thrifty = true },
+  -- As vtsls, and it can be asked with a command. What it sends comes in parts, far from each other.
+  asked = { sends = 300, rest = 1500, thrifty = true, command = true },
+  -- As gopls: a change in one file is an error in another one, and that comes late.
+  linked = { sends = 20, others = 900 },
   -- It says that it works, and takes long.
   late = { sends = 1200, works = true },
   -- It never says anything.
@@ -77,8 +81,15 @@ local function start(kind)
               works('end')
             end
           end
-        end, 100)
+        end, kind.rest or 100)
       end, kind.sends)
+      vim.defer_fn(function()
+        for other, its in pairs(kind.others and texts or {}) do
+          if other ~= uri and texts[uri] == text then
+            send(other, found(text:find('breaks') and its .. 'bad' or its))
+          end
+        end
+      end, kind.others or 0)
     end
     local answers = {
       initialize = function()
@@ -86,6 +97,7 @@ local function start(kind)
           capabilities = {
             textDocumentSync = { openClose = true, change = 1, save = true },
             diagnosticProvider = kind.pulls and { interFileDependencies = true, workspaceDiagnostics = false } or nil,
+            executeCommandProvider = kind.command and { commands = { 'typescript.tsserverRequest' } } or nil,
             definitionProvider = kind.pulls,
             referencesProvider = kind.pulls,
             documentSymbolProvider = kind.pulls,
@@ -94,6 +106,16 @@ local function start(kind)
       end,
       ['textDocument/diagnostic'] = function(params)
         return { kind = 'full', items = found(texts[params.textDocument.uri]) }
+      end,
+      ['workspace/executeCommand'] = function(params)
+        local what, of = unpack(params.arguments)
+        local list = what == 'semanticDiagnosticsSync' and found(texts[vim.uri_from_fname(of.file)]) or {}
+        return {
+          body = vim.tbl_map(function(one)
+            local at = one.range.start
+            return { start = { line = at.line + 1, offset = at.character + 1 }, code = 'B1', category = 'error' }
+          end, list),
+        }
       end,
       ['textDocument/definition'] = function(params)
         local range = { start = { line = 0, character = 3 }, ['end'] = { line = 0, character = 6 } }

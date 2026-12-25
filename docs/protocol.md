@@ -661,12 +661,13 @@ Neovim runs the language servers, and Kea asks Neovim. Kea starts no Neovim for 
 
 | Word | When |
 | --- | --- |
-| `fresh` | The server can be asked (`textDocument/diagnostic`), and answered for exactly the text of now, after this command began. It is not at work, and never sent any by itself. |
-| `settled` | The server sent by itself after the last change of this file, and for the file that changed last. It is not at work, and said nothing for 300 ms. A server that is asked and also sends by itself gives this word at most. |
+| `fresh` | The server can be asked (`textDocument/diagnostic`), and answered for exactly the text of now, after this command began. It is not at work, and never sent any by itself. vtsls is asked with a command of its own, and Neovim has exactly the errors that it named. |
+| `settled` | The server sent for this file by itself after the last change of any open file. It is not at work, and said nothing for 700 ms. A server that is asked and also sends by itself gives this word at most, and so does gopls, which is asked with its own command. |
 | `not_known` | `not_open`, `no_server`, `never_sent` (none for any file in 10 seconds), `starting`, `working`, `silent` (nothing for this text in the time), `failed`, `ended`, `busy` (an editor did not answer) |
 
 - The word of a file is the worst one of its servers. A server with `never_sent` does not count beside another one. The word of the whole answer is the worst one of the open files that have a server.
-- **It waits** until no word can get better, or the time is over, and holds up nobody. vtsls and lua-language-server send nothing when a file without errors stays so. That costs the whole time, and the word is `not_known`, `silent`.
+- **It waits** until no word can get better, or the time is over, and holds up nobody. lua-language-server sends nothing when a file without errors stays so. That costs the whole time, and the word is `not_known`, `silent`. vtsls does the same, but it can be asked, so the answer comes in about half a second.
+- **A changed file that no editor has open:** on Linux, Neovim does not tell the servers of it. vtsls and svelte look at the disk themselves. gopls and lua-language-server do not know of it, and their list is for the old one.
 - **A file that changed on the disk is read again first**, by Neovim's own `:checktime`, when the editor has no text that is not saved. The cursor and the view stay. The servers hear of one change of the text and of a save, and not of a file that closed and opened, as Neovim says it: vtsls answers a closed file with an empty list, which would look like a good one. Else `disk` is `newer`, a notice says it, and the list is for the text in the editor.
 - A file that no editor has open is in the list when a server told of it by itself, with `not_open`. A server need not know that such a file changed on the disk.
 

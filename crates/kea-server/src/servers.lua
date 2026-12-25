@@ -17,8 +17,11 @@ kept.disk = kept.disk or {}
 
 local PUBLISH = 'textDocument/publishDiagnostics'
 local PULL = 'textDocument/diagnostic'
--- How long a server must send nothing before its diagnostics count as all of them. Many send them in parts.
-local REST = 300
+-- How long a server must send nothing before its diagnostics count as all of them. Many send them in parts:
+-- lua-language-server says only after half a second that it still works.
+local REST = 700
+-- How long nobody changed a text before a server is asked with one of `COMMANDS`. It does nothing else meanwhile.
+local QUIET = 300
 -- After this time, one that never sent any most likely has none, such as a server that only completes.
 local NEVER = 10000
 -- The bytes of a text, and of a short one such as a code. A server can send anything.
@@ -58,11 +61,16 @@ end
 
 -- ---- Following the servers ----
 
--- Neovim sent the server a new text of `buf`.
-local function sent(server, buf, version)
+-- Neovim sent the server a new text of `buf`. A change there can be an error in any other file, so what it told of
+-- those is old too. gopls sends the ones of another package a second later.
+local function sent(server, buf, version, is_change)
   server.sent[buf] = version
   server.told[buf] = nil
-  server.last = buf
+  if is_change then
+    server.told = {}
+    server.changes = server.changes + 1
+    server.changed = now()
+  end
   server.at = now()
 end
 
@@ -124,7 +132,8 @@ local function change_not_reopen(client)
 end
 
 -- - `sent`: by buffer, the version that Neovim sent last. `told`: whether it sent diagnostics after that.
--- - `last`: the buffer that changed last. `at`: when one of both said something last.
+-- - `changes`: how many changes of a text it got, and `changed`: when the last. `at`: when one of both said
+--   something last.
 -- - `ever`: it sent diagnostics by itself, for any file. `since`: when this began.
 -- - `asked`: by buffer, the last question for diagnostics, see `ask`.
 local function follow(client)
@@ -136,7 +145,7 @@ local function follow(client)
       kept.servers[id] = nil
     end
   end
-  local server = { sent = {}, told = {}, asked = {}, at = now(), ever = false, since = now() }
+  local server = { sent = {}, told = {}, asked = {}, changes = 0, changed = 0, at = now(), ever = false, since = now() }
   kept.servers[client.id] = server
   change_not_reopen(client)
   -- The table can be the one of the setup, which other clients share.
@@ -170,7 +179,7 @@ api.nvim_create_autocmd('LspNotify', {
     if not client then
       return
     elseif method == 'textDocument/didOpen' or method == 'textDocument/didChange' then
-      sent(follow(client), event.buf, params.textDocument.version)
+      sent(follow(client), event.buf, params.textDocument.version, method == 'textDocument/didChange')
     elseif method == 'textDocument/didSave' then
       follow(client).at = now()
     end
@@ -251,7 +260,8 @@ local function read_again(buf)
     return 'same'
   elseif not is then
     return 'gone'
-  elseif vim.bo[buf].modified then
+  elseif vim.bo[buf].modified or not vim.uv.fs_access(api.nvim_buf_get_name(buf), 'R') then
+    -- `:edit` of a file that nobody may read would empty the text.
     return 'newer'
   end
   local views = {}
@@ -278,11 +288,16 @@ local function read_again(buf)
     end)
   end
   M.put_places(buf, paused)
+  if kept.disk[buf] ~= is then
+    return 'newer'
+  end
   -- Neovim tells of the new text only when this is over.
   for _, server in pairs(kept.servers) do
-    server.told[buf] = nil
+    if server.sent[buf] then
+      sent(server, buf, 0, true)
+    end
   end
-  return kept.disk[buf] == is and 'same' or 'newer'
+  return 'same'
 end
 
 -- ---- Diagnostics ----
@@ -303,7 +318,77 @@ local function is_dropped(client, asked)
   end)
 end
 
--- Asks a server for the diagnostics of a buffer, once for each `question` of the server of Kea and each version.
+-- Servers that only send by themselves, and still have a command to ask them. vtsls sends nothing when a clean file
+-- stays clean, and the errors of types long after those of the syntax. By the name of the command:
+-- - `questions`: the arguments of each request for a file.
+-- - `word`: what an answer is worth. gopls hears of a changed file only from Neovim, and on Linux Neovim does not
+--   tell it of one that is not open. tsserver watches the disk itself.
+-- - `is_sent`: gives whether Neovim has all that the answers name. Without it, the server sends before it answers.
+local COMMANDS = {
+  ['typescript.tsserverRequest'] = {
+    word = 'fresh',
+    questions = function(file)
+      return {
+        { 'syntacticDiagnosticsSync', { file = file } },
+        { 'semanticDiagnosticsSync', { file = file } },
+      }
+    end,
+    is_sent = function(client, buf, answers)
+      local want, have = {}, {}
+      for _, answer in ipairs(answers) do
+        for _, one in ipairs(answer.body) do
+          if one.category == 'error' or one.category == 'warning' then
+            table.insert(want, ('%d:%d:%s'):format(one.start.line - 1, one.start.offset - 1, one.code))
+          end
+        end
+      end
+      local own = vim.lsp.diagnostic.get_namespace(client.id)
+      local least = { min = vim.diagnostic.severity.WARN }
+      for _, one in ipairs(vim.diagnostic.get(buf, { namespace = own, severity = least })) do
+        local place = one.user_data.lsp.range.start
+        table.insert(have, ('%d:%d:%s'):format(place.line, place.character, one.code))
+      end
+      table.sort(want)
+      table.sort(have)
+      return vim.deep_equal(want, have)
+    end,
+  },
+  ['gopls.diagnose_files'] = {
+    word = 'settled',
+    questions = function(file)
+      return { { { Files = { uri_of(file) } } } }
+    end,
+  },
+}
+
+local function command_of(client)
+  local names = vim.tbl_get(client.server_capabilities, 'executeCommandProvider', 'commands') or {}
+  for name, command in pairs(COMMANDS) do
+    if vim.list_contains(names, name) then
+      return name, command
+    end
+  end
+end
+
+-- What to send a server to ask it: the method and the parameters of each request.
+local function requests_for(client, buf)
+  local file, all = api.nvim_buf_get_name(buf), {}
+  if client:supports_method(PULL, buf) then
+    -- A server can have several kinds, each with its own list.
+    client:_provider_foreach(PULL, function(kind)
+      table.insert(all, { PULL, { identifier = kind.identifier, textDocument = { uri = uri_of(file) } } })
+    end)
+    return all
+  end
+  local name, command = command_of(client)
+  for _, arguments in ipairs(command.questions(file)) do
+    table.insert(all, { 'workspace/executeCommand', { command = name, arguments = arguments } })
+  end
+  return all
+end
+
+-- Asks a server for the diagnostics of a buffer, once for each `question` of the server of Kea and each version
+-- of all texts.
 -- `state` goes from `asked` to `answered`, `early` (the server was busy, so it is asked again), or `failed`.
 local function ask(client, server, buf, question)
   local version = api.nvim_buf_get_changedtick(buf)
@@ -312,17 +397,22 @@ local function ask(client, server, buf, question)
     asked
     and asked.question >= question
     and asked.version == version
+    and asked.changes == server.changes
     and not (asked.state == 'early' and not is_busy(client, server))
     and not (asked.state == 'asked' and is_dropped(client, asked))
   then
     return asked.state
   end
-  -- A server can have several kinds, each with its own list.
-  local kinds = {}
-  client:_provider_foreach(PULL, function(kind)
-    table.insert(kinds, kind)
-  end)
-  asked = { question = question, version = version, state = 'asked', left = #kinds, requests = {} }
+  local requests = requests_for(client, buf)
+  asked = {
+    question = question,
+    version = version,
+    changes = server.changes,
+    state = 'asked',
+    left = #requests,
+    requests = {},
+    answers = {},
+  }
   server.asked[buf] = asked
   local show = client.handlers[PULL] or vim.lsp.handlers[PULL]
   local function answer(err, result, ctx)
@@ -332,8 +422,11 @@ local function ask(client, server, buf, question)
       server.asked[buf] = nil
       return
     end
+    if ctx.method ~= PULL then
+      asked.state = err and 'failed' or asked.state
+      table.insert(asked.answers, result)
     -- Neovim keeps and shows them, as if it had asked itself.
-    if err or type(result) ~= 'table' or not pcall(show, err, result, ctx) then
+    elseif err or type(result) ~= 'table' or not pcall(show, err, result, ctx) then
       asked.state = 'failed'
     end
     asked.left = asked.left - 1
@@ -341,12 +434,8 @@ local function ask(client, server, buf, question)
       asked.state = is_busy(client, server) and 'early' or 'answered'
     end
   end
-  for _, kind in ipairs(kinds) do
-    local params = {
-      identifier = kind.identifier,
-      textDocument = { uri = uri_of(api.nvim_buf_get_name(buf)) },
-    }
-    local is_sent, id = client:request(PULL, params, answer, buf)
+  for _, request in ipairs(requests) do
+    local is_sent, id = client:request(request[1], request[2], answer, buf)
     if not is_sent then
       asked.state = 'failed'
     elseif asked.left > 0 then
@@ -354,6 +443,14 @@ local function ask(client, server, buf, question)
     end
   end
   return asked.state
+end
+
+-- Whether a text changed that Neovim did not send yet: it waits for a pause in the typing.
+local function is_behind(client, server)
+  return vim.iter(pairs(client.attached_buffers)):any(function(buf)
+    local version = vim.lsp.util.buf_versions[buf]
+    return server.sent[buf] and version and server.sent[buf] ~= version
+  end)
 end
 
 -- What the diagnostics of one server are worth for the text of now. `fresh` and `settled` are good, and `starting`,
@@ -365,7 +462,9 @@ local function word_of(client, buf, question)
   local server = follow(client)
   local works = next(client.progress.pending or {}) ~= nil
   local rests = not works and now() - server.at >= REST
-  if client:supports_method(PULL, buf) then
+  if is_behind(client, server) then
+    return 'working'
+  elseif client:supports_method(PULL, buf) then
     local state = ask(client, server, buf, question)
     if state == 'failed' then
       return 'failed'
@@ -379,13 +478,23 @@ local function word_of(client, buf, question)
     -- It also sends some by itself, and nobody knows if these are for this text.
     return rests and 'settled' or 'working'
   end
-  local version = vim.lsp.util.buf_versions[buf]
-  local last = server.last
-  local is_told = server.told[buf]
-    and server.sent[buf] == version
-    -- A change in another file can change this one too. The server got to it when it sent something for that one.
-    and (last == buf or not last or not client.attached_buffers[last] or server.told[last])
-  if is_told then
+  local _, command = command_of(client)
+  if command then
+    if now() - server.changed < QUIET then
+      return 'working'
+    end
+    local state = ask(client, server, buf, question)
+    if state == 'asked' or state == 'early' then
+      return 'working'
+    elseif state == 'answered' then
+      local ok, is_sent = pcall(command.is_sent or function()
+        return true
+      end, client, buf, server.asked[buf].answers)
+      return ok and is_sent and command.word or 'working'
+    end
+    -- It cannot do it for this file. What it sends by itself still counts.
+  end
+  if server.told[buf] and server.sent[buf] == vim.lsp.util.buf_versions[buf] then
     return rests and 'settled' or 'working'
   elseif works then
     return 'working'

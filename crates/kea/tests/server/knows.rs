@@ -1,6 +1,7 @@
 //! What an agent learns from the language servers of an editor. The servers are in `servers.lua`.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -128,6 +129,61 @@ fn the_empty_list_of_a_file_that_closed_is_no_answer() {
             let (found, _) = editors.checks("a.thrifty", &["--timeout", "3"]);
             assert_eq!(said(&found), is(word, count), "{text:?}");
         }
+    });
+}
+
+#[test]
+fn a_server_with_a_command_is_asked_and_its_first_part_is_not_all() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("a.asked", "good\n");
+        editors.edit("shop/a.asked", &[]);
+        for (text, count) in [
+            // It sends nothing of this one, because nothing changed.
+            ("still good\n", 0),
+            // It sends one, and the other one long after that.
+            ("ü漢 bad\nbad\n", 2),
+            ("good\n", 0),
+        ] {
+            fs::write(&path, text).unwrap();
+            let begun = Instant::now();
+            let (found, _) = editors.checks("a.asked", &[]);
+            assert_eq!(said(&found), is("fresh", count), "{text:?}");
+            assert!(begun.elapsed() < Duration::from_secs(5), "{text:?}");
+        }
+    });
+}
+
+#[test]
+fn a_change_makes_the_lists_of_other_files_old() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("lib.linked", "good\n");
+        editors.file("use.linked", "good\n");
+        editors.edit("shop/lib.linked", &[]);
+        editors.edit("shop/use.linked", &[]);
+        assert_eq!(said(&editors.checks("use.linked", &[]).0), is("settled", 0));
+        for (text, count) in [("breaks\n", 1), ("good\n", 0)] {
+            fs::write(&path, text).unwrap();
+            let (found, _) = editors.checks("use.linked", &[]);
+            assert_eq!(said(&found), is("settled", count), "{text:?}");
+        }
+    });
+}
+
+#[test]
+fn a_file_that_cannot_be_read_again_keeps_its_text_and_its_list() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let path = editors.file("a.push", "bad\n");
+        editors.edit("shop/a.push", &[]);
+        assert_eq!(said(&editors.checks("a.push", &[]).0), is("settled", 1));
+        fs::write(&path, "good\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let (found, _) = editors.checks("a.push", &["--timeout", "3"]);
+        assert_eq!(said(&found), is("settled", 1), "{found:#}");
+        assert_eq!(found["files"][0]["disk"], "newer");
+        assert_eq!(editors.text("a.push"), "bad");
     });
 }
 
