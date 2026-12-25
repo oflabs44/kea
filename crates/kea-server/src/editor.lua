@@ -1772,6 +1772,15 @@ end
 -- ---- A swap file, when a person opens the file ----
 --
 -- The file opens at once, and nothing can be lost meanwhile. Then comes the question. `M.open` has a way of its own.
+
+-- Neovim's own rule opens a file that another Neovim has without a question, and it also takes one for running that was
+-- killed a moment ago, whose text is then lost without a word. What the person's setup chooses still wins.
+pcall(api.nvim_del_augroup_by_name, 'nvim.swapfile')
+-- A process that ended has its ID until its parent collects it.
+local function is_running(pid)
+  local ok, state = pcall(vim.fn.system, { 'ps', '-o', 'stat=', '-p', tostring(pid) })
+  return pid > 0 and (not ok or state:find('^%s*[^Z%s]') ~= nil)
+end
 api.nvim_create_autocmd('SwapExists', {
   group = group,
   callback = function(event)
@@ -1781,23 +1790,28 @@ api.nvim_create_autocmd('SwapExists', {
     -- It does not say which buffer it is.
     local swap, file = vim.v.swapname, vim.fn.fnamemodify(event.file, ':p')
     local info = vim.fn.swapinfo(swap)
-    local runs = (info.pid or 0) > 0
-    if not runs and info.dirty ~= 1 then
+    local pid = info.pid or 0
+    if pid == 0 and info.dirty ~= 1 then
       vim.v.swapchoice = 'e'
       return
     end
     vim.v.swapchoice = 'o'
     vim.schedule(function()
+      local runs = is_running(pid)
       local buf = api.nvim_get_current_buf()
       if api.nvim_buf_get_name(buf) ~= file then
         return
       end
       local name = short_name(buf)
       if runs then
-        local says = ('%s is open in another editor too (process %d).'):format(name, info.pid)
+        local says = ('%s is open in another editor too (process %d).'):format(name, pid)
         if vim.fn.confirm(says, '&Only read it here\n&Change it here too', 1) == 2 then
           vim.bo[buf].readonly = false
         end
+        return
+      end
+      if info.dirty ~= 1 then
+        vim.bo[buf].readonly = false
         return
       end
       local says = ('An editor ended before it saved %s. Its text is still there.'):format(name)

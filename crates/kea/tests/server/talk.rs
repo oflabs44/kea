@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use kea_client::{Connection, Draws};
@@ -471,6 +472,62 @@ fn text_that_a_lost_editor_left_comes_back() {
                 "{row} {:?}",
                 window.screen().notes()
             );
+        });
+    });
+}
+
+/// Another Neovim with a.txt, and with `script` run in it, that has its swap file where Kea has them.
+fn other_neovim(editors: &Editors, folder: &Path, script: &str) -> Child {
+    let state = editors.home.path.join("state");
+    let swap = fs::read_dir(state).unwrap().map(|one| one.unwrap().path());
+    let swap = swap
+        .map(|one| one.join("nvim/swap"))
+        .find(|one| one.exists());
+    let folder_is = format!("set directory={}//", swap.unwrap().display());
+    let changes = "call setline(1, 'lost') | preserve";
+    Command::new(folder.join("nvim"))
+        .args(["--clean", "--headless", "--cmd", &folder_is])
+        .args(["-c", changes, "-c", script])
+        .arg(editors.home.path.join("shop/a.txt"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn a_file_that_another_neovim_has_opens_with_a_question_and_a_killed_one_has_nothing() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let pane = editors.edit("shop/b.txt", &[]);
+        let ready = editors.home.path.join("ready");
+        block_on(async {
+            let mut window = window(&open(&editors.home).await, &pane).await;
+            let says_ready = format!("call writefile([], '{}')", ready.display());
+            let mut other = other_neovim(&editors, folder, &says_ready);
+            eventually("the other Neovim", || ready.exists());
+            window.command("edit a.txt").await;
+            let says = format!(
+                "a.txt is open in another editor too (process {}).",
+                other.id()
+            );
+            let open = asks(&mut window, &says).await;
+            answer(&mut window, &open, None).await;
+            window.settle().await;
+            window.command("edit b.txt").await;
+            sees(&mut window, "b.txt", |s| first_row(s).ends_with("other")).await;
+            window.command("bwipe a.txt").await;
+            window.settle().await;
+
+            // Its parent, which is this test, does not collect it yet, so its process ID is still there.
+            other.kill().unwrap();
+            window.command("edit a.txt").await;
+            let says = "An editor ended before it saved a.txt. Its text is still there.";
+            let open = asks(&mut window, says).await;
+            answer(&mut window, &open, Some(0)).await;
+            sees(&mut window, "the text", |s| first_row(s).ends_with("lost")).await;
+            other.wait().unwrap();
         });
     });
 }
