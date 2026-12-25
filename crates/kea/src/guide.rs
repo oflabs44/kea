@@ -218,8 +218,7 @@ Kea is a development environment: projects have tabs, and tabs have panes with
 terminals and editors. You can do there all that a person can, with commands.
 {place}
 Call it as {KEA}. A plain 'kea' can be another one. Where that variable is not set,
-use 'kea'.
-Without a pane, a command that needs one takes yours.
+use 'kea'. Without a pane, a command that needs one takes yours.
 
 "
     );
