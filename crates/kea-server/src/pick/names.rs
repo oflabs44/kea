@@ -1,6 +1,7 @@
 //! The files of a project, and which of their names have the letters of a query. `ignore` lists them, and
 //! `frizbee` matches.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -234,23 +235,74 @@ fn matcher(query: &str) -> Matcher {
             word.max_typos(Some(errors as u16))
         })
         .collect();
+    Matcher::from_patterns(&words, &config())
+}
+
+fn config() -> Config {
     // Without this, `readme` finds `read-image.spec.ts` before `README.md`.
     let scoring = Scoring {
         matching_case_bonus: 0,
         ..Scoring::default()
     };
-    Matcher::from_patterns(&words, &Config::default().scoring(scoring))
+    Config::default().scoring(scoring)
+}
+
+/// These points go to a file whose own name has the last word, when the folder that it is in has the others at least:
+/// `timeline next` means `timeline-next.css`, and not each file in a folder with that name. They are fewer than one
+/// letter has, so they decide only between names that match about as well.
+const OWN_NAME: u16 = 6;
+
+/// Finds the files that get [`OWN_NAME`].
+struct Own {
+    words: Matcher,
+    last: Matcher,
+}
+
+impl Own {
+    /// `None`: nothing is typed, or a word to leave out.
+    fn of(query: &str) -> Option<Own> {
+        let last = Pattern::parse_query(query).pop()?;
+        let is_name = !last.negated && !last.needle.is_empty();
+        // Letter for letter: else `terminla` is in `terminal-landscape`.
+        let last = Pattern::parse_query(&format!("'{}", last.needle));
+        is_name.then(|| Own {
+            words: matcher(query),
+            last: Matcher::from_patterns(&last, &config()),
+        })
+    }
+
+    fn give_points(&mut self, files: &[File], found: &mut [Match], threads: usize) {
+        let near = |one: &Match| end_of(&files[one.index as usize].name, 2);
+        let near: Vec<_> = found.iter().map(near).collect();
+        let near = self.words.match_list_parallel(&near, threads);
+        let own = |one: &Match| end_of(&files[found[one.index as usize].index as usize].name, 1);
+        let own: Vec<_> = near.iter().map(own).collect();
+        for one in self.last.match_list_parallel(&own, threads) {
+            found[near[one.index as usize].index as usize].score += OWN_NAME;
+        }
+        found.sort_unstable_by_key(|one| (Reverse(one.score), one.index));
+    }
+}
+
+/// The last parts of a path.
+fn end_of(name: &str, parts: usize) -> &str {
+    let mut ends = name.rmatch_indices('/');
+    ends.nth(parts - 1).map_or(name, |(at, _)| &name[at + 1..])
 }
 
 /// All that match, the best first. `None`: nobody wants them any more.
 pub fn search(files: &[File], query: &str, stop: &Stop) -> Option<Vec<Match>> {
     let mut matcher = matcher(query);
     let mut parts = Vec::new();
+    let mut own = Own::of(query);
     for (at, part) in files.chunks(PART).enumerate() {
         if stop.is_old() {
             return None;
         }
         let mut found = matcher.match_list_parallel(part, stop.threads());
+        if let Some(own) = &mut own {
+            own.give_points(part, &mut found, stop.threads());
+        }
         for one in &mut found {
             one.index += (at * PART) as u32;
         }

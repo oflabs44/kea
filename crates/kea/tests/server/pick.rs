@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, Home};
 use crate::editor::Editors;
+use crate::eventually;
 use crate::turns::on_each;
 
 fn write(folder: &Path, files: &[(&str, &str)]) {
@@ -79,6 +80,8 @@ fn the_name_that_a_person_means_comes_first() {
         "packages/gui-plugins/src/wsl/sidecar.ts",
         "packages/server/src/handlers/persistent-pty-handoff.ts",
         "packages/session-ui/component-tests/read-image.spec.ts",
+        "packages/session-ui/src/timeline-next/a.ts",
+        "packages/session-ui/src/timeline-next/timeline-next.css",
         "packages/tui/AGENTS.md",
         "packages/tui/package.json",
         "services/site/public/media/heroes/terminal-landscape.jpg",
@@ -103,6 +106,12 @@ fn the_name_that_a_person_means_comes_first() {
             "pty_handoff",
             "packages/client/src/pty-handoff.ts",
             "pty|handoff",
+        ),
+        // A file with that name, and not the shorter one in a folder with it.
+        (
+            "timline next",
+            "packages/session-ui/src/timeline-next/timeline-next.css",
+            "tim|line|next",
         ),
     ] {
         let picked = pick(&home, &["files", query, "--folder", "shop"]);
@@ -254,6 +263,78 @@ fn in_a_pane_the_project_is_known_and_its_open_files_come_first() {
             format!("{shop}/deep/er/c.txt\n{shop}/a.txt\n{shop}/b.txt\n")
         );
     });
+}
+
+/// What a person picks shows where they work, and nothing is lost for it.
+#[test]
+fn a_picked_file_takes_the_editor_or_the_empty_pane_of_the_tab() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let home = &editors.home;
+        let show = |pane: &str| home.call(&["editor", "show", pane])["editor"].clone();
+        let shell = home.call(&["split", &editors.first, "--", "sleep", "100"]);
+        let shell = shell["pane"].to_string();
+        let pick = |file: &str, more: &[&str]| {
+            let args = [&["edit", &shell, file, "--reuse"], more].concat();
+            home.call(&args)["pane"].to_string()
+        };
+        // No editor is there yet.
+        let pane = pick("shop/a.txt", &[]);
+        assert!(![&editors.first, &shell].contains(&&pane));
+        editors.press(&pane, &["i", "n", "e", "w"]);
+        fs::write(home.path.join("shop/b.txt"), "one\n\tzwölf two\n").unwrap();
+        let place = ["--line", "2", "--column", "8"];
+        assert_eq!(pick("shop/b.txt", &place), pane);
+        let shown = show(&pane);
+        assert_eq!(shown["mode"], "normal");
+        assert!(shown["file"].as_str().unwrap().ends_with("shop/b.txt"));
+        assert_eq!(shown["cursor"], json!({"line": 2, "column": 8, "byte": 9}));
+        // As after any jump, Ctrl+O leads back. The text that is not saved is still there.
+        editors.press(&pane, &["ctrl+o"]);
+        eventually("the first file is back", || {
+            let shown = show(&pane);
+            shown["file"].as_str().unwrap().ends_with("shop/a.txt") && shown["unsaved"] == true
+        });
+
+        // An empty pane asks what goes in it, so the file goes there.
+        assert_eq!(editors.edit("shop/b.txt", &["--reuse"]), editors.first);
+    });
+}
+
+#[test]
+fn a_preview_has_the_lines_around_a_place_and_never_what_nobody_can_read() {
+    let lines: String = (1..=200).map(|n| format!("\tline {n}\n")).collect();
+    let long = "x".repeat(3 << 20) + "\nend\n";
+    let (home, folder) = shop(&[
+        ("a.txt", &lines),
+        ("long", &long),
+        ("bin", "a\0b"),
+        ("e", ""),
+    ]);
+    let _server = home.serve();
+    let preview = |file: &str, more: &[&str]| {
+        home.call(
+            &[
+                &["pick", "preview", folder.join(file).to_str().unwrap()],
+                more,
+            ]
+            .concat(),
+        )
+    };
+    let shown = preview("a.txt", &["--line", "100"]);
+    assert_eq!(
+        (&shown["first"], &shown["rows"][40]),
+        (&json!(60), &json!("    line 100"))
+    );
+    assert_eq!(shown["rows"].as_array().unwrap().len(), 80);
+    // The file can be shorter by now.
+    assert_eq!(preview("a.txt", &["--line", "900"])["rows"], json!([]));
+    let shown = preview("long", &[]);
+    assert_eq!(shown["rows"], json!(["x".repeat(240), "end"]));
+    assert_eq!(preview("bin", &[])["is"], "binary");
+    assert_eq!(preview("e", &[])["rows"], json!([]));
+    let (_, reason, _) = home.fails(&["pick", "preview", folder.to_str().unwrap()]);
+    assert_eq!(reason, "system");
 }
 
 // ---- Text ----

@@ -243,6 +243,12 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
+    /// Show this file in the pane, in Normal mode. What was there stays open in this Neovim, also with text that is
+    /// not saved.
+    File {
+        file: Text,
+        at: Option<At>,
+    },
     /// The size of the pane and of its tab, of the client that uses it now.
     Room(EditorRoom),
 }
@@ -319,7 +325,8 @@ impl Typed {
             | Typed::Text { .. }
             | Typed::Answer { .. }
             | Typed::Messages
-            | Typed::Show(_) => true,
+            | Typed::Show(_)
+            | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
             Typed::Room(_) => false,
         }
@@ -631,7 +638,8 @@ impl Editor {
             // Only a server that died in the middle leaves one.
             if let Window::Opening { line } = editor.window {
                 let own_folder = editor.root.is_none();
-                let _ = (self.show(&nvim, pane, editor.file, line, own_folder)).await;
+                let at = line.map(|line| (line, 1));
+                let _ = (self.show(&nvim, pane, editor.file, at, own_folder)).await;
             }
         }
         self.learn(&nvim);
@@ -780,7 +788,7 @@ impl Editor {
         &self,
         pane: PaneId,
         file: Text,
-        line: Option<u64>,
+        at: Option<At>,
         own_folder: bool,
     ) -> Result<Vec<String>, NotOpen> {
         let nvim = self.ready().await.map_err(|refusal| match refusal.reason {
@@ -788,7 +796,7 @@ impl Editor {
             _ => NotOpen::Ever(refusal),
         })?;
         (nvim.is_free().await.or_else(refused)).map_err(NotOpen::Ever)?;
-        let swap = (self.show(&nvim, pane, file, line, own_folder).await).map_err(|trouble| {
+        let swap = (self.show(&nvim, pane, file, at, own_folder).await).map_err(|trouble| {
             let can_still = matches!(trouble, Trouble::Waits | Trouble::Silent);
             let refusal = refusal(trouble);
             match can_still {
@@ -815,14 +823,15 @@ impl Editor {
         nvim: &Nvim,
         pane: PaneId,
         file: Text,
-        line: Option<u64>,
+        at: Option<At>,
         own_folder: bool,
     ) -> Result<Option<String>, Trouble> {
         let args = vec![
             pane.0.into(),
             path(file),
-            line.map_or(Value::Nil, Value::from),
+            line_of(at),
             own_folder.into(),
+            column_of(at),
         ];
         let open = nvim::lua("open", args);
         let swap = match nvim.ask_now("nvim_exec_lua", open.clone()).await {
@@ -1344,6 +1353,10 @@ impl Editor {
                 let why = "the editor asks something, so nothing was pasted";
                 return refuse(Reason::NoAnswer, why);
             }
+            (Typed::File { .. }, Some(_)) => {
+                let why = "the editor asks something. Answer it first, and then open the file";
+                return refuse(Reason::NoAnswer, why);
+            }
             (Typed::Answer { number, .. }, open)
                 if open.as_ref().is_none_or(|open| open.number != *number) =>
             {
@@ -1404,6 +1417,14 @@ impl Editor {
                     "nvim_exec_lua",
                     nvim::lua("show_buffer", vec![buffer.into()]),
                 );
+            }
+            Typed::File { file, at } => {
+                // As a key, because only a key ends Insert mode or a selection.
+                feed.keys("<C-\\><C-n>");
+                empty(&nvim, feed).await?;
+                let args = vec![path(file), line_of(at), column_of(at)];
+                nvim.lua("turn_to", args).await.or_else(refused)?;
+                self.learn(&nvim);
             }
             Typed::Keys(names) => {
                 // A command, or a client that has the question as rows.
@@ -1936,6 +1957,17 @@ fn sizes(editor: &Editor) -> MutexGuard<'_, BTreeMap<PaneId, (u16, u16)>> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A line and a character of it, both from 1.
+pub type At = (u64, u64);
+
+fn line_of(at: Option<At>) -> Value {
+    at.map_or(Value::Nil, |(line, _)| line.into())
+}
+
+fn column_of(at: Option<At>) -> Value {
+    at.map_or(Value::Nil, |(_, column)| column.into())
 }
 
 /// A path as Neovim takes it: bytes, which need not be UTF-8.

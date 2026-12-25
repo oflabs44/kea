@@ -361,9 +361,18 @@ local function other_swap()
   end
 end
 
+-- Puts the cursor of the current window on a character of a line, both from 1, and that line in the middle. The file
+-- can be shorter by now.
+local function go_to_place(line, column)
+  line = math.min(line, api.nvim_buf_line_count(0))
+  local text = api.nvim_buf_get_lines(0, line - 1, line, true)[1]
+  api.nvim_win_set_cursor(0, { line, math.max(vim.fn.byteidx(text, column - 1), 0) })
+  vim.cmd('normal! zvzz')
+end
+
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
 -- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
-function M.open(pane, file, line, own_folder)
+function M.open(pane, file, line, own_folder, column)
   local there = shown()[pane]
   if there then
     return vim.w[there].kea_swap or vim.NIL
@@ -398,8 +407,7 @@ function M.open(pane, file, line, own_folder)
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
     if line ~= vim.NIL then
-      api.nvim_win_set_cursor(0, { math.min(line, api.nvim_buf_line_count(0)), 0 })
-      vim.cmd('normal! zz')
+      go_to_place(line, column)
     end
   end)
   opens = false
@@ -411,6 +419,22 @@ function M.open(pane, file, line, own_folder)
   end
   tell()
   return vim.w[win].kea_swap or vim.NIL
+end
+
+-- Shows `file` in the current window, as `:edit` does. Nothing asks first, because the text from before stays open.
+function M.turn_to(file, line, column)
+  -- So that Ctrl+O leads back, also in the same file.
+  vim.cmd("normal! m'")
+  local win = api.nvim_get_current_win()
+  if name_of(win) ~= file then
+    plainly(vim.cmd, 'hide edit ' .. vim.fn.fnameescape(file))
+    local buf = api.nvim_get_current_buf()
+    vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
+  end
+  if line ~= vim.NIL then
+    go_to_place(line, column)
+  end
+  tell()
 end
 
 -- Draws the window of `pane`, also in a tab page that is not the current one. Neovim sends the lines
