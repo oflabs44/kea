@@ -23,6 +23,9 @@ pub const SECRET: &str = "kea_secret";
 /// Whether Neovim refuses to quit now because of Kea, which asks instead. `editor.lua` sends it.
 pub const REFUSES: &str = "kea_refuses";
 
+/// Why a write asks. In another language than English, it is a note, and the question has the words of Neovim.
+const CHANGED: &str = "The file has been changed since reading it";
+
 /// So many notes go to a client. It counts the others.
 const MOST_NOTES: usize = 3;
 /// The most of one note, in bytes. `:messages` has all of it.
@@ -145,6 +148,7 @@ enum Shows {
 fn shows(kind: &str, id: &str, typed: bool, level: Level, text: &str) -> Shows {
     match kind {
         "confirm" => Shows::Asks,
+        _ if text.contains(CHANGED) => Shows::Asks,
         "search_count" => Shows::Found,
         "emsg" | "echoerr" | "lua_error" | "rpc_error" => Shows::Note(Level::Error),
         // The text, the cursor, the footer, or the title of the pane has it.
@@ -601,6 +605,14 @@ fn read_question(asked: &str, prompt: &str) -> Option<(String, Answer)> {
         return Some((says, answer));
     }
     if prompt.trim_end().ends_with("(y/n)?") {
+        if asked.contains(CHANGED) {
+            let says = "The file changed on the disk after you opened it.";
+            let choices = vec![
+                choice("Write over it", "y"),
+                choice("Leave the file as it is", "n"),
+            ];
+            return Some((says.to_owned(), one_of(choices, 1, "n")));
+        }
         let says = prompt.trim_end().trim_end_matches("(y/n)?").trim();
         let says = [plain(asked), says].join("\n").trim().to_owned();
         return Some((
@@ -671,7 +683,22 @@ fn buttons(prompt: &str) -> Option<(Vec<Choice>, usize)> {
             }
         }
     }
-    Some((choices, first))
+    // With the same key twice, Neovim takes the first one. Enter still is the usual one, and nothing gives another.
+    let mut own: Vec<Choice> = Vec::new();
+    let mut usual = 0;
+    for (at, mut one) in choices.into_iter().enumerate() {
+        let is_taken = own.iter().any(|before| before.key == one.key);
+        if at == first {
+            usual = own.len();
+            if is_taken {
+                one.key = "enter".to_owned();
+            }
+        } else if is_taken {
+            continue;
+        }
+        own.push(one);
+    }
+    Some((own, usual))
 }
 
 impl Question {

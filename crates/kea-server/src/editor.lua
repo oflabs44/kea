@@ -1457,6 +1457,14 @@ api.nvim_create_autocmd('CmdlineEnter', {
     asked_at = vim.uv.now()
   end,
 })
+-- What was let through for this question is not for the next one.
+api.nvim_create_autocmd('CmdlineLeave', {
+  group = group,
+  pattern = { '@', '-' },
+  callback = function()
+    answers = false
+  end,
+})
 -- Neovim gives the letters of a secret to nobody, but where the cursor is.
 api.nvim_create_autocmd('CmdlineChanged', {
   group = group,
@@ -1701,7 +1709,9 @@ api.nvim_create_autocmd('FileChangedShell', {
 api.nvim_create_autocmd('BufWritePre', {
   group = group,
   callback = function(event)
-    if mine[event.buf] and mine[event.buf] == M.on_disk(event.buf) then
+    -- With `!`, or into another file, Neovim does not ask, and the next question is another one.
+    local is_own = vim.v.cmdbang == 0 and vim.fn.fnamemodify(event.match, ':p') == api.nvim_buf_get_name(event.buf)
+    if is_own and mine[event.buf] and mine[event.buf] == M.on_disk(event.buf) then
       vim.schedule(function()
         if vim.fn.mode(1) == 'r?' then
           M.lets_answer()

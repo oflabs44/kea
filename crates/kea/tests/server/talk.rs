@@ -288,6 +288,34 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
                 .call(&["editor", "answer", &pane, "two <words>"]);
             sees(&mut window, "no question", |s| s.question().is_none()).await;
             assert_eq!(editors.lua(&pane, "Said"), "two <words>");
+
+            // An answer to a question that was open for long lets nothing through to the next one.
+            window
+                .command("lua Said = vim.fn.inputlist({'Which one?', '1. red', '2. blue'})")
+                .await;
+            let open = asks(&mut window, "Which one?").await;
+            sleep(Duration::from_millis(500)).await;
+            answer(&mut window, &open, Some(1)).await;
+            window.press(&["X", "y"]).await;
+            let open = asks(&mut window, "Sure?").await;
+            window.settle().await;
+            assert_eq!(window.screen().question(), Some(open.clone()));
+            answer(&mut window, &open, None).await;
+
+            // Neovim takes `d` for the first one only, and Enter for the usual one.
+            for (usual, labels_are) in [
+                (2, &["Delete", "Discard", "Keep"][..]),
+                (3, &["Delete", "Keep"]),
+            ] {
+                let ask = format!(
+                    "lua Said = vim.fn.confirm('What?', 'Delete\\nDiscard\\nKeep', {usual})"
+                );
+                window.command(&ask).await;
+                let open = asks(&mut window, "What?").await;
+                assert_eq!(labels(&open), labels_are);
+                answer(&mut window, &open, Some(1)).await;
+                assert_eq!(editors.lua(&pane, "Said"), usual.to_string());
+            }
         });
     });
 }
@@ -421,6 +449,32 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
             window.press(&["u"]).await;
             sees(&mut window, "their text", |s| first_row(s).ends_with("new")).await;
 
+            // They kept theirs over another file than the one that is there now.
+            window.press(&["i", "y", "escape"]).await;
+            fs::write(&file, "agent\n").unwrap();
+            let open = asks(&mut window, says).await;
+            answer(&mut window, &open, Some(0)).await;
+            fs::write(&file, "nobody saw this\n").unwrap();
+            window.command("w").await;
+            let again = "The file changed on the disk after you opened it.";
+            let open = asks(&mut window, again).await;
+            assert_eq!(labels(&open), ["Write over it", "Leave the file as it is"]);
+            answer(&mut window, &open, None).await;
+            window.settle().await;
+            assert_eq!(fs::read_to_string(&file).unwrap(), "nobody saw this\n");
+            assert!(
+                !window
+                    .screen()
+                    .notes()
+                    .0
+                    .iter()
+                    .any(|note| note.text.contains("WARNING"))
+            );
+            if window.screen().question().is_some() {
+                let open = asks(&mut window, says).await;
+                answer(&mut window, &open, Some(0)).await;
+            }
+
             // The end of the pane asks in the same way, and Esc loses nothing.
             window.command("q").await;
             let says = "Save a.txt before it closes?";
@@ -431,7 +485,7 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
             );
             answer(&mut window, &open, None).await;
             window.settle().await;
-            assert!(first_row(window.screen()).ends_with("new"));
+            assert!(first_row(window.screen()).contains("mine"));
         });
     });
 }
