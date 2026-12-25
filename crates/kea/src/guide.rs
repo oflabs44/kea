@@ -261,20 +261,19 @@ check, or ask again with '--timeout 60s'.
     let setup = match (commands.iter()).any(|command| command.name == "editor.restart") {
         true => {
             "\
-The setup of the editor is ~/.config/kea-$KEA_PROFILE/nvim/init.lua; after a change: \"$KEA_BIN\" editor restart
-
+- Editor setup: ~/.config/kea-$KEA_PROFILE/nvim/init.lua, then 'editor restart'.
 "
         }
         false => "",
     };
     text += &format!(
         "
-{sees}{knows}{setup}Rules:
+{sees}{knows}Rules:
 - Do not close, end, or type into a pane that you did not open, and do not answer
   what an editor asks: that is for the person. Do it only when you are asked to.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use
   it only when you are asked to. A pane number is then one of that machine.
-
+{setup}
 All commands. '{KEA} <command> --help' explains one, and '--json' after a command
 gives its result as JSON:
 "
