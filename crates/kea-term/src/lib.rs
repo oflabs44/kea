@@ -8,6 +8,7 @@
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
 mod keys;
+mod select;
 mod view;
 
 use std::ffi::c_void;
@@ -196,6 +197,8 @@ pub struct Earlier {
     pub output: Vec<u8>,
     /// How many older ones there are.
     pub more: usize,
+    /// The line of the last one goes on in the row below it.
+    pub goes_on: bool,
     /// Where those end.
     pub before: Mark,
 }
@@ -367,13 +370,18 @@ impl Screen {
         };
         // The last of them and not the row after it, which the program can still move. And its last cell with
         // something in it: at a narrower size, a mark in the blanks would stay behind the end of its line.
-        let (y, (mut x, _)) = (last as u32, self.size()?);
-        x -= 1;
-        while x > 0 && self.terminal.is_blank(ffi::PointTag::SCREEN, x, y)? {
+        let y = last as u32;
+        let at = (self.terminal).track(ffi::PointTag::SCREEN, self.last(y)?, y)?;
+        Ok(Mark::After(at))
+    }
+
+    /// The last cell of a row with something in it, or the first one.
+    pub fn last(&self, row: u32) -> Result<u16, Error> {
+        let mut x = self.size()?.0 - 1;
+        while x > 0 && self.terminal.is_blank(ffi::PointTag::SCREEN, x, row)? {
             x -= 1;
         }
-        let at = self.terminal.track(ffi::PointTag::SCREEN, x, y)?;
-        Ok(Mark::After(at))
+        Ok(x)
     }
 
     /// Its columns and rows.
@@ -455,6 +463,12 @@ impl Screen {
             rows: count,
             output,
             more: end - count,
+            goes_on: match end.checked_sub(1) {
+                None => false,
+                // At a new size, the rest of the line can be in the same row.
+                Some(y) if self.last(y as u32)? > to => true,
+                Some(y) => terminal.goes_on(ffi::PointTag::SCREEN, y as u32)?,
+            },
             before: self.mark_after(end - count)?,
         }))
     }
@@ -854,6 +868,11 @@ impl Handle {
             true => !self.flows(tag, y)?,
             false => self.row_says(WRAP_CONTINUATION, tag, y + 1)?,
         })
+    }
+
+    /// The line of this row goes on in the next one. Not when a program erased where they met.
+    fn goes_on(&self, tag: ffi::PointTag::Type, y: u32) -> Result<bool, Error> {
+        Ok(self.row_says(ffi::RowData::WRAP, tag, y)? && self.flows(tag, y)?)
     }
 
     /// Whether a line that went on in the next row does so by itself when it is written again: it

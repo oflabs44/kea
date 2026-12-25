@@ -114,7 +114,7 @@ pub struct Look {
 }
 
 /// The least contrast of text on what is behind it, as in WCAG.
-const CONTRAST: f32 = 4.5;
+pub const CONTRAST: f32 = 4.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lines {
@@ -304,7 +304,7 @@ fn readable(color: Rgb, behind: Rgb, ink: Rgb) -> Rgb {
 }
 
 /// As WCAG has it: from 1, for the same colour, to 21.
-fn contrast(one: Rgb, other: Rgb) -> f32 {
+pub fn contrast(one: Rgb, other: Rgb) -> f32 {
     let light = |color: Rgb| {
         let [r, g, b] = color.map(|part| {
             let part = f32::from(part) / 255.0;
