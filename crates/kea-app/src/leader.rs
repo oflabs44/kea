@@ -171,7 +171,7 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
         .size(width + 2.0 * LINE, height + 2.0 * LINE)
         .px(ROOM + LINE)
         .py(ROOM + LINE)
-        .radius(ROUND + LINE)
+        .radius(ROUND)
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
         .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))

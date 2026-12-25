@@ -288,7 +288,7 @@ impl Panel {
             .absolute(((w - width) / 2.0).round() - LINE, top - LINE)
             .w(width + 2.0 * LINE)
             .padding(ROOM + LINE)
-            .radius(ROUND + LINE)
+            .radius(ROUND)
             .fill(rgb(theme.surface))
             .border(LINE, rgb(theme.line))
             .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
