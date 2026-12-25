@@ -376,7 +376,7 @@ impl Screen {
     }
 
     /// The newest `rows` rows before the mark, without the `skip` nearest to it. Fewer when they have more than
-    /// `most` bytes. `None`: they are behind the alternate screen.
+    /// `most` bytes, and one that alone has more comes as plain text. `None`: they are behind the alternate screen.
     pub fn earlier(
         &self,
         mark: &Mark,
@@ -407,7 +407,14 @@ impl Screen {
             let last = (to, end as u32 - 1);
             match terminal.span(ffi::PointTag::SCREEN, first, last, most, &mut output) {
                 Ok(()) => break,
-                Err(e) if count == 1 => return Err(e),
+                // Too long with its colours. Without the row, nobody would get to those before it.
+                Err(_) if count == 1 => {
+                    output.clear();
+                    let row = terminal.rows(ffi::PointTag::SCREEN, first, last.1, Wrapped::Rows)?;
+                    let text = row.concat();
+                    output.extend(&text.as_bytes()[..text.floor_char_boundary(most)]);
+                    break;
+                }
                 Err(_) => count /= 2,
             }
         }
@@ -1601,6 +1608,15 @@ mod tests {
         assert_eq!((part.rows, part.more), (60, true));
         let small = screen.earlier(&mark, 0, 60, 300).unwrap().unwrap();
         assert!(small.output.len() <= 300 && (1..60).contains(&small.rows));
+        // One row with more than that comes without its colours, and the rows before it can be read.
+        screen.write(b"\x1b[0m\r\n");
+        let cells = |n| format!("\x1b[48;2;{n};2;3m{n}\x1b[38;2;4;5;{n}m日");
+        screen.write((1..4).map(cells).collect::<String>().as_bytes());
+        screen.write(b"\x1b[0m\r\nx\r\ny\r\nz");
+        let after = screen.mark().unwrap();
+        let long = screen.earlier(&after, 1, 1, 80).unwrap().unwrap();
+        assert_eq!((&long.output[..], long.rows), ("1日2日3日".as_bytes(), 1));
+        assert!(long.more);
         screen.write(b"\x1b[?1049h");
         assert_eq!(screen.earlier(&mark, 0, 60, 300), Ok(None));
         assert!(matches!(screen.mark(), Ok(Mark::Covered)));
