@@ -61,6 +61,8 @@ impl Part {
         let mut screen = Screen::new(came.cols.get(), rows)?;
         screen.set_colors(colors)?;
         screen.write(came.output.as_bytes());
+        // After a full last row, the cursor waits behind it, and would get an empty row of its own at a new width.
+        screen.write(b"\r");
         Ok(Some(Part {
             screen,
             view: View::new()?,

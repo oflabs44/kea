@@ -201,7 +201,7 @@ impl<'a> Text<'a> {
                 let is_left = x < f32::from(left + right) / 2.0;
                 [cell[usize::from(!is_left)]; 2]
             }
-            Unit::Word => word(&blocks, on, cell[0], cols)?.unwrap_or(cell),
+            Unit::Word => word(&blocks, on, cell[0])?.unwrap_or(cell),
             Unit::Line => {
                 let goes_on = |row: i64| {
                     let block = blocks.iter().find(|block| row < block.rows.1);
@@ -299,7 +299,7 @@ impl<'a> Text<'a> {
 }
 
 /// The word in the cell at this place, over the seams between the blocks. `None`: nothing was written there.
-fn word(blocks: &[Block], on: usize, at: Place, cols: u16) -> Result<Option<[Place; 2]>, Error> {
+fn word(blocks: &[Block], on: usize, at: Place) -> Result<Option<[Place; 2]>, Error> {
     let block = &blocks[on];
     let of = |block: &Block, at: Place| {
         let word = block.screen.word(block.inside(at))?;
@@ -316,7 +316,8 @@ fn word(blocks: &[Block], on: usize, at: Place, cols: u16) -> Result<Option<[Pla
             break;
         }
         let row = before.rows.1 - 1;
-        let (col, _) = (before.screen).character(before.inside(Place { row, col: cols - 1 }))?;
+        let (_, y) = before.inside(Place { row, col: 0 });
+        let (col, _) = before.screen.character((before.screen.last(y)?, y))?;
         let end = Place { row, col };
         match of(before, end)? {
             Some((start, _)) if kind(before, end)? == is_between => from = start,
@@ -325,10 +326,10 @@ fn word(blocks: &[Block], on: usize, at: Place, cols: u16) -> Result<Option<[Pla
     }
     for pair in blocks[on..].windows(2) {
         let (block, after) = (&pair[0], &pair[1]);
-        let end = Place {
-            row: block.rows.1 - 1,
-            col: cols,
-        };
+        let row = block.rows.1 - 1;
+        let (_, y) = block.inside(Place { row, col: 0 });
+        let (_, col) = block.screen.character((block.screen.last(y)?, y))?;
+        let end = Place { row, col };
         let begin = Place {
             row: after.rows.0,
             col: 0,
@@ -421,6 +422,136 @@ mod tests {
             }
             assert_eq!(takes(Unit::Line, 7), lines[2]);
             assert_eq!(takes(Unit::Line, 8), lines[3]);
+        }
+    }
+
+    /// Lines as programs write them, in a window that has other widths than the server had, and in parts.
+    #[test]
+    fn what_is_copied_is_what_the_program_wrote() {
+        let mut seed = 7_u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % below
+        };
+        let colors = Theme::default().terminal();
+        let letters = ["x", "漢", "a b", "word ", "e\u{301}", "👩‍👩‍👧", " ", "é", "/"];
+        for run in 0..60 {
+            let mut server = Screen::new(20, 6).unwrap();
+            server.write(b"\x1b[?2027h");
+            let mut lines = Vec::new();
+            for _ in 0..40 {
+                let mut line = String::new();
+                for _ in 0..[0, 1, 5, 12, 19, 20, 21, 45][random(8)] {
+                    line += letters[random(letters.len())];
+                }
+                lines.push(line.trim_end().to_owned());
+            }
+            lines.push("end".to_owned());
+            server.write(lines.join("\r\n").as_bytes());
+            let mut mark = server.mark().unwrap();
+            let (mut window, mut picture) = (Screen::new(20, 6).unwrap(), Vec::new());
+            let has = kea_term::Has::ScreenOnly;
+            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            window.write(&picture);
+            let mut earlier = Earlier::new(More::Open);
+            let rows = 1 + random(30);
+            loop {
+                let part = server.earlier(&mark, rows, usize::MAX).unwrap().unwrap();
+                mark = part.before;
+                let came = kea_client::Earlier {
+                    cols: part.cols.try_into().unwrap(),
+                    rows: part.rows as u64,
+                    output: String::from_utf8(part.output).unwrap(),
+                    more: part.more as u64,
+                    goes_on: part.goes_on,
+                };
+                // The answer is on its way when both get a new width.
+                if random(3) == 0 {
+                    let cols = [20, 13, 31, 7][random(4)];
+                    server.resize(cols, 6, (0, 0)).unwrap();
+                    window.resize(cols, 6, (0, 0)).unwrap();
+                    earlier.resize((cols, 6)).unwrap();
+                }
+                if let Some(part) = Part::new(&came, &colors).unwrap() {
+                    earlier.add(part, &window).unwrap();
+                }
+                if came.more == 0 {
+                    break;
+                }
+            }
+            let text = Text {
+                screen: &window,
+                earlier: &earlier,
+            };
+            let first = -(earlier.rows() as i64);
+            let [.., all] = window.place().unwrap();
+            let cols = window.cols().unwrap();
+            let last = all as i64 - 1;
+            let got = text.read(
+                Place { row: first, col: 0 },
+                Place {
+                    row: last,
+                    col: cols,
+                },
+            );
+            let got = got.unwrap();
+            for (n, (got, want)) in got.split('\n').zip(&lines).enumerate() {
+                assert_eq!(got, want, "line {n} of run {run}, parts of {rows}");
+            }
+            assert_eq!(got, lines.join("\n"), "run {run}, parts of {rows}");
+            // A triple click in each row takes one of the lines, and all of them come.
+            let (mut row, mut taken) = (first, Vec::new());
+            while row <= last {
+                let range = text.range(Unit::Line, row, 0.0).unwrap();
+                let (from, to) = text.ends(&range).unwrap().unwrap();
+                assert_eq!(from.row, row, "run {run}");
+                let line = text.read(from, to).unwrap();
+                // And a double click takes one of its words.
+                for _ in 0..3 {
+                    let at = Place {
+                        row: from.row + random((to.row - from.row + 1) as usize) as i64,
+                        col: random(cols.into()) as u16,
+                    };
+                    let cell = text.range(Unit::Word, at.row, f32::from(at.col)).unwrap();
+                    let (begin, end) = text.ends(&cell).unwrap().unwrap();
+                    let word = text.read(begin, end).unwrap();
+                    let blocks = text.blocks().unwrap();
+                    let block = blocks.iter().find(|block| at.row < block.rows.1).unwrap();
+                    let (_, right) = block.screen.character(block.inside(at)).unwrap();
+                    let next = Place {
+                        row: at.row,
+                        col: right.min(cols),
+                    };
+                    // The gap before a wide character, or a blank.
+                    let y = block.inside(at);
+                    if block
+                        .screen
+                        .text(y, (next.col, y.1), true)
+                        .unwrap()
+                        .trim()
+                        .is_empty()
+                    {
+                        continue;
+                    }
+                    let before = text.read(from, next).unwrap();
+                    if word.trim().is_empty() {
+                        continue;
+                    }
+                    let start = before.rfind(' ').map_or(0, |at| at + 1);
+                    let stop = line[before.len()..].find(' ');
+                    let stop = stop.map_or(line.len(), |at| before.len() + at);
+                    assert_eq!(
+                        word,
+                        line[start..stop],
+                        "run {run}, parts of {rows}, {at:?} of {line:?}"
+                    );
+                }
+                taken.push(line);
+                row = to.row + 1;
+            }
+            assert_eq!(taken.join("\n").trim_end(), lines.join("\n"), "run {run}");
         }
     }
 }

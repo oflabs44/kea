@@ -370,13 +370,18 @@ impl Screen {
         };
         // The last of them and not the row after it, which the program can still move. And its last cell with
         // something in it: at a narrower size, a mark in the blanks would stay behind the end of its line.
-        let (y, (mut x, _)) = (last as u32, self.size()?);
-        x -= 1;
-        while x > 0 && self.terminal.is_blank(ffi::PointTag::SCREEN, x, y)? {
+        let y = last as u32;
+        let at = (self.terminal).track(ffi::PointTag::SCREEN, self.last(y)?, y)?;
+        Ok(Mark::After(at))
+    }
+
+    /// The last cell of a row with something in it, or the first one.
+    pub fn last(&self, row: u32) -> Result<u16, Error> {
+        let mut x = self.size()?.0 - 1;
+        while x > 0 && self.terminal.is_blank(ffi::PointTag::SCREEN, x, row)? {
             x -= 1;
         }
-        let at = self.terminal.track(ffi::PointTag::SCREEN, x, y)?;
-        Ok(Mark::After(at))
+        Ok(x)
     }
 
     /// Its columns and rows.
@@ -458,7 +463,12 @@ impl Screen {
             rows: count,
             output,
             more: end - count,
-            goes_on: end > 0 && terminal.goes_on(ffi::PointTag::SCREEN, end as u32 - 1)?,
+            goes_on: match end.checked_sub(1) {
+                None => false,
+                // At a new size, the rest of the line can be in the same row.
+                Some(y) if self.last(y as u32)? > to => true,
+                Some(y) => terminal.goes_on(ffi::PointTag::SCREEN, y as u32)?,
+            },
             before: self.mark_after(end - count)?,
         }))
     }
