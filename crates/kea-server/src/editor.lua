@@ -75,7 +75,9 @@ end
 -- file that it has already the name from before.
 local function name_of(win)
   local buf = api.nvim_win_get_buf(win)
-  local name = vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) or ''
+  -- `acwrite`: a plugin saves it, such as a folder in oil.nvim.
+  local is_file = vim.list_contains({ '', 'acwrite' }, vim.bo[buf].buftype)
+  local name = is_file and api.nvim_buf_get_name(buf) or ''
   local given = vim.w[win].kea_file
   return given and given.buf == buf and given.name == name and given.file or name
 end
