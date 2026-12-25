@@ -1021,6 +1021,13 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`pick.preview`** gives a `file` around a `line`, for the place beside the list: `is` (`lines` or `binary`), `first` (the number of the first line), and `rows`, at most 80 lines of 240 characters. It opens nothing in an editor. When the disk does not answer for 2 seconds, it is refused with `no_answer`.
 
+**`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy or has no parser for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
+
+| Field of `colours` | What |
+| --- | --- |
+| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
+| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:

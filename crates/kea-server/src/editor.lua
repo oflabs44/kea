@@ -1003,6 +1003,105 @@ function M.read(pane, names, first, last, most)
   return { kind, called, is_unsaved(buf), count, fits, text, is_long or fits < ends }
 end
 
+-- The colours of `count` lines after the first `first` ones of a text that no buffer has, for a preview: the
+-- highlights, and the marks in the order in which they cover each other. nil: there is no parser for it, or it takes
+-- too long. Nothing of this can be seen in Neovim. As in `vim.treesitter.highlighter`, which needs a buffer.
+
+-- For the parser, and again for the query, in nanoseconds.
+local BUDGET = 25e6
+-- In bytes, and in nanoseconds. Code needs about 1 ms for one.
+local PIECE, SLOW_PIECE = 4096, 15e6
+-- The languages that it had a text of. With the first one, it also loads the parsers of those inside of it.
+local met = {}
+local function colours(name, text, first, count)
+  local lines, last = vim.split(text, '\n', { plain = true }), first + count
+  local kind = vim.filetype.match({ filename = name, contents = lines })
+  local language = kind and vim.treesitter.language.get_lang(kind)
+  if not language or not vim.treesitter.language.add(language) then
+    return nil
+  end
+  local budget = met[language] and BUDGET or 10 * BUDGET
+  met[language] = true
+  -- A text that is no code can be one long step for the parser, which looks at the clock only between two steps. That
+  -- takes seconds, four times as long for twice the text. So each small piece must be quick first, with the languages
+  -- inside of it. The second try is for a piece that made Neovim load a parser.
+  local function is_quick(piece)
+    local start = vim.uv.hrtime()
+    vim.treesitter.get_string_parser(piece, language):parse(true)
+    return vim.uv.hrtime() - start < SLOW_PIECE
+  end
+  local pieces_end = vim.uv.hrtime() + 2 * budget
+  for at = 1, #text, PIECE do
+    local piece = text:sub(at, at + PIECE - 1)
+    if not is_quick(piece) and not is_quick(piece) or vim.uv.hrtime() > pieces_end then
+      return nil
+    end
+  end
+  local parser = vim.treesitter.get_string_parser(text, language)
+  -- `parse()` has no limit, or goes on later when it reaches it. This one ends with its coroutine.
+  local _, is_done = coroutine.wrap(parser._parse)(parser, { first, 0, last, 0 }, { timeout = budget })
+  if not is_done then
+    return nil
+  end
+  local highlights, numbers, found = {}, {}, {}
+  local function number_of(capture, of)
+    local group = '@' .. capture .. '.' .. of
+    if numbers[group] == nil then
+      local id = vim.fn.synIDtrans(api.nvim_get_hl_id_by_name(group))
+      local look = api.nvim_get_hl(0, { id = id, link = false })
+      numbers[group] = false
+      if next(look) ~= nil and capture:sub(1, 1) ~= '_' then
+        local own = { vim.fn.synIDattr(id, 'name'), look.bold == true, look.italic == true, look.underline == true }
+        numbers[group] = #highlights
+        highlights[#highlights + 1] = own
+      end
+    end
+    return numbers[group]
+  end
+  -- Neovim reads a query once, and that takes long, so it does not count.
+  parser:for_each_tree(function(_, of)
+    vim.treesitter.query.get(of:lang(), 'highlights')
+  end)
+  local ends = vim.uv.hrtime() + BUDGET
+  parser:for_each_tree(function(tree, of)
+    local query = vim.treesitter.query.get(of:lang(), 'highlights')
+    if not query then
+      return
+    end
+    for id, node, data in query:iter_captures(tree:root(), text, first, last) do
+      if vim.uv.hrtime() > ends then
+        error('it takes too long', 0)
+      end
+      local number = number_of(query.captures[id], of:lang())
+      if number then
+        local own = data[id]
+        local range = vim.treesitter.get_range(node, text, own)
+        local priority = tonumber(data.priority or own and own.priority) or vim.hl.priorities.treesitter
+        found[#found + 1] = { priority, #found, range[1], range[2], range[4], range[5], number }
+      end
+    end
+  end)
+  table.sort(found, function(a, b)
+    return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
+  end)
+  local marks = {}
+  for _, one in ipairs(found) do
+    local _, _, row, col, end_row, end_col, number = unpack(one)
+    for line = math.max(row, first), math.min(end_row, last - 1) do
+      local from, to = line == row and col or 0, line == end_row and end_col or #lines[line + 1]
+      if from < to then
+        marks[#marks + 1] = { line - first, from, to, number }
+      end
+    end
+  end
+  return { highlights, marks }
+end
+
+function M.colours(...)
+  local ok, found = pcall(colours, ...)
+  return ok and found or vim.NIL
+end
+
 -- The clipboard is the one of the person at the window, on whatever machine that is. The server gives a copy
 -- to the client that typed last, and asks it for a paste.
 --

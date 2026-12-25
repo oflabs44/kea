@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    EARLIER_ROWS, Earlier, EditorRoom, PICK_TEXT, PaneName, PickRow, PickState, Query,
+    Colours, EARLIER_ROWS, Earlier, EditorRoom, PICK_TEXT, PaneName, PickRow, PickState, Query,
 };
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
@@ -151,6 +151,12 @@ pub fn all() -> Registry {
         "pick.preview",
         "Print a file around a line, as the picker shows it beside its list. It opens nothing",
         pick_preview,
+    );
+    all.add_wait(
+        "pick.colours",
+        "Give the colours of the lines that `pick preview` prints, by the names of Neovim's highlights. An editor of that \
+         folder makes them, and none is started: without one, or while it is busy, there are none",
+        pick_colours,
     );
     all.add_work(
         "editor.mention",
@@ -690,6 +696,11 @@ fields! {
         /// At most 80 lines, each cut to 240 characters
         rows: Rows,
     }
+
+    struct Coloured {
+        /// `highlights`, and `marks`: row, first character, the one after the last, highlight, all from 0
+        colours: Colours,
+    }
 }
 
 /// A disk that needs longer does not answer.
@@ -1212,12 +1223,31 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
     pick(&core, pick::Source::Text, args).await
 }
 
-async fn pick_preview(_: Arc<Core>, args: PreviewIn) -> Result<Answer<Previewed>, Refusal> {
+/// The file and the line of a preview.
+fn place_of(args: PreviewIn) -> Result<(PathBuf, u64), Refusal> {
     let file = PathBuf::from(OsString::from(args.file));
     if !file.is_absolute() {
         return refuse(Reason::InvalidParams, "`file` must be a whole path");
     }
-    let line = args.line.unwrap_or(1);
+    Ok((file, args.line.unwrap_or(1)))
+}
+
+async fn pick_colours(core: Arc<Core>, args: PreviewIn) -> Result<Answer<Coloured>, Refusal> {
+    let (file, line) = place_of(args)?;
+    let name = Text::from(file.clone().into_os_string());
+    let colours = async {
+        let (worker, program) = core.look(|model| model.neovim_around(&file))?;
+        let editor = core.editor(&worker, program)?;
+        let read = tokio::task::spawn_blocking(move || pick::preview::code(&file, line));
+        let code = timeout(READS, read).await.ok()?.ok()?.ok()??;
+        editor.colours(name, code).await
+    };
+    let colours = colours.await.unwrap_or_default();
+    Ok(Coloured { colours }.into())
+}
+
+async fn pick_preview(_: Arc<Core>, args: PreviewIn) -> Result<Answer<Previewed>, Refusal> {
+    let (file, line) = place_of(args)?;
     let read = tokio::task::spawn_blocking(move || pick::preview::of(&file, line));
     let Ok(read) = timeout(READS, read).await else {
         return refuse(Reason::NoAnswer, "the disk does not answer");
