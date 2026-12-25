@@ -21,6 +21,16 @@ vim.o.scrolloff = 0
 vim.keymap.set('n', 'X', ':let g:ran = 1<CR>')
 vim.keymap.set('n', 'Y', ':echo ')
 vim.keymap.set('n', 'Q', ':q<CR>')
+vim.keymap.set('n', 'C', '<Cmd>q<CR>')
+vim.keymap.set('n', 'L', function() vim.cmd.quit() end)
+vim.keymap.set('n', 'B', '<Cmd>q!<CR>')
+vim.keymap.set('n', 'H', '<Cmd>close<CR>')
+vim.keymap.set('n', 'F', function()
+  if not pcall(vim.cmd.quit) then
+    vim.api.nvim_win_close(0, true)
+  end
+end)
+vim.keymap.set('n', 'W', '<Cmd>wq<CR>')
 vim.g.asked = 0
 vim.api.nvim_create_user_command('Slow', '', { nargs = 1, complete = function()
   vim.g.asked = vim.g.asked + 1
@@ -409,7 +419,7 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
                 }
                 if let Some(how) = saves {
                     let wish = window.clipboard.next().await;
-                    let Some(Wish::Close { panes, files }) = wish else {
+                    let Some(Wish::Close { panes, files, .. }) = wish else {
                         panic!("{wish:?}");
                     };
                     assert_eq!(
@@ -472,7 +482,10 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
                 .await;
             own.command("qa").await;
             let asked = tokio::time::timeout(Duration::from_secs(15), own.clipboard.next()).await;
-            let Ok(Some(Wish::Close { panes: all, files })) = asked else {
+            let Ok(Some(Wish::Close {
+                panes: all, files, ..
+            })) = asked
+            else {
                 panic!("no question");
             };
             assert_eq!(files, ["a.txt"]);
@@ -491,6 +504,185 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
                 panic!("no question");
             };
             assert_eq!(files, [""]);
+        });
+    }
+}
+
+/// Changes a file that no window shows, as an agent can.
+fn change_unseen(editors: &Editors, pane: &str, file: &str) {
+    let load = format!(":let b = bufadd('{file}') | call bufload(b)");
+    editors.type_text(pane, &format!("{load} | call setbufline(b, 1, 'UNSEEN')"));
+    editors.press(pane, &["enter"]);
+    let modified = format!("vim.bo[vim.fn.bufnr('{file}')].modified");
+    assert_eq!(editors.lua(pane, &modified), "true");
+}
+
+/// Not a wait that holds this thread: the keys go out on it.
+async fn until_gone(editors: &Editors, pane: &str) {
+    let until = Instant::now() + Duration::from_secs(15);
+    while panes(editors).0.contains(&pane.to_owned()) {
+        assert!(Instant::now() < until, "the pane is still there");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The next question: its files and their buffers.
+async fn question(window: &mut Window) -> (Vec<String>, String) {
+    let asked = tokio::time::timeout(Duration::from_secs(15), window.clipboard.next()).await;
+    let Ok(Some(Wish::Close { files, buffers, .. })) = asked else {
+        panic!("no question: {asked:?}");
+    };
+    (files, serde_json::to_string(&buffers).unwrap())
+}
+
+#[test]
+fn closing_drops_and_saves_only_text_that_the_question_named() {
+    for folder in neovims() {
+        for how in ["drop", "save"] {
+            let editors = editors(&folder);
+            // The last pane of this Neovim.
+            let pane = editors.edit("shop/a.txt", &[]);
+            let before = on_disk(&editors, "b.txt");
+            block_on(async {
+                let connection = open(&editors.home).await;
+                let mut own = window(&connection, &pane).await;
+                keys(&mut own, "ix").await;
+                own.command("q").await;
+                let (files, first) = question(&mut own).await;
+                assert_eq!(files, ["a.txt"]);
+
+                change_unseen(&editors, &pane, "b.txt");
+                let close = ["pane", "close", &pane, "--unsaved", how];
+                let named = |buffers| [&close[..], &["--buffers", buffers]].concat();
+                let kept = editors.home.call(&named(&first));
+                assert_eq!(kept["closed"], "kept", "{kept}");
+                assert_eq!(kept["files"], serde_json::json!(["a.txt", "b.txt"]));
+
+                // Without a question, only what the pane shows can go.
+                let (_, reason, why) = editors.home.fails(&close);
+                assert_eq!(reason, "unsaved");
+                assert!(why.contains("shop/b.txt"), "{why}");
+                assert_eq!(on_disk(&editors, "b.txt"), before);
+                assert_eq!(
+                    editors.lua(&pane, "#vim.fn.getbufinfo({ bufmodified = 1 })"),
+                    "2"
+                );
+
+                let both = kept["buffers"].to_string();
+                assert_eq!(editors.home.call(&named(&both))["closed"], "ended");
+                let is_saved = on_disk(&editors, "b.txt").starts_with("UNSEEN");
+                assert_eq!(is_saved, how == "save");
+            });
+        }
+    }
+}
+
+#[test]
+fn one_question_about_two_panes_closes_both_or_none() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        let other = editors.edit("shop/b.txt", &[]);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut own = window(&connection, &pane).await;
+            keys(&mut own, "ix").await;
+            own.command("qa").await;
+            let (files, first) = question(&mut own).await;
+            assert_eq!(files, ["a.txt"]);
+            change_unseen(&editors, &pane, "c.txt");
+            let with = format!("[{other}]");
+            let answer = |buffers: &str| {
+                let close = ["pane", "close", &pane, "--unsaved", "drop"];
+                let about = ["--buffers", buffers, "--with", &with];
+                editors.home.call(&[&close[..], &about].concat())
+            };
+            let kept = answer(&first);
+            assert_eq!(kept["closed"], "kept");
+            assert_eq!(kept["files"], serde_json::json!(["a.txt", "c.txt"]));
+            assert_eq!(panes(&editors).0.len(), 2);
+            assert_eq!(answer(&kept["buffers"].to_string())["closed"], "ended");
+            until_gone(&editors, &other).await;
+            assert_eq!(panes(&editors), (vec![], vec![]));
+        });
+    }
+}
+
+#[test]
+fn a_mapping_to_quit_asks_and_a_script_hides_no_text_without_a_word() {
+    for folder in neovims() {
+        let editors = editors(&folder);
+        editors.edit("shop/b.txt", &[]);
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut own = window(&connection, &pane).await;
+            keys(&mut own, "ix").await;
+            own.press(&["escape"]).await;
+            for mapping in ["Q", "C", "L"] {
+                own.press(&[mapping]).await;
+                assert_eq!(question(&mut own).await.0, ["a.txt"], "{mapping}");
+                sees(&mut own, "no error beside the question", |screen| {
+                    !screen.messages().join(" ").contains("E37")
+                })
+                .await;
+            }
+            assert!(panes(&editors).0.contains(&pane));
+            assert_eq!(editors.lua(&pane, "vim.bo.bufhidden"), "");
+
+            // What runs by itself is Neovim's own, and so is `:close`.
+            let other = editors.edit("shop/b.txt", &[]);
+            let mut beside = window(&connection, &other).await;
+            let notes = async |beside: &mut Window| {
+                sees(beside, "a note", |screen| {
+                    screen.messages().join(" ").contains("a.txt is not saved")
+                })
+                .await;
+            };
+            let win = "vim.fn.win_findbuf(vim.fn.bufnr('a.txt'))[1]";
+            let quit = format!("vim.api.nvim_win_call({win}, function() vim.cmd('q') end)");
+            beside
+                .command(&format!("lua vim.defer_fn(function() {quit} end, 100)"))
+                .await;
+            notes(&mut beside).await;
+            until_gone(&editors, &pane).await;
+            beside.press(&["escape"]).await;
+            sees(&mut beside, "no note", |screen| {
+                screen.messages().is_empty()
+            })
+            .await;
+
+            for closes in ["H", "F"] {
+                let again = editors.edit("shop/a.txt", &[]);
+                let mut own = window(&connection, &again).await;
+                own.press(&[closes]).await;
+                notes(&mut beside).await;
+                until_gone(&editors, &again).await;
+                beside.press(&["escape"]).await;
+                sees(&mut beside, "no note", |screen| {
+                    screen.messages().is_empty()
+                })
+                .await;
+            }
+
+            // One that saves has nothing to ask.
+            let again = editors.edit("shop/a.txt", &[]);
+            let mut own = window(&connection, &again).await;
+            let before = on_disk(&editors, "a.txt");
+            own.press(&["W"]).await;
+            until_gone(&editors, &again).await;
+            assert_ne!(on_disk(&editors, "a.txt"), before);
+
+            // With `!`, nothing asks, and the text is gone.
+            let again = editors.edit("shop/a.txt", &[]);
+            let mut own = window(&connection, &again).await;
+            keys(&mut own, "iy").await;
+            own.press(&["escape", "B"]).await;
+            until_gone(&editors, &again).await;
+            assert_eq!(
+                editors.lua(&other, "#vim.fn.getbufinfo({ bufmodified = 1 })"),
+                "0"
+            );
         });
     }
 }

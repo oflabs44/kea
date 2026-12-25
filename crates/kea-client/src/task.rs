@@ -452,7 +452,15 @@ impl Task {
                 stream,
                 panes,
                 files,
-            } => self.wish(stream, Wish::Close { panes, files }),
+                buffers,
+            } => {
+                let wish = Wish::Close {
+                    panes,
+                    files,
+                    buffers,
+                };
+                self.wish(stream, wish);
+            }
             Event::Over {
                 stream,
                 reason,

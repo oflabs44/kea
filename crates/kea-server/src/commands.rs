@@ -24,7 +24,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::Begun;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
-use crate::editor::{NotOpen, Passage, Unsaved, Which};
+use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
@@ -205,6 +205,14 @@ enum EnvironmentIs {
     Own,
 }
 
+/// What `pane.close` did.
+enum PaneClosed {
+    Ended,
+    Hidden,
+    /// Nothing closed, and somebody has to be asked again.
+    Kept,
+}
+
 /// What becomes of text in an editor that is not saved.
 enum UnsavedText {
     Save,
@@ -215,7 +223,7 @@ choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
-    Closed { Ended = "ended", Hidden = "hidden" }
+    PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
     Begun { ByHand = "by_hand", Systemd = "systemd", Launchd = "launchd", Session = "session" }
     WorkersAre { Systemd = "systemd", Launchd = "launchd", Session = "session", Unknown = "unknown" }
     Lingering { On = "on", Off = "off", NotNeeded = "not_needed", Unknown = "unknown" }
@@ -364,11 +372,21 @@ fields! {
         pane: PaneRef,
         /// What becomes of text in an editor that is not saved: `save` it, or `drop` it. Without this, the pane is hidden and keeps it
         unsaved: Option<UnsavedText>,
+        /// The buffers that `unsaved` is about, from the question that it answers. When there are more, nothing closes, and the result has them all. Without it: what the pane shows, and with more it is refused
+        buffers: Option<Vec<u64>>,
+        /// More panes that close with this one, from the same question
+        with: Option<Vec<PaneId>>,
     }
 
     struct ClosedPane {
-        /// What became of the pane
-        closed: Closed,
+        /// What became of the pane. `kept`: nothing closed, because more text is not saved than `buffers` has. Ask again, with the other fields
+        closed: PaneClosed,
+        /// The panes to close
+        panes: Option<Vec<PaneId>>,
+        /// The files with text that is not saved. An empty one has no name
+        files: Option<Vec<String>>,
+        /// Their buffers
+        buffers: Option<Vec<u64>>,
     }
 
     struct PaneHide {
@@ -1708,14 +1726,40 @@ async fn start_neovim(
 
 async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
+    let panes = [vec![pane], args.with.unwrap_or_default()].concat();
+    // Before the first one closes. Neovim looks again at each.
+    if let (Some(_), Some(named)) = (&args.unsaved, &args.buffers)
+        && let Ok(Some((_, editor))) = editor_of(&core, &PaneRef::Id(pane)).await
+        && let Ok(texts) = editor.unsaved(&panes).await
+        && texts.iter().any(|(buffer, _)| !named.contains(buffer))
+    {
+        let (buffers, files) = texts.into_iter().unzip();
+        return Ok(ClosedPane {
+            closed: PaneClosed::Kept,
+            panes: Some(panes),
+            files: Some(files),
+            buffers: Some(buffers),
+        }
+        .into());
+    }
+    let about = args.buffers.map_or(About::Shown, About::Named);
     let unsaved = match args.unsaved {
         None => Unsaved::Keep,
-        Some(UnsavedText::Save) => Unsaved::Save,
-        Some(UnsavedText::Drop) => Unsaved::Drop,
+        Some(UnsavedText::Save) => Unsaved::Save(about),
+        Some(UnsavedText::Drop) => Unsaved::Drop(about),
     };
-    let closed = close(&core, vec![pane], unsaved).await?;
-    let closed = closed.first().map_or(Closed::Ended, |(_, closed)| *closed);
-    Ok(ClosedPane { closed }.into())
+    let closed = close(&core, panes, unsaved).await?;
+    let closed = match closed.first() {
+        Some((_, Closed::Hidden)) => PaneClosed::Hidden,
+        Some((_, Closed::Ended)) | None => PaneClosed::Ended,
+    };
+    Ok(ClosedPane {
+        closed,
+        panes: None,
+        files: None,
+        buffers: None,
+    }
+    .into())
 }
 
 /// Closes panes that a tab shows, each by the rule for what is in it: all of them, or none.
@@ -1726,7 +1770,7 @@ pub async fn close(
 ) -> Result<Vec<(PaneId, Closed)>, Refusal> {
     let mut closings = Vec::new();
     for pane in panes {
-        closings.push((pane, closing(core, pane, unsaved).await?));
+        closings.push((pane, closing(core, pane, unsaved.clone()).await?));
     }
     let closed = closings.iter().map(|(pane, closing)| match closing {
         Closing::Hide => (*pane, Closed::Hidden),
@@ -1773,6 +1817,7 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
         }
     })?;
     if let Some(state) = state {
+        let keeps = matches!(unsaved, Unsaved::Keep);
         return Ok(match state {
             Life::Ended(_) | Life::Lost | Life::Ending => Closing::End(Wish::Always),
             Life::Starting => Closing::Hide,
@@ -1781,7 +1826,7 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
                 // Also when Neovim does not answer: nobody knows then what it has.
                 Ok(editor::Closing::Unsaved | editor::Closing::Runs) => Closing::Hide,
                 // It could not be saved, and somebody wants to know why.
-                Err(refusal) if !matches!(unsaved, Unsaved::Keep) => return Err(refusal),
+                Err(refusal) if !keeps => return Err(refusal),
                 Err(_) => Closing::Hide,
             },
         });

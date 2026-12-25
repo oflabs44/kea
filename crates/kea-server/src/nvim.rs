@@ -317,18 +317,19 @@ impl Nvim {
         Ok(client)
     }
 
-    /// Asks the person who typed last what becomes of the text in these files. `false`: nobody is there who could
-    /// answer.
-    pub fn ask_to_close(&self, panes: Vec<PaneId>, files: Vec<String>) -> bool {
+    /// Asks the person who typed last what becomes of this text. `false`: nobody is there who could answer.
+    pub fn ask_to_close(&self, panes: Vec<PaneId>, texts: Vec<(u64, String)>) -> bool {
         let Some(person) = self.shared.person() else {
             return false;
         };
         let draws = (lock(&self.shared.drawn).client(&person)).is_some_and(|one| one.draws_command);
         if draws {
+            let (buffers, files) = texts.into_iter().unzip();
             person.say(Event::CloseWanted {
                 stream: person.id,
                 panes,
                 files,
+                buffers,
             });
         }
         draws

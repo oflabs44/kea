@@ -41,6 +41,8 @@ pub enum Wish {
     Close {
         panes: Vec<PaneId>,
         files: Vec<String>,
+        /// For the `buffers` of `pane.close`.
+        buffers: Vec<u64>,
     },
 }
 

@@ -372,6 +372,8 @@ pub enum Event {
         panes: Vec<PaneId>,
         /// The files with such text. An empty one has no name yet.
         files: Vec<String>,
+        /// Their buffers. The answer repeats them, because by then there can be more.
+        buffers: Vec<u64>,
     },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]

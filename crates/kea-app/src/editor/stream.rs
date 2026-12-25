@@ -54,6 +54,7 @@ pub enum Asks {
     Close {
         panes: Vec<PaneId>,
         files: Vec<String>,
+        buffers: Vec<u64>,
     },
 }
 
@@ -157,6 +158,7 @@ impl Reader {
         shown.asks.push(Asks::Close {
             panes: panes.iter().map(|id| PaneId(*id)).collect(),
             files: vec![file.to_owned()],
+            buffers: vec![7],
         });
         shown.is_new = true;
     }
@@ -327,7 +329,15 @@ async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
         };
         match wish {
             Wish::Copy { register, text } => ask(Asks::Copy(register, text)),
-            Wish::Close { panes, files } => ask(Asks::Close { panes, files }),
+            Wish::Close {
+                panes,
+                files,
+                buffers,
+            } => ask(Asks::Close {
+                panes,
+                files,
+                buffers,
+            }),
             Wish::Paste { paste, register } => {
                 let (answer, text) = oneshot::channel();
                 ask(Asks::Paste(register, answer));

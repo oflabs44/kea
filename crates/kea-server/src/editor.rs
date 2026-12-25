@@ -376,13 +376,20 @@ pub enum Which<'a> {
     File(&'a [Text]),
 }
 
-impl From<Unsaved> for Value {
-    fn from(unsaved: Unsaved) -> Value {
-        match unsaved {
-            Unsaved::Keep => "keep".into(),
-            Unsaved::Save => "save".into(),
-            Unsaved::Drop => "drop".into(),
-        }
+impl Unsaved {
+    /// For `close` in `editor.lua`.
+    fn into_args(self) -> [Value; 2] {
+        let (how, about) = match self {
+            Unsaved::Keep => return ["keep".into(), Value::Nil],
+            Unsaved::Save(about) => ("save", about),
+            Unsaved::Drop(about) => ("drop", about),
+        };
+        let about = match about {
+            About::All => "all".into(),
+            About::Shown => "shown".into(),
+            About::Named(buffers) => Value::Array(buffers.into_iter().map(Value::from).collect()),
+        };
+        [how.into(), about]
     }
 }
 
@@ -394,13 +401,25 @@ pub enum NotOpen {
     Ever(Refusal),
 }
 
-/// What becomes of text that is not saved when its pane closes.
-#[derive(Clone, Copy)]
+/// What becomes of text that is not saved when its pane closes. When there is more than somebody spoke about, nothing
+/// closes.
+#[derive(Clone)]
 pub enum Unsaved {
     /// The pane does not close.
     Keep,
-    Save,
-    Drop,
+    Save(About),
+    Drop(About),
+}
+
+/// The text that somebody spoke about.
+#[derive(Clone)]
+pub enum About {
+    /// Also what no window shows, as with `:qa!`.
+    All,
+    /// What the pane shows.
+    Shown,
+    /// The buffers that a question named.
+    Named(Vec<u64>),
 }
 
 /// What closing the window of a pane did.
@@ -923,10 +942,15 @@ impl Editor {
     /// Neovim looks and closes in one step, so no key comes between.
     pub async fn close(&self, pane: PaneId, unsaved: Unsaved) -> Result<Closing, Refusal> {
         let nvim = self.ready().await?;
+        let [how, about] = unsaved.into_args();
         let said = nvim
-            .lua("close", vec![pane.0.into(), unsaved.into()])
+            .lua("close", vec![pane.0.into(), how, about])
             .await
             .or_else(refused)?;
+        if let Some(more) = said.as_array() {
+            let more: Vec<_> = more.iter().filter_map(text).collect();
+            return refuse(Reason::Unsaved, more_unsaved(&more));
+        }
         match said.as_str() {
             Some("closed") => {
                 self.learn(&nvim);
@@ -948,6 +972,24 @@ impl Editor {
         }
     }
 
+    /// The text that is lost when these panes close: its buffer and its file.
+    pub async fn unsaved(&self, panes: &[PaneId]) -> Result<Vec<(u64, String)>, Refusal> {
+        let nvim = self.ready().await?;
+        let ids = panes.iter().map(|pane| pane.0.into()).collect();
+        let said = nvim.lua("unsaved", vec![Value::Array(ids)]).await;
+        let said = said.or_else(refused)?;
+        let texts = said.as_array().and_then(|texts| {
+            let texts = texts.iter().map(|one| {
+                let [buffer, file] = one.as_array()?.as_slice() else {
+                    return None;
+                };
+                Some((buffer.as_u64()?, text(file)?))
+            });
+            texts.collect()
+        });
+        texts.map_or_else(makes_no_sense, Ok)
+    }
+
     /// Does what `editor.lua` leaves to Kea of `:q` and its relatives. It never ends.
     async fn close_for_person(&self, nvim: &Nvim, mut quits: mpsc::UnboundedReceiver<Quit>) {
         while let Some(quit) = quits.recv().await {
@@ -955,18 +997,14 @@ impl Editor {
             let mut panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
             panes.retain(|pane| *pane == quit.pane || quit.all && beside.contains(pane));
             let unsaved = match quit.drops {
-                true => Unsaved::Drop,
+                true => Unsaved::Drop(About::All),
                 false => {
-                    let ids = panes.iter().map(|pane| pane.0.into()).collect();
-                    let files = nvim.lua("unsaved", vec![Value::Array(ids)]).await;
-                    let files = files.ok().and_then(|files| {
-                        let files = files.as_array()?.iter();
-                        Some(files.filter_map(text).collect::<Vec<_>>())
-                    });
-                    // Neovim does not say it, so nothing closes.
-                    let Some(files) = files else { continue };
-                    if !files.is_empty() {
-                        if !nvim.ask_to_close(panes, files) {
+                    // When Neovim does not say it, nothing closes.
+                    let Ok(texts) = self.unsaved(&panes).await else {
+                        continue;
+                    };
+                    if !texts.is_empty() {
+                        if !nvim.ask_to_close(panes, texts) {
                             nvim.tell("nvim_exec_lua", nvim::lua("keeps_unsaved", vec![]));
                         }
                         continue;
@@ -1708,6 +1746,21 @@ fn makes_no_sense<T>() -> Result<T, Refusal> {
 
 fn refused<T>(trouble: Trouble) -> Result<T, Refusal> {
     Err(refusal(trouble))
+}
+
+/// Why a pane does not close: these files have text too, and nobody spoke about them.
+fn more_unsaved(files: &[String]) -> String {
+    let named = |file: &String| match &file[..] {
+        "" => "text without a file name".to_owned(),
+        file => file.to_owned(),
+    };
+    let files: Vec<_> = files.iter().map(named).collect();
+    format!(
+        "nothing closed, because there is more text that is not saved: {}. 'kea edit' shows such a \
+         file in a pane, where you can save or drop it. In the editor, ':wa' saves all, and ':qa!' \
+         drops all",
+        files.join(", ")
+    )
 }
 
 /// What a person reads.

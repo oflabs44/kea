@@ -477,6 +477,8 @@ arguments! {
     u64 => Kind::Number,
     bool => Kind::Flag,
     Vec<PaneId> => Kind::List(Box::new(Kind::Pane)),
+    Vec<u64> => Kind::List(Box::new(Kind::Number)),
+    Vec<String> => Kind::List(Box::new(Kind::Text)),
     Project => Kind::WholeProject,
     Vec<Project> => Kind::List(Box::new(Kind::WholeProject)),
     Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),

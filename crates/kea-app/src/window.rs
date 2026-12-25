@@ -1163,10 +1163,16 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
-                Choice::Close(pane) => self.close(pane, None, tx),
-                Choice::CloseWith(panes, unsaved) => {
-                    for pane in panes {
-                        self.close(pane, Some(unsaved), tx);
+                Choice::Close(pane) => self.close(pane, [], tx),
+                Choice::CloseWith(panes, buffers, unsaved) => {
+                    if let [pane, others @ ..] = &panes[..] {
+                        let with: Vec<_> = others.iter().map(|pane| pane.id).collect();
+                        let more = [
+                            ("unsaved".to_owned(), json!(unsaved)),
+                            ("buffers".to_owned(), json!(buffers)),
+                            ("with".to_owned(), json!(with)),
+                        ];
+                        self.close(*pane, more, tx);
                     }
                 }
                 Choice::Keep => {}
@@ -1210,7 +1216,7 @@ impl Window {
             let is_taken =
                 matches!(&end, End::Refused(refused) if refused.reason == Reason::NotEmpty);
             let why = match (&end, entry) {
-                (End::Goes(..), _) => None,
+                (End::Goes(..) | End::AsksAgain(..), _) => None,
                 (End::Refused(_), _) if is_taken => {
                     Some("Something else was started here first.".to_owned())
                 }
@@ -1234,6 +1240,15 @@ impl Window {
                 // A terminal says it already.
                 if self.empty.is_some() || !kept.is_empty() {
                     self.complain(&clean(&refused.why), now);
+                }
+                return;
+            }
+            End::AsksAgain(machine, panes, files, buffers) => {
+                if !kept.is_empty() {
+                    self.complain(INPUT_DROPPED, now);
+                }
+                if let Some(pane) = panes.first().map(|id| machine.on(*id)) {
+                    self.ask_unsaved(pane, panes, files, buffers, now);
                 }
                 return;
             }
@@ -1496,16 +1511,24 @@ impl Window {
     }
 
     /// Neovim has text that is not saved in these files, and somebody closes the panes with it.
-    fn ask_unsaved(&mut self, pane: On<PaneId>, panes: Vec<PaneId>, files: Vec<String>, now: f64) {
+    fn ask_unsaved(
+        &mut self,
+        pane: On<PaneId>,
+        panes: Vec<PaneId>,
+        files: Vec<String>,
+        buffers: Vec<u64>,
+        now: f64,
+    ) {
         let is_free = matches!(self.hears, Hears::Leader(_)) && !self.order.waits();
         if self.focus() == Some(pane) && is_free {
             let mut panes: Vec<_> = panes.into_iter().map(|id| pane.machine.on(id)).collect();
-            // The keys wait for the last answer, and that is the one of this pane.
-            panes.sort_by_key(|id| *id == pane);
+            // The keys wait for the answer, which is for the first one.
+            panes.sort_by_key(|id| *id != pane);
             let since = now;
             self.find(Lists::Unsaved {
                 panes,
                 files,
+                buffers,
                 since,
             });
         } else if let Some(What::Editor(editor)) = self.what(pane) {
@@ -1525,14 +1548,19 @@ impl Window {
         self.hears = Hears::Leader(Leader::Off);
         match self.starts_in(pane) {
             true => self.does(Did::Chose(Choice::Close(pane)), tx),
-            false => self.close(pane, None, tx),
+            false => self.close(pane, [], tx),
         }
     }
 
-    /// `unsaved`: what becomes of text that is not saved.
-    fn close(&mut self, pane: On<PaneId>, unsaved: Option<&str>, tx: &mut Tx) {
+    /// `more`: the arguments that say what becomes of text that is not saved.
+    fn close(
+        &mut self,
+        pane: On<PaneId>,
+        more: impl IntoIterator<Item = (String, Value)>,
+        tx: &mut Tx,
+    ) {
         let mut args = about(pane.id);
-        args.extend(unsaved.map(|how| ("unsaved".to_owned(), json!(how))));
+        args.extend(more);
         let answer = self.call("pane.close", pane.machine, Some(pane), args);
         if self.focus() == Some(pane) {
             self.wait(To::Next, pane.machine, answer, tx);
@@ -1579,7 +1607,7 @@ impl Window {
             }
             Action::Close => {
                 if let Some(pane) = focus {
-                    self.close(pane, None, tx);
+                    self.close(pane, [], tx);
                 }
             }
             Action::NewTab => {
@@ -1788,7 +1816,11 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
-                Asks::Close { panes, files } => self.ask_unsaved(pane, panes, files, tx.clock()),
+                Asks::Close {
+                    panes,
+                    files,
+                    buffers,
+                } => self.ask_unsaved(pane, panes, files, buffers, tx.clock()),
                 Asks::Copy(Register::Clipboard, text) => tx.copy(text),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -3124,9 +3156,17 @@ pub mod tests {
             assert_eq!(chosen.is_some(), focus == 1);
             let Some(chosen) = chosen else { continue };
             fake.window.update(|s, tx| s.pick(chosen, tx));
-            let args = json!({ "pane": 1, "unsaved": "save" });
+            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7], "with": [] });
             assert_eq!(fake.called(), [("pane.close", args)]);
             assert!(fake.window.state.panel().is_none());
+
+            // There is more text now, so it asks again, about all of it.
+            let files = ["a.rs", "b.rs"];
+            fake.did(json!({ "closed": "kept", "panes": [1], "files": files, "buffers": [7, 9] }));
+            let chosen = fake.window.state.panel().and_then(|panel| panel.chosen());
+            fake.window.update(|s, tx| s.pick(chosen.unwrap(), tx));
+            let args = json!({ "pane": 1, "unsaved": "save", "buffers": [7, 9], "with": [] });
+            assert_eq!(fake.called(), [("pane.close", args)]);
         }
     }
 

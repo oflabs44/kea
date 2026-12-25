@@ -47,11 +47,13 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
-    /// What can become of text that is not saved. `panes` close with it, and the last one has the keys.
+    /// What can become of text that is not saved. `panes` close with it.
     Unsaved {
         panes: Vec<On<PaneId>>,
         /// An empty one has no name, so nobody can save it here.
         files: Vec<String>,
+        /// Their buffers, for the answer.
+        buffers: Vec<u64>,
         /// On the clock of the window.
         since: f64,
     },
@@ -101,8 +103,8 @@ pub enum Choice {
     BringBack(On<PaneId>),
     /// The cross of this pane.
     Close(On<PaneId>),
-    /// These panes, with what becomes of text that is not saved: `save` or `drop`.
-    CloseWith(Vec<On<PaneId>>, &'static str),
+    /// These panes, with what becomes of the text in these buffers: `save` or `drop`.
+    CloseWith(Vec<On<PaneId>>, Vec<u64>, &'static str),
     /// Nothing happens.
     Keep,
     /// The entry with this letter, in this empty pane.
@@ -111,7 +113,13 @@ pub enum Choice {
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
-    if let Lists::Unsaved { panes, files, .. } = lists {
+    if let Lists::Unsaved {
+        panes,
+        files,
+        buffers,
+        ..
+    } = lists
+    {
         let line = |name: &str, place: &str, does| Line {
             sign: None,
             name: name.to_owned(),
@@ -120,7 +128,7 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
             finds: name.to_owned(),
             does,
         };
-        let with = |how| Choice::CloseWith(panes.clone(), how);
+        let with = |how| Choice::CloseWith(panes.clone(), buffers.clone(), how);
         let save = line("Save and close", "", with("save"));
         let drop = line("Close without saving", "", with("drop"));
         let keep = line("Keep it open", "esc", Choice::Keep);
@@ -647,6 +655,7 @@ mod tests {
         let lists = Lists::Unsaved {
             panes: Vec::new(),
             files,
+            buffers: Vec::new(),
             since: 0.0,
         };
         let asks = Panel::new(&[], lists, &Keys::read(START).unwrap()).asks();
