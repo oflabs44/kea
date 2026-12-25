@@ -666,14 +666,14 @@ impl Connection {
             Ask::Earlier {
                 stream,
                 picture,
-                skip,
+                part,
                 rows,
             } => {
                 let stream = self.streams.find(stream).cloned();
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
-                    let earlier = commands::earlier(&core, stream, picture, skip, rows).await;
+                    let earlier = commands::earlier(&core, stream, picture, part, rows).await;
                     let _ = tell.send(Finished::Earlier(id, earlier)).await;
                 });
                 Ok(())

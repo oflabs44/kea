@@ -189,7 +189,6 @@ impl Drop for Tracked {
 }
 
 /// Some rows from before a [`Mark`].
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Earlier {
     /// As they are at this width.
     pub cols: u16,
@@ -200,6 +199,8 @@ pub struct Earlier {
     pub more: usize,
     /// The line of the last one goes on in the row below it.
     pub goes_on: bool,
+    /// Where those end.
+    pub before: Mark,
 }
 
 /// How much a picture has.
@@ -354,65 +355,91 @@ impl Screen {
 
     /// Marks where the rows before the screen end now.
     pub fn mark(&self) -> Result<Mark, Error> {
-        let terminal = &self.terminal;
         if self.is_alternate()? {
             return Ok(Mark::Covered);
         }
-        // SAFETY: SCROLLBACK_ROWS is a `size_t`, and COLS a `uint16_t`.
-        let (before, cols) = unsafe {
-            (
-                terminal.get::<usize>(ffi::TerminalData::SCROLLBACK_ROWS)?,
-                terminal.get::<u16>(ffi::TerminalData::COLS)?,
-            )
-        };
-        let Some(last) = before.checked_sub(1) else {
+        // SAFETY: SCROLLBACK_ROWS is a `size_t`.
+        let before = unsafe { self.terminal.get(ffi::TerminalData::SCROLLBACK_ROWS) }?;
+        self.mark_after(before)
+    }
+
+    /// Marks where the first `rows` rows end.
+    fn mark_after(&self, rows: usize) -> Result<Mark, Error> {
+        let Some(last) = rows.checked_sub(1) else {
             return Ok(Mark::Nothing);
         };
-        // The last of them and not the first row of the screen, which the program can still move. And its last cell
-        // with something in it: at a narrower size, a mark in the blanks would stay behind the end of its line.
-        let y = last as u32;
-        let mut x = cols - 1;
-        while x > 0 && terminal.is_blank(ffi::PointTag::HISTORY, x, y)? {
+        // The last of them and not the row after it, which the program can still move. And its last cell with
+        // something in it: at a narrower size, a mark in the blanks would stay behind the end of its line.
+        let (y, (mut x, _)) = (last as u32, self.size()?);
+        x -= 1;
+        while x > 0 && self.terminal.is_blank(ffi::PointTag::SCREEN, x, y)? {
             x -= 1;
         }
-        Ok(Mark::After(terminal.track(ffi::PointTag::HISTORY, x, y)?))
+        let at = self.terminal.track(ffi::PointTag::SCREEN, x, y)?;
+        Ok(Mark::After(at))
     }
 
-    /// Follows the oldest row that it has.
-    pub fn oldest(&self) -> Result<Tracked, Error> {
-        self.terminal.track(ffi::PointTag::SCREEN, 0, 0)
+    /// Its columns and rows.
+    pub fn size(&self) -> Result<(u16, u16), Error> {
+        // SAFETY: Both are a `uint16_t`.
+        unsafe {
+            Ok((
+                self.terminal.get(ffi::TerminalData::COLS)?,
+                self.terminal.get(ffi::TerminalData::ROWS)?,
+            ))
+        }
     }
 
-    /// The newest `rows` rows before the mark, without the `skip` nearest to it. Fewer when they have more than
-    /// `most` bytes, and one that alone has more comes as plain text. `None`: they are behind the alternate screen.
-    pub fn earlier(
-        &self,
-        mark: &Mark,
-        skip: usize,
-        rows: usize,
-        most: usize,
-    ) -> Result<Option<Earlier>, Error> {
+    /// Follows the text of a row, counted from the oldest one that it has.
+    pub fn follow(&self, row: usize) -> Result<Tracked, Error> {
+        self.terminal.track(ffi::PointTag::SCREEN, 0, row as u32)
+    }
+
+    /// The cursor is in the last row.
+    pub fn is_at_last_row(&self) -> Result<bool, Error> {
+        // SAFETY: CURSOR_Y is a `uint16_t`.
+        let row: u16 = unsafe { self.terminal.get(ffi::TerminalData::CURSOR_Y) }?;
+        Ok(row + 1 == self.size()?.1)
+    }
+
+    /// The newest `rows` rows before the mark. Fewer when they have more than `most` bytes, and one that alone has
+    /// more comes as plain text. They begin with the begin of a line, if one begins in them, so that whoever has them
+    /// can wrap them for another width. `None`: they are behind the alternate screen.
+    pub fn earlier(&self, mark: &Mark, rows: usize, most: usize) -> Result<Option<Earlier>, Error> {
         let terminal = &self.terminal;
-        // SAFETY: COLS is a `uint16_t`.
-        let cols = unsafe { terminal.get::<u16>(ffi::TerminalData::COLS) }?;
+        let (cols, _) = self.size()?;
         let end = match mark {
             Mark::Covered => return Ok(None),
             _ if self.is_alternate()? => return Ok(None),
             Mark::Nothing => None,
-            Mark::After(tracked) => tracked.place()?,
+            Mark::After(tracked) => match tracked.place()? {
+                // A wide character that no longer fits in its row goes to the next one, and leaves the mark in the gap.
+                Some((x, y))
+                    if terminal.width_and_text(ffi::PointTag::SCREEN, x, y)?.0
+                        == ffi::CellWide::SPACER_HEAD =>
+                {
+                    Some((0, y + 1))
+                }
+                at => at,
+            },
         };
-        let (x, all) = end.map_or((0, 0), |(x, y)| (x, y as usize + 1));
-        let end = all.saturating_sub(skip);
         // At a new size, the last row can go on after the mark.
-        let to = if skip == 0 { x } else { cols - 1 };
+        let (to, end) = end.map_or((0, 0), |(x, y)| (x, y as usize + 1));
         let mut count = rows.min(end);
         let mut output = Vec::new();
         while count > 0 {
             output.clear();
             output.extend(Modes::of(terminal)?.before);
             output.extend(terminal.colors()?);
-            let first = (end - count) as u32;
+            let mut first = (end - count) as u32;
             let last = (to, end as u32 - 1);
+            for row in first.max(1)..=last.1 {
+                if !terminal.row_says(ffi::RowData::WRAP, ffi::PointTag::SCREEN, row - 1)? {
+                    first = row;
+                    count = end - row as usize;
+                    break;
+                }
+            }
             match terminal.span(ffi::PointTag::SCREEN, first, last, most, &mut output) {
                 Ok(()) => break,
                 // Too long with its colours. Without the row, nobody would get to those before it.
@@ -432,6 +459,7 @@ impl Screen {
             output,
             more: end - count,
             goes_on: end > 0 && terminal.goes_on(ffi::PointTag::SCREEN, end as u32 - 1)?,
+            before: self.mark_after(end - count)?,
         }))
     }
 
@@ -619,6 +647,11 @@ impl Tracked {
     /// The terminal dropped it: it has too many rows, or the program cleared them.
     pub fn is_gone(&self) -> bool {
         matches!(self.place(), Ok(None))
+    }
+
+    /// The row where it is now, from the oldest one that the terminal has. `None`: it is gone.
+    pub fn row(&self) -> Result<Option<usize>, Error> {
+        Ok(self.place()?.map(|(_, row)| row as usize))
     }
 
     /// The column and the row, from the oldest one that the terminal has. `None`: it is gone.
@@ -1522,11 +1555,9 @@ mod tests {
     /// Wide rows with a colour in each cell take the most memory, so there the limit counts.
     /// The rows before the mark, in parts of `count`, as a new terminal shows them.
     fn before(screen: &Screen, mark: &Mark, count: usize) -> Vec<String> {
-        let (mut parts, mut skip) = (Vec::new(), 0);
+        let mut parts = Vec::new();
+        let mut part = screen.earlier(mark, count, usize::MAX).unwrap().unwrap();
         loop {
-            let part = screen.earlier(mark, skip, count, usize::MAX).unwrap();
-            let part = part.unwrap();
-            skip += part.rows;
             if part.rows > 0 {
                 let mut again = Screen::new(part.cols, 1).unwrap();
                 again.write(&part.output);
@@ -1538,6 +1569,9 @@ mod tests {
             if part.more == 0 {
                 return parts.into_iter().rev().flatten().collect();
             }
+            part = (screen.earlier(&part.before, count, usize::MAX))
+                .unwrap()
+                .unwrap();
         }
     }
 
@@ -1601,7 +1635,7 @@ mod tests {
         let line = "\x1b[31m日本語日本語\x1b[0m\r\n\x1b[48;2;1;2;3m  x\x1b[0m\r\n";
         screen.write(format!("\x1b]4;1;rgb:12/34/56\x1b\\{}\r\n", line.repeat(40)).as_bytes());
         let mark = screen.mark().unwrap();
-        let part = screen.earlier(&mark, 0, 60, usize::MAX).unwrap().unwrap();
+        let part = screen.earlier(&mark, 60, usize::MAX).unwrap().unwrap();
         let mut again = Screen::new(10, 1).unwrap();
         again.write(&part.output);
         let look = |terminal: &Handle, first| {
@@ -1625,7 +1659,7 @@ mod tests {
         );
         assert_eq!(again.terminal.colors(), screen.terminal.colors());
         assert_eq!((part.rows, part.more), (60, before as usize - 60));
-        let small = screen.earlier(&mark, 0, 60, 300).unwrap().unwrap();
+        let small = screen.earlier(&mark, 60, 300).unwrap().unwrap();
         assert!(small.output.len() <= 300 && (1..60).contains(&small.rows));
         // One row with more than that comes without its colours, and the rows before it can be read.
         screen.write(b"\x1b[0m\r\n");
@@ -1633,12 +1667,13 @@ mod tests {
         screen.write((1..4).map(cells).collect::<String>().as_bytes());
         screen.write(b"\x1b[0m\r\nx\r\ny\r\nz");
         let after = screen.mark().unwrap();
-        let long = screen.earlier(&after, 1, 1, 80).unwrap().unwrap();
+        let last = screen.earlier(&after, 1, 80).unwrap().unwrap();
+        let long = screen.earlier(&last.before, 1, 80).unwrap().unwrap();
         assert_eq!((&long.output[..], long.rows), ("1日2日3日".as_bytes(), 1));
         // 40 times a line of two rows and one of one row, and two empty ones.
         assert_eq!(long.more, 40 * 3 + 2);
         screen.write(b"\x1b[?1049h");
-        assert_eq!(screen.earlier(&mark, 0, 60, 300), Ok(None));
+        assert!(matches!(screen.earlier(&mark, 60, 300), Ok(None)));
         assert!(matches!(screen.mark(), Ok(Mark::Covered)));
     }
 

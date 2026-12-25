@@ -2,7 +2,7 @@
 //!
 //! The first picture has only the screen, so that a slow link carries little. When a person scrolls back, the server
 //! gives the older rows in parts, from the newest. They stay beside the screen and not in it: nothing can be put before
-//! the rows that a terminal has. They go when the terminal has a new size, and the server is asked again.
+//! the rows that a terminal has. At a new width they wrap again, as those of the screen do.
 
 use kea_term::{Cell, Colors, Error, Screen, Tracked, View};
 use tokio::time::Instant;
@@ -15,8 +15,8 @@ const AHEAD: u64 = kea_client::EARLIER_ROWS;
 
 /// What the server has beyond the parts that are here.
 ///
-/// `Open` → `Asked` → `Open` or `Over`. A new picture or a new size makes each of them `Open` again, and a picture
-/// with a full-screen program makes it `Covered`.
+/// `Open` → `Asked` → `Open` or `Over`. A new picture makes each of them `Open` again, and a picture with a full-screen
+/// program makes it `Covered`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum More {
     /// There can be older rows.
@@ -31,8 +31,9 @@ pub enum More {
 
 pub struct Earlier {
     pub more: More,
-    /// How many rows the server has above the parts, as its last answer says. 0 before the first one.
-    pub older: u64,
+    /// How many rows the server has above the parts, as its last answer says. `None`: it did not say it yet for this
+    /// width.
+    pub older: Option<u64>,
     /// The newest first.
     parts: Vec<Part>,
     /// So many of their rows are between the first one that shows and the screen.
@@ -52,27 +53,33 @@ pub struct Part {
 }
 
 impl Part {
-    /// `cols` and `height`: of the pane. `None`: they are of another width, or there are none.
-    pub fn new(
-        came: &kea_client::Earlier,
-        (cols, height): (u16, u16),
-        colors: &Colors,
-    ) -> Result<Option<Part>, Error> {
-        let rows = usize::try_from(came.rows).unwrap_or(0);
-        if came.cols.get() != cols || rows == 0 {
+    /// `None`: there are no rows.
+    pub fn new(came: &kea_client::Earlier, colors: &Colors) -> Result<Option<Part>, Error> {
+        let Some(rows) = u16::try_from(came.rows).ok().filter(|rows| *rows > 0) else {
             return Ok(None);
-        }
-        let height = height.min(u16::try_from(rows).unwrap_or(u16::MAX));
-        let mut screen = Screen::new(cols, height)?;
+        };
+        let mut screen = Screen::new(came.cols.get(), rows)?;
         screen.set_colors(colors)?;
         screen.write(came.output.as_bytes());
         Ok(Some(Part {
             screen,
             view: View::new()?,
-            height: height.into(),
-            rows,
+            height: rows.into(),
+            rows: rows.into(),
             goes_on: came.goes_on,
         }))
+    }
+
+    /// Wraps the rows for a pane of this size. Gives where the text of the row `at` is then.
+    fn resize(&mut self, (cols, height): (u16, u16), at: usize) -> Result<usize, Error> {
+        let text = self.screen.follow(at)?;
+        // With one row, that of the cursor, it has no empty ones below the last one.
+        self.screen.resize(cols, 1, (0, 0))?;
+        let [.., rows] = self.screen.place()?;
+        self.rows = usize::try_from(rows).unwrap_or(usize::MAX);
+        self.height = self.rows.min(height.into());
+        self.screen.resize(cols, self.height as u16, (0, 0))?;
+        Ok(text.row()?.unwrap_or(0))
     }
 
     /// Gives `count` rows from this one on.
@@ -103,11 +110,16 @@ impl Earlier {
     pub fn new(more: More) -> Earlier {
         Earlier {
             more,
-            older: 0,
+            older: None,
             parts: Vec::new(),
             up: 0,
             below: None,
         }
+    }
+
+    /// How many parts came.
+    pub fn count(&self) -> usize {
+        self.parts.len()
     }
 
     pub fn rows(&self) -> usize {
@@ -120,11 +132,11 @@ impl Earlier {
         parts.map(|part| (&part.screen, part.rows, part.goes_on))
     }
 
-    /// The rows above those that show, when the screen has `above` itself. The first part also says how many rows
-    /// there are, for the scroll bar, so it does not wait until few are left.
+    /// The rows above those that show, when the screen has `above` itself. An answer also says how many rows there
+    /// are, for the scroll bar, so the first one at a width does not wait until few are left.
     pub fn wants(&self, above: u64) -> bool {
         let is_near = above + ((self.rows() - self.up) as u64) < AHEAD;
-        self.more == More::Open && (self.parts.is_empty() || is_near)
+        self.more == More::Open && (self.older.is_none() || is_near)
     }
 
     /// Rows are on their way, and not for too long.
@@ -134,15 +146,35 @@ impl Earlier {
 
     /// Nobody knows yet how many rows there are, and the server will say it soon.
     pub fn is_counting(&self) -> bool {
-        self.parts.is_empty() && self.waits()
+        self.older.is_none() && self.waits()
     }
 
-    /// `screen`: the one below them.
-    pub fn add(&mut self, part: Part, screen: &Screen) -> Result<(), Error> {
+    /// `screen`: the one below them. It can have another width than the terminal of the server had.
+    pub fn add(&mut self, mut part: Part, screen: &Screen) -> Result<(), Error> {
+        part.resize(screen.size()?, 0)?;
         if self.below.is_none() {
-            self.below = Some(screen.oldest()?);
+            self.below = Some(screen.follow(0)?);
         }
         self.parts.push(part);
+        Ok(())
+    }
+
+    /// Wraps the rows for a pane of this size. The first one that shows is then the one with the same text.
+    pub fn resize(&mut self, size: (u16, u16)) -> Result<(), Error> {
+        let (mut below, mut now_below, mut up) = (0, 0, 0);
+        for part in &mut self.parts {
+            // How far that row is from the end of this part. It is in this one, or 0 or too much.
+            let far = self.up.saturating_sub(below);
+            let is_here = (1..=part.rows).contains(&far);
+            below += part.rows;
+            let at = part.resize(size, if is_here { part.rows - far } else { 0 })?;
+            now_below += part.rows;
+            if is_here {
+                up = now_below - at;
+            }
+        }
+        self.up = up;
+        self.older = self.older.filter(|older| *older == 0);
         Ok(())
     }
 
@@ -185,15 +217,8 @@ mod tests {
         let mark = server.mark().unwrap();
         // The window gives the pane its size after the first picture.
         server.resize(100, 37, (10, 20)).unwrap();
-        let part = server.earlier(&mark, 0, 500, usize::MAX).unwrap().unwrap();
-        let came = kea_client::Earlier {
-            cols: part.cols.try_into().unwrap(),
-            rows: part.rows as u64,
-            output: String::from_utf8(part.output).unwrap(),
-            more: part.more as u64,
-            goes_on: part.goes_on,
-        };
-        let part = Part::new(&came, (100, 37), &Theme::default().terminal());
+        let (came, _) = next(&server, &mark, 500);
+        let part = Part::new(&came, &Theme::default().terminal());
         let mut earlier = Earlier::new(More::Open);
         let screen = Screen::new(100, 37).unwrap();
         earlier.add(part.unwrap().unwrap(), &screen).unwrap();
@@ -211,6 +236,72 @@ mod tests {
                 .map(|n| (format!("line {n}"), color))
                 .collect();
             assert_eq!(rows, want);
+        }
+    }
+
+    /// The next rows of the server before the mark, as the window gets them, and where those before them end.
+    fn next(
+        server: &Screen,
+        mark: &kea_term::Mark,
+        rows: usize,
+    ) -> (kea_client::Earlier, kea_term::Mark) {
+        let part = server.earlier(mark, rows, usize::MAX).unwrap().unwrap();
+        let came = kea_client::Earlier {
+            cols: part.cols.try_into().unwrap(),
+            rows: part.rows as u64,
+            output: String::from_utf8(part.output).unwrap(),
+            more: part.more as u64,
+            goes_on: part.goes_on,
+        };
+        (came, part.before)
+    }
+
+    #[test]
+    fn no_text_is_lost_or_there_twice_when_the_width_changes_between_two_parts() {
+        let mut seed = 1_u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % below
+        };
+        let colors = Theme::default().terminal();
+        for run in 0..60 {
+            let (mut server, mut wrote) = (Screen::new(40, 10).unwrap(), String::new());
+            for n in 0..150 {
+                // The longest one has more rows than a part.
+                let len = [0, 3, 39, 40, 41, 80, 150, 3000][random(if n == 75 { 8 } else { 7 })];
+                let letter = ["x", "日", "a ", "\x1b[41mr\x1b[0m"][random(4)];
+                server.write(format!("{n}:{}\r\n", letter.repeat(len)).as_bytes());
+                let seen = if letter.len() > 4 { "r" } else { letter.trim() };
+                wrote += &format!("{n}:{}", seen.repeat(len));
+            }
+            let mut mark = server.mark().unwrap();
+            let screen = server.shown(0, kea_term::Wrapped::Rows).unwrap().screen;
+            let mut window = Screen::new(40, 10).unwrap();
+            let mut earlier = Earlier::new(More::Open);
+            for size in [(40, 10), (23, 10), (61, 30), (40, 4)].into_iter().cycle() {
+                // The answer is on its way when the window gets its new size.
+                let (came, before) = next(&server, &mark, 60);
+                mark = before;
+                server.resize(size.0, size.1, (0, 0)).unwrap();
+                window.resize(size.0, size.1, (0, 0)).unwrap();
+                earlier.resize(size).unwrap();
+                let part = Part::new(&came, &colors).unwrap().unwrap();
+                earlier.add(part, &window).unwrap();
+                if came.more == 0 {
+                    break;
+                }
+            }
+            earlier.up = earlier.rows();
+            let mut here = String::new();
+            let read = |_, cells: &[Cell]| {
+                here.extend(cells.iter().map(|cell| cell.text.as_str()));
+            };
+            earlier.read(earlier.up, read).unwrap();
+            let here = (here + &screen.concat()).replace(' ', "");
+            let is_same = here == wrote;
+            assert!(is_same, "run {run}:\n{here}\n{wrote}");
         }
     }
 }

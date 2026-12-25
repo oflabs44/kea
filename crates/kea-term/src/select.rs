@@ -5,7 +5,7 @@
 
 use libghostty_vt_sys as ffi;
 
-use crate::{Error, Format, Screen, Tracked, Wrapped, check, harmless};
+use crate::{Error, Format, Screen, Wrapped, check, harmless};
 
 /// These are not in a word, and several of them side by side are one of their own. The ones of Ghostty.
 const BETWEEN_WORDS: &str = " \t'\"│`|:;,()[]{}<>$";
@@ -15,21 +15,9 @@ const ALL: ffi::PointTag::Type = ffi::PointTag::SCREEN;
 /// A column and a row.
 pub type Place = (u16, u32);
 
-impl Tracked {
-    /// Of all rows of its terminal. `None`: it is gone, or behind a full-screen program.
-    pub fn row(&self) -> Option<u32> {
-        self.place().ok().flatten().map(|(_, row)| row)
-    }
-}
-
 impl Screen {
-    pub fn follow(&self, row: u32) -> Result<Tracked, Error> {
-        self.terminal.track(ALL, 0, row)
-    }
-
     pub fn cols(&self) -> Result<u16, Error> {
-        // SAFETY: COLS is a `uint16_t`.
-        unsafe { self.terminal.get(ffi::TerminalData::COLS) }
+        Ok(self.size()?.0)
     }
 
     /// The line of this row goes on in the next one.

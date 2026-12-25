@@ -156,7 +156,7 @@ impl<'a> Text<'a> {
     fn spot(self, place: Place) -> Result<Spot, Error> {
         let row = match place.row < 0 {
             true => Row::Earlier(-place.row),
-            false => Row::Screen(self.screen.follow(place.row as u32)?),
+            false => Row::Screen(self.screen.follow(place.row as usize)?),
         };
         Ok(Spot {
             row,
@@ -167,7 +167,7 @@ impl<'a> Text<'a> {
     fn place(self, spot: &Spot) -> Option<Place> {
         let row = match &spot.row {
             Row::Earlier(up) => (*up <= self.earlier.rows() as i64).then_some(-up)?,
-            Row::Screen(row) => row.row()?.into(),
+            Row::Screen(row) => row.row().ok()?? as i64,
         };
         Some(Place { row, col: spot.col })
     }
@@ -358,12 +358,12 @@ mod tests {
         let has = kea_term::Has::ScreenOnly;
         assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
         screen.write(&picture);
-        let mark = server.mark().unwrap();
+        let mut mark = server.mark().unwrap();
         let mut earlier = Earlier::new(More::Open);
         loop {
-            let skip = earlier.rows();
-            let part = server.earlier(&mark, skip, rows, usize::MAX);
+            let part = server.earlier(&mark, rows, usize::MAX);
             let part = part.unwrap().unwrap();
+            mark = part.before;
             let came = kea_client::Earlier {
                 cols: part.cols.try_into().unwrap(),
                 rows: part.rows as u64,
@@ -372,7 +372,7 @@ mod tests {
                 goes_on: part.goes_on,
             };
             let colors = Theme::default().terminal();
-            match Part::new(&came, (10, 4), &colors).unwrap() {
+            match Part::new(&came, &colors).unwrap() {
                 Some(part) => earlier.add(part, &screen).unwrap(),
                 None => return (screen, earlier),
             }

@@ -16,7 +16,7 @@ use crate::layout::{LINE, Rect, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
 use crate::shortcuts::Keys;
-use crate::theme::Theme;
+use crate::theme::{ROUND, ROUND_ROW, SHADOW, Theme};
 use crate::window::Window;
 
 pub struct Panel {
@@ -288,10 +288,10 @@ impl Panel {
             .absolute(((w - width) / 2.0).round() - LINE, top - LINE)
             .w(width + 2.0 * LINE)
             .padding(ROOM + LINE)
-            .radius(12.0 + LINE)
+            .radius(ROUND)
             .fill(rgb(theme.surface))
             .border(LINE, rgb(theme.line))
-            .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
+            .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
             // Esc, and a click beside it.
             .modal(true, Window::close_panel)
             .child(self.field(theme))
@@ -387,7 +387,7 @@ impl Line {
             .px(12.0)
             .gap(10.0)
             .items_center()
-            .radius(6.0)
+            .radius(ROUND_ROW)
             .focusable(false)
             .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(does, tx));
         let line = match is_chosen {

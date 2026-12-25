@@ -86,21 +86,27 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 
 | Step | What | Keep, replace, or leave out |
 | --- | --- | --- |
+| 3a | What the person sees, for every agent, as commands: the file, the cursor, the lines in view, the selection with its text, the mode, unsaved or not; the text as it is now; events for a change of file and selection; a few lines in `kea guide`. The last editor pane with a file that had your keys is the one that agents see | New |
+| 3b | What the language servers know, as commands: diagnostics as a list that says whether it is fresh, settled, or not known; a file that an agent changed is read again; go to definition, references, and the symbols of a file | New |
+| 3c | Live links, each a thin translation of the data of 3a and 3b with no logic of its own: Claude Code gets your selection live and can open a file, as in `kea-v1`; then Pi. Built before the plugins of milestone E, in a part of its own, by a decision of Oladayo (25 December 2026: "okay to 2 but then it means we would have an integration for claude and another one for pi"). So what differs for each agent is only the way in. If a part of one link would have to be written again for another, it belongs in the core | New |
 | 4a | One command panel for Kea's actions and Neovim's commands; `:` opens it in an editor, a key of Kea's anywhere. A small search field in the pane for `/` and `?`, with the number of matches. `:q`, `:wq`, `:x`, `ZZ`, `ZQ` close the pane, and unsaved text asks first | Replace. Ranges, history, Tab completion, and the live preview of `:s` stay Neovim's own work |
 | 4b | Messages as toasts in plain words, their history as a plain list, one simple form for every question, the card for a file that changed on disk, progress of a language server as a quiet toast | Replace |
 | | The editor's setup from inside Kea: open it, and restart the editor after a change | New |
 | 5 | Splits, tabs, close, and `Ctrl+W` act on Kea's panes and tabs, with commands for your own mappings. Help is a page in a pane, and `:terminal` a terminal pane | Replace |
-| | The list, first part: files, and a choice (`vim.ui.select`, `vim.ui.input`) | Replace |
+| | The picker, first part: one window of Kea's to pick anything, with files (the last opened first) and a choice (`vim.ui.select`, `vim.ui.input`). A source only gives rows and says what Enter does; listing and matching run in the server; agents get the same sources by a command | Replace |
 | 4c | Hover and diagnostic cards | Keep, Kea draws |
 | 4d | Signature help, keys in a card | Keep, Kea draws |
 | 4e | Completion menu and its documentation | Keep, Kea draws |
-| | The list, second part: quickfix and location list, text search, symbols | Replace |
+| | The picker, second part: text in all files, symbols, diagnostics, quickfix and location list, changed files of Git | Replace |
+| | Kea's own file tree. Until then, the starting setup file has lines for `oil.nvim` that you can switch on | New |
 | 4f | Key hints with your own mappings | Keep, Kea draws |
 | Later | In the text: virtual text of diagnostics, inlay hints, the marks of wrapped and cut lines, `listchars`, hidden text | Keep, Kea draws |
 
 Left out: the status line, the tab line, the command-line window (`q:` opens the command panel with its history), and a screen of its own for the message history.
 
-Each part has its commands and its state for agents. Around these come the settings page (when the panel and the form exist), the Markdown page, and step 3 (what the person sees).
+Each part has its commands and its state for agents. Around these come the settings page (when the panel and the form exist) and the Markdown page.
+
+Step 3 comes first (Oladayo, 25 December 2026: "what about the integration of the editor with the agents? is that built? how do the agents become aware of what is going on in the editor? can they get diagnostics information too??"): agents are the point of Kea, and it is data that Neovim has already, with nothing to draw. The picker is Oladayo's idea of the same day: "i would even have it as an idea of pcikers, cos you could then reuse it to pick anything? word search files, etc etc".
 
 **You can try:** read and edit code in a project with two repositories, one of them on the PC.
 

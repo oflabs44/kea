@@ -314,11 +314,11 @@ fn what_cannot_be_shown_is_refused() {
 
 /// All rows before the picture that the stream has now, in parts, as a client puts them together.
 pub async fn earlier(view: &View) -> Vec<String> {
-    let (before, mut parts, mut skip) = (view.output.before(), Vec::new(), 0);
+    let (before, mut parts) = (view.output.before(), Vec::new());
     loop {
-        let part = before.next(view.begins as u64, skip).await.unwrap();
+        let part = before.next(view.begins as u64, parts.len() as u64).await;
+        let part = part.unwrap();
         assert!(part.rows <= EARLIER_ROWS && part.output.len() <= EARLIER_BYTES);
-        skip += part.rows;
         if part.rows > 0 {
             let mut screen = Screen::new(part.cols.get(), 1).unwrap();
             screen.write(part.output.as_bytes());
@@ -362,14 +362,13 @@ fn a_client_gets_the_rows_from_before_its_picture_in_parts() {
 
         // Never more than asked, whatever a client asks for.
         let before = view.output.before();
-        let far = before.next(1, 4970).await.unwrap();
-        assert_eq!((far.rows, far.more), (7, 0));
         let first = before.next(1, 0).await.unwrap();
         assert_eq!(first.rows + first.more, 4977);
-        let beyond = before.next(1, u64::MAX).await.unwrap();
-        assert_eq!((beyond.rows, beyond.more), (0, 0));
-        for picture in [0, 2, u64::MAX] {
-            let refused = before.next(picture, 0).await;
+        let second = before.next(1, 1).await.unwrap();
+        assert_eq!(second.rows + second.more, first.more);
+        assert_eq!(before.next(1, 0).await.unwrap(), first, "it can ask again");
+        for (picture, part) in [(0, 0), (2, 0), (u64::MAX, 0), (1, 2), (1, u64::MAX)] {
+            let refused = before.next(picture, part).await;
             assert!(matches!(refused, Err(Error::Refused(r)) if r.reason == Reason::NoScreen));
         }
 

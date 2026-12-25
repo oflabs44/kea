@@ -28,7 +28,7 @@ use crate::order::Did;
 use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
 use crate::terminal::{Shows, unfinished};
-use crate::theme::Theme;
+use crate::theme::{ROUND, ROUND_ROW, Theme};
 use crate::window::cell;
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
@@ -51,9 +51,6 @@ const FADE: usize = 12;
 
 /// The room around the text of a float that brings no border: at its sides, and above and below.
 const PAD: (f32, f32) = (8.0, 4.0);
-/// What floats is this round, as the hints are, and a row in it this much.
-const ROUND: f32 = 10.0;
-const ROUND_ROW: f32 = 6.0;
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
 /// The command line and the messages stand so far from the edges of the pane. With the room in it, its text
@@ -819,7 +816,7 @@ impl Editor {
     }
 }
 
-/// What floats, as the hints and the panel do.
+/// What floats inside a pane: a border and no shadow, since several can be open at once.
 fn card(place: Rect, theme: &Theme) -> El {
     el().absolute(place.x, place.y)
         .size(place.w, place.h)
@@ -828,7 +825,6 @@ fn card(place: Rect, theme: &Theme) -> El {
         .clip_y()
         .fill(rgb(theme.surface))
         .border(LINE, rgb(theme.line))
-        .shadow(14.0, 40.0, rgb(theme.shadow).alpha(0.3))
 }
 
 /// Where the card of messages begins: at the bottom of the pane, or at the top of the pane when it would hide the

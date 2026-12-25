@@ -58,6 +58,9 @@ pub struct Shown {
     pub earlier: Earlier,
     selection: Selection,
     seen: Seen,
+    /// The pane got larger, and the server filled it with rows from before the picture. Here, it is empty below the
+    /// text, until the next picture.
+    is_short: bool,
     /// How many pictures came on this stream.
     pictures: u64,
     draws: Draws,
@@ -97,6 +100,7 @@ impl Shown {
             earlier: Earlier::new(More::Open),
             selection: Selection::None,
             seen: Seen::default(),
+            is_short: false,
             pictures: 0,
             draws: Draws::Now,
             is_new: true,
@@ -253,7 +257,7 @@ impl Shown {
     pub fn place(&self) -> Result<[u64; 3], kea_term::Error> {
         let [above, shown, all] = self.screen.place()?;
         let (rows, up) = (self.earlier.rows() as u64, self.earlier.up as u64);
-        let older = self.earlier.older;
+        let older = self.earlier.older.unwrap_or(0);
         Ok([older + above + rows - up, shown, older + all + rows])
     }
 
@@ -279,12 +283,42 @@ impl Shown {
         self.screen.scroll_to_end()
     }
 
-    /// The answer for earlier rows. Not when a new picture or a new size made it one of before. `older`: so many
-    /// the server still has.
-    pub fn came(&mut self, part: Option<Part>, older: u64) -> Result<(), kea_term::Error> {
+    /// The pane has a new size. The text that one reads stays where it is.
+    pub fn resize(&mut self, size: Size) -> Result<(), kea_term::Error> {
+        let (cols, rows) = (size.cols.get(), size.rows.get());
+        // The server answers here too.
+        let cell = (size.cell_width, size.cell_height);
+        // The lines wrap in other places then, so the columns are of other characters.
+        if self.screen.size()?.0 != cols {
+            self.unselect();
+        }
+        let was_full = self.screen.is_at_last_row()? && !self.screen.is_alternate()?;
+        let _answers = self.screen.resize(cols, rows, cell)?;
+        self.is_short |= was_full && !self.screen.is_at_last_row()?;
+        self.earlier.resize((cols, rows))?;
+        self.drop_cut();
+        Ok(())
+    }
+
+    /// Without the rows between them and the screen, the earlier ones go.
+    fn drop_cut(&mut self) {
+        if self.earlier.is_cut() {
+            self.forget_earlier(More::Open);
+        }
+    }
+
+    /// The answer for earlier rows. Not when a new picture made it one of before. `older`: so many the server still
+    /// has, at a width of `cols`.
+    pub fn came(
+        &mut self,
+        part: Option<Part>,
+        older: u64,
+        cols: u16,
+    ) -> Result<(), kea_term::Error> {
         if let More::Asked(_) = self.earlier.more {
             // No server keeps so many. So the sums with it are safe.
-            self.earlier.older = older.min(u32::MAX.into());
+            let is_right = older == 0 || self.screen.size()?.0 == cols;
+            self.earlier.older = is_right.then(|| older.min(u32::MAX.into()));
             self.earlier.more = match older {
                 0 => More::Over,
                 _ => More::Open,
@@ -300,11 +334,14 @@ impl Shown {
     /// The program can clear the rows before the screen, and only the server knows it. So when nobody looks at the
     /// earlier ones, they go.
     pub fn drop_unseen(&mut self) {
-        let is_at_end = |[above, shown, all]: [u64; 3]| above + shown >= all;
-        let is_needed = self.selection.needs_earlier();
-        if self.earlier.rows() > 0 && !is_needed && self.place().is_ok_and(is_at_end) {
+        if self.earlier.rows() > 0 && !self.selection.needs_earlier() && self.is_at_end() {
             self.forget_earlier(More::Open);
         }
+    }
+
+    fn is_at_end(&self) -> bool {
+        let is_at_end = |[above, shown, all]: [u64; 3]| above + shown >= all;
+        self.place().is_ok_and(is_at_end)
     }
 
     /// What a full-screen program does with the earlier rows. True: it is gone, and a new picture is needed.
@@ -360,9 +397,7 @@ impl Shown {
             };
             was_held = is_held;
         }
-        if self.earlier.is_cut() {
-            self.forget_earlier(More::Open);
-        }
+        self.drop_cut();
         Ok(())
     }
 }
@@ -397,7 +432,7 @@ pub enum Tell {
 /// The half of the window. With it, the stream ends.
 pub struct Pane {
     shown: Arc<Mutex<Shown>>,
-    /// Somebody scrolls back, and needs earlier rows.
+    /// Somebody scrolls back, and needs earlier rows. Or the picture lacks some.
     asks: Arc<Notify>,
     tell: mpsc::UnboundedSender<Tell>,
     size: watch::Sender<Option<Size>>,
@@ -447,6 +482,14 @@ impl Pane {
         let above = shown.screen.place().map_or(0, |[above, ..]| above);
         if shown.earlier.wants(above) {
             shown.earlier.more = More::Asked(Instant::now());
+            self.asks.notify_one();
+        }
+    }
+
+    /// Asks for a new picture when the server has rows that this one lacks. Not while somebody reads older rows: with
+    /// the picture, one is at the end.
+    pub fn fill(&self, shown: &Shown) {
+        if shown.is_short && shown.is_at_end() {
             self.asks.notify_one();
         }
     }
@@ -716,6 +759,7 @@ async fn read(
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
                 shown.unselect();
+                shown.is_short = false;
                 shown.pictures += 1;
                 shown.draws = match bytes {
                     0 => Draws::Now,
@@ -733,17 +777,7 @@ async fn read(
                 }
             }
             Some(Ok(News::Size(size))) => {
-                let cell = (size.cell_width, size.cell_height);
-                // The server answers here too.
-                let had = shown.screen.cols()?;
-                let _answers = (shown.screen).resize(size.cols.get(), size.rows.get(), cell)?;
-                if shown.earlier.more != More::Covered {
-                    shown.forget_earlier(More::Open);
-                }
-                // The lines wrap in other places now, so the columns are of other characters.
-                if had != size.cols.get() {
-                    shown.unselect();
-                }
+                shown.resize(size)?;
             }
             Some(Ok(News::Ended(exit))) => {
                 return Ok(Stop::Over(match exit {
@@ -781,7 +815,7 @@ async fn read(
     }
 }
 
-/// Gets the earlier rows that the window asks for, part by part. It ends only when there is no memory.
+/// Gets what the window asks for: the earlier rows, part by part, or a new picture. It ends only when there is no memory.
 async fn look_back(
     shown: &Mutex<Shown>,
     asks: &Notify,
@@ -791,25 +825,28 @@ async fn look_back(
 ) -> kea_term::Error {
     loop {
         asks.notified().await;
-        let (picture, skip) = {
-            let shown = lock(shown);
-            (shown.pictures, shown.earlier.rows())
+        let (picture, count) = {
+            let mut shown = lock(shown);
+            if shown.is_short && shown.is_at_end() {
+                shown.is_short = false;
+                before.show();
+            }
+            let More::Asked(_) = shown.earlier.more else {
+                continue;
+            };
+            (shown.pictures, shown.earlier.count())
         };
-        let came = before.next(picture, skip as u64).await;
-        let size = lock(shown).view.size();
-        let (part, older) = match came {
-            Ok(came) => match size.and_then(|size| Part::new(&came, size, colors)) {
-                Ok(Some(part)) => (Some(part), came.more),
-                // None came. Or the pane gets a new size, and one side has it already: the next answer fits.
-                Ok(None) => (None, came.rows.saturating_add(came.more)),
+        let (part, older, cols) = match before.next(picture, count as u64).await {
+            Ok(came) => match Part::new(&came, colors) {
+                Ok(part) => (part, came.more, came.cols.get()),
                 Err(e) => return e,
             },
             // An older server does not know the question. Else the next picture opens it again.
-            Err(_) => (None, 0),
+            Err(_) => (None, 0, 0),
         };
         let mut shown = lock(shown);
-        if (shown.pictures, shown.earlier.rows()) == (picture, skip) {
-            if let Err(e) = shown.came(part, older) {
+        if (shown.pictures, shown.earlier.count()) == (picture, count) {
+            if let Err(e) = shown.came(part, older, cols) {
                 return e;
             }
             drop(shown);
@@ -896,6 +933,32 @@ mod tests {
                 }
             }
             assert_eq!(last.as_deref(), Some("cc"), "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_pane_that_got_larger_asks_for_the_rows_that_the_server_shows_there() {
+        let text = |screen: &Screen| screen.shown(0, kea_term::Wrapped::Rows).unwrap().screen;
+        for (cols, rows, is_short) in [(80, 50, true), (160, 24, true), (40, 24, false)] {
+            let mut server = Screen::new(80, 24).unwrap();
+            let line = |n| format!("{n} {}\r\n", "x".repeat(100));
+            server.write((0..200).map(line).collect::<String>().as_bytes());
+            let mut picture = Vec::new();
+            let has = kea_term::Has::ScreenOnly;
+            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            let (pane, _reader) = Pane::new(crate::theme::Theme::default().terminal()).unwrap();
+            let mut shown = pane.shown();
+            shown.read(&picture).unwrap();
+            server.resize(cols, rows, (0, 0)).unwrap();
+            let size = Size {
+                cols: cols.try_into().unwrap(),
+                rows: rows.try_into().unwrap(),
+                cell_width: 0,
+                cell_height: 0,
+            };
+            shown.resize(size).unwrap();
+            assert_eq!(text(&shown.screen) != text(&server), is_short);
+            assert_eq!(shown.is_short, is_short, "{cols} by {rows}");
         }
     }
 }

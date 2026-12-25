@@ -150,7 +150,7 @@ pub struct Wanted {
     pub stream: Arc<Stream>,
     /// The number of the picture in the stream.
     pub picture: u64,
-    pub skip: usize,
+    pub part: usize,
     pub rows: usize,
 }
 
@@ -374,8 +374,9 @@ struct State {
     phase: Phase,
     /// The clients that wait for a picture.
     viewers: Vec<(Place, Arc<Stream>)>,
-    /// Where the rows before the last picture of each client end, and the number of that picture.
-    marks: Vec<(Weak<Stream>, u64, Mark)>,
+    /// For the last picture of each client: its number, where the rows before it end, and where those before each part
+    /// that the client got end. The program can write and the size can change between two parts.
+    marks: Vec<(Weak<Stream>, u64, Vec<Mark>)>,
     link: Link,
 }
 
@@ -886,19 +887,29 @@ impl State {
         for (stream, number) in pictured {
             // Without memory for it, the client gets no earlier rows.
             if let Ok(mark) = self.screen.mark() {
-                self.marks.push((Arc::downgrade(&stream), number, mark));
+                self.marks
+                    .push((Arc::downgrade(&stream), number, vec![mark]));
             }
         }
     }
 
     /// Only inside of [`Guard::with`].
-    fn earlier(&self, wanted: &Wanted) -> Result<Option<Earlier>, Error> {
-        let mark = self.marks.iter().find(|(stream, number, _)| {
+    fn earlier(&mut self, wanted: &Wanted) -> Result<Option<Earlier>, Error> {
+        let marks = self.marks.iter_mut().find(|(stream, number, _)| {
             std::ptr::eq(stream.as_ptr(), Arc::as_ptr(&wanted.stream)) && *number == wanted.picture
         });
-        mark.map_or(Ok(None), |(.., mark)| {
-            (self.screen).earlier(mark, wanted.skip, wanted.rows, EARLIER_BYTES)
-        })
+        let Some((.., marks)) = marks else {
+            return Ok(None);
+        };
+        let Some(mark) = marks.get(wanted.part) else {
+            return Ok(None);
+        };
+        let mut earlier = (self.screen).earlier(mark, wanted.rows, EARLIER_BYTES)?;
+        if let Some(earlier) = &mut earlier {
+            marks.truncate(wanted.part + 1);
+            marks.push(std::mem::replace(&mut earlier.before, Mark::Nothing));
+        }
+        Ok(earlier)
     }
 
     /// Not while it catches up: that is what the program did before.
@@ -912,7 +923,7 @@ impl State {
     }
 
     /// Whoever asked can have stopped waiting.
-    fn show(&self, guard: &Guard, terminal: &Terminal, reader: Reader) {
+    fn show(&mut self, guard: &Guard, terminal: &Terminal, reader: Reader) {
         match reader {
             Reader::Capture(how, tell) => {
                 let shown = guard.with(terminal, |_| self.screen.shown(how.before, how.wrapped));
