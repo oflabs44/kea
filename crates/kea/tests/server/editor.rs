@@ -700,7 +700,9 @@ fn keys_that_nobody_waits_for_arrive_in_order() {
         editors.type_text(&pane, ":w");
         editors.press(&pane, &["enter"]);
         eventually("the file is saved", || {
-            fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap() != "other\n"
+            // Neovim replaces the file, so for a moment there can be none, or only a part.
+            let file = fs::read_to_string(editors.home.path.join("shop/b.txt"));
+            file.is_ok_and(|text| text.len() > "other\n".len() && text.ends_with("other\n"))
         });
         let file = fs::read_to_string(editors.home.path.join("shop/b.txt")).unwrap();
         assert_eq!(file, format!("{text}other\n"));
