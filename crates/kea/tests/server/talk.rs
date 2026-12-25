@@ -289,6 +289,14 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
             editors.answer(&pane, "two <words>");
             sees(&mut window, "no question", |s| s.question().is_none()).await;
             assert_eq!(editors.lua(&pane, "Said"), "two <words>");
+            // No character of an answer is a key: neither Enter, nor what would then stand behind it.
+            window.command("lua Said = vim.fn.input('Name: ')").await;
+            asks(&mut window, "Name").await;
+            editors.answer(&pane, "one\r:let g:ran = 1\rtwo\tthree\u{1b}\u{9b}x");
+            sees(&mut window, "no question", |s| s.question().is_none()).await;
+            let whole = "one :let g:ran = 1 two three  x";
+            assert_eq!(editors.lua(&pane, "Said"), whole);
+            assert_eq!(editors.lua(&pane, "vim.g.ran == nil"), "true");
 
             // An answer to a question that was open for long lets nothing through to the next one.
             window

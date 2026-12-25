@@ -268,7 +268,7 @@ impl Said {
             (Said::Choice(chosen), _) => *chosen,
             (Said::Words(words), Answer::Text { .. }) => {
                 // What the question wrote itself goes.
-                let words = keys::typed(&kea_term::without_keys(words).replace('\n', " "));
+                let words = keys::typed(&words.replace(char::is_control, " "));
                 return Ok(format!("<C-e><C-u>{words}<CR>"));
             }
             (Said::Words(words), Answer::Choice { choices, .. }) => {
