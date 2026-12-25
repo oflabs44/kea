@@ -9,6 +9,7 @@ mod copy;
 mod keys;
 pub mod look;
 mod machine;
+mod pick;
 mod profile;
 mod settings;
 mod ssh;
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Command, Commands, Draws, EARLIER_ROWS, Earlier, EditorRoom,
-    Field, Kind, MOST_COPIED, PaneName, PickRow, Register, Role,
+    Field, Kind, MOST_COPIED, PaneName, PickRow, PickSource, PickState, Picked, Register, Role,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -47,6 +48,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use copy::StateCopy;
 pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
+pub use pick::Pick;
 pub use profile::{Profile, home};
 pub use settings::{Settings, Variables};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};

@@ -518,6 +518,9 @@ pub enum Window {
         /// Where the cursor goes, from 1.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<u64>,
+        /// In characters, from 1. Not there: the first one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u64>,
     },
     Open,
 }

@@ -14,6 +14,8 @@ pub const TYPES: &str = "kea_types";
 pub const HISTORY: &str = "kea_history";
 /// How many matches the search has, and whether there are more. Without an answer, nothing. `editor.lua` sends it.
 pub const MATCHES: &str = "kea_matches";
+/// `[are_files]`: what Neovim completes now is files or folders.
+pub const FILES: &str = "kea_files";
 
 /// So many rows go to a client, around the chosen one.
 const MOST: usize = 50;
@@ -43,6 +45,8 @@ enum State {
 pub(crate) struct Open {
     levels: Vec<Level>,
     list: Option<Offer>,
+    /// What Neovim offers are names of files.
+    offers_files: bool,
     matches: Option<Matches>,
 }
 
@@ -72,6 +76,8 @@ struct Offer {
 pub enum Source {
     /// Neovim's own completion.
     Completion,
+    /// The same, and each is the name of a file, or of a folder with a `/` at its end.
+    Files,
     /// The commands of before.
     History,
 }
@@ -246,6 +252,11 @@ impl State {
                     open.matches = Matches::read(args.first(), args.get(1));
                 }
             }
+            FILES => {
+                if let Some(open) = self.open() {
+                    open.offers_files = args.first().and_then(Value::as_bool) == Some(true);
+                }
+            }
             HISTORY => self.offer(Source::History, args.first(), args.get(1)),
             TYPES => {
                 *self = match std::mem::take(self) {
@@ -318,7 +329,13 @@ impl State {
             text: visible(&level.text),
             at: visible(before).len(),
             pending: level.pending.clone(),
-            list: (open.list.as_ref().filter(|_| has_list)).map(Offer::part),
+            list: (open.list.as_ref().filter(|_| has_list)).map(|list| {
+                let mut part = list.part();
+                if part.source == Source::Completion && open.offers_files {
+                    part.source = Source::Files;
+                }
+                part
+            }),
             matches: open.matches.filter(|_| is_search),
         })
     }
@@ -420,6 +437,7 @@ impl CommandLine {
             Value::Array(vec![
                 match list.source {
                     Source::Completion => "completion",
+                    Source::Files => "files",
                     Source::History => "history",
                 }
                 .into(),
@@ -463,6 +481,7 @@ impl CommandLine {
             Some(List {
                 source: match source.as_str()? {
                     "history" => Source::History,
+                    "files" => Source::Files,
                     _ => Source::Completion,
                 },
                 all: count(all)?,

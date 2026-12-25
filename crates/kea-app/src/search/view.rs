@@ -1,0 +1,448 @@
+//! How the panel shows a [`Search`]: the rows, and beside them the file of the chosen one when the window has the room.
+
+use std::ffi::OsString;
+
+use rune::text::advance;
+use rune::{El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+
+use kea_client::{PickRow, PickSource, Text};
+use kea_term::Rgb;
+
+use super::{Far, Preview, Search, Slow};
+use crate::draw::rgb;
+use crate::files::File;
+use crate::layout::LINE;
+use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, ROOM, WIDTH, one_of};
+use crate::theme::Theme;
+use crate::window::Window;
+
+/// With a preview, the card is so wide at most, and its list has this part of it.
+const WIDE: f32 = 1080.0;
+const LIST: f32 = 0.44;
+/// A window with less room than this has no preview.
+const LEAST: f32 = 880.0;
+/// So many rows beside a preview. They have their place from the start, so nothing moves as one types.
+const TALL: usize = 14;
+/// Between a sign and the words after it.
+const GAP: f32 = 10.0;
+const SIGN: f32 = 20.0;
+/// Beside the lines of a preview.
+const MARGIN: f32 = 14.0;
+
+/// What the list and the preview get of the card.
+pub struct Place {
+    pub width: f32,
+    list: f32,
+    /// `None`: there is no room.
+    preview: Option<f32>,
+}
+
+pub fn has_preview((w, _): (f32, f32)) -> bool {
+    w >= LEAST
+}
+
+impl Place {
+    pub fn of(size: (f32, f32)) -> Place {
+        if !has_preview(size) {
+            let width = WIDTH.min(size.0 - 2.0 * PAD).floor();
+            return Place {
+                width,
+                list: width - 2.0 * ROOM,
+                preview: None,
+            };
+        }
+        let width = WIDE.min(size.0 - 80.0).floor();
+        let inner = width - 2.0 * ROOM;
+        let list = (inner * LIST).floor();
+        Place {
+            width,
+            list,
+            preview: Some(inner - list + ROOM),
+        }
+    }
+}
+
+impl Search {
+    /// How many there are, for the end of the field.
+    pub fn count(&self) -> String {
+        let is_unasked = self
+            .of
+            .as_ref()
+            .is_none_or(|text| self.source == PickSource::Text && text.trim().is_empty());
+        if is_unasked || matches!(self.far, Far::Failed(_)) {
+            return String::new();
+        }
+        let mut says = String::new();
+        let digits = self.total.to_string();
+        for (at, digit) in digits.chars().enumerate() {
+            if at > 0 && (digits.len() - at).is_multiple_of(3) {
+                says.push(',');
+            }
+            says.push(digit);
+        }
+        match self.far {
+            Far::Cut => says.push('+'),
+            Far::Waits | Far::Runs => says.push('…'),
+            Far::Done | Far::Failed(_) | Far::Lost => {}
+        }
+        says
+    }
+
+    /// For the person, when there is more to say than the rows do.
+    fn says(&self) -> Option<String> {
+        let is_empty = self.total == 0;
+        Some(match &self.far {
+            Far::Failed(why) => why.clone(),
+            Far::Lost => {
+                "Not connected. The search goes on when the connection is back.".to_owned()
+            }
+            Far::Waits | Far::Runs if self.slow != Slow::No => {
+                let whose = self.elsewhere.as_ref();
+                match self.slow {
+                    Slow::Line => match whose {
+                        Some(machine) => format!("{machine} does not answer yet."),
+                        None => "Kea does not answer yet.".to_owned(),
+                    },
+                    Slow::No | Slow::Disk => {
+                        let of = whose.map_or(String::new(), |machine| format!(" of {machine}"));
+                        format!("The disk{of} does not answer yet. The files come when it does.")
+                    }
+                }
+            }
+            Far::Waits | Far::Runs => return None,
+            Far::Done | Far::Cut if !self.missing.is_empty() => {
+                let folders: Vec<_> = self.missing.iter().map(written).collect();
+                format!("Kea cannot read {}.", folders.join(", "))
+            }
+            Far::Done | Far::Cut if is_empty => {
+                let has_text = self.of.as_ref().is_some_and(|text| !text.trim().is_empty());
+                match (self.source, has_text) {
+                    (PickSource::Text, true) => "No file has this text.",
+                    (PickSource::Text, false) => "Type a word that the line has.",
+                    (_, true) => "No file has this name.",
+                    (_, false) => "This project has no files.",
+                }
+                .to_owned()
+            }
+            Far::Done | Far::Cut => return None,
+        })
+    }
+
+    /// All below the field. `room`: from the top edge of the card on.
+    pub fn view(&self, place: &Place, room: f32, theme: &Theme) -> El {
+        let says = self.says();
+        let most = room - 2.0 * ROOM - FIELD;
+        let note = if says.is_some() { LINE_HEIGHT } else { 0.0 };
+        let rows = |count: usize| count as f32 * LINE_HEIGHT;
+        // Without a row there is nothing to look at beside the list. The width stays, so the field never moves, and old
+        // rows stay until new ones come: the card changes its height only when the first row comes or the last one goes.
+        let preview = place.preview.filter(|_| self.total > 0);
+        let height = match preview {
+            Some(_) => rows(TALL).min(most),
+            None => rows(self.total.min(MOST)).min(most - note) + note,
+        };
+        // A row that is cut looks broken at the end of a list that one has not moved.
+        let list = ((height - note) / LINE_HEIGHT).floor() * LINE_HEIGHT;
+        let all = rows(self.total);
+        let found = col()
+            .key("found")
+            .role("listbox")
+            .label("Found")
+            .w_full()
+            .h(list.min(all))
+            .scroll(ScrollSpec::default())
+            .child(self.rows(match preview {
+                Some(_) => place.list - ROOM,
+                None => place.list,
+            }));
+        let says = says.map(|says| {
+            let says = text(says).font(theme.font).color(rgb(theme.quiet));
+            let says = says.min_w(0.0).truncate();
+            row()
+                .w_full()
+                .h(LINE_HEIGHT)
+                .px(PAD)
+                .items_center()
+                .child(says)
+        });
+        let list = match preview {
+            // The chosen row does not touch the line.
+            Some(_) => col().w(place.list).pr(ROOM),
+            None => col().w_full(),
+        };
+        let list = list
+            .h(height)
+            .children((self.total > 0).then_some(found))
+            .children(says);
+        let preview = preview.map(|width| self.preview(width, height, theme));
+        row().w_full().child(list).children(preview)
+    }
+
+    fn rows(&self, width: f32) -> El {
+        col()
+            .w_full()
+            .key("rows")
+            .growth(GrowthSpec::default())
+            .virtual_rows_key_with(
+                self.total,
+                LINE_HEIGHT,
+                |_: &Window, at, key: &mut dyn FnMut(&str)| key(&format!("found-{at}")),
+                move |s: &Window, at| {
+                    let found = s.searches().and_then(|search| {
+                        let row = search.row(at)?;
+                        let opens = Choice::Edit(search.edit(row, false));
+                        Some(line(row, opens, at, at == search.at, width, s.theme()))
+                    });
+                    // It comes in a moment.
+                    found.unwrap_or_else(|| el().w_full().h(LINE_HEIGHT))
+                },
+            )
+            .virtual_rows_version(self.total)
+            .on_visible_rows(|s: &mut Window, rows| {
+                if let Some(search) = s.search_mut() {
+                    search.shows(rows);
+                }
+                false
+            })
+    }
+
+    fn preview(&self, width: f32, height: f32, theme: &Theme) -> El {
+        let card = col()
+            .w(width)
+            .min_w(0.0)
+            .h(height)
+            // Up to the edge of the card, so that the chosen line goes from one edge to the other.
+            .mr(-ROOM)
+            .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
+        let Some((at, preview)) = &self.preview else {
+            return card;
+        };
+        // The rows are of the text from before for a moment, and so is the preview.
+        let is_it = |row: &&PickRow| row.file == at.file && row.line == at.line;
+        let row = self.rows.iter().chain(self.picked()).find(is_it);
+        let path = row.map(|row| row.detail.as_ref().unwrap_or(&row.text).clone());
+        let path = from_end(&path.unwrap_or_default(), width - 2.0 * MARGIN, theme.font);
+        let head = text(path).font(theme.font).color(rgb(theme.quiet));
+        let head = self::row()
+            .h(LINE_HEIGHT)
+            .px(MARGIN)
+            .items_center()
+            .child(head);
+        let (first, rows) = match preview {
+            Preview::Lines { first, rows } => (*first, rows),
+            Preview::Nothing(why) => {
+                let why = text(*why).font(theme.font).color(rgb(theme.quiet));
+                return card.child(head).child(el().px(MARGIN).pt(8.0).child(why));
+            }
+        };
+        let font = theme.mono;
+        let fits = ((height - LINE_HEIGHT) / font.line_height).floor().max(1.0) as usize;
+        let chosen = at
+            .line
+            .and_then(|line| usize::try_from(line.checked_sub(first)?).ok());
+        // The line is in the middle, or as near to it as the ends allow.
+        let from = chosen.map_or(0, |at| at.saturating_sub(fits / 2));
+        let from = from.min(rows.len().saturating_sub(fits));
+        let last = first + rows.len() as u64;
+        let numbers = advance(&last.to_string(), font).ceil();
+        let marks: Vec<String> = row.map(marked).unwrap_or_default();
+        let lines = rows.iter().enumerate().skip(from).take(fits);
+        let lines = lines.map(|(nth, line)| {
+            let is_chosen = Some(nth) == chosen;
+            let number = text((first + nth as u64).to_string()).font(font);
+            let number = number.color(rgb(if is_chosen { theme.ink } else { theme.quiet }));
+            let spans = match is_chosen {
+                true => spans(line, &all_of(line, &marks), theme.active),
+                false => Vec::new(),
+            };
+            let line = rich(line.clone(), spans).font(font).color(rgb(theme.ink));
+            let whole = self::row()
+                .w_full()
+                .h(font.line_height)
+                .px(MARGIN)
+                .gap(MARGIN)
+                .child(self::row().w(numbers).justify_end().child(number))
+                .child(
+                    // A long line goes on, and does not end here. Only its text fades.
+                    el().grow(1.0)
+                        .min_w(0.0)
+                        .clip_fade_x_edges(0.0, 2.0 * MARGIN)
+                        .child(line.nowrap()),
+                );
+            match is_chosen {
+                true => whole.fill(rgb(theme.selected)),
+                false => whole,
+            }
+        });
+        card.child(head).children(lines)
+    }
+}
+
+/// `width`: of the whole row.
+fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, theme: &Theme) -> El {
+    let name = row.detail.as_ref().unwrap_or(&row.text);
+    let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
+    let place = match row.line {
+        Some(line) => format!("{name}:{line}"),
+        None => folder.to_owned(),
+    };
+    let whole = self::row()
+        .key(format!("found-{at}"))
+        .role("option")
+        .label(format!(
+            "{}, {place}",
+            if row.line.is_some() { &row.text } else { name }
+        ))
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(opens.clone(), tx));
+    let whole = one_of(whole, is_chosen, theme).child(
+        el().size(SIGN, SIGN)
+            .center()
+            .child(icon(File::of(name).icon(), 16.0)),
+    );
+    let room = width - 2.0 * PAD - SIGN - GAP;
+    let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet)).nowrap();
+    if row.line.is_some() {
+        let place = from_end(&place, room * 0.4, theme.font);
+        let room = room - GAP - advance(&place, theme.font).ceil();
+        let (says, marks) = around(row, (room / advance("0", theme.mono)) as usize);
+        let marks = spans(&says, &marks, theme.active);
+        let says = rich(says, marks).font(theme.mono).color(rgb(theme.ink));
+        return whole
+            .child(says.grow(1.0).min_w(0.0).truncate())
+            .child(quiet(place));
+    }
+    // The marks count from the start of the folder.
+    let before = row.text.chars().count() - name.chars().count();
+    let marks = row
+        .marks
+        .iter()
+        .map(|(from, to)| (*from as usize, *to as usize));
+    let of_name = marks.clone().filter(|(_, to)| *to > before);
+    let of_name: Vec<_> = of_name
+        .map(|(from, to)| (from.max(before) - before, to - before))
+        .collect();
+    let shown = rich(name.to_owned(), spans(name, &of_name, theme.active)).font(theme.font);
+    let left = room - GAP - advance(name, theme.font).ceil();
+    let cut = from_end(folder, left, theme.font);
+    // The letters that went, but for the dots in their place.
+    let gone = folder.chars().count() + usize::from(cut != folder) - cut.chars().count();
+    let dots = usize::from(cut != folder);
+    let of_folder = marks.filter_map(|(from, to)| {
+        let to = to.min(before.saturating_sub(1)).checked_sub(gone)?;
+        let from = from.saturating_sub(gone).max(dots);
+        (from < to).then_some((from, to))
+    });
+    let of_folder: Vec<_> = of_folder.collect();
+    let marks = spans(&cut, &of_folder, theme.active);
+    let folder = rich(cut, marks).font(theme.font).color(rgb(theme.quiet));
+    whole
+        .child(shown.color(rgb(theme.ink)).max_w(room).truncate())
+        .child(folder.nowrap())
+}
+
+/// The letters that matched, in this colour. `marks`: in characters.
+fn spans(text: &str, marks: &[(usize, usize)], color: Rgb) -> Vec<Span> {
+    let byte = |at: usize| {
+        text.char_indices()
+            .nth(at)
+            .map_or(text.len(), |(byte, _)| byte)
+    };
+    let spans = marks.iter().map(|(from, to)| (byte(*from), byte(*to)));
+    let spans = spans.filter(|(from, to)| from < to);
+    spans
+        .map(|(from, to)| Span::new(from, to).color(rgb(color)))
+        .collect()
+}
+
+fn written(path: &Text) -> String {
+    let path: OsString = path.clone().into();
+    path.to_string_lossy().into_owned()
+}
+
+/// The end of a path that is too long, because its last folders say the most.
+fn from_end(path: &str, room: f32, font: TextStyle) -> String {
+    if advance(path, font) <= room {
+        return path.to_owned();
+    }
+    let mut starts = path.char_indices().skip(1).map(|(at, _)| at);
+    let cut = |at: usize| format!("…{}", &path[at..]);
+    let fits = starts.find(|at| advance(&cut(*at), font) <= room);
+    fits.map(cut).unwrap_or_default()
+}
+
+/// A line that begins so late that its match shows, in so many cells.
+fn around(row: &PickRow, cells: usize) -> (String, Vec<(usize, usize)>) {
+    let marks = row
+        .marks
+        .iter()
+        .map(|(from, to)| (*from as usize, *to as usize));
+    let end = row.marks.first().map_or(0, |(_, to)| *to as usize);
+    // With some of what comes after it.
+    let gone = (end + 8).saturating_sub(cells);
+    let gone = gone.min(row.marks.first().map_or(0, |(from, _)| *from as usize));
+    if gone < 2 {
+        return (row.text.clone(), marks.collect());
+    }
+    let says: String = std::iter::once('…')
+        .chain(row.text.chars().skip(gone))
+        .collect();
+    let marks = marks.filter(|(from, _)| *from >= gone);
+    (
+        says,
+        marks
+            .map(|(from, to)| (from - gone + 1, to - gone + 1))
+            .collect(),
+    )
+}
+
+/// What matched in a line.
+fn marked(row: &PickRow) -> Vec<String> {
+    let marks = row.marks.iter();
+    let part = |from: u32, to: u32| {
+        let chars = row.text.chars().skip(from as usize);
+        chars.take((to - from) as usize).collect()
+    };
+    marks.map(|(from, to)| part(*from, *to)).collect()
+}
+
+/// Each place of these words in a line. The line of a preview has other blanks before it than that of a row.
+fn all_of(line: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let chars = |byte: usize| line[..byte].chars().count();
+    let mut words: Vec<_> = words.iter().filter(|word| !word.is_empty()).collect();
+    words.sort();
+    words.dedup();
+    let found = words
+        .into_iter()
+        .flat_map(|word| line.match_indices(&word[..]));
+    found
+        .map(|(at, word)| (chars(at), chars(at + word.len())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(text: &str, marks: &[(u32, u32)]) -> PickRow {
+        PickRow {
+            text: text.to_owned(),
+            marks: marks.to_vec(),
+            detail: None,
+            file: Text::Utf8("/x".to_owned()),
+            line: Some(1),
+            column: None,
+        }
+    }
+
+    #[test]
+    fn a_long_line_begins_so_late_that_its_match_shows() {
+        let long = found("one two three four éneedle five", &[(20, 26)]);
+        let (says, marks) = around(&long, 20);
+        let (from, to) = marks[0];
+        let shown: String = says.chars().skip(from).take(to - from).collect();
+        assert!(says.starts_with('…') && to <= 20, "{says}");
+        assert_eq!(shown, "needle");
+        let short = found("a needle", &[(2, 8)]);
+        assert_eq!(around(&short, 20), ("a needle".to_owned(), vec![(2, 8)]));
+    }
+}

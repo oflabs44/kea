@@ -144,6 +144,24 @@ fn a_command_line_is_data_and_stays_the_work_of_neovim() {
             window.press(&["escape"]).await;
             until_closed(&mut window).await;
 
+            // Neovim says which rows are names of files, so the window gives them their signs.
+            fs::create_dir(editors.home.path.join("shop/sub")).unwrap();
+            for (typed, source) in [(":e s", Source::Files), (":setf", Source::Completion)] {
+                keys(&mut window, typed).await;
+                sees(&mut window, typed, |screen| {
+                    let list = screen.command_line().and_then(|line| line.list);
+                    list.is_some_and(|list| {
+                        list.source == source
+                            && (source != Source::Files
+                                || list.rows.iter().any(|row| row.ends_with('/')))
+                    })
+                })
+                .await;
+                window.press(&["escape"]).await;
+                until_closed(&mut window).await;
+            }
+            fs::remove_dir(editors.home.path.join("shop/sub")).unwrap();
+
             // An agent sees it, and so does a window that knows nothing of it.
             keys(&mut window, ":%s/line 1$/LINE").await;
             let at = until_typed(&mut window, ":%s/line 1$/LINE").await.at;

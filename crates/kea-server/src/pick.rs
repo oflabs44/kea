@@ -5,6 +5,7 @@
 //! `docs/decisions/11-the-picker.md` says why it is so.
 
 mod names;
+pub mod preview;
 mod text;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

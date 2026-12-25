@@ -30,6 +30,8 @@ leader = "space"
 "n" = "tab.next"
 "p" = "tab.previous"
 "f" = "panel.open"
+"e" = "pick.files"
+"t" = "pick.text"
 "b" = "sidebar.toggle"
 "o" = "project.fold"
 

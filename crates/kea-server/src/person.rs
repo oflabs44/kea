@@ -33,6 +33,12 @@ impl Person {
         self.typed_in.last() == Some(&pane)
     }
 
+    /// How many other editor panes had the keys after this one. One that never had them comes after all.
+    pub fn turns_since(&self, pane: PaneId) -> usize {
+        let mut panes = self.typed_in.iter().rev();
+        panes.position(|other| *other == pane).unwrap_or(usize::MAX)
+    }
+
     pub fn types_in(&mut self, pane: PaneId) {
         self.typed_in.retain(|before| *before != pane);
         self.typed_in.push(pane);

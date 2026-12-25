@@ -207,7 +207,7 @@ profile = "dev"
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
 | `kea split --app empty`, `kea pane start 5 -- claude` | An empty pane, and later a program in it |
-| `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit` |
+| `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit`. With `--reuse`, in the editor of the tab |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
@@ -219,7 +219,7 @@ profile = "dev"
 | `kea editor mention` | Puts the selection of the person into the prompt of an agent, as `@/…/src/cart.rs#L15-22`. A key of the window does it too |
 | `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
-| `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker |
+| `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |

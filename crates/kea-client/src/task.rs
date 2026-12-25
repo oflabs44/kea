@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, Piece, RequestId, StreamId, Tell,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, Picked, Piece, Query, RequestId,
+    StreamId, Tell,
 };
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
@@ -35,6 +36,16 @@ pub enum Job {
         answer: Answer<Open>,
     },
     Tell(Tell),
+    /// A picker takes the place of the one before. `id`: a number of its own.
+    Pick {
+        id: u64,
+        ask: Ask,
+        rows: watch::Sender<Option<Picked>>,
+        answer: Answer<Value>,
+    },
+    /// Of the picker with this number, if it is still the one.
+    Query(u64, Query),
+    ClosePick(u64),
     Input(StreamId, Vec<u8>),
     /// Nobody has this stream any more.
     Drop(StreamId),
@@ -168,6 +179,8 @@ pub struct Task {
     last: u64,
     asked: HashMap<u64, Asked>,
     streams: HashMap<StreamId, Listener>,
+    /// The picker that is open, and where its rows go.
+    pick: Option<(u64, watch::Sender<Option<Picked>>)>,
 }
 
 impl Task {
@@ -192,6 +205,7 @@ impl Task {
             last: 0,
             asked: HashMap::new(),
             streams: HashMap::new(),
+            pick: None,
         }
     }
 
@@ -240,7 +254,12 @@ impl Task {
             match job {
                 Job::Ask(_, answer) => Waiting::Answer(answer).fail(error),
                 Job::Attach { answer, .. } => Waiting::Attach(StreamId(0), answer).fail(error),
-                Job::Tell(_) | Job::Input(..) | Job::Drop(_) => {}
+                Job::Pick { answer, .. } => Waiting::Answer(answer).fail(error),
+                Job::Tell(_)
+                | Job::Query(..)
+                | Job::ClosePick(_)
+                | Job::Input(..)
+                | Job::Drop(_) => {}
             }
         }
     }
@@ -339,6 +358,26 @@ impl Task {
                 self.ask(&ask(id), Waiting::Attach(id, answer));
             }
             Job::Tell(tell) => drop(self.push(tell.encode())),
+            Job::Pick {
+                id,
+                ask,
+                rows,
+                answer,
+            } => {
+                self.pick = Some((id, rows));
+                self.ask(&ask, Waiting::Answer(answer));
+            }
+            Job::Query(id, query) => {
+                if self.has_pick(id) {
+                    let _ = self.push(Tell::Query(query).encode());
+                }
+            }
+            Job::ClosePick(id) => {
+                if self.has_pick(id) {
+                    self.pick = None;
+                    let _ = self.push(Tell::ClosePick {}.encode());
+                }
+            }
             Job::Input(stream, bytes) => {
                 if self.streams.contains_key(&stream) {
                     let _ = self.push(encode_input(stream, &bytes));
@@ -350,6 +389,10 @@ impl Task {
                 }
             }
         }
+    }
+
+    fn has_pick(&self, id: u64) -> bool {
+        self.pick.as_ref().is_some_and(|(open, _)| *open == id)
     }
 
     fn ask(&mut self, ask: &Ask, waiting: Waiting) {
@@ -456,8 +499,13 @@ impl Task {
                 self.tell(stream, News::Over { reason, why });
                 self.streams.remove(&stream);
             }
-            // That it came is all, or nobody here asks for it, or it is from a newer server.
-            Event::Alive {} | Event::Picked(_) | Event::Unknown => {}
+            Event::Picked(picked) => {
+                if let Some((_, rows)) = &self.pick {
+                    rows.send_replace(Some(picked));
+                }
+            }
+            // That it came is all, or it is from a newer server.
+            Event::Alive {} | Event::Unknown => {}
         }
     }
 

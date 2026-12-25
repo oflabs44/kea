@@ -19,6 +19,7 @@ use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
 
 use crate::deaths::{self, Event, Takes};
+use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
 
@@ -399,6 +400,39 @@ impl Model {
             .cloned())
     }
 
+    /// Where a file opens that needs no pane of its own, for somebody in this pane. `root`: the folder of the
+    /// project that the file is in, because its Neovim is the one of that folder.
+    pub fn place_for(&self, id: PaneId, root: Option<&Text>) -> Result<GoesTo, Refusal> {
+        let (at, tab_at, pane) = self.find_shown(id)?;
+        if pane.content == Content::Empty {
+            return Ok(GoesTo::Empty);
+        }
+        let mut editors: Vec<_> = panes(&self.projects[at].tabs[tab_at].layout)
+            .into_iter()
+            .filter(|pane| {
+                matches!(&pane.content, Content::Editor(editor)
+                    if editor.root.as_ref() == root && matches!(editor.state, Life::Running { .. }))
+            })
+            .map(|pane| pane.id)
+            .collect();
+        // One that nobody typed in comes last.
+        editors.sort_by_key(|pane| self.person.turns_since(*pane));
+        Ok(editors
+            .first()
+            .map_or(GoesTo::NewPane, |pane| GoesTo::Editor(*pane)))
+    }
+
+    /// Gives an empty pane the folder of the file that opens in it. Somebody can have filled it meanwhile.
+    pub fn still_empty(&mut self, id: PaneId, folder: Text) -> Result<PaneId, Refusal> {
+        self.fill(id, None)?;
+        let (at, tab_at, _) = self.find_shown(id)?;
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        if let Some(pane) = pane_mut(layout, id) {
+            pane.folder = folder;
+        }
+        Ok(id)
+    }
+
     /// The folders of the pane's project.
     pub fn folders_of(&self, pane: PaneId) -> Result<Vec<Text>, Refusal> {
         Ok(self.projects[self.find(pane)?.0.project()].folders.clone())
@@ -425,9 +459,12 @@ impl Model {
         like: Option<Editor>,
         (command, root): (Text, Option<Text>),
         file: Text,
-        line: Option<u64>,
+        at: Option<At>,
     ) -> Result<(), Refusal> {
-        let window = Window::Opening { line };
+        let window = Window::Opening {
+            line: at.map(|(line, _)| line),
+            column: at.map(|(_, column)| column),
+        };
         let editor = match like {
             Some(like) => Editor {
                 file,
@@ -1342,6 +1379,15 @@ impl Model {
         }
         Ok(())
     }
+}
+
+/// Which pane takes a file that needs none of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GoesTo {
+    NewPane,
+    /// The empty one that somebody is in.
+    Empty,
+    Editor(PaneId),
 }
 
 /// What closing a pane did.

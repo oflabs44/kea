@@ -45,6 +45,16 @@ signs! {
     "lock": [".lock"],
 }
 
+pub static FOLDER: Icon = Icon::svg("folder", include_str!("../files/folder.svg"));
+
+/// The sign of what this path names. A folder has a `/` at its end.
+pub fn sign(path: &str) -> &'static Icon {
+    match path.ends_with('/') {
+        true => &FOLDER,
+        false => File::of(path.rsplit('/').next().unwrap_or(path)).icon(),
+    }
+}
+
 impl File {
     /// `name`: without its folder.
     pub fn of(name: &str) -> File {

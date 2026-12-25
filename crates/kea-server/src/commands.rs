@@ -33,8 +33,9 @@ use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
-use crate::model::{Closed, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
+use crate::model::{Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
 use crate::nvim::Nvim;
+use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
@@ -145,6 +146,11 @@ pub fn all() -> Registry {
         "Find the lines with a text in the files of a project, in the order of `pick files`. Small letters \
          also find large ones",
         pick_text,
+    );
+    all.add_wait(
+        "pick.preview",
+        "Print a file around a line, as the picker shows it beside its list. It opens nothing",
+        pick_preview,
     );
     all.add_work(
         "editor.mention",
@@ -267,6 +273,7 @@ choices! {
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
+    PreviewOf { Lines = "lines", Binary = "binary" }
     PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
     Begun { ByHand = "by_hand", Systemd = "systemd", Launchd = "launchd", Session = "session" }
     WorkersAre { Systemd = "systemd", Launchd = "launchd", Session = "session", Unknown = "unknown" }
@@ -407,8 +414,12 @@ fields! {
         file: Text,
         /// The line where the cursor goes, from 1
         line: Option<u64>,
+        /// The character of that line where the cursor goes, from 1
+        column: Option<u64>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
+        /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim. A person can be typing there, so an agent does this only when they want it
+        reuse: Option<bool>,
     }
 
     struct PaneClose {
@@ -656,6 +667,33 @@ fields! {
         cut: bool,
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewOf {
+    Lines,
+    Binary,
+}
+
+fields! {
+    struct PreviewIn {
+        /// The file, as a whole path
+        file: Text,
+        /// The line in the middle, from 1. Without it: the start of the file
+        line: Option<u64>,
+    }
+
+    struct Previewed {
+        /// `binary`: there is nothing to read in it, and no `rows`
+        is: PreviewOf,
+        /// The number of the first row
+        first: u64,
+        /// At most 80 lines, each cut to 240 characters
+        rows: Rows,
+    }
+}
+
+/// A disk that needs longer does not answer.
+const READS: Duration = Duration::from_secs(2);
 
 /// The most rows of one command, and about their most bytes, below what a message can have.
 const MOST_PICKED: u64 = 1000;
@@ -1172,6 +1210,25 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
         return refuse(Reason::InvalidParams, "`query` is empty");
     }
     pick(&core, pick::Source::Text, args).await
+}
+
+async fn pick_preview(_: Arc<Core>, args: PreviewIn) -> Result<Answer<Previewed>, Refusal> {
+    let file = PathBuf::from(OsString::from(args.file));
+    if !file.is_absolute() {
+        return refuse(Reason::InvalidParams, "`file` must be a whole path");
+    }
+    let line = args.line.unwrap_or(1);
+    let read = tokio::task::spawn_blocking(move || pick::preview::of(&file, line));
+    let Ok(read) = timeout(READS, read).await else {
+        return refuse(Reason::NoAnswer, "the disk does not answer");
+    };
+    let (is, first, rows) = match read.unwrap_or_else(|broke| Err(broke.into())) {
+        Ok(Preview::Lines { first, rows }) => (PreviewOf::Lines, first, rows),
+        Ok(Preview::Binary) => (PreviewOf::Binary, 1, Vec::new()),
+        Err(why) => return refuse(Reason::System, format!("cannot read it: {why}")),
+    };
+    let rows = Rows(rows);
+    Ok(Previewed { is, first, rows }.into())
 }
 
 /// The same search as in the window, until it is done.
@@ -1917,11 +1974,25 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     if args.line == Some(0) {
         return refuse(Reason::InvalidParams, "`line` counts from 1");
     }
+    if args.column == Some(0) || args.column.is_some() && args.line.is_none() {
+        return refuse(Reason::InvalidParams, "`column` counts from 1, in `line`");
+    }
+    let at = args.line.map(|line| (line, args.column.unwrap_or(1)));
     let (beside, folders) = core.look(|model| {
         let beside = model.resolve(&args.pane)?;
         Ok::<_, Refusal>((beside, model.folders_of(beside)?))
     })?;
     let root = root_of(folders, &file).await;
+    let mut goes_to = GoesTo::NewPane;
+    if args.reuse == Some(true) {
+        goes_to = core.look(|model| model.place_for(beside, root.as_ref()))?;
+    }
+    if let GoesTo::Editor(pane) = goes_to {
+        let (_, editor) = the_editor_of(&core, &PaneRef::Id(pane)).await?;
+        let file = args.file;
+        editor.types(pane, editor::Typed::File { file, at }).await?;
+        return Ok(NewPane { pane }.into());
+    }
     let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
     let folder = root.clone().unwrap_or_else(|| around.into());
     let (login, mut notices) = core.login.get().await;
@@ -1932,9 +2003,14 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         let model = &mut draft.model;
         let like = model.neovim_for(beside, root.as_ref())?;
         let starts = like.is_none();
-        let pane = model.split(beside, direction, Some(folder), None)?;
+        let pane = match goes_to {
+            GoesTo::Empty => model.still_empty(beside, folder)?,
+            GoesTo::NewPane | GoesTo::Editor(_) => {
+                model.split(beside, direction, Some(folder), None)?
+            }
+        };
         let new = (command.clone(), root.clone());
-        model.put_editor(pane, like, new, args.file.clone(), args.line)?;
+        model.put_editor(pane, like, new, args.file.clone(), at)?;
         // A Neovim that runs has its worker already.
         let new_worker = match starts {
             true => Some(model.worker_for(pane, id)?),
@@ -1954,9 +2030,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
                 "the pane was ended before its file was open",
             );
         };
-        Ok(editor
-            .open(pane, args.file, args.line, root.is_none())
-            .await)
+        Ok(editor.open(pane, args.file, at, root.is_none()).await)
     };
     let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
     match opened {

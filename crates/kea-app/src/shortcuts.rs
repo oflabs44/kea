@@ -319,6 +319,8 @@ mod tests {
             ("n", Action::NextTab),
             ("p", Action::PreviousTab),
             ("f", Action::Find),
+            ("e", Action::Files),
+            ("t", Action::Text),
             ("b", Action::Sidebar),
             ("o", Action::Fold),
         ] {

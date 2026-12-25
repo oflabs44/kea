@@ -289,6 +289,14 @@ fn a_question_takes_only_an_answer_to_what_somebody_saw() {
             editors.answer(&pane, "two <words>");
             sees(&mut window, "no question", |s| s.question().is_none()).await;
             assert_eq!(editors.lua(&pane, "Said"), "two <words>");
+            // No character of an answer is a key: neither Enter, nor what would then stand behind it.
+            window.command("lua Said = vim.fn.input('Name: ')").await;
+            asks(&mut window, "Name").await;
+            editors.answer(&pane, "one\r:let g:ran = 1\rtwo\tthree\u{1b}\u{9b}x");
+            sees(&mut window, "no question", |s| s.question().is_none()).await;
+            let whole = "one :let g:ran = 1 two three  x";
+            assert_eq!(editors.lua(&pane, "Said"), whole);
+            assert_eq!(editors.lua(&pane, "vim.g.ran == nil"), "true");
 
             // An answer to a question that was open for long lets nothing through to the next one.
             window
@@ -583,14 +591,69 @@ fn swap_folder(editors: &Editors) -> PathBuf {
     folders.find(|one| one.exists()).unwrap()
 }
 
+/// Each text can come back, whatever the name of its file is.
+#[test]
+fn of_two_lost_editors_each_text_comes_back_and_no_name_runs_a_command() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let name = "[a] `touch ran`.txt";
+        let file = editors.home.path.join("shop").join(name);
+        fs::write(&file, "disk\n").unwrap();
+        let pane = editors.edit("shop/b.txt", &[]);
+        for says in ["first", "second"] {
+            let dies = "lua vim.uv.kill(vim.fn.getpid(), 9)";
+            let mut other = lost_neovim(&editors, folder, &file, says, dies);
+            other.wait().unwrap();
+        }
+        let copies = || {
+            let swaps = fs::read_dir(swap_folder(&editors)).unwrap();
+            let names = swaps.map(|one| one.unwrap().file_name().into_string().unwrap());
+            names
+                .filter(|one| one.contains("touch"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(copies().len(), 2);
+        block_on(async {
+            let mut window = window(&open(&editors.home).await, &pane).await;
+            let says =
+                format!("2 editors ended before they saved {name}. Their texts are still there.");
+            // Whichever one takes, the other one can still come back.
+            for (choice, text) in [(0, "first"), (1, "second")] {
+                let picked = ["edit", &pane, file.to_str().unwrap(), "--reuse"];
+                assert_eq!(editors.home.call(&picked)["pane"].to_string(), pane);
+                let open = asks(&mut window, &says).await;
+                assert_eq!(labels(&open).len(), 3);
+                answer(&mut window, &open, Some(choice)).await;
+                sees(&mut window, text, |s| first_row(s).ends_with(text)).await;
+                window.command("w").await;
+                window.command("enew").await;
+                window.command("bwipe #").await;
+                window.settle().await;
+                assert_eq!(fs::read_to_string(&file).unwrap(), format!("{text}\n"));
+                assert_eq!(copies().len(), 2);
+            }
+        });
+        let ran = |one: &PathBuf| one.join("ran").exists();
+        let home = editors.home.path.clone();
+        assert!(![home.join("shop"), home].iter().any(ran));
+    });
+}
+
 /// Another Neovim with a.txt, and with `script` run in it, that has its swap file where Kea has them.
 fn other_neovim(editors: &Editors, folder: &Path, script: &str) -> Child {
+    let file = editors.home.path.join("shop/a.txt");
+    lost_neovim(editors, folder, &file, "lost", script)
+}
+
+/// The same with this file, and with a text in it that it does not save.
+fn lost_neovim(editors: &Editors, folder: &Path, file: &Path, text: &str, script: &str) -> Child {
     let folder_is = format!("set directory={}//", swap_folder(editors).display());
-    let changes = "call setline(1, 'lost') | preserve";
+    let changes = format!("call setline(1, '{text}') | preserve");
     Command::new(folder.join("nvim"))
         .args(["--clean", "--headless", "--cmd", &folder_is])
-        .args(["-c", changes, "-c", script])
-        .arg(editors.home.path.join("shop/a.txt"))
+        .args(["--cmd", "autocmd SwapExists * let v:swapchoice = 'e'"])
+        .args(["-c", &changes, "-c", script])
+        .arg(file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
