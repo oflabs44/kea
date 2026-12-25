@@ -273,6 +273,7 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
             .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
         begun,
         more: Box::new(move |login| variables.add_to(login)),
+        settings: profile.settings()?,
     })
 }
 

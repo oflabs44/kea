@@ -20,7 +20,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 `kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself. These are the ways to tell one at its start:
 
-- **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later.
+- **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
 - **Pi has no such way.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
 
   ```toml
@@ -34,7 +34,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 ## Variables for every pane
 
-They are in `settings.toml` of the profile, on the machine where the panes are. Kea does not know what they are for.
+They are in `settings.toml` of the profile, on the machine where the panes are. `kea server show` names the file. Kea does not know what they are for.
 
 ```toml
 [env]
@@ -44,5 +44,6 @@ CLAUDE_CODE_PLUGIN_DIRS = { add = "~/.local/state/kea-dev/claude-plugin" }
 
 - A text sets the variable. `{ add = "…" }` puts one more entry at the end of what your login shell has there, with a `:` before it. Kea replaces nothing in the text: Claude Code itself knows the `~`.
 - A change applies to the next program that starts.
-- What belongs to the terminal or to Kea, such as `TERM` or `KEA_PANE`, cannot be set here, and `--env` of a command wins.
+- What belongs to the terminal or to Kea, such as `TERM` or `KEA_PANE`, cannot be set here: the program starts without it, and a notice names it. `--env` of a command wins.
+- When the file is wrong, programs start with the last good variables that the server read. After a restart of the server there are none. A notice names the line, and never shows what is there.
 - A startup file of your shell runs after this. One that sets the same variable must keep what is there. An `env` block with the same variable in the settings of Claude Code replaces it for Claude Code (seen with Kea v1).

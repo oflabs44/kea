@@ -127,6 +127,23 @@ pub fn not_to_give(given: &Environment) -> Option<&str> {
     })
 }
 
+/// Says which variables of the person no program gets, for the same reason. `all`: `base` with them.
+pub fn not_given(base: &Environment, all: &Environment) -> Option<String> {
+    let new = all.0.iter().filter(|new| !base.0.contains(new));
+    let names: Vec<_> = new
+        .filter_map(|(name, _)| match name {
+            Text::Utf8(name) if foreign(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "the settings cannot set what belongs to the terminal or to Kea: {}",
+            names.join(", ")
+        )
+    })
+}
+
 pub fn for_pane(
     base: &Environment,
     starter: &Starter,

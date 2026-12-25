@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
 
 use kea_client::{Command, Layout, Profile, Project};
 use serde_json::json;
@@ -33,12 +34,31 @@ const KEA: &str = "\"$KEA_BIN\"";
 const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
                      Run \"$KEA_BIN\" guide before you open panes or files.";
 
+/// Which settings file the server of the profile reads.
+pub enum ServerReads {
+    /// The next one reads the file of this program, when it gets the same environment.
+    NoServer,
+    /// It can be another one than ours: the server has the `XDG_CONFIG_HOME` of whoever started it.
+    File(PathBuf),
+    /// It is older than the variables for every pane.
+    NoVariables,
+}
+
 /// Writes a plugin for Claude Code, and the variable that names its folder for every pane. A settings file
 /// that exists is the person's, so then the text says what to add.
-pub fn set_up_claude(profile: &Profile, json: bool) -> Result<String, Failure> {
-    let (folder, settings) = (profile.folder(), profile.settings());
-    let folder = folder.map_err(Failure::Other)?.join("claude-plugin");
-    let settings = settings.map_err(Failure::Other)?;
+pub fn set_up_claude(
+    profile: &Profile,
+    server: ServerReads,
+    json: bool,
+) -> Result<String, Failure> {
+    let folder = profile.folder().map_err(Failure::Other)?;
+    let folder = folder.join("claude-plugin");
+    let ours = profile.settings().map_err(Failure::Other)?;
+    let (settings, is_old) = match server {
+        ServerReads::NoServer => (ours.clone(), false),
+        ServerReads::File(file) => (file, false),
+        ServerReads::NoVariables => (ours.clone(), true),
+    };
     let failed = |path: &std::path::Path| {
         let path = path.display().to_string();
         move |e: std::io::Error| Failure::Other(format!("cannot write {path}: {e}"))
@@ -76,28 +96,40 @@ pub fn set_up_claude(profile: &Profile, json: bool) -> Result<String, Failure> {
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             let text = fs::read_to_string(&settings).map_err(failed(&settings))?;
-            text.lines().any(|has| has.trim() == line)
+            // With other spaces, or a comment behind it, it is the same line.
+            let bare = |line: &str| line.split_whitespace().collect::<String>();
+            text.lines().any(|has| bare(has).starts_with(&bare(&line)))
         }
         Err(e) => return Err(failed(&settings)(e)),
     };
     let (plugin, file) = (folder.display(), settings.display());
-    Ok(match (json, is_there) {
+    if json {
+        let add = (!is_there).then_some(&line);
+        let all =
+            json!({ "plugin": folder, "settings": settings, "add": add, "old_server": is_old });
+        return Ok(format!("{all}\n"));
+    }
+    let mut text = format!("The plugin is in {plugin}.\n");
+    if settings != ours {
+        let ours = ours.display();
+        text += &format!("The server reads the settings in {file}, and not in {ours}.\n");
+    }
+    text += &match is_there {
+        true => format!("{file} names the plugin.\n"),
+        false => format!(
+            "One step is yours. Add this line to {file}, below [env]. Make [env] if there is none:\n\n\
+             {line}\n\n"
+        ),
+    };
+    text += match (is_old, is_there) {
         (true, _) => {
-            let add = (!is_there).then_some(&line);
-            format!(
-                "{}\n",
-                json!({ "plugin": folder, "settings": settings, "add": add })
-            )
+            "The server that runs is older and reads no variables. Start it again with this Kea: \
+             'kea server stop', then 'kea server start'.\n"
         }
-        (false, true) => format!(
-            "The plugin is in {plugin}, and {file} names it.\n\
-             Each Claude Code that starts in a new pane knows Kea now.\n"
-        ),
-        (false, false) => format!(
-            "The plugin is in {plugin}.\n\
-             One step is yours. Add this to {file}, below [env]:\n\n[env]\n{line}\n"
-        ),
-    })
+        (false, true) => "Each Claude Code that starts in a new pane knows Kea now.\n",
+        (false, false) => "After that, each Claude Code that starts in a new pane knows Kea.\n",
+    };
+    Ok(text)
 }
 
 struct Example {
@@ -180,7 +212,8 @@ pub fn text(commands: &[Command], place: Option<String>) -> String {
 Kea is a development environment: projects have tabs, and tabs have panes with
 terminals and editors. You can do there all that a person can, with commands.
 {place}
-Call it as {KEA}. A plain 'kea' can be another one.
+Call it as {KEA}. A plain 'kea' can be another one. Where that variable is not set,
+use 'kea'.
 Without a pane, a command that needs one takes yours.
 
 "

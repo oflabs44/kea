@@ -74,6 +74,8 @@ pub struct Config {
     pub binary: PathBuf,
     pub begun: Begun,
     pub more: More,
+    /// The file that `more` reads. It is only shown.
+    pub settings: PathBuf,
 }
 
 /// Adds the variables that the person wants in every pane to the login environment. It is asked at each
@@ -129,6 +131,7 @@ pub fn run(config: Config) -> io::Result<()> {
         binary,
         begun,
         more,
+        settings,
     } = config;
     // First, while this process has one thread and no file of its own.
     sys::keep_descriptors_from_children()?;
@@ -149,7 +152,8 @@ pub fn run(config: Config) -> io::Result<()> {
         machine,
     };
     starter.link_kea()?;
-    let core = Arc::new(Core::new(state, starter, Login::new(home, begun, more))?);
+    let login = Login::new(home, begun, more);
+    let core = Arc::new(Core::new(state, starter, login, settings)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());

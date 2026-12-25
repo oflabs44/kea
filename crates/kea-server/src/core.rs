@@ -61,6 +61,8 @@ pub struct Core {
     phase: watch::Sender<Phase>,
     registry: Registry,
     pub home: PathBuf,
+    /// The file with the variables of the person.
+    pub settings: PathBuf,
     run: String,
     /// Never held over an `.await`.
     current: Mutex<Current>,
@@ -109,7 +111,12 @@ enum Limit {
 }
 
 impl Core {
-    pub fn new(loaded: Loaded, starter: Starter, login: Login) -> io::Result<Core> {
+    pub fn new(
+        loaded: Loaded,
+        starter: Starter,
+        login: Login,
+        settings: PathBuf,
+    ) -> io::Result<Core> {
         let Loaded {
             revision,
             saved,
@@ -125,6 +132,7 @@ impl Core {
             registry: commands::all(),
             begun: login.begun,
             home: login.home.clone(),
+            settings,
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),

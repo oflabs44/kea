@@ -173,13 +173,17 @@ impl Login {
     pub async fn get(self: &Arc<Self>) -> (Environment, Vec<String>) {
         let (login, failed) = self.read_one().await;
         let (all, wrong) = (self.more)(&login);
+        let not_given = environment::not_given(&login, &all);
         let short = failed.map(|why| {
             format!(
                 "the login environment could not be read ({why}), so this program has a short one. \
                  Kea tries again, for programs that start later"
             )
         });
-        (all, short.into_iter().chain(wrong).collect())
+        (
+            all,
+            short.into_iter().chain(wrong).chain(not_given).collect(),
+        )
     }
 
     async fn read_one(self: &Arc<Self>) -> (Arc<Environment>, Option<String>) {

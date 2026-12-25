@@ -84,27 +84,28 @@ fn the_settings_give_every_pane_variables() {
     fs::create_dir_all(&folder).unwrap();
     let write = |text: &str| fs::write(folder.join("settings.toml"), text).unwrap();
     let print = r#"echo "$LIST $SET $NEW $KEA_PROFILE""#;
-    let open = |args: &[&str]| home.run(args);
+    let warned = |words: [&'static str; 2]| {
+        let home = &home;
+        move |args: &[&str]| {
+            let out = home.kea(args);
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{said}");
+            assert!(words.iter().all(|word| said.contains(word)), "{said}");
+            Value::Null
+        }
+    };
 
     write(
         "[env]\nLIST = { add = '~/more' }\nSET = 'mine'\nNEW = { add = 'one' }\nKEA_PROFILE = 'x'",
     );
     let good = format!("/login:~/more mine one {}\n", home.profile());
-    assert_eq!(says(&home, open, "good", print), good);
+    let not_given = warned(["cannot set", ": KEA_PROFILE\n"]);
+    assert_eq!(says(&home, not_given, "good", print), good);
 
     // It says which line is wrong, and the program starts with those from before.
     write("[env]\nLIST = 7");
-    let warned = |args: &[&str]| {
-        let out = home.kea(args);
-        let said = String::from_utf8(out.stderr).unwrap();
-        assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("settings.toml") && said.contains("line 2"),
-            "{said}"
-        );
-        Value::Null
-    };
-    assert_eq!(says(&home, warned, "wrong", print), good);
+    let wrong = warned(["settings.toml", "line 2"]);
+    assert_eq!(says(&home, wrong, "wrong", print), good);
 }
 
 #[test]
@@ -131,11 +132,32 @@ fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
     let said = String::from_utf8(said).unwrap();
     assert!(said.contains(r#""$KEA_BIN" guide"#), "{said}");
 
+    let line = written.lines().last().unwrap();
+    let spaced = line.replace(" = ", "=") + " # mine";
+    fs::write(&settings, format!("[env]\n  {spaced}\n")).unwrap();
     assert_eq!(home.run(&["guide", "claude"])["add"], Value::Null);
     fs::write(&settings, "# mine\n").unwrap();
     let line = home.run(&["guide", "claude"])["add"].clone();
     assert!(written.contains(line.as_str().unwrap()), "{line}");
     assert_eq!(fs::read_to_string(&settings).unwrap(), "# mine\n");
+}
+
+/// The server has the environment of whoever started it, so its settings can be in another folder.
+#[test]
+fn claude_code_is_set_up_in_the_settings_that_the_server_reads() {
+    let (home, _server) = home();
+    let file = home.run(&["server", "show"])["settings"].clone();
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    kea.args(["guide", "claude"]);
+    let out = kea.env("XDG_CONFIG_HOME", home.path.join("else")).output();
+    let said = String::from_utf8(out.unwrap().stdout).unwrap();
+    let file = file.as_str().unwrap();
+    let reads = format!("The server reads the settings in {file}, and not in ");
+    assert!(said.contains(&reads), "{said}");
+    assert!(!home.path.join("else").exists());
+    let open = |args: &[&str]| home.run(args);
+    let folders = says(&home, open, "folders", r#"echo "$CLAUDE_CODE_PLUGIN_DIRS""#);
+    assert!(folders.contains("claude-plugin"), "{folders}");
 }
 
 /// A server of a new build lets the old panes find it.

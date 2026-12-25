@@ -18,6 +18,8 @@ use kea_server::{Begun, Outcome};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout_at};
 
+use crate::guide::ServerReads;
+
 /// The options that every command has. No argument of a command can have one of these names.
 #[derive(Default)]
 pub struct Options {
@@ -353,7 +355,10 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Machines(wanted) => {
             return crate::machines::run(&profile, wanted, json).map(Done::said);
         }
-        Wanted::GuideClaude => return crate::guide::set_up_claude(&profile, json).map(Done::said),
+        Wanted::GuideClaude => {
+            let server = settings_of_server(&profile).await?;
+            return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
+        }
         Wanted::Help(_) | Wanted::Events | Wanted::Guide => {}
     }
     let place = match on {
@@ -383,6 +388,24 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         )),
         failure => failure,
     })
+}
+
+async fn settings_of_server(profile: &Profile) -> Result<ServerReads, Failure> {
+    let here = Place::Here(profile.socket().map_err(Failure::Other)?);
+    let line = match here.connect(Start::Never).await {
+        Err(Error::NoServer) => return Ok(ServerReads::NoServer),
+        line => line?,
+    };
+    let shown = line
+        .connection()
+        .call("server.show".to_owned(), Map::new())
+        .await?;
+    let Some(file) = shown.result.get("settings") else {
+        return Ok(ServerReads::NoVariables);
+    };
+    let file: Text = serde_json::from_value(file.clone())
+        .map_err(|e| Failure::Other(format!("cannot read the answer of the server: {e}")))?;
+    Ok(ServerReads::File(OsString::from(file).into()))
 }
 
 /// What becomes of a wish when no server runs.
