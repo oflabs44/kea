@@ -148,8 +148,9 @@ impl Beat {
     /// The even time of the frame that the window begins at `now`, after `drawn` pictures.
     fn at(&mut self, now: f64, drawn: u64) -> f64 {
         let gap = now - self.began;
-        // The window can begin twice for one picture. Without a picture, because nothing changed, time goes on too.
-        let is_same = drawn == self.drawn && now < self.time + self.usual().unwrap_or(0.0) / 2.0;
+        // The window can begin again and again for one picture, until that is drawn. Without a picture, because nothing
+        // changed, time goes on too.
+        let is_same = drawn == self.drawn && now < self.time + self.usual().unwrap_or(0.0) * 0.9;
         if gap <= 0.0 || is_same {
             return self.time;
         }
@@ -901,19 +902,21 @@ mod tests {
         for slot in 0..12_u32 {
             at(f64::from(slot), u64::from(slot));
         }
-        // Two for one picture, the first of them early. Then two in step, and one after five without a picture.
-        let times = [
-            at(11.1, 12),
-            at(12.0, 12),
-            at(13.0, 13),
-            at(14.0, 14),
-            at(20.0, 14),
+        // Three for one picture, the first of them early. Then two in step, and one after five without a picture.
+        let begins = [
+            (11.1, 12),
+            (12.0, 12),
+            (12.7, 12),
+            (13.0, 13),
+            (14.0, 14),
+            (20.0, 14),
         ];
+        let times = begins.map(|(slots, drawn)| at(slots, drawn));
         let steps: Vec<_> = times
             .windows(2)
             .map(|two| (two[1] - two[0]).round() as i64)
             .collect();
-        assert_eq!(steps, [0, 1, 1, 6]);
+        assert_eq!(steps, [0, 0, 1, 1, 6]);
     }
 
     #[test]

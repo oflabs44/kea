@@ -132,8 +132,12 @@ const ENDS: &str = "wheel ends";
 
 /// Does all of it, and waits until the text rests.
 pub fn replay(app: &AppHandle<Window>, events: &[Event]) {
-    // The first frames of a window take longer.
-    thread::sleep(RESTS);
+    // The first frames of a window take longer. And each time that the window has nothing to do, it finds out better
+    // where its clock began.
+    for _ in 0..50 {
+        thread::sleep(RESTS / 50);
+        app.wake();
+    }
     let start = Instant::now();
     for &(after, event) in events {
         let time = start + after;
