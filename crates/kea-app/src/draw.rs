@@ -111,6 +111,7 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) ->
         let end = col + width;
         let mut style = Style::of(cell);
         let place = [col as f32 * w, 0.0, width as f32 * w, h];
+        let mut is_covered = false;
         if let Some(cursor) = cursor.filter(|c| (col..end).contains(&usize::from(c.col))) {
             match cursor.shape {
                 CursorShape::Block => {
@@ -121,11 +122,13 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) ->
                         false => look.behind,
                     };
                     style.background = cursor.color;
+                    is_covered = true;
                 }
                 shape => over = Some((shape, place, rgb(cursor.color))),
             }
         }
-        if width == 1 && cell.text.len() == 1 {
+        // Under a block, a character is by itself: half of a ligature would have the colour of the block's text.
+        if width == 1 && cell.text.len() == 1 && !is_covered {
             line.push_str(&cell.text);
         } else {
             line.extend(std::iter::repeat_n(' ', width));

@@ -72,13 +72,10 @@ impl Default for Theme {
             line_height: 18.0,
             ..TextStyle::new(13.0, 400.0).family(Family::Named("Instrument Sans"))
         };
-        // Without ligatures: a character stays in its cell.
-        let mono = |line_height| {
-            TextStyle {
-                line_height,
-                ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
-            }
-            .features("'liga' 0, 'calt' 0")
+        // Its ligatures are as wide as their characters, so each stays in its cells.
+        let mono = |line_height| TextStyle {
+            line_height,
+            ..TextStyle::new(13.0, 400.0).family(Family::Named(MONO))
         };
         Theme {
             surface: hex(0x1b1f18),
