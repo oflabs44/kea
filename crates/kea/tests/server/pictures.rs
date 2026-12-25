@@ -640,7 +640,9 @@ fn the_window_has_what_the_app_draws_itself() {
             window.press(&["q", "a"]).await;
             let records = |screen: &Screen| screen.pane().records == Some('a');
             window.until("the register", records).await;
-            window.press(&["2", "d"]).await;
+            window.press(&["2"]).await;
+            window.settle().await;
+            window.press(&["d"]).await;
             let has = |keys: &'static str| {
                 move |screen: &Screen| screen.messages().iter().any(|row| row.trim() == keys)
             };
@@ -651,7 +653,14 @@ fn the_window_has_what_the_app_draws_itself() {
                 "{:?}",
                 window.screen().messages()
             );
-            window.press(&["escape", "q"]).await;
+            // With a selection, its size stood there.
+            window.press(&["escape", "v", "l"]).await;
+            window.settle().await;
+            window.press(&["\"", "a"]).await;
+            window.until("the register's name", has("\"a")).await;
+            window.settle().await;
+            assert!(has("\"a")(window.screen()));
+            window.press(&["escape", "escape", "q"]).await;
             let is_over = |screen: &Screen| screen.pane().records.is_none();
             window.until("the end of it", is_over).await;
 

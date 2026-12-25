@@ -531,21 +531,16 @@ end
 -- Only while a typed key runs. What runs by itself (a timer, a job, a file that opens) can be the work of an
 -- agent, so it has the clipboard of this Neovim alone.
 local key_mode = ''
-local rests = true
-api.nvim_create_autocmd('SafeState', {
-  group = group,
-  callback = function()
-    rests = true
-  end,
-})
 vim.on_key(function(_, typed)
   key_mode = vim.fn.mode(1)
   -- A message goes with the next key. Neovim would leave it there, and says nothing when the same one comes again.
-  -- Not in the middle of a command: that would also take away its first keys (`2d`), which the footer shows.
-  local begins = rests and typed and typed ~= ''
-  rests = rests and not begins
-  if begins and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
-    api.nvim_echo({ { '' } }, false, {})
+  -- Only when there is one, and at once: Neovim would do it after the key, and then also take away the keys of a
+  -- command that is not whole (`2d`), which the footer shows.
+  if typed and typed ~= '' and not key_mode:find('^[crt!]') and vim.fn.state() == '' then
+    if vim.fn.screenstring(vim.o.lines - vim.o.cmdheight + 1, 1):find('%S') then
+      api.nvim_echo({ { '' } }, false, {})
+      vim.cmd.redraw()
+    end
   end
   if not key_runs then
     key_runs = true
