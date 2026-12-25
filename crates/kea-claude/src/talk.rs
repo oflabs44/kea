@@ -86,6 +86,11 @@ pub async fn talk<K: Kea>(mut socket: Socket, shared: Arc<Shared<K>>) {
                     }
                     Heard::Nothing => continue,
                     Heard::Request(answer) => Message::text(answer.to_string()),
+                    Heard::Listens(answer) => {
+                        told = None;
+                        shown.mark_changed();
+                        Message::text(answer.to_string())
+                    }
                     Heard::Question { id, .. } if questions.len() >= QUESTIONS => {
                         let why = words::failure("too many questions at the same time");
                         Message::text(result(&id, why).to_string())
@@ -130,6 +135,8 @@ enum Heard {
     Nothing,
     /// A request, with its answer.
     Request(Value),
+    /// The last request of a Claude Code that connects, with its answer. It loses each notice from before that.
+    Listens(Value),
     Question {
         id: Value,
         question: Question,
@@ -190,7 +197,7 @@ fn read(text: &str) -> Heard {
             }),
         ),
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": [tool()] })),
+        "tools/list" => return Heard::Listens(result(id, json!({ "tools": [tool()] }))),
         "tools/call" if params["name"] == DIAGNOSTICS => {
             let none = Map::new();
             let args = params["arguments"].as_object().unwrap_or(&none);

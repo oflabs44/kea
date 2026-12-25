@@ -54,7 +54,7 @@ A Claude Code in a terminal pane gets this without asking, also one that you typ
 
 It is on after Kea is installed, on each machine for the panes there. What you should know:
 
-- **Selected text goes to Anthropic with your next message,** also when you selected it for another reason. A `Read` deny rule in the settings of Claude Code keeps the selection of those files back. That is what its documentation says, and it is not tried here.
+- **Selected text goes to Anthropic with your next message,** also when you selected it for another reason. Also from a file such as `.env`. A `Read` deny rule in the settings of Claude Code, such as `Read(.env)`, keeps the text and the name of those files back (tried with Claude Code 2.1.356).
 - **To switch it off:** `kea settings set claude.link false`, then `kea server stop` and `kea server start`. Your programs go on.
 - **A Claude Code that already runs** when Kea gets this does not have it. Start it again. After a restart of the server, it comes back by itself when the server is there again within about 20 seconds, and else with `/ide`.
 - **In `tmux` in a pane,** Kea does not know the pane, and so not the project. Then no selection comes, and only errors of a named file.

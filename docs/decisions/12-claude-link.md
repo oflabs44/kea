@@ -16,6 +16,7 @@ Seen with Claude Code 2.1.356 on Linux, without a sign-in, with a made-up API an
 
 - It reads the port from `CLAUDE_CODE_SSE_PORT`, and the token from `~/.claude/ide/<port>.lock`. Then it speaks MCP over a WebSocket, and says its process ID. So one port is enough for all panes.
 - It uses `selection_changed`, and `getDiagnostics` around each of its edits. The model gets `getDiagnostics` and no other tool that Kea could give. So the link has only this one. `openFile`, `getOpenEditors`, and `getCurrentSelection`, which Kea v1 had, reach no model any more. Claude opens a file with `kea edit`.
+- It hears notices only after the answer to `tools/list`, the last request when it connects. So Kea says again then what the person sees.
 - After a lost connection it tries for about 20 seconds, on the same port, and reads the lock file again. So the server keeps its port over a restart, and takes a new token.
 
 ## The port

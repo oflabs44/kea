@@ -98,6 +98,8 @@ impl Claude {
         claude.says("ide_connected", json!({"pid": process})).await;
         let tools = claude.asks("tools/list", json!({})).await;
         assert_eq!(tools["result"]["tools"][0]["name"], "getDiagnostics");
+        // Claude Code does not listen before this answer.
+        claude.notices.clear();
         claude
     }
 
@@ -404,6 +406,20 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             assert_eq!(shown["editor"]["file"], json!(a));
             assert_eq!(shown["editor"]["selection"], Value::Null);
         });
+    });
+}
+
+#[test]
+fn a_claude_that_starts_after_the_selection_hears_of_it() {
+    let (home, _server) = home();
+    let way = way(&home);
+    block_on(async {
+        let mut claude = Claude::enters(&way).await.unwrap();
+        claude.says("ide_connected", json!({"pid": 1})).await;
+        // The real one loses this, because it listens only after the answer to `tools/list`.
+        let lost = claude.notice().await.unwrap();
+        claude.asks("tools/list", json!({})).await;
+        assert_eq!(claude.notice().await, Some(lost));
     });
 }
 
