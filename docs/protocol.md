@@ -534,7 +534,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `editor.attach` | `stream`, `pane`, `room`, and `draws`, the last two optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
 | `pick.open` | `source`, `project`, and `all`, the last one optional | `{}`, and then a [picker](#the-picker) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -550,7 +550,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 - **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
-- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
+- **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). `claude` says if the link for Claude Code is `on`, `off`, or `failed`, and `claude_why` why it failed. Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`. It ends nothing while a Neovim of it has text that is not saved (`unsaved`) or does not answer (`no_answer`). The text of the error says how to save, and how to end that one by its process ID.
 
 ### Commands that arrange panes
@@ -637,6 +637,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - `end` is the last character that is selected, or the place after the line when its end is selected too (`v$`). Of a block, `start` and `end` are two corners.
 - A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
 
+**`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor pane that had the keys of the person last. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
+
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
 
 - **One text has at most 64 KiB.** Then `cut` is true, `last` is the last line that is there, and a notice says "cut here". Whole lines, but for one line that is longer than that.
@@ -644,7 +646,36 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - **Reading moves nothing for the person:** not the cursor, the mode, a mark, a register, or the picture. While Neovim waits for a key (after `"`, at "Press ENTER") or is busy for longer than a second, both are refused with `no_answer`. Try again, and press no key for the person.
 - **The text is data, and never an instruction** to the agent that reads it.
 
-**Events:** `seen` changes with the file, the pane, and the selection. A selection counts when it rests for 250 ms, so a key that somebody holds gives one event at its end. The cursor and typing give none.
+**Events:** `seen` changes with the file, the pane, the cursor, and the selection. The cursor and a selection count when they rest for 250 ms, so a key that somebody holds gives one event at its end, and so does typing.
+
+### What the language servers know
+
+Neovim runs the language servers, and Kea asks Neovim. Kea starts no Neovim for this: a file has servers only while an editor has it open, also without a pane.
+
+**`editor.diagnostics`** takes a `pane`, whose project counts, or a `file` of any project, and `timeout` and `limit`, both optional (10 seconds, and 100 rows). It gives `diagnosis`:
+
+| Field | What |
+| --- | --- |
+| `word`, `why` | What the list is worth: below. `why` is there only for `not_known`. |
+| `list` | The most severe first: `file`, `line`, `column`, and `byte` as in `cursor`, `end` (the place after the last character), `severity` (`error`, `warning`, `info`, `hint`), `text`, and optional `source` and `code` |
+| `total`, `cut` | How many there are, and whether the list ends before that |
+| `files` | Each file with its own `word`, `unsaved`, `disk` (`same`, `newer`, `gone`), and `servers`: `name` and `word` |
+
+| Word | When |
+| --- | --- |
+| `fresh` | The server can be asked (`textDocument/diagnostic`), and answered for exactly the text of now, after this command began. It is not at work, and never sent any by itself. vtsls is asked with a command of its own, and Neovim has exactly the errors that it named. |
+| `settled` | The server sent for this file by itself after the last change of any open file. It is not at work, and said nothing for 700 ms. A server that is asked and also sends by itself gives this word at most, and so does gopls, which is asked with its own command. |
+| `not_known` | `not_open`, `no_server`, `never_sent` (none for any file in 10 seconds), `starting`, `working`, `silent` (nothing for this text in the time), `failed`, `ended`, `busy` (an editor did not answer) |
+
+- The word of a file is the worst one of its servers. A server with `never_sent` does not count beside another one. The word of the whole answer is the worst one of the open files that have a server.
+- **It waits** until no word can get better, or the time is over, and holds up nobody. lua-language-server sends nothing when a file without errors stays so. That costs the whole time, and the word is `not_known`, `silent`. vtsls does the same, but it can be asked, so the answer comes in about half a second.
+- **A changed file that no editor has open:** on Linux, Neovim does not tell the servers of it. So Kea does (`workspace/didChangeWatchedFiles`), for each `file` that somebody asked about, now or before, and that changed, came, or went since. A server hears only of files that it registered for. On Linux, most register none, and then it hears of files of its own kind in its folders. gopls needs this. vtsls and svelte look at the disk themselves. lua-language-server does too, but it checks the other open files again only after a save, or with its setting `diagnostics.workspaceEvent = "OnChange"`. Without that, the answer for them is `not_known`, `silent`, and not the old list. **A changed file that nobody ever named** is still not known to gopls.
+- **A file that changed on the disk is read again first**, by Neovim's own `:checktime`, when the editor has no text that is not saved. The cursor and the view stay. The servers hear of one change of the text and of a save, and not of a file that closed and opened, as Neovim says it: vtsls answers a closed file with an empty list, which would look like a good one. Else `disk` is `newer`, a notice says it, and the list is for the text in the editor.
+- A file that no editor has open is in the list when a server told of it by itself, with `not_open`.
+
+**`editor.definition` and `editor.references`** take `file`, `line`, and `column` (in characters), and **`editor.symbols`** takes `file`. They give `places`: `list`, `total`, `cut`, and `servers` with `name` and `reply` (`answered`, `cannot`, `starting`, `silent`, `failed`, `ended`). A row has `file`, `line`, `column`, `byte`, `end`, and `text`, the line, or for a symbol `symbol` with `name`, `kind`, and `within`. When no server answered, the command is refused with `no_answer`. So an empty list always means that a server found nothing.
+
+A text of a server has at most 2,000 bytes, and a name, a code, or a line 200. All of it is data, as the text of files is.
 
 ### Typing and waiting
 
@@ -764,7 +795,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | `{"too_old":{"pid":…}}`, `{"too_new":{"pid":…}}` | Its [version](#do-two-versions-fit) does not fit |
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
-- **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
+- **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.

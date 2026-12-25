@@ -518,7 +518,7 @@ pub struct Changed {
     pub statuses: Vec<PaneStatus>,
     /// The editor that agents see, always whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seen: Option<Seen>,
+    pub seen: Option<Box<Seen>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,6 +604,10 @@ pub enum Kind {
     EditorPicture,
     /// What a person sees in an editor: [`crate::state::EditorView`].
     EditorView,
+    /// What language servers found in files: [`crate::state::Diagnosis`].
+    Diagnosis,
+    /// Places in files: [`crate::state::Places`].
+    Places,
     /// Lines of a file, as one text. For a person, they are the whole result.
     Lines,
     /// Rows of a terminal: a list of texts. For a person, they are the whole result.

@@ -51,6 +51,8 @@ local function is_unsaved(buf)
   return vim.bo[buf].modified and (kind == '' or kind == 'acwrite')
 end
 
+M.is_unsaved = is_unsaved
+
 -- The window that each pane shows.
 local function shown()
   local found = {}
@@ -106,6 +108,18 @@ local function doing(win)
   return was.mode, kept_at(2 * pane), kept_at(2 * pane + 1)
 end
 
+-- A buffer that is read again loses its marks. These are the ones of `pause`, to put them back.
+function M.paused_places(buf)
+  return api.nvim_buf_get_extmarks(buf, places, 0, -1, {})
+end
+function M.put_places(buf, marks)
+  for _, mark in ipairs(marks) do
+    local row = math.min(mark[2], api.nvim_buf_line_count(buf) - 1)
+    local text = api.nvim_buf_get_lines(buf, row, row + 1, true)[1]
+    api.nvim_buf_set_extmark(buf, places, row, math.min(mark[3], #text), { id = mark[1] })
+  end
+end
+
 -- A place as an agent gets it: line, column in characters, and column in bytes, all from 1.
 local function spot(buf, line, byte)
   local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
@@ -158,7 +172,12 @@ local function tell()
     -- `winwidth()` gives the size of the grid, and `nvim_win_get_width()` the one of the layout.
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
     told[pane] = is_unsaved(api.nvim_win_get_buf(win))
-    table.insert(panes, { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL })
+    local _, at = doing(win)
+    local cursor = spot(api.nvim_win_get_buf(win), at[2], at[3])
+    table.insert(
+      panes,
+      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor }
+    )
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
@@ -211,30 +230,17 @@ if vim.fn.exists('##BufModifiedSet') == 1 then
   api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'SafeState' }, { group = group, callback = tell_unsaved })
 end
 
--- Tells it of a selection only when that rests, and looks at the cursor only while there is one: typing costs
--- nothing.
+-- Tells it of the cursor and of a selection only when they rest, so that typing costs next to nothing.
 local rests = vim.uv.new_timer()
-local moves
-local function selection_changes()
-  rests:stop()
-  rests:start(250, 0, vim.schedule_wrap(tell))
+local tell_at_rest = vim.schedule_wrap(tell)
+local function moves()
+  rests:start(250, 0, tell_at_rest)
 end
-local function follow_selection()
-  if moves then
-    api.nvim_del_autocmd(moves)
-    moves = nil
-  end
-  if selects[vim.fn.mode():sub(1, 1)] then
-    moves = api.nvim_create_autocmd('CursorMoved', { group = group, callback = selection_changes })
-  end
-end
+api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, { group = group, callback = moves })
 api.nvim_create_autocmd('ModeChanged', {
   group = group,
   pattern = { '*:[vV\22sS\19]*', '[vV\22sS\19]*:*' },
-  callback = function()
-    follow_selection()
-    selection_changes()
-  end,
+  callback = moves,
 })
 
 -- What Kea draws itself, Neovim must not write as text. An option that an autocommand sets has no `OptionSet`.
@@ -1501,7 +1507,6 @@ local function begin()
   vim.opt.shortmess:append('q')
   keep_names()
   no_text()
-  follow_selection()
   tell()
 end
 if vim.v.vim_did_enter == 1 then

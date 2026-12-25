@@ -10,6 +10,7 @@
 //! - The clients get the output of terminals by [`streams`], where nothing waits.
 
 mod background;
+mod claude;
 mod commands;
 mod connection;
 mod core;
@@ -30,6 +31,7 @@ mod nvim;
 mod person;
 mod pick;
 mod registry;
+mod servers;
 mod shell;
 mod start;
 mod streams;
@@ -63,9 +65,10 @@ use crate::start::Starter;
 
 /// The most clients at the same time. Each one needs an open file.
 const MOST_CLIENTS: u64 = 256;
-/// The files that the server keeps for itself, so that it can always save. The system can allow a
-/// process as few as 256, as macOS does, and then there is place for fewer clients.
-const OWN_FILES: u64 = 32;
+/// The files that the server keeps for itself, so that it can always save, and 40 for the link of Claude Code:
+/// all that it lets in, and those at its door. The system can allow a process as few as 256, as macOS does, and
+/// then there is place for fewer clients.
+const OWN_FILES: u64 = 32 + 40;
 
 pub struct Config {
     /// The folder of this profile, which nothing else uses. The server makes it, listens on
@@ -81,6 +84,8 @@ pub struct Config {
     pub more: More,
     /// The file that `more` reads. It is only shown.
     pub settings: PathBuf,
+    /// Whether a Claude Code in a pane may connect to this server, or why nobody knows it.
+    pub claude: Result<bool, String>,
 }
 
 /// Adds the variables that the person wants in every pane to the login environment. It is asked at each
@@ -137,6 +142,7 @@ pub fn run(config: Config) -> io::Result<()> {
         begun,
         more,
         settings,
+        claude,
     } = config;
     // First, while this process has one thread and no file of its own.
     sys::keep_descriptors_from_children()?;
@@ -168,6 +174,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        core.start_claude(claude);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();
@@ -196,6 +203,7 @@ pub fn run(config: Config) -> io::Result<()> {
         // First, so that whoever comes now sees no server, and not one that ends.
         drop(listener);
         let _ = fs::remove_file(&socket);
+        core.claude().close();
         core.enter(Phase::Closed);
         let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
         mark::remove(&core.starter.folder);
