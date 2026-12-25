@@ -632,4 +632,28 @@ mod tests {
         pane.ask_ahead(&mut pane.shown());
         assert_ne!(pane.shown().earlier.more, More::Open);
     }
+
+    #[test]
+    fn a_program_that_holds_its_picture_back_does_not_move_the_earlier_rows() {
+        let mut back = Back::new(500, 1);
+        back.finger(0.0, GesturePhase::Began);
+        back.finger(HEIGHT * 10.0, GesturePhase::Moved);
+        let mut last = 500.0;
+        for frame in 0..60 {
+            if frame == 20 {
+                assert_eq!(last, 490.0);
+                back.writes("\x1b[?2026h\r\n524\r\n525\r\n526\r\n527\r\n528");
+            }
+            if frame == 22 {
+                back.finger(HEIGHT * 3.0, GesturePhase::Moved);
+            }
+            if frame == 40 {
+                back.writes("\x1b[?2026l");
+            }
+            let (place, _) = back.frame();
+            assert!(place <= last, "frame {frame}: back from {last} to {place}");
+            last = place;
+        }
+        assert_eq!(last, 487.0);
+    }
 }

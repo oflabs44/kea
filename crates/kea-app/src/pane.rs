@@ -100,12 +100,17 @@ impl Shown {
     }
 
     fn update(&mut self) -> Result<(), kea_term::Error> {
+        self.join()?;
+        self.view.update(&mut self.screen)
+    }
+
+    /// Right below the earlier rows comes the first one that the screen has, also when the program wrote more.
+    fn join(&mut self) -> Result<(), kea_term::Error> {
         if self.earlier.up > 0 {
-            // Right below them comes the first row that it has, also when the program wrote more.
             let [above, ..] = self.screen.place()?;
             self.screen.scroll(-(above as isize))?;
         }
-        self.view.update(&mut self.screen)
+        Ok(())
     }
 
     /// The rows before those that show, how many show, and all of them, with the earlier ones.
@@ -117,6 +122,7 @@ impl Shown {
 
     /// Shows older rows when `rows` is negative, and newer ones when not. Gives how far it went.
     pub fn scroll(&mut self, rows: i64) -> Result<i64, kea_term::Error> {
+        self.join()?;
         let [before, ..] = self.place()?;
         let down = rows.clamp(0, self.earlier.up as i64);
         self.earlier.up -= down as usize;
