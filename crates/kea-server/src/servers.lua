@@ -7,6 +7,7 @@
 -- - `kept.ended`: by buffer, the names of the servers that ended while they had it.
 -- - `kept.disk`: by buffer, what its file was when Neovim read or wrote it last.
 -- - `kept.named`: the files that an agent asked about, see `tell`.
+-- - `kept.failed`: by name, `ran` for a server that had a file, and `told` when the person knows that it ended.
 --
 -- Nothing here waits. The server of Kea asks again until it has an answer, and the person goes on meanwhile.
 local M = _G.kea_editor
@@ -16,6 +17,7 @@ kept.servers = kept.servers or {}
 kept.ended = kept.ended or {}
 kept.disk = kept.disk or {}
 kept.named = kept.named or {}
+kept.failed = kept.failed or {}
 
 local PUBLISH = 'textDocument/publishDiagnostics'
 local PULL = 'textDocument/diagnostic'
@@ -178,6 +180,7 @@ api.nvim_create_autocmd('LspAttach', {
     local client = vim.lsp.get_client_by_id(event.data.client_id)
     if client then
       follow(client)
+      kept.failed[client.name] = 'ran'
       if kept.ended[event.buf] then
         kept.ended[event.buf][client.name] = nil
       end
@@ -217,6 +220,50 @@ api.nvim_create_autocmd('LspDetach', {
     end
   end,
 })
+
+-- ---- A server that ends by itself ----
+
+-- What the program `name` wrote to its error output a moment ago: its first line. Neovim has that only in its log.
+local function first_words(name, log)
+  local file = io.open(log, 'r')
+  if not file then
+    return nil
+  end
+  file:seek('set', math.max(0, file:seek('end') - 16384))
+  local rows = file:read('a')
+  file:close()
+  local since = os.date('%Y-%m-%d %H:%M:%S', os.time() - 10)
+  local wrote = '\t"' .. vim.pesc(name) .. '"\t"stderr"\t(["\'])(.*)%1$'
+  for row in vim.gsplit(rows, '\n', { plain = true }) do
+    local at = row:match('^%[ERROR%]%[(.-)%]')
+    local _, words = row:match(wrote)
+    if words and at and at >= since then
+      words = words:gsub('\\27%[[%d;]*m', ''):gsub('^[\\nrt%s]+', ''):match('^(.-)\\n') or words
+      return short(vim.trim((words:gsub('\\(["\'\\])', '%1'))), SHORT)
+    end
+  end
+end
+
+-- Neovim says it at each file, with a code and the path of its log. Once is enough, until the server runs again.
+-- This can run again, and a plugin can have put its own there meanwhile.
+if vim.notify ~= kept.tells then
+  kept.notify = vim.notify
+end
+kept.tells = function(text, level, more)
+  local name, log = tostring(text):match('^Client (.-) quit with exit code .* Check log for errors: (.*)$')
+  if not name then
+    return kept.notify(text, level, more)
+  elseif kept.failed[name] == 'told' then
+    return
+  end
+  local how = kept.failed[name] == 'ran' and 'stopped' or 'does not start'
+  kept.failed[name] = 'told'
+  local cmd = (vim.lsp.config[name] or {}).cmd
+  local why = type(cmd) == 'table' and first_words(cmd[1], log)
+  local says = ('The language server %s %s%s'):format(name, how, type(why) == 'string' and ': ' .. why or '')
+  return kept.notify(says, level, more)
+end
+vim.notify = kept.tells
 
 -- ---- The file on the disk ----
 

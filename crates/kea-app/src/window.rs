@@ -58,6 +58,8 @@ const OFFER: f32 = 36.0;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
+/// Above and below what stands at the bottom of a pane.
+const NOTICE: f32 = 9.0;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
 /// of it, without the sidebar.
 const LEAST: (f32, f32) = (480.0, 320.0);
@@ -2321,13 +2323,11 @@ impl Window {
                 }
             }
         });
-        let waits = self.order.says().filter(|_| is_active).map(Cow::from);
-        let notice = waits.or_else(|| terminal.and_then(|terminal| terminal.notice(is_active)));
-        let notice = notice.map(|notice| {
+        let notice = self.notice(terminal, is_active).map(|notice| {
             row()
                 .w_full()
                 .px(14.0)
-                .py(9.0)
+                .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
                 .child(
@@ -2357,6 +2357,12 @@ impl Window {
             .children(command)
     }
 
+    /// What stands at the bottom of a pane.
+    fn notice<'a>(&'a self, running: Option<&'a Running>, is_active: bool) -> Option<Cow<'a, str>> {
+        let waits = self.order.says().filter(|_| is_active).map(Cow::from);
+        waits.or_else(|| running.and_then(|running| running.notice(is_active)))
+    }
+
     /// What a pane needs to draw itself. `shows`: that of the window.
     fn shows<'a>(&self, running: &Running, is_active: bool, shows: &Shows<'a>) -> Shows<'a> {
         Shows {
@@ -2382,10 +2388,16 @@ impl Window {
             let is_active = Some(id) == self.focus();
             let shows = self.shows(running, is_active, shows);
             let over = editor.over(own.map(|(_, place)| *place), area, &shows);
+            // A note never covers what the pane says about itself.
+            let below = match self.notice(Some(running), is_active) {
+                Some(_) => shows.theme.font.line_height + 2.0 * NOTICE + layout::LINE,
+                None => 0.0,
+            };
             let notes = own.and_then(|(_, own)| {
                 let own = Rect {
                     x: own.x - area.x,
                     y: own.y - area.y,
+                    h: own.h - below,
                     ..*own
                 };
                 editor.notes(id, own, &shows)

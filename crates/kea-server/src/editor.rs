@@ -1559,15 +1559,15 @@ impl Editor {
                 let answers = question.is_some() && !sees_questions
                     || is_odd
                     || is_held && nvim.asks_key().await.or_else(refused)?;
-                if answers {
+                let is_no_answer = |name: &&String| {
+                    answers && question.as_ref().is_some_and(|open| !open.takes(name))
+                };
+                let names = names.iter().skip_while(is_no_answer);
+                let keys: String = names.map(|name| keys::named(name)).collect();
+                if answers && !keys.is_empty() {
                     lets_answer(&nvim).await;
                 }
-                feed.keys(
-                    &names
-                        .iter()
-                        .map(|name| keys::named(name))
-                        .collect::<String>(),
-                );
+                feed.keys(&keys);
             }
             Typed::Text { text, enter } => {
                 // No program and no mapping reads a paste as keys. `-1`: all of it at once.
