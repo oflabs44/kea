@@ -39,7 +39,7 @@ use crate::running::{Running, What};
 use crate::shortcuts::{self, Read, Shortcuts};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Shows, Terminal};
-use crate::theme::{FONTS, Theme};
+use crate::theme::{FONTS, ROUND_ROW, Theme};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -461,7 +461,7 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .label(label)
         .size(24.0, 24.0)
         .center()
-        .radius(6.0)
+        .radius(ROUND_ROW)
         .hover_group()
         .hover_fill(rgb(theme.selected))
         // Under the mouse, or when it is the active one.
@@ -481,7 +481,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .fill(rgb(theme.selected))
             .ink(rgb(theme.ink))
             .font(theme.font)
-            .radius(6.0)
+            .radius(ROUND_ROW)
             .padding(10.0, 7.0),
     );
     // Else a light desktop gives dark window buttons, on our dark surface.
