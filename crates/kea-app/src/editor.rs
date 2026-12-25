@@ -3,7 +3,6 @@
 //!
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
-mod glide;
 mod gutter;
 pub mod look;
 pub mod stream;
@@ -23,6 +22,7 @@ use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col
 use tokio::sync::oneshot;
 
 use crate::draw::{self, Cursor, Look, rgb};
+use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::order::Did;
 use crate::pane::Contact;
@@ -30,7 +30,6 @@ use crate::scrollbar::{Part as Seen, ScrollBar};
 use crate::terminal::{Shows, unfinished};
 use crate::theme::Theme;
 use crate::window::cell;
-use glide::Glide;
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
 use stream::{Asks, Pane};
@@ -39,10 +38,11 @@ use stream::{Asks, Pane};
 const PIECE: usize = 32 << 10;
 /// So many bytes, as for Neovim's own `"+p`.
 const TOO_LONG: &str = "This text is too long to paste. An editor takes 1 MB.";
-/// The columns and lines for one notch of a wheel: what Neovim scrolls for each event (`:help 'mousescroll'`).
-const NOTCH: (f32, f32) = (6.0, 3.0);
-/// The most events for one move of the wheel, so that a flick does not flood Neovim.
-const MOST_NOTCHES: usize = 10;
+/// The columns for one notch of a wheel. Neovim scrolls one for each event (`mousescroll` in `editor.lua`).
+const COLUMNS: f32 = 6.0;
+
+/// How long Neovim takes for a row, in seconds, until one was measured.
+const ANSWERS: f64 = 0.03;
 
 /// The footer has the keys of a command only when they stay for so long, in seconds.
 const STAYS: f64 = 0.12;
@@ -63,22 +63,19 @@ const MARGIN: f32 = 6.0;
 pub struct Editor {
     pane: Pane,
     room: Option<EditorRoom>,
-    /// The part of a notch that the wheel moved and that did not scroll yet: to the side, and up.
+    /// The part of a cell that the wheel moved and that did not scroll yet: to the side, and up in a float.
     wheel: [f32; 2],
+    /// The cell under the wheel, where Neovim hears it. `None`: it is over another pane of this Neovim, and the text
+    /// here can go along, as in a diff.
+    under: Option<(u16, u16)>,
     /// The grid and the cell where the button went down, and where the mouse was last.
     held: Option<(u64, (u16, u16))>,
+    /// How far down the text was when the button went down, in points.
+    shift: f32,
     drawn: RefCell<Drawn>,
     /// What Neovim wants of the clipboard. The window takes it.
     pub asks: Vec<Asks>,
     half: Half,
-    pub last: Last,
-}
-
-/// What somebody did last here. Only the wheel slides the text: with a key, the cursor stays in its row.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Last {
-    Wheel,
-    Other,
 }
 
 /// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
@@ -113,6 +110,20 @@ struct Drawn {
     /// Of the text of the pane.
     glide: Glide<Row>,
     bar: ScrollBar,
+    kept: Kept,
+}
+
+/// The line with the cursor, from the first event of the wheel until the text rests. Neovim takes its cursor along at
+/// the edge of its window, and that would shake. So it stays on its line here, also when that goes out of view.
+#[derive(Default)]
+struct Kept {
+    /// Its rows as they were, by their place in the layer of the text.
+    line: Vec<(i64, Row)>,
+    /// The rows of the grid that have the band of Neovim's cursor now, without it.
+    others: Vec<(usize, Row)>,
+    cursor: Option<At>,
+    /// For the footer.
+    at: Option<(u64, u64)>,
 }
 
 /// Neovim's own rows of the command line and the messages, on a card over the text. **A stand-in**: step 4 of the
@@ -340,18 +351,25 @@ impl Editor {
             pane,
             room: None,
             wheel: [0.0; 2],
+            under: None,
             held: None,
-            drawn: RefCell::default(),
+            shift: 0.0,
+            drawn: RefCell::new(Drawn {
+                glide: Glide::from_afar(ANSWERS),
+                ..Drawn::default()
+            }),
             asks: Vec::new(),
             half: Half::default(),
-            last: Last::Other,
         }
     }
 
     /// Whether the footer or the text changed, and when that is next.
     pub fn look(&mut self, now: f64) -> (bool, Option<f64>) {
+        let Step {
+            changed: landed,
+            next: moves,
+        } = self.glide(now);
         let drawn = self.drawn.get_mut();
-        let (landed, lands) = drawn.glide.settle(now);
         let keys = &drawn.foot.keys;
         let half = &mut self.half;
         if half.keys != *keys {
@@ -367,7 +385,7 @@ impl Editor {
         let next = (!half.keys.is_empty() && !shows).then_some(due);
         (
             changed || landed,
-            next.into_iter().chain(lands).reduce(f64::min),
+            next.into_iter().chain(moves).reduce(f64::min),
         )
     }
 
@@ -379,14 +397,10 @@ impl Editor {
         }
         self.asks.append(&mut shown.asks);
         if let Some((screen, scrolled)) = shown.picture() {
+            #[cfg(feature = "timing")]
+            crate::timing::wheel::came(scrolled.values().sum());
             let drawn = self.drawn.get_mut();
-            let slides = self.last == Last::Wheel;
-            drawn.scroll(
-                screen,
-                theme,
-                &scrolled,
-                slides.then_some((now, cell(theme.text).1)),
-            );
+            drawn.scroll(screen, theme, &scrolled, self.under.is_some(), now);
             drawn.take(
                 screen,
                 theme,
@@ -417,7 +431,11 @@ impl Editor {
     /// For the footer.
     pub fn says(&self) -> Option<String> {
         let drawn = self.drawn.borrow();
-        let (row, col) = drawn.at?;
+        let at = match drawn.glide.rests() {
+            true => drawn.at,
+            false => drawn.kept.at,
+        };
+        let (row, col) = at?;
         let place = format!("{row}:{col}");
         let Foot { found, records, .. } = &drawn.foot;
         if drawn.keys == Keys::Other {
@@ -467,7 +485,7 @@ impl Editor {
         let mut shown = self.pane.shown();
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
-        self.last = Last::Other;
+        self.stop();
         match did {
             Did::Text(text) => {
                 let keys = text.chars().map(String::from);
@@ -495,17 +513,34 @@ impl Editor {
         }
     }
 
+    /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
+    /// under the mouse, which stays on the row that one sees until the button is up.
+    pub fn hold(&mut self, spot: Spot) {
+        self.shift = match self.own() == Some(spot.grid) {
+            true => self.drawn.borrow().glide.to_whole() as f32 * spot.cell.1,
+            false => 0.0,
+        };
+    }
+
+    /// How far down the text of the grid is drawn, in points. When it stops, that is in `shift`.
+    fn shifted(&self, spot: Spot) -> f32 {
+        let glide = &self.drawn.borrow().glide;
+        match self.own() == Some(spot.grid) && !glide.stops() {
+            true => glide.behind() as f32 * spot.cell.1,
+            false => 0.0,
+        }
+    }
+
     /// The left button, or the middle one, with which Neovim pastes the selection. `is_there`: the press gave the
     /// keys to this pane, so Neovim gets it too.
     pub fn drag(&mut self, spot: Spot, drag: &Drag, button: PointerButton, is_there: bool) {
-        let at = spot.at(drag.x, drag.y);
+        let at = spot.at(drag.x, drag.y - self.shift - self.shifted(spot));
         let action = match (drag.phase, self.held) {
             (Phase::Down, _) if is_there => "press",
             (Phase::Move, Some((grid, before))) if grid == spot.grid && before != at => "drag",
             (Phase::Up, Some(_)) => "release",
             _ => return,
         };
-        self.last = Last::Other;
         self.held = match drag.phase {
             Phase::Up => None,
             _ => Some((spot.grid, at)),
@@ -517,24 +552,109 @@ impl Editor {
         self.mouse(button, action, spot.grid, at, drag.press_mods);
     }
 
-    /// Neovim gets it by whole notches.
-    pub fn wheel(&mut self, spot: Spot, event: &WheelEvent) {
-        let at = spot.at(event.x, event.y);
+    /// The wheel or the trackpad over this pane, or over what floats there.
+    pub fn wheel(&mut self, spot: Spot, event: &WheelEvent, is_calm: bool, now: f64) -> Step {
+        let at = spot.at(event.x, event.y - self.shifted(spot));
         let (w, h) = spot.cell;
+        let ticks = |ticks: Option<f32>| ticks.filter(|_| !event.precise);
+        // With one of these keys, Neovim goes by a page or does what a mapping says, so it gets one for each notch.
+        let has_key = event.mods.ctrl || event.mods.alt || event.mods.shift;
+        let slides = self.own() == Some(spot.grid) && !has_key;
+        let notch = if has_key {
+            (COLUMNS, NOTCH)
+        } else {
+            (1.0, 1.0)
+        };
         // Above 0 moves the text down or to the right, so what is before it comes.
-        let axes = [
-            (event.ticks_x, event.dx / w / NOTCH.0, ["left", "right"]),
-            (event.ticks, event.dy / h / NOTCH.1, ["up", "down"]),
-        ];
-        for (axis, (ticks, points, [before, after])) in axes.into_iter().enumerate() {
-            self.wheel[axis] += ticks.filter(|_| !event.precise).unwrap_or(points);
-            let notches = self.wheel[axis].trunc();
-            self.wheel[axis] -= notches;
-            let action = if notches > 0.0 { before } else { after };
-            for _ in 0..(notches.abs() as usize).min(MOST_NOTCHES) {
-                self.last = Last::Wheel;
+        let side = ticks(event.ticks_x).map_or(event.dx / w, |ticks| ticks * COLUMNS) / notch.0;
+        let up = match slides {
+            true => 0.0,
+            false => ticks(event.ticks).map_or(event.dy / h, |ticks| ticks * NOTCH) / notch.1,
+        };
+        for (axis, cells, [before, after]) in
+            [(0, side, ["left", "right"]), (1, up, ["up", "down"])]
+        {
+            self.wheel[axis] += cells;
+            let cells = self.wheel[axis].trunc();
+            self.wheel[axis] -= cells;
+            let action = if cells > 0.0 { before } else { after };
+            for _ in 0..cells.abs() as usize {
                 self.mouse("wheel", action, spot.grid, at, event.mods);
             }
+        }
+        if !slides {
+            return Step::default();
+        }
+        self.under = Some(at);
+        self.drawn.get_mut().moved(event, h, is_calm, now);
+        self.glide(now)
+    }
+
+    /// The wheel is over another pane of this Neovim, which can move this one with it.
+    pub fn goes_along(&mut self, event: &WheelEvent, height: f32, is_calm: bool, now: f64) -> Step {
+        self.under = None;
+        self.drawn.get_mut().moved(event, height, is_calm, now);
+        self.glide(now)
+    }
+
+    /// Moves the text on, for this frame, and asks Neovim for the rows that come next.
+    fn glide(&mut self, now: f64) -> Step {
+        let Drawn { glide, bar, .. } = self.drawn.get_mut();
+        if glide.rests() {
+            return Step::default();
+        }
+        let mut step = glide.step(now);
+        bar.shift(-glide.behind());
+        if self.ask(now) {
+            // It hears when they do not come.
+            step.next = step.next.or(self.drawn.get_mut().glide.step(now).next);
+        }
+        step
+    }
+
+    /// Asks for the rows that come next. False: there are none.
+    fn ask(&mut self, now: f64) -> bool {
+        let Drawn { glide, body, .. } = self.drawn.get_mut();
+        let (Some(at), Body::Text(sheet)) = (self.under, body) else {
+            return false;
+        };
+        let grid = sheet.grid;
+        // With more at once, rows between two pictures would be missing.
+        let rows = glide.asks(now, sheet.rows.len());
+        self.roll(rows, grid, at);
+        rows != 0
+    }
+
+    /// Asks Neovim for the next rows, or for those before when negative.
+    fn roll(&self, rows: i64, grid: u64, at: (u16, u16)) {
+        #[cfg(feature = "timing")]
+        crate::timing::wheel::asked(rows);
+        let action = if rows > 0 { "down" } else { "up" };
+        for _ in 0..rows.unsigned_abs() {
+            self.mouse("wheel", action, grid, at, Mods::default());
+        }
+    }
+
+    /// What is left of a gesture ends. Neovim goes back to the rows that one sees, before it gets what comes next.
+    pub fn stop(&mut self) {
+        let rows = self.drawn.get_mut().glide.stop();
+        // In a diff, the pane under the wheel takes the other one along.
+        if let (Some(at), Some(grid)) = (self.under, self.own()) {
+            self.roll(rows, grid, at);
+        }
+    }
+
+    /// How far the text went, in points.
+    #[cfg(feature = "timing")]
+    pub fn place(&self) -> f64 {
+        self.drawn.borrow().glide.place()
+    }
+
+    /// The grid of the pane.
+    fn own(&self) -> Option<u64> {
+        match &self.drawn.borrow().body {
+            Body::Text(sheet) => Some(sheet.grid),
+            Body::Nothing | Body::Waits(_) => None,
         }
     }
 
@@ -560,6 +680,7 @@ impl Editor {
             cursor,
             glide,
             bar,
+            kept,
             ..
         } = &mut *drawn;
         let all = el().w_full().h_full();
@@ -583,18 +704,23 @@ impl Editor {
         let [top, _, _, left] = ROOM;
         let spot = sheet.spot((left, top), shows.cell);
         let height = sheet.rows.len() as f32 * shows.cell.1;
-        let layer = el()
-            .w_full()
-            .h_full()
-            .live_offset(glide.offset(shows.is_calm));
-        let layer = layer.children(sheet.view((left, 0.0), None, *cursor, shows, glide.around()));
+        let layer = el().w_full().h_full().live_offset(glide.offset());
+        let rests = glide.rests();
+        let (first, above, below) = glide.around();
+        let slid = Slid {
+            first,
+            above,
+            below,
+            kept: (!rests).then_some(kept),
+        };
+        let layer = layer.children(sheet.view((left, 0.0), None, *cursor, shows, slid));
         let text = el()
             .absolute(0.0, top)
             .w_full()
             .h(height)
             .clip_y()
             .child(layer);
-        let bar = bar.view(top, height, shows.is_calm, theme);
+        let bar = bar.view(top, shows.is_calm, theme);
         (all.child(text).child(bar), Some(spot))
     }
 
@@ -639,7 +765,7 @@ impl Editor {
                 Some(4.0),
                 *cursor,
                 shows,
-                (0, &mut [], &mut []),
+                Slid::default(),
             ));
             over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
         }
@@ -664,11 +790,20 @@ impl Editor {
                 None,
                 *cursor,
                 shows,
-                (0, &mut [], &mut []),
+                Slid::default(),
             ));
             over.push((view, sheet.grid, sheet.spot(from, shows.cell)));
         }
         over
+    }
+
+    /// The grid of the pane for the mouse.
+    #[cfg(feature = "timing")]
+    pub fn spot(&self, cell: (f32, f32)) -> Option<Spot> {
+        match &self.drawn.borrow().body {
+            Body::Text(sheet) => Some(sheet.spot((ROOM[3], ROOM[0]), cell)),
+            Body::Nothing | Body::Waits(_) => None,
+        }
     }
 
     /// The text of the first row.
@@ -756,14 +891,31 @@ fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Drawn {
-    /// Before it takes the picture: what leaves the window is still here. `slides`: the time and the height of a row,
-    /// when the text slides there.
+    /// An event of the wheel or the trackpad, over the text.
+    fn moved(&mut self, event: &WheelEvent, height: f32, is_calm: bool, now: f64) {
+        if let (true, Body::Text(sheet)) = (self.glide.rests(), &self.body) {
+            let rows = sheet.rows.iter().zip(0..);
+            // A window without the keys can have a band too.
+            let line = rows.filter(|(row, _)| row.line.is_this || row.band.is_some());
+            self.kept = Kept {
+                line: line.map(|(row, at)| (at, row.clone())).collect(),
+                others: Vec::new(),
+                cursor: self.cursor.filter(|at| at.grid == sheet.grid),
+                at: self.at,
+            };
+        }
+        self.glide.moved(event, height, is_calm, now);
+    }
+
+    /// Before it takes the picture: what leaves the window is still here.
+    /// `asks`: the wheel is over this pane.
     fn scroll(
         &mut self,
         screen: &Screen,
         theme: &Theme,
         scrolled: &BTreeMap<u64, i64>,
-        slides: Option<(f64, f32)>,
+        asks: bool,
+        now: f64,
     ) {
         let own = screen.pane().grid;
         let grid = own.and_then(|own| screen.grid(own));
@@ -789,22 +941,29 @@ impl Drawn {
         } else {
             &rows[rows.len() - count..]
         };
-        match slides {
-            Some((now, height)) => {
-                let out = out.iter().map(|row| row.left(&self.looks, screen, theme));
-                let out = out.collect();
-                (self.glide).scroll(lines, out, rows.len(), now, height);
-            }
-            None => self.glide.land(),
+        // Only the wheel slides the text: with a key, the cursor stays in its row.
+        let out = match self.glide.rests() {
+            true => Vec::new(),
+            false => (out.iter().map(|row| row.left(&self.looks, screen, theme))).collect(),
+        };
+        if !self.glide.scrolled(lines, out, asks, now) {
+            // The line with the cursor is not where it was.
+            self.kept = Kept::default();
         }
-        // Who writes at the end of a window looks at the text.
-        if Mode::of(screen.mode()) != Mode::Insert
-            && let Some(port) = own.and_then(|own| screen.viewport(own))
-        {
+        let height = rows.len() as f32 * cell(theme.text).1;
+        if let Some(port) = own.and_then(|own| screen.viewport(own)) {
             let [before, end, all] =
                 [2, 3, 6].map(|at| port.get(at).and_then(Value::as_u64).unwrap_or(0));
+            self.glide.shows(Ends {
+                top: before == 0,
+                bottom: before + 1 >= all,
+            });
             let shown = end.min(all).saturating_sub(before);
-            self.bar.moved(Seen { before, shown, all });
+            // Who writes at the end of a window looks at the text.
+            if Mode::of(screen.mode()) != Mode::Insert {
+                let part = Seen { before, shown, all };
+                self.bar.moved(part, height, -self.glide.behind());
+            }
         }
     }
 
@@ -899,6 +1058,15 @@ impl Drawn {
                 Body::Waits(says.join("\n"))
             }
             None => Body::Nothing,
+        };
+        self.kept.others = match &self.body {
+            Body::Text(sheet) if !self.glide.rests() => {
+                let rows = sheet.rows.iter().enumerate();
+                let lit = rows.filter(|(_, row)| row.line.is_this || row.band.is_some());
+                lit.map(|(at, row)| (at, row.left(&self.looks, screen, theme)))
+                    .collect()
+            }
+            _ => Vec::new(),
         };
         let on = screen.cursor().grid;
         self.foot = Foot {
@@ -1069,6 +1237,17 @@ fn cursor(screen: &Screen, looks: &HashMap<u64, Meaning>) -> Option<At> {
     })
 }
 
+/// What the wheel or the trackpad changes in how a grid is drawn.
+#[derive(Default)]
+struct Slid<'a> {
+    /// The row of the layer where the grid begins, with others above and below it.
+    first: i64,
+    above: &'a mut [Row],
+    below: &'a mut [Row],
+    /// While the text moves.
+    kept: Option<&'a mut Kept>,
+}
+
 impl Sheet {
     /// The first `count` rows of a grid. What did not change keeps its drawing, also in another row. `this`: the row
     /// with the cursor. `folds`: how many lines each closed one has.
@@ -1131,15 +1310,14 @@ impl Sheet {
         }
     }
 
-    /// `inset`: a row with a colour behind all of it is round, and so far from the edges. `first`: the row where the
-    /// grid begins, with others `above` and `below` it.
+    /// `inset`: a row with a colour behind all of it is round, and so far from the edges.
     fn view(
         &mut self,
         (x, y): (f32, f32),
         inset: Option<f32>,
         cursor: Option<At>,
         shows: &Shows,
-        (first, above, below): (i64, &mut [Row], &mut [Row]),
+        slid: Slid,
     ) -> Vec<El> {
         let theme = shows.theme;
         let look = Look {
@@ -1148,14 +1326,44 @@ impl Sheet {
             behind: theme.surface,
         };
         let (w, h) = look.cell;
-        // The cursor counts from the first row of the grid.
-        let from = above.len() as u16;
-        let y = y + (first - i64::from(from)) as f32 * h;
+        let Slid {
+            first,
+            above,
+            below,
+            kept,
+        } = slid;
+        let from = above.len();
+        // The row of the layer that is drawn first.
+        let start = first - from as i64;
+        let y = y + start as f32 * h;
         let mut rows: Vec<_> = above
             .iter_mut()
             .chain(&mut self.rows)
             .chain(below)
             .collect();
+        let cursor = cursor.filter(|c| c.grid == self.grid);
+        let cursor = match kept {
+            None => cursor.map(|c| (from + usize::from(c.row), c)),
+            Some(kept) => {
+                for (at, row) in &mut kept.others {
+                    if let Some(place) = rows.get_mut(from + *at) {
+                        *place = row;
+                    }
+                }
+                let place = |at: i64| usize::try_from(at - start).ok();
+                for (at, row) in &mut kept.line {
+                    if let Some(place) = place(*at).and_then(|at| rows.get_mut(at)) {
+                        *place = row;
+                    }
+                }
+                (kept.cursor).and_then(|c| Some((place(c.row.into())?, c)))
+            }
+        };
+        let cursor = cursor.filter(|(at, _)| *at < rows.len());
+        let cursor = cursor.map(|(at, c)| At {
+            row: at as u16,
+            ..c
+        });
         let bands = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
             let top = y + f32::from(at) * h;
             let band = el()
@@ -1195,11 +1403,6 @@ impl Sheet {
             })
         });
         let folds: Vec<El> = folds.collect();
-        let cursor = cursor.filter(|c| c.grid == self.grid);
-        let cursor = cursor.map(|c| At {
-            row: from + c.row,
-            ..c
-        });
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (rows.iter_mut().zip(0..)).map(|(row, at)| {
             let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
@@ -1574,6 +1777,34 @@ mod tests {
         assert_eq!((row.band, left.band), (Some(theme.selected), None));
         assert_eq!(row.cells[2].color, theme.ink);
         assert_ne!(left.cells[2].color, theme.ink);
+    }
+
+    #[test]
+    fn while_the_text_moves_the_cursor_stays_on_its_line() {
+        let (screen, theme) = (with_this_line(4), Theme::default());
+        let mut drawn = Drawn::default();
+        drawn.take(&screen, &theme, None);
+        let mut down = WheelEvent::default();
+        (down.dy, down.precise) = (-30.0, true);
+        drawn.moved(&down, 20.0, false, 1.0);
+        // The next row came. Neovim keeps its cursor in the first row of its window, so it is one line on.
+        assert_eq!(drawn.glide.asks(1.0, 5), 2);
+        drawn.scroll(&screen, &theme, &BTreeMap::from([(2, 1)]), true, 1.01);
+        drawn.take(&screen, &theme, None);
+        let Body::Text(sheet) = &drawn.body else {
+            panic!("no text")
+        };
+        assert_eq!(sheet.rows[0].band, Some(theme.selected));
+        let [(row, line)] = &drawn.kept.line[..] else {
+            panic!("no line")
+        };
+        // In the layer, that is above the first row of the grid.
+        assert_eq!((*row, line.band), (0, Some(theme.selected)));
+        assert_eq!(drawn.glide.around().0, 1);
+        let [(0, other)] = &drawn.kept.others[..] else {
+            panic!("the row with Neovim's cursor has its band")
+        };
+        assert_eq!(other.band, None);
     }
 
     #[test]

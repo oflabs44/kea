@@ -30,7 +30,7 @@ pub struct Running {
 }
 
 pub enum What {
-    Terminal(Terminal),
+    Terminal(Box<Terminal>),
     Editor(Box<Editor>),
 }
 
@@ -91,10 +91,30 @@ impl Running {
         let next = (waits != Waits::Nothing && !is_slow).then_some(due);
         let (changed, other) = match &mut self.what {
             What::Editor(editor) => editor.look(now),
-            What::Terminal(_) => (false, None),
+            What::Terminal(terminal) => {
+                let step = terminal.look(now);
+                (step.changed, step.next)
+            }
         };
         let next = next.into_iter().chain(other).reduce(f64::min);
         (changed || is_slow != was_slow, next)
+    }
+
+    /// What is left of a gesture on the trackpad ends.
+    pub fn stop(&mut self) {
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.stop(),
+            What::Editor(editor) => editor.stop(),
+        }
+    }
+
+    /// How far the text went, in points.
+    #[cfg(feature = "timing")]
+    pub fn place(&self) -> f64 {
+        match &self.what {
+            What::Terminal(terminal) => terminal.place(),
+            What::Editor(editor) => editor.place(),
+        }
     }
 
     pub fn contact(&self) -> &Contact {

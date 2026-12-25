@@ -80,7 +80,7 @@ Neovim as the engine, one per folder, with Kea's layout, and everything drawn by
 
 From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
-Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the sliding wheel, the scroll bar, and the dot for unsaved text.
+Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the text under the finger while one scrolls (`glide.rs`, the same for a terminal), the scroll bar, and the dot for unsaved text.
 
 **The rules (architecture, section 7): Kea draws everything, and Neovim's way of editing stays while its way of being an app goes.** What is still Neovim's own, each with its step, in the order of the work:
 

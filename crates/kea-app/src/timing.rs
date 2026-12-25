@@ -5,10 +5,15 @@
 //!   screen, or 0 when it does not say. `came`: the first output after the key was here. In a quiet pane, that is
 //!   the answer.
 //! - `frame <time>`: a frame was drawn, that long after the start.
+//! - `place <time> <points>`: the text of the active pane was drawn at another place, by the wheel or the trackpad.
+//!   In points from where it was at the start, down is more.
 //! - `gap <start> <length> ...`: in the first seconds, no frame was drawn for that long. Then the longest
 //!   wait for a drawable, the longest try to draw, and the tries that drew nothing with Rune's reason.
 //!   Short waits and no such try: nothing asked for a frame.
 //! - `size <time> <width> <height>`: the first frame of a new size, that long after the start.
+//!
+//! What the wheel and the trackpad do has lines of its own ([`wheel`]). `--press wheel:<output> <pane>` does it again,
+//! and `timing/even.py <output>` says how evenly the text moved.
 //!
 //! To measure: `kea tab new <project> -- python3 crates/kea-app/timing/echo.py`, with `flood` after it
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
@@ -24,10 +29,11 @@
 //! One key must be done before the next comes. Adapted from Kea v1 (`src/timing.rs`, see `NOTICE.md`).
 
 pub mod press;
+pub mod wheel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::{App, FrameOutcome, FrameStage, StageBoundary, Tx};
@@ -79,11 +85,15 @@ thread_local! {
     static GOT: Cell<u32> = const { Cell::new(0) };
     /// The `drawn` of each key, in microseconds.
     static TIMES: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
+    static PLACE: Cell<f64> = const { Cell::new(0.0) };
     static LAST_FRAME: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     static ANSWER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The frames that were drawn for a key and are not on the screen yet.
     static DRAWN: RefCell<HashMap<u64, Drawn>> = RefCell::default();
 }
+
+/// From here on, the times of the output count.
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// The first output after the last key. The thread of the connection writes it.
 static CAME_BACK: Mutex<Option<Instant>> = Mutex::new(None);
@@ -92,6 +102,8 @@ static CAME_BACK: Mutex<Option<Instant>> = Mutex::new(None);
 pub fn came() {
     let mut came = CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
     came.get_or_insert_with(Instant::now);
+    drop(came);
+    wheel::arrived();
 }
 
 pub fn pressed(tx: &Tx) {
@@ -102,7 +114,7 @@ pub fn pressed(tx: &Tx) {
 
 pub fn watch(app: App<Window>) -> App<Window> {
     press::start(app.handle());
-    let start = Instant::now();
+    let start = *START;
     app.on_frame_stage(|event| {
         SINCE.with_borrow_mut(|since| match event.stage() {
             FrameStage::Acquire => since.acquire.step(event.boundary(), event.at()),
@@ -126,9 +138,16 @@ pub fn watch(app: App<Window>) -> App<Window> {
         }),
         _ => {}
     })
+    // Rune has room for one of these, so it does what the window does without this feature too.
     .on_frame_drawn(move |runtime| {
+        crate::glide::drawn();
         if let Some((_, at)) = LAST_FRAME.get() {
             drawn(start, at, runtime.window_viewport());
+        }
+        if let (Some(place), Some((_, at))) = (runtime.state.place(), LAST_FRAME.get())
+            && PLACE.replace(place) != place
+        {
+            println!("place {} {place:.2}", (at - start).as_micros());
         }
         let answer = runtime.state.first();
         if ANSWER.replace(answer.clone()) != answer

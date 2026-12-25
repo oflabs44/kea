@@ -28,6 +28,10 @@ pub struct Part {
 
 pub struct ScrollBar {
     part: Part,
+    /// Of the pane's rows together, in points.
+    height: f32,
+    /// Where it begins.
+    top: Live<[f32; 2]>,
     opacity: Live<f32>,
 }
 
@@ -35,20 +39,29 @@ impl Default for ScrollBar {
     fn default() -> Self {
         ScrollBar {
             part: Part::default(),
+            height: 0.0,
+            top: Live::new([0.0; 2]),
             opacity: Live::new(0.0),
         }
     }
 }
 
 impl ScrollBar {
-    pub fn moved(&mut self, part: Part) {
-        self.part = part;
+    /// `height`: of the pane's rows together. `by`: the text is drawn so many rows after its place.
+    pub fn moved(&mut self, part: Part, height: f32, by: f64) {
+        (self.part, self.height) = (part, height);
+        self.shift(by);
         self.opacity.pulse(1.0, 0.0, STAYS);
     }
 
-    /// In a pane whose rows begin at `top` and are so high together. `is_calm`: the system wants little motion.
-    pub fn view(&self, top: f32, height: f32, is_calm: bool, theme: &Theme) -> El {
-        let (at, size) = self.part.place(height);
+    /// The text moved between two rows.
+    pub fn shift(&self, by: f64) {
+        self.top.snap([0.0, self.part.place(self.height, by).0]);
+    }
+
+    /// In a pane whose rows begin at `top`. `is_calm`: the system wants little motion.
+    pub fn view(&self, top: f32, is_calm: bool, theme: &Theme) -> El {
+        let (_, size) = self.part.place(self.height, 0.0);
         let fade = match is_calm {
             true => Anim::INSTANT,
             false => Curve::tween(FADES, Easing::EASE_OUT).into(),
@@ -56,7 +69,8 @@ impl ScrollBar {
         let opacity = self.opacity.smooth_with(Anim::INSTANT).rest_with(fade);
         let bar = el().size(WIDTH, size).radius(WIDTH / 2.0);
         row()
-            .absolute(0.0, top + at)
+            .absolute(0.0, top)
+            .live_offset(&self.top)
             .w_full()
             .pr(GAP)
             .live_opacity(opacity)
@@ -67,7 +81,7 @@ impl ScrollBar {
 
 impl Part {
     /// Where the bar begins, and how long it is. Without anything to scroll there is none.
-    fn place(self, height: f32) -> (f32, f32) {
+    fn place(self, height: f32, by: f64) -> (f32, f32) {
         if self.shown >= self.all {
             return (0.0, 0.0);
         }
@@ -76,7 +90,7 @@ impl Part {
             .min(height);
         let hidden = (self.all - self.shown) as f32;
         (
-            (height - size) * (self.before as f32 / hidden).min(1.0),
+            (height - size) * ((self.before as f64 + by) as f32 / hidden).clamp(0.0, 1.0),
             size,
         )
     }
@@ -88,7 +102,7 @@ mod tests {
 
     #[test]
     fn the_bar_reaches_both_ends_and_stays_large_enough() {
-        let place = |before, shown, all| Part { before, shown, all }.place(400.0);
+        let place = |before, shown, all| Part { before, shown, all }.place(400.0, 0.0);
         assert_eq!(place(0, 50, 100), (0.0, 200.0));
         assert_eq!(place(50, 50, 100), (200.0, 200.0));
         assert_eq!(place(99_950, 50, 100_000), (400.0 - LEAST, LEAST));
