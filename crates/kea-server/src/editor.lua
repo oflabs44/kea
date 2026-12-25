@@ -215,12 +215,14 @@ local function follow_selection()
   if selects[vim.fn.mode():sub(1, 1)] then
     moves = api.nvim_create_autocmd('CursorMoved', { group = group, callback = selection_changes })
   end
-  selection_changes()
 end
 api.nvim_create_autocmd('ModeChanged', {
   group = group,
   pattern = { '*:[vV\22sS\19]*', '[vV\22sS\19]*:*' },
-  callback = follow_selection,
+  callback = function()
+    follow_selection()
+    selection_changes()
+  end,
 })
 
 -- What Kea draws itself, Neovim must not write as text. An option that an autocommand sets has no `OptionSet`.
