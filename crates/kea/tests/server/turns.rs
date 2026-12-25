@@ -163,6 +163,34 @@ fn a_person_goes_on_where_they_were_after_somebody_else_typed() {
 }
 
 #[test]
+fn one_key_of_an_agent_elsewhere_takes_no_line_of_a_person() {
+    on_each(|folder| {
+        let editors = with_setup(folder, "");
+        let pane = editors.edit("shop/a.txt", &[]);
+        let other = editors.edit("shop/b.txt", &[]);
+        let file = editors.home.path.join("shop/a.txt");
+        let before = fs::read_to_string(&file).unwrap();
+        block_on(async {
+            let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+            one.press(&["i"]).await;
+            one.is_taken().await;
+            editors.press(&other, &["j"]);
+            for key in ["d", "d", "d", "G"] {
+                one.press(&[key]).await;
+            }
+            one.press(&["escape"]).await;
+            one.command("write").await;
+            one.is_taken().await;
+            eventually("the file is saved", || {
+                fs::read_to_string(&file)
+                    .is_ok_and(|now| now.ends_with("line 100\n") && now != before)
+            });
+            assert_eq!(fs::read_to_string(&file).unwrap(), format!("dddG{before}"));
+        });
+    });
+}
+
+#[test]
 fn a_program_in_a_terminal_of_neovim_gets_the_text_after_somebody_else_typed() {
     on_each(|folder| {
         let editors = with_setup(folder, "");

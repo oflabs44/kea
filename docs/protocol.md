@@ -814,6 +814,8 @@ The output has the questions that a program asks its terminal, such as the place
 
 **What gets the next key** (`Screen::keys_go_to`): the pane, a float, the command line, or something that this picture does not have. That is where the cursor is, and the mode.
 
+**How this step does floats:** a float on Neovim's whole screen, such as a picker, stands over the whole tab, and one on a window or the cursor over its pane. So Neovim's screen, which nobody sees, has the size of the tab's area in the window that used this Neovim last. A smaller window clips the float.
+
 **Neovim has one screen, and one size for it.** So it has the area of the client that used this Neovim last, in any of its panes: attached, typed, or changed its room. It is at least 40 by 10, because plugins fail to open their windows on a smaller one, and Neovim keeps it as large as its windows need. A client with a smaller area gets the floats as they are, and clips them. A pane has the `size` of the client that used that pane last, as a terminal. Until a client gives an area, the screen has 240 by 80.
 
 **Input is one MessagePack value in each frame** (kind 7), at most 64 KiB, and all of it goes to Neovim in one order:
