@@ -3,6 +3,7 @@
 //!
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
+pub mod command;
 mod gutter;
 pub mod look;
 pub mod stream;
@@ -13,6 +14,7 @@ use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
 use kea_client::{EditorRoom, MOST_COPIED};
+use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
@@ -74,7 +76,7 @@ pub struct Editor {
     /// How far down the text was when the button went down, in points.
     shift: f32,
     drawn: RefCell<Drawn>,
-    /// What Neovim wants of the clipboard. The window takes it.
+    /// What Neovim wants of the window, which takes it.
     pub asks: Vec<Asks>,
     half: Half,
 }
@@ -98,6 +100,8 @@ struct Drawn {
     /// each is there once.
     floats: Vec<Float>,
     messages: Messages,
+    /// The command line, while one is open. The window draws it.
+    command: Option<CommandLine>,
     foot: Foot,
     cursor: Option<At>,
     /// Where it was last in the text of the pane.
@@ -127,8 +131,8 @@ struct Kept {
     at: Option<(u64, u64)>,
 }
 
-/// Neovim's own rows of the command line and the messages, on a card over the text. **A stand-in**: step 4 of the
-/// editor draws both itself, and then this goes (`docs/architecture.md`, section 7).
+/// Neovim's own rows of the messages and its questions, on a card over the text. **A stand-in**: step 4 of the
+/// editor draws them itself, and then this goes (`docs/architecture.md`, section 7).
 #[derive(Default)]
 enum Messages {
     #[default]
@@ -433,8 +437,24 @@ impl Editor {
         let _ = answer.send(text);
     }
 
+    /// The command line that is open in this pane.
+    pub fn command(&self) -> Option<CommandLine> {
+        self.drawn.borrow().command.clone()
+    }
+
+    /// The keys, and what an input method has not finished, are in the command line and not in the text.
+    fn beside_command<'a>(&self, shows: &Shows<'a>) -> Shows<'a> {
+        let has_command = self.drawn.borrow().command.is_some();
+        Shows {
+            has_keys: shows.has_keys && !has_command,
+            composed: if has_command { "" } else { shows.composed },
+            ..*shows
+        }
+    }
+
     pub fn blinks(&mut self) -> bool {
-        self.drawn.get_mut().cursor.is_some()
+        let drawn = self.drawn.get_mut();
+        drawn.cursor.is_some() || drawn.command.is_some()
     }
 
     /// For the footer.
@@ -682,6 +702,7 @@ impl Editor {
 
     /// The text of the pane, and its grid for the mouse.
     pub fn view(&self, shows: &Shows) -> (El, Option<Spot>) {
+        let shows = &self.beside_command(shows);
         let theme = shows.theme;
         let mut drawn = self.drawn.borrow_mut();
         let Drawn {
@@ -743,6 +764,7 @@ impl Editor {
         shows: &Shows,
         is_active: bool,
     ) -> Vec<(El, u64, Spot)> {
+        let shows = &self.beside_command(shows);
         let own = own.map(|own| Rect {
             x: own.x - area.x,
             y: own.y - area.y,
@@ -1077,6 +1099,7 @@ impl Drawn {
             _ => Vec::new(),
         };
         let on = screen.cursor().grid;
+        self.command = screen.command_line().filter(|_| pane.is_current);
         self.foot = Foot {
             records: pane.records,
             ..Foot::default()
@@ -1097,7 +1120,9 @@ impl Drawn {
                 let is_question = self.cursor.is_some_and(|at| at.grid == id)
                     && !is_no_message(&says.collect::<String>());
                 let is_there = on == id || is_question;
-                let has_cursor = !is_long && (is_there || screen.mode().starts_with("cmdline"));
+                // A command line that Kea draws is not in these rows.
+                let types = screen.mode().starts_with("cmdline") && self.command.is_none();
+                let has_cursor = !is_long && (is_there || types);
                 if let ([row], false, false) = (&mut rows[..], has_cursor, is_long) {
                     let end = message(row);
                     let text = |cells: &[screen::Cell]| {
@@ -1111,7 +1136,8 @@ impl Drawn {
                     let keys = rest.get(..11).unwrap_or(&rest).trim();
                     // With a selection, Neovim has its size there.
                     let is_size = |b: u8| b.is_ascii_digit() || b == b'x' || b == b'-';
-                    if !(selects && keys.bytes().all(is_size)) {
+                    // Neovim has the `:` there too.
+                    if self.command.is_none() && !(selects && keys.bytes().all(is_size)) {
                         self.foot.keys = keys.to_owned();
                     }
                     *row = &row[..end];

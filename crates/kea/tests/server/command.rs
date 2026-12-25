@@ -258,6 +258,23 @@ fn a_search_is_data_and_a_question_stays_on_the_card() {
             keys(&mut window, "?line 5").await;
             let search = until_typed(&mut window, "?line 5").await;
             assert_eq!(search.kind, Kind::Search { back: true });
+            // "line 5", and "line 50" to "line 59" when the file has them.
+            let count = async |window: &mut Window, count: Option<u64>| {
+                sees(window, &format!("{count:?} matches"), |screen| {
+                    let line = screen.command_line();
+                    line.is_some_and(|line| line.matches.map(|n| n.count) == count)
+                })
+                .await;
+            };
+            let lines = on_disk(&editors, "a.txt").matches("line 5").count();
+            count(&mut window, Some(lines as u64)).await;
+            // It has to end there.
+            keys(&mut window, "$?e").await;
+            count(&mut window, Some(1)).await;
+            window.press(&["ctrl+u"]).await;
+            count(&mut window, None).await;
+            keys(&mut window, "nowhere").await;
+            count(&mut window, Some(0)).await;
             window.press(&["escape"]).await;
             until_closed(&mut window).await;
 

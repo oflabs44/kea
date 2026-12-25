@@ -1055,6 +1055,45 @@ local function complete()
   end
 end
 
+-- What is searched for, without what comes after it, such as `/e`.
+local function pattern(typed, sign)
+  local at = 1
+  while at <= #typed do
+    local c = typed:sub(at, at)
+    if c == sign then
+      return typed:sub(1, at - 1)
+    end
+    at = at + (c == '\\' and 2 or 1)
+  end
+  return typed
+end
+-- A large file must not hold up the keys.
+local MOST_MATCHES, COUNTS = 999, 10
+local counts = false
+local function count_matches()
+  if counts then
+    return
+  end
+  counts = true
+  -- When no other key waits.
+  vim.schedule(function()
+    counts = false
+    local sign = vim.fn.getcmdtype()
+    if sign ~= '/' and sign ~= '?' then
+      return
+    end
+    local typed = pattern(vim.fn.getcmdline(), sign)
+    local count
+    if typed ~= '' then
+      local ok, found = pcall(vim.fn.searchcount, { pattern = typed, maxcount = MOST_MATCHES, timeout = COUNTS })
+      -- A half pattern can be a wrong one.
+      count = ok and found.total and found or nil
+    end
+    local total = count and math.min(count.total, MOST_MATCHES)
+    pcall(vim.rpcnotify, channel, 'kea_matches', total or vim.NIL, count ~= nil and count.incomplete > 0)
+  end)
+end
+
 local function tell_history()
   pcall(vim.rpcnotify, channel, 'kea_history', recalled.rows, (recalled.at or 0) - 1)
 end
@@ -1113,6 +1152,7 @@ local function type_soon()
       -- The server drops what comes before Neovim's own event.
       tell_history()
     end
+    count_matches()
     pcall(vim.rpcnotify, channel, 'kea_types')
   end)
 end
@@ -1187,6 +1227,7 @@ api.nvim_create_autocmd('CmdlineEnter', {
 api.nvim_create_autocmd('CmdlineChanged', {
   group = group,
   callback = function()
+    count_matches()
     if line ~= 'history' then
       complete()
     elseif vim.v.event.cmdlevel == 1 and not recalls[pressed] then

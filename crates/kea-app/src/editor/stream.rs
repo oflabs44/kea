@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kea_client::{
-    Clipboard, Connection, EditorRoom, EditorStream, Error, News, Output, PaneId, PaneName, Reason,
-    Register, Wish,
+    Clipboard, Connection, Draws, EditorRoom, EditorStream, Error, News, Output, PaneId, PaneName,
+    Reason, Register, Wish,
 };
 use kea_nvim::input::Input;
 use kea_nvim::screen::Screen;
@@ -33,7 +33,7 @@ pub struct Shown {
     pub is_new: bool,
     /// What went wrong last, for a person. It goes when somebody types.
     pub trouble: Option<String>,
-    /// What Neovim wants of the clipboard, in this order.
+    /// What Neovim wants of the window, in this order.
     pub asks: Vec<Asks>,
 }
 
@@ -45,11 +45,16 @@ enum Picture {
     Whole,
 }
 
-/// What Neovim wants of the clipboard of the machine that one sits at.
+/// What Neovim wants of the person, or of the clipboard of the machine that one sits at.
 pub enum Asks {
     Copy(Register, String),
     /// Without an answer, it pastes nothing.
     Paste(Register, oneshot::Sender<String>),
+    /// These files have text that is not saved, and the panes shall close.
+    Close {
+        panes: Vec<PaneId>,
+        files: Vec<String>,
+    },
 }
 
 impl Shown {
@@ -138,7 +143,7 @@ impl Reader {
             waits: false,
             records: None,
         };
-        let picture = kea_nvim::view::View::new(1).picture(&Screen::default(), pane);
+        let picture = kea_nvim::view::View::new(1, true).picture(&Screen::default(), pane);
         let mut shown = lock(&self.shown);
         assert!(shown.follower.push(&picture).unwrap());
         shown.picture = Picture::Whole;
@@ -176,7 +181,9 @@ impl Half for Reader {
         wake: &Wake,
     ) -> Result<Stop, Error> {
         let room = *self.room.borrow_and_update();
-        let stream = connection.attach_editor(PaneName::Id(pane), room).await?;
+        let stream = connection
+            .attach_editor(PaneName::Id(pane), room, vec![Draws::CommandLine])
+            .await?;
         let EditorStream {
             output,
             mut input,
@@ -298,7 +305,7 @@ async fn send(
     }
 }
 
-/// Gives the window what Neovim wants of the clipboard, and Neovim the answers.
+/// Gives the window what Neovim wants of it, and Neovim the answers.
 async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
     while let Some(wish) = clipboard.next().await {
         let ask = |asks| {
@@ -310,6 +317,7 @@ async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
         };
         match wish {
             Wish::Copy { register, text } => ask(Asks::Copy(register, text)),
+            Wish::Close { panes, files } => ask(Asks::Close { panes, files }),
             Wish::Paste { paste, register } => {
                 let (answer, text) = oneshot::channel();
                 ask(Asks::Paste(register, answer));

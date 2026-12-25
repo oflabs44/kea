@@ -12,6 +12,8 @@ pub(crate) const COMMAND: &str = "kea_command";
 pub const TYPES: &str = "kea_types";
 /// The commands of before, the last one first, and which one is chosen, or -1. `editor.lua` sends it.
 pub const HISTORY: &str = "kea_history";
+/// How many matches the search has, and whether there are more. Without an answer, nothing. `editor.lua` sends it.
+pub const MATCHES: &str = "kea_matches";
 
 /// So many rows go to a client, around the chosen one.
 const MOST: usize = 50;
@@ -34,6 +36,7 @@ pub(crate) enum Command {
 pub(crate) struct Open {
     levels: Vec<Level>,
     list: Option<Offer>,
+    matches: Option<Matches>,
 }
 
 #[derive(Debug)]
@@ -75,6 +78,25 @@ pub struct CommandLine {
     pub at: usize,
     pub pending: Option<String>,
     pub list: Option<List>,
+    /// Of a search.
+    pub matches: Option<Matches>,
+}
+
+/// How many places have what one searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Matches {
+    pub count: u64,
+    /// Neovim stopped to count.
+    pub has_more: bool,
+}
+
+impl Matches {
+    fn read(count: Option<&Value>, has_more: Option<&Value>) -> Option<Matches> {
+        Some(Matches {
+            count: count?.as_u64()?,
+            has_more: has_more?.as_bool()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +200,11 @@ impl Command {
                     open.list.take_if(|list| list.source == Source::Completion);
                 }
             }
+            MATCHES => {
+                if let Some(open) = self.open() {
+                    open.matches = Matches::read(args.first(), args.get(1));
+                }
+            }
             HISTORY => self.offer(Source::History, args.first(), args.get(1)),
             TYPES => {
                 *self = match std::mem::take(self) {
@@ -243,6 +270,7 @@ impl Command {
         let (lowest, level) = (open.levels.first()?, open.levels.last()?);
         let kind = Kind::of(&level.first, &level.prompt, lowest.first == ":");
         let has_list = !matches!(kind, Kind::Expression { .. } | Kind::Question { .. });
+        let is_search = matches!(kind, Kind::Search { .. });
         let before = &level.text[..level.text.floor_char_boundary(level.at)];
         Some(CommandLine {
             kind,
@@ -250,6 +278,7 @@ impl Command {
             at: visible(before).len(),
             pending: level.pending.clone(),
             list: (open.list.as_ref().filter(|_| has_list)).map(Offer::part),
+            matches: open.matches.filter(|_| is_search),
         })
     }
 }
@@ -305,7 +334,7 @@ fn is_wide(c: char) -> bool {
 impl CommandLine {
     /// As Neovim would write it into rows of so many cells, each cell with its text, and the row and the column of
     /// the cursor.
-    pub(crate) fn rows(&self, cols: usize) -> (Vec<Vec<String>>, (usize, usize)) {
+    pub fn rows(&self, cols: usize) -> (Vec<Vec<String>>, (usize, usize)) {
         let cols = cols.max(2);
         let cursor = self.kind.sign().len() + self.at;
         let whole = self.whole();
@@ -366,12 +395,24 @@ impl CommandLine {
             count(line.at),
             line.pending.as_deref().map_or(Value::Nil, Value::from),
             list,
+            line.matches.map_or(Value::Nil, |n| n.count.into()),
+            line.matches.is_some_and(|n| n.has_more).into(),
         ];
         event(COMMAND, args)
     }
 
     fn read(args: &[Value]) -> Option<CommandLine> {
-        let [sign, prompt, in_command, text, at, pending, list, ..] = args else {
+        let [
+            sign,
+            prompt,
+            in_command,
+            text,
+            at,
+            pending,
+            list,
+            matches @ ..,
+        ] = args
+        else {
             return None;
         };
         let count = |value: &Value| usize::try_from(value.as_u64()?).ok();
@@ -400,6 +441,7 @@ impl CommandLine {
             text,
             pending: pending.as_str().map(str::to_owned),
             list,
+            matches: Matches::read(matches.first(), matches.get(1)),
         })
     }
 }
