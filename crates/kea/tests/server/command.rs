@@ -429,9 +429,23 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
             })
             .await;
 
-            // All of the tab: it asks once.
+            // Why a file could not be written, in the words of Neovim alone.
+            let readonly = ":set readonly".chars().map(String::from);
+            let readonly: Vec<_> = readonly.chain(["enter".to_owned()]).collect();
+            let readonly: Vec<_> = readonly.iter().map(String::as_str).collect();
+            editors.press(&pane, &readonly);
+            let refused = (editors.home).kea(&["pane", "close", &pane, "--unsaved", "save"]);
+            let refused = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(refused.contains("Neovim says: E45"), "{refused}");
+            own.command("set noreadonly").await;
+
+            // All of the tab: it asks once. A float is no pane, and closes nothing else.
+            let float = "{'relative': 'editor', 'row': 1, 'col': 1, 'width': 9, 'height': 2}";
+            own.command(&format!("call nvim_open_win(0, v:true, {float})"))
+                .await;
             own.command("qa").await;
-            let Some(Wish::Close { panes: all, files }) = own.clipboard.next().await else {
+            let asked = tokio::time::timeout(Duration::from_secs(15), own.clipboard.next()).await;
+            let Ok(Some(Wish::Close { panes: all, files })) = asked else {
                 panic!("no question");
             };
             assert_eq!(files, ["a.txt"]);

@@ -30,7 +30,7 @@ local function plainly(f, ...)
   local ok, result = pcall(f, ...)
   if not ok then
     local message = tostring(result):gsub('^Vim%(%a+%):', ''):gsub('^[^:]*:%d+: ', '')
-    message = message:gsub('^Vim%(%a+%):', '')
+    message = message:gsub('^nvim_exec2%(%), line %d+: ', ''):gsub('^Vim%(%a+%):', '')
     error(message, 0)
   end
   return result
@@ -471,9 +471,13 @@ function M.close(pane, unsaved)
   end
   if unsaved == 'save' then
     for _, buf in ipairs(lost({ pane })) do
-      api.nvim_buf_call(buf, function()
-        plainly(vim.cmd, 'silent write')
+      local wrote = api.nvim_buf_call(buf, function()
+        return { pcall(plainly, vim.cmd, 'silent write') }
       end)
+      if not wrote[1] then
+        -- Not in there, where the message gets the place in this code.
+        error(wrote[2], 0)
+      end
     end
   end
   local drops = lost({ pane })
@@ -1206,7 +1210,8 @@ local function takes(typed)
   local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
   local how = ok and quits[cmd.cmd]
   local win = api.nvim_get_current_win()
-  local pane = is_real(win) and pane_of(win)
+  -- From a float, `:qa` would else end Neovim, with the panes of all tabs.
+  local pane = is_real(win) and pane_of(win) or how and how.all and kept.pane
   if not how or not pane or cmd.nextcmd ~= '' or #cmd.args > 0 or #(cmd.range or {}) > 0 then
     return false
   end
