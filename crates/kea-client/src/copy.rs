@@ -86,7 +86,7 @@ impl StateCopy {
         self.projects = projects;
         self.workers = workers;
         self.statuses = statuses;
-        self.seen = seen;
+        self.seen = seen.map(|seen| *seen);
         Ok(())
     }
 }

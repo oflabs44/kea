@@ -1,0 +1,151 @@
+-- Language servers for the tests, in the Neovim itself. Each `bad` in a text is an error. The ending of a file says
+-- which one it gets:
+local kinds = {
+  -- It is asked.
+  pull = { pulls = true },
+  -- It sends by itself, and only some of it at first.
+  push = { sends = 20 },
+  -- It says that it works, and takes long.
+  late = { sends = 1200, works = true },
+  -- It never says anything.
+  mute = {},
+  -- It ends at the first change.
+  ends = { sends = 20, ends = true },
+  -- Asked, and it sends more by itself.
+  both = { pulls = true, sends = 20 },
+}
+
+local function found(text)
+  local list = {}
+  for i, line in ipairs(vim.split(text, '\n')) do
+    local from = 1
+    while true do
+      local first, last = line:find('bad', from, true)
+      if not first then
+        break
+      end
+      local at = vim.str_utfindex(line, 'utf-16', first - 1)
+      table.insert(list, {
+        range = { start = { line = i - 1, character = at }, ['end'] = { line = i - 1, character = at + 3 } },
+        severity = 1,
+        message = 'this is bad',
+        source = 'test',
+        code = 'B1',
+      })
+      from = last + 1
+    end
+  end
+  return list
+end
+
+local function start(kind)
+  return function(dispatchers)
+    local texts, closed, id = {}, false, 0
+    local function send(uri, list)
+      if not closed then
+        dispatchers.notification('textDocument/publishDiagnostics', { uri = uri, diagnostics = list })
+      end
+    end
+    local function works(how)
+      dispatchers.notification('$/progress', { token = 'work', value = { kind = how, title = 'work' } })
+    end
+    local function changed(uri, text)
+      texts[uri] = text
+      if not kind.sends then
+        return
+      end
+      if kind.works then
+        vim.schedule(function()
+          works('begin')
+        end)
+      end
+      vim.defer_fn(function()
+        if texts[uri] ~= text then
+          return
+        end
+        local list = found(text)
+        send(uri, vim.list_slice(list, 1, 1))
+        vim.defer_fn(function()
+          if texts[uri] == text then
+            send(uri, list)
+            if kind.works then
+              works('end')
+            end
+          end
+        end, 100)
+      end, kind.sends)
+    end
+    local answers = {
+      initialize = function()
+        return {
+          capabilities = {
+            textDocumentSync = { openClose = true, change = 1, save = true },
+            diagnosticProvider = kind.pulls and { interFileDependencies = true, workspaceDiagnostics = false } or nil,
+            definitionProvider = kind.pulls,
+            referencesProvider = kind.pulls,
+            documentSymbolProvider = kind.pulls,
+          },
+        }
+      end,
+      ['textDocument/diagnostic'] = function(params)
+        return { kind = 'full', items = found(texts[params.textDocument.uri]) }
+      end,
+      ['textDocument/definition'] = function(params)
+        local range = { start = { line = 0, character = 3 }, ['end'] = { line = 0, character = 6 } }
+        return { uri = params.textDocument.uri, range = range }
+      end,
+      ['textDocument/references'] = function(params)
+        local uri = params.textDocument.uri
+        return vim.tbl_map(function(one)
+          return { uri = uri, range = one.range }
+        end, found(texts[uri]))
+      end,
+      ['textDocument/documentSymbol'] = function(params)
+        local range = found(texts[params.textDocument.uri])[1].range
+        local child = { name = 'inner', kind = 12, range = range, selectionRange = range }
+        return { { name = 'Outer', kind = 5, range = range, selectionRange = range, children = { child } } }
+      end,
+    }
+    return {
+      request = function(method, params, callback, replied)
+        id = id + 1
+        local this = id
+        vim.defer_fn(function()
+          if replied then
+            replied(this)
+          end
+          callback(nil, answers[method] and answers[method](params) or vim.NIL, this)
+        end, 20)
+        return true, this
+      end,
+      notify = function(method, params)
+        if method == 'textDocument/didOpen' then
+          changed(params.textDocument.uri, params.textDocument.text)
+        elseif method == 'textDocument/didChange' then
+          if kind.ends then
+            closed = true
+            vim.schedule(function()
+              dispatchers.on_exit(0, 0)
+            end)
+          else
+            changed(params.textDocument.uri, params.contentChanges[1].text)
+          end
+        end
+        return not closed
+      end,
+      is_closing = function()
+        return closed
+      end,
+      terminate = function()
+        closed = true
+      end,
+    }
+  end
+end
+
+for name, kind in pairs(kinds) do
+  vim.filetype.add({ extension = { [name] = name } })
+  vim.lsp.config(name, { cmd = start(kind), filetypes = { name } })
+  vim.lsp.enable(name)
+end
+vim.o.signcolumn = 'yes'

@@ -221,7 +221,7 @@ fn trouble(revision: u64, worker: &Worker) -> String {
     format!("{revision}  worker {}{of}: {what}\n", worker.id.as_str())
 }
 
-/// A line for another file or selection of the editor that agents see.
+/// A line for another file, cursor, or selection of the editor that agents see.
 fn new_seen(revision: u64, now: Option<&Seen>) -> String {
     let Some(seen) = now else {
         return format!("{revision}  no editor is seen any more\n");
@@ -230,8 +230,11 @@ fn new_seen(revision: u64, now: Option<&Seen>) -> String {
         format!("selected {}", selection(range))
     });
     let file = folder(seen.file.clone());
+    let cursor = (seen.cursor.as_ref()).map_or_else(String::new, |at| {
+        format!(", cursor at {}:{}", at.line, at.column)
+    });
     format!(
-        "{revision}  pane {} is seen: {file}, {selected}\n",
+        "{revision}  pane {} is seen: {file}{cursor}, {selected}\n",
         seen.pane.0
     )
 }

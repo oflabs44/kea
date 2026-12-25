@@ -38,9 +38,21 @@ Say "this function", "here", or "the selected code": the guide tells the agent t
 
 - `kea editor show`: the file, your cursor, the lines on your screen, and what you selected with its text. It is the editor pane that had your keys last, also while you type to the agent in a terminal.
 - `kea editor read`: the text as it is now, also what you did not save. `--first` and `--last` choose lines, `--file` another file that is open.
-- `kea events`: a line when you go to another file or select something, once it rests.
+- `kea events`: a line when you go to another file, move the cursor, or select something, once it rests.
 
 It moves nothing for you. In the middle of a command, or at a question of Neovim, the agent hears that it must try again. Details: [the protocol](protocol.md#what-agents-see-of-an-editor).
+
+## What an agent learns from your language servers
+
+`kea editor diagnostics --file src/cart.rs` gives the errors and warnings of a file that an editor has open. Without `--file`, it is the whole project of the agent's pane: all files that its editors have open, and what a server told by itself of others. The first word says what the list is worth:
+
+- **fresh**: the servers were asked, and looked at exactly this text. An empty list is good.
+- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure.
+- **not known**: the list says nothing, also when it is empty. The reason is beside it, such as that no server runs.
+
+**After an agent changed a file, it asks again.** The command makes the editor read the file again, unless you have text there that is not saved: that text stays, and the answer says that the file on the disk is newer. It waits 10 seconds at most, or `--timeout`, and you go on typing meanwhile. Kea starts no editor of its own for this.
+
+`kea editor definition`, `references`, and `symbols` ask the same servers. Details: [the protocol](protocol.md#what-the-language-servers-know).
 
 ## Variables for every pane
 

@@ -28,6 +28,7 @@ mod model;
 mod nvim;
 mod person;
 mod registry;
+mod servers;
 mod shell;
 mod start;
 mod streams;

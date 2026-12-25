@@ -545,7 +545,7 @@ fn the_text_is_the_one_of_now_within_its_limits() {
 }
 
 #[test]
-fn events_come_when_a_selection_rests_and_none_while_it_moves() {
+fn events_come_when_the_cursor_rests_and_none_while_it_moves() {
     on_each(|folder| {
         let editors = editors(folder);
         block_on(async {
@@ -553,19 +553,25 @@ fn events_come_when_a_selection_rests_and_none_while_it_moves() {
             let connection = open(&editors.home).await;
             let mut person = Window::attach(&connection, &pane, own_room()).await;
             person.does(&["j"]).await;
+            sleep(Duration::from_millis(400)).await;
             let mut client = editors.home.client();
             let seen = client.subscribe(None).seen.unwrap();
             assert_eq!(
                 seen.file,
                 Text::from(editors.home.path.join("shop/a.txt").into_os_string())
             );
+            let shop = Text::from(editors.home.path.join("shop").into_os_string());
+            assert_eq!(seen.folder, Some(shop));
+            assert_eq!(seen.cursor.unwrap().line, 2);
             assert_eq!(seen.selection, None);
             let revision = || editors.home.client().state().position.revision;
             let before = revision();
-            // Only the cursor moves, and that is no event.
-            person.does(&["5", "j", "k", "k"]).await;
+            person.does(&["5", "j", "k", "k", "l"]).await;
+            let cursor = client.changed().seen.unwrap().cursor.unwrap();
+            assert_eq!((cursor.line, cursor.column), (5, 2));
             sleep(Duration::from_millis(400)).await;
-            assert_eq!(revision(), before);
+            assert_eq!(revision(), before + 1);
+            let before = revision();
             // A key that somebody holds, for more than a second.
             person.does(&["V"]).await;
             for _ in 0..40 {
@@ -578,15 +584,16 @@ fn events_come_when_a_selection_rests_and_none_while_it_moves() {
             assert_eq!(revision(), before + 1);
             person.does(&["escape"]).await;
             assert_eq!(client.changed().seen.unwrap().selection, None);
-            // Typing is no event, but for the first change of the file.
+            // Typing is one event at its end, and one for the first change of the file.
             person.does(&["o"]).await;
-            client.changed();
+            sleep(Duration::from_millis(400)).await;
             let before = revision();
             for _ in 0..20 {
                 person.does(&["x"]).await;
+                sleep(Duration::from_millis(20)).await;
             }
             sleep(Duration::from_millis(400)).await;
-            assert_eq!(revision(), before);
+            assert_eq!(revision(), before + 1);
             // Another file in the same pane.
             person.does(&["escape"]).await;
             person.command("w | edit c.txt").await;

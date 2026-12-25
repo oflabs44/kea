@@ -11,6 +11,7 @@ mod editor;
 mod events;
 #[path = "../common/guard.rs"]
 mod guard;
+mod knows;
 mod own;
 mod pictures;
 mod remote;

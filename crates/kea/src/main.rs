@@ -81,7 +81,8 @@ Options:
                     'projects' (the ID of every project), 'changed' (each project
                     that is new or different, whole), 'workers' (all),
                     'statuses' (all), and 'seen' (the editor pane that agents
-                    see: its file, and what is selected there when that rests).
+                    see: its file and folder, and the cursor and what is selected
+                    there when they rest).
                     The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'
