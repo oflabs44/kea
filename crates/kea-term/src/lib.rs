@@ -751,7 +751,7 @@ impl Handle {
     fn span(
         &self,
         tag: ffi::PointTag::Type,
-        mut first: u32,
+        first: u32,
         (to, end): (u16, u32),
         most: usize,
         out: &mut Vec<u8>,
@@ -759,6 +759,7 @@ impl Handle {
         // SAFETY: COLS is a `uint16_t`.
         let cols = unsafe { self.get::<u16>(ffi::TerminalData::COLS) }?;
         let format = Format::output(ffi::FORMATTER_EXTRAS_NONE);
+        let mut start = first;
         for row in first..=end {
             let is_last = row == end;
             if !is_last && !self.must_part(tag, row)? {
@@ -769,7 +770,7 @@ impl Handle {
             let (last, _) = self.width_and_text(tag, to, row)?;
             let gap = u16::from(last == ffi::CellWide::SPACER_HEAD);
             let part = ffi::Selection {
-                start: self.cell(tag, 0, first)?,
+                start: self.cell(tag, 0, start)?,
                 end: self.cell(tag, to.saturating_sub(gap), row)?,
                 rectangle: false,
             };
@@ -777,7 +778,7 @@ impl Handle {
             if !is_last {
                 out.extend(b"\r\n");
             }
-            first = row + 1;
+            start = row + 1;
         }
         Ok(())
     }

@@ -635,7 +635,7 @@ async fn look_back(
             Ok(came) => match size.and_then(|size| Part::new(&came, size, colors)) {
                 Ok(Some(part)) if came.more => (Some(part), More::Open),
                 Ok(part) if !came.more => (part, More::Over),
-                // It is still of the size before, which is soon the right one here or there.
+                // The pane gets a new size, and one side has it already. The next answer fits.
                 Ok(_) => (None, More::Open),
                 Err(e) => return e,
             },

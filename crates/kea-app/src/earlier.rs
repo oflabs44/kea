@@ -138,3 +138,45 @@ impl Earlier {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Theme;
+
+    /// What the engine of the server gives is what shows.
+    #[test]
+    fn a_part_shows_the_rows_of_the_server() {
+        let mut server = Screen::new(80, 24).unwrap();
+        let lines: String = (1..=600).map(|n| format!("line {n}\r\n")).collect();
+        server.write(lines.as_bytes());
+        let mark = server.mark().unwrap();
+        // The window gives the pane its size after the first picture.
+        server.resize(100, 37, (10, 20)).unwrap();
+        let part = server.earlier(&mark, 0, 500, usize::MAX).unwrap().unwrap();
+        let came = kea_client::Earlier {
+            cols: part.cols.try_into().unwrap(),
+            rows: part.rows as u64,
+            output: String::from_utf8(part.output).unwrap(),
+            more: part.more,
+        };
+        let part = Part::new(&came, (100, 37), &Theme::default().terminal());
+        let mut earlier = Earlier::new(More::Open);
+        earlier.add(part.unwrap().unwrap());
+        for up in [1, 36, 37, 50, 500] {
+            earlier.up = up;
+            let mut rows = Vec::new();
+            let read = |_, cells: &[Cell]| {
+                let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+                rows.push((text.trim().to_owned(), cells[0].color));
+            };
+            earlier.read(up.min(37), read).unwrap();
+            let color = Theme::default().terminal().text;
+            let want: Vec<_> = (578 - up..578)
+                .take(37)
+                .map(|n| (format!("line {n}"), color))
+                .collect();
+            assert_eq!(rows, want);
+        }
+    }
+}
