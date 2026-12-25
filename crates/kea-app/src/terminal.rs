@@ -5,19 +5,26 @@ use std::rc::Rc;
 
 use kea_client::Size;
 use kea_term::{Cell, CursorShape, Rgb, WheelTo};
-use rune::{El, GridRow, Shape, TextStyle, WheelEvent, el, grid, text};
+use rune::{Drag, El, GridRow, Phase, Shape, TextStyle, WheelEvent, el, grid, text};
 
-use crate::draw::{self, Cursor, Look, rgb};
+use crate::draw::{self, Cursor, Look, Selected, rgb};
 use crate::glide::{Glide, NOTCH, Step};
 use crate::layout::ROOM;
 use crate::order::Did;
-use crate::pane::{Contact, Encode, Pane, Shown, Tell};
+use crate::pane::{Contact, Encode, Pane, Seen, Shown, Tell};
 use crate::scrollbar::{Part, ScrollBar};
+use crate::select::{Place, Unit};
 use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The most arrow keys for one event of the wheel, so that a flick does not flood a program.
 const MOST_ARROWS: usize = 10;
+/// A press that moves less than this, in points, is a click.
+const CLICK: f32 = 4.0;
+/// The rows in a second when a drag is one row over the edge, and the most. Further out it is more than evenly
+/// faster, because there is little room between a pane and the edge of the display.
+const PULL: f64 = 15.0;
+const MOST_PULL: f64 = 240.0;
 
 pub struct Terminal {
     pane: Pane,
@@ -27,6 +34,10 @@ pub struct Terminal {
     folder: String,
     /// The part of an arrow key that the wheel moved and that was not sent yet.
     wheel: f32,
+    /// The program wants the mouse.
+    takes_mouse: bool,
+    /// The size of a cell when the mouse was last here.
+    cell: (f32, f32),
     drawn: RefCell<Drawn>,
     bar: ScrollBar,
 }
@@ -41,14 +52,40 @@ struct Drawn {
     rows: Vec<Row>,
     /// The first of them are from before the screen.
     up: usize,
+    seen: Seen,
     glide: Glide<Row>,
 }
 
 #[derive(Clone)]
 struct Row {
     cells: Vec<Cell>,
-    /// Rune does not shape a row again while it is the same one.
-    drawn: Option<(Option<Cursor>, Rc<GridRow>)>,
+    /// Rune does not shape a row again while it is the same one. With the cursor and what is selected in it.
+    drawn: Option<(Marks, Rc<GridRow>)>,
+}
+
+type Marks = (Option<Cursor>, Option<Selected>);
+
+/// The left button on the pane, in points from its corner.
+pub struct Mouse {
+    pub phase: Phase,
+    pub at: (f32, f32),
+    /// Where the button went down.
+    pub from: (f32, f32),
+    pub clicks: u32,
+    /// Shift was held then.
+    pub has_shift: bool,
+}
+
+impl From<&Drag> for Mouse {
+    fn from(drag: &Drag) -> Mouse {
+        Mouse {
+            phase: drag.phase,
+            at: (drag.x, drag.y),
+            from: (drag.x - drag.dx, drag.y - drag.dy),
+            clicks: drag.clicks,
+            has_shift: drag.press_mods.shift,
+        }
+    }
 }
 
 /// How the pane is shown at this moment.
@@ -74,6 +111,8 @@ impl Terminal {
             size: None,
             folder: String::new(),
             wheel: 0.0,
+            takes_mouse: false,
+            cell: (1.0, 1.0),
             drawn: RefCell::default(),
             bar: ScrollBar::default(),
         }
@@ -87,6 +126,7 @@ impl Terminal {
         }
         let new = (shown.contact.clone(), shown.trouble.clone());
         self.folder = shown.screen.folder().unwrap_or_default();
+        self.takes_mouse = shown.screen.wheel_to() == Ok(WheelTo::Mouse);
         let drawn = self.drawn.get_mut();
         let size = drawn.size;
         if drawn.glide.rests() {
@@ -147,6 +187,7 @@ impl Terminal {
         let mut shown = self.pane.shown();
         // One types at the end, so it has to show.
         shown.is_new |= shown.scroll_to_end().is_ok();
+        shown.unselect();
         self.drawn.get_mut().glide.land();
         shown.trouble = None;
         drop(shown);
@@ -159,6 +200,100 @@ impl Terminal {
             self.pane.resize(size);
         }
         self.pane.tell(Tell::Input(input));
+    }
+
+    /// What is selected.
+    pub fn selected(&self) -> Option<String> {
+        self.pane.shown().selected().ok().flatten()
+    }
+
+    /// The mouse is for Kea, and not for the program.
+    pub fn has_mouse(&self) -> bool {
+        !self.takes_mouse
+    }
+
+    /// The left button. `cell`: the size of one. Also gives what somebody selected, when the button is up.
+    pub fn drag(&mut self, mouse: &Mouse, cell: (f32, f32), now: f64) -> (Step, Option<String>) {
+        self.cell = cell;
+        let [top, _, _, left] = ROOM;
+        let [at, from] = [mouse.at, mouse.from].map(|(x, y)| (x - left, y - top));
+        let did = match mouse.phase {
+            Phase::Down => self.press(mouse, at).map(|()| None),
+            Phase::Move => {
+                let held = self.pane.shown().held();
+                let is_click = (at.0 - from.0).hypot(at.1 - from.1) < CLICK;
+                let to = match held {
+                    None => return (Step::default(), None),
+                    Some((_, Unit::Cell)) if is_click => from,
+                    Some(_) => at,
+                };
+                match self.follow(to) {
+                    Ok(false) => return (self.look(now), None),
+                    changed => changed.map(|_| None),
+                }
+            }
+            Phase::Up => {
+                self.drawn.get_mut().glide.let_go(now);
+                self.pane.shown().release()
+            }
+        };
+        let copied = did.and_then(|text| {
+            copy(&mut self.pane.shown(), self.drawn.get_mut())?;
+            Ok(text)
+        });
+        let text = copied.unwrap_or_else(|e| {
+            self.pane.tell(Tell::Failed(e.to_string()));
+            None
+        });
+        let mut step = self.look(now);
+        step.changed = true;
+        (step, text)
+    }
+
+    fn press(&mut self, mouse: &Mouse, at: (f32, f32)) -> Result<(), kea_term::Error> {
+        let place = self.under(at);
+        let mut shown = self.pane.shown();
+        if self.takes_mouse && !mouse.has_shift {
+            shown.unselect();
+            return Ok(());
+        }
+        // With a program that has the mouse, Shift only says that this is for Kea.
+        let extends = mouse.has_shift && !self.takes_mouse;
+        shown.press(place, Unit::of(mouse.clicks), extends, at)
+    }
+
+    /// The row of the text under the mouse, and how many cells it is from the left. Over the edge, it is the row at
+    /// the edge.
+    fn under(&self, (x, y): (f32, f32)) -> (i64, f32) {
+        let (w, h) = self.cell;
+        let drawn = self.drawn.borrow();
+        let end = drawn.rows.len() as f64 - 0.01;
+        let y = f64::from(y / h).clamp(0.0, end.max(0.0));
+        let row = (y - drawn.glide.behind()).floor() as i64;
+        (drawn.seen.top + row, x / w)
+    }
+
+    /// The selection goes with the mouse. False: it is the same.
+    fn follow(&mut self, mouse: (f32, f32)) -> Result<bool, kea_term::Error> {
+        let place = self.under(mouse);
+        self.pane.shown().drag(place, mouse)
+    }
+
+    /// While the mouse holds a selection over the edge, the text goes on under it. False: it does not.
+    fn pull(&mut self, now: f64) -> bool {
+        let Some(((_, y), _)) = self.pane.shown().held() else {
+            return false;
+        };
+        let (_, height) = self.cell;
+        let drawn = self.drawn.get_mut();
+        let end = drawn.rows.len() as f32 * height;
+        let over = f64::from((y.min(0.0) + (y - end).max(0.0)) / height);
+        if over == 0.0 {
+            drawn.glide.let_go(now);
+            return false;
+        }
+        let speed = (PULL * (over.abs() + over * over)).min(MOST_PULL);
+        drawn.glide.pull(speed * over.signum(), height, now)
     }
 
     /// The wheel or the trackpad over the pane. `height`: of a row.
@@ -175,7 +310,7 @@ impl Terminal {
             Ok(WheelTo::Rows) => {
                 let glide = &mut self.drawn.get_mut().glide;
                 glide.moved(event, height, is_calm, now);
-                return self.look(now);
+                return self.glide_on(now);
             }
             Ok(WheelTo::Arrows) => {
                 let ticks = event.ticks.filter(|_| !event.precise);
@@ -201,6 +336,22 @@ impl Terminal {
 
     /// Moves the text on, for this frame.
     pub fn look(&mut self, now: f64) -> Step {
+        let is_pulled = self.pull(now);
+        let mut step = self.glide_on(now);
+        if is_pulled {
+            step.next = Some(now);
+        }
+        let held = self.pane.shown().held();
+        // Other text can be under the mouse now.
+        if let Some((mouse, _)) = held
+            && let Ok(true) = self.follow(mouse)
+        {
+            step.changed |= copy(&mut self.pane.shown(), self.drawn.get_mut()).is_ok();
+        }
+        step
+    }
+
+    fn glide_on(&mut self, now: f64) -> Step {
         if self.drawn.get_mut().glide.rests() {
             return Step::default();
         }
@@ -302,6 +453,11 @@ impl Terminal {
         let (first, above, below) = drawn.glide.around();
         // The cursor counts from the first row of the grid.
         let from = above.len() as u16;
+        let Seen {
+            top: line,
+            selected,
+        } = drawn.seen;
+        let line = line - above.len() as i64;
         let rows = above.iter_mut().chain(&mut drawn.rows).chain(below);
         let rows = rows.zip(0u16..).map(|(row, y)| {
             let cursor = cursor
@@ -315,11 +471,18 @@ impl Terminal {
                     },
                     color: c.color.unwrap_or(theme.cursor),
                 });
+            let selected = selected.and_then(|ends| columns(ends, line + i64::from(y), cols));
+            let selected = selected.map(|cols| Selected {
+                cols,
+                behind: theme.selected,
+                ink: theme.ink,
+            });
             match &row.drawn {
-                Some((before, drawn)) if *before == cursor => drawn.clone(),
+                Some((before, drawn)) if *before == (cursor, selected) => drawn.clone(),
                 _ => {
-                    let drawn = Rc::new(draw::row(&row.cells, cursor, &look, Shape::new()));
-                    row.drawn = Some((cursor, drawn.clone()));
+                    let drawn = draw::row(&row.cells, cursor, selected, &look, Shape::new());
+                    let drawn = Rc::new(drawn);
+                    row.drawn = Some(((cursor, selected), drawn.clone()));
                     drawn
                 }
             }
@@ -369,10 +532,18 @@ pub fn unfinished(
     Some(says.absolute(x + f32::from(col) * w, y + f32::from(row) * h))
 }
 
+/// The columns of this row between two places.
+fn columns((from, to): (Place, Place), row: i64, cols: u16) -> Option<(u16, u16)> {
+    let start = Place { row, col: 0 }.max(from);
+    let end = Place { row, col: cols }.min(to);
+    (start < end && start.row == row && end.row == row).then_some((start.col, end.col))
+}
+
 fn copy(shown: &mut Shown, to: &mut Drawn) -> Result<(), kea_term::Error> {
     let up = shown.earlier.up;
     let was_up = std::mem::replace(&mut to.up, up);
-    let view = shown.picture()?;
+    let (view, seen) = shown.picture()?;
+    to.seen = seen;
     (to.size, to.background, to.cursor) = (view.size()?, view.background(), view.cursor()?);
     let count = usize::from(to.size.1);
     // The earlier rows push those of the screen down.
@@ -417,7 +588,7 @@ mod tests {
         show("a\r\n", &mut drawn);
         for row in &mut drawn.rows {
             let old = GridRow::new(String::new(), Vec::new(), Theme::default().mono);
-            row.drawn = Some((None, Rc::new(old)));
+            row.drawn = Some(((None, None), Rc::new(old)));
         }
         show("", &mut drawn);
         assert!(drawn.rows.iter().all(|row| row.drawn.is_some()));
@@ -496,6 +667,7 @@ mod tests {
                 rows: rows.len() as u64,
                 output: rows.join("\r\n"),
                 more: begin as u64,
+                goes_on: false,
             };
             let part = Part::new(&came, (80, 24), &Theme::default().terminal()).unwrap();
             shown.came(part, came.more).unwrap();
@@ -687,5 +859,151 @@ mod tests {
             last = place;
         }
         assert_eq!(last, 487.0);
+    }
+
+    /// The left button, `rows` from the top and `cols` from the left.
+    fn button(
+        back: &mut Back,
+        phase: Phase,
+        (row, col): (f32, f32),
+        clicks: u32,
+        shift: bool,
+    ) -> Option<String> {
+        let [top, _, _, left] = ROOM;
+        let at = (left + col * 10.0, top + row * HEIGHT);
+        // Far from the press: no click.
+        let from = if phase == Phase::Down {
+            at
+        } else {
+            (-100.0, 0.0)
+        };
+        let mouse = Mouse {
+            phase,
+            at,
+            from,
+            clicks,
+            has_shift: shift,
+        };
+        back.terminal.drag(&mouse, (10.0, HEIGHT), back.now).1
+    }
+
+    fn drags(
+        back: &mut Back,
+        from: (f32, f32),
+        to: (f32, f32),
+        clicks: u32,
+        shift: bool,
+    ) -> Option<String> {
+        button(back, Phase::Down, from, clicks, shift);
+        button(back, Phase::Move, to, clicks, shift);
+        button(back, Phase::Up, to, clicks, shift)
+    }
+
+    fn says(output: &str) -> Back {
+        let mut back = Back::new(0, 1);
+        back.writes(&format!("\x1b[H\x1b[2J{output}"));
+        back.terminal.take();
+        back
+    }
+
+    #[test]
+    fn a_drag_takes_cells_words_or_lines_and_shift_goes_on_from_there() {
+        let mut back = says("one two-three four\r\nfive six");
+        let two = drags(&mut back, (0.5, 4.2), (0.5, 7.1), 1, false);
+        assert_eq!(two.as_deref(), Some("two"));
+        // From right to left, and over rows.
+        let back_up = drags(&mut back, (1.5, 4.1), (0.5, 13.9), 1, false);
+        assert_eq!(back_up.as_deref(), Some("four\nfive"));
+        let word = drags(&mut back, (0.5, 6.0), (0.5, 6.0), 2, false);
+        assert_eq!(word.as_deref(), Some("two-three"));
+        let words = drags(&mut back, (0.5, 6.0), (1.5, 1.0), 2, false);
+        assert_eq!(words.as_deref(), Some("two-three four\nfive"));
+        // By words, as before.
+        let more = drags(&mut back, (1.5, 6.0), (1.5, 6.0), 1, true);
+        assert_eq!(more.as_deref(), Some("two-three four\nfive six"));
+        let line = drags(&mut back, (1.5, 2.0), (1.5, 2.0), 3, false);
+        assert_eq!(line.as_deref(), Some("five six"));
+        // A click ends it.
+        assert_eq!(drags(&mut back, (0.5, 2.0), (0.5, 2.1), 1, false), None);
+        assert_eq!(back.terminal.selected(), None);
+    }
+
+    #[test]
+    fn a_selection_ends_when_a_program_writes_other_text_there() {
+        let mut back = says("one\r\ntwo\r\nthree");
+        assert!(drags(&mut back, (0.5, 0.0), (1.5, 9.0), 1, false).is_some());
+        let selected = |back: &mut Back, output: &str| {
+            back.writes(output);
+            back.terminal.take();
+            back.terminal.selected()
+        };
+        let same = Some("one\ntwo".to_owned());
+        // Below it, the same text again, and so much that it leaves the screen.
+        assert_eq!(selected(&mut back, "\r\nfour"), same);
+        assert_eq!(selected(&mut back, "\x1b7\x1b[2;1H\x1b[2Ktwo\x1b8"), same);
+        assert_eq!(selected(&mut back, &"\r\nmore".repeat(100)), same);
+        assert_eq!(selected(&mut back, "\x1b[3J"), None);
+
+        let mut back = says("one\r\ntwo\r\nthree");
+        button(&mut back, Phase::Down, (0.5, 0.0), 1, false);
+        button(&mut back, Phase::Move, (1.5, 9.0), 1, false);
+        // Not while the button is down.
+        assert_eq!(
+            selected(&mut back, "\x1b[2;1Hsix").as_deref(),
+            Some("one\nsix")
+        );
+        let six = button(&mut back, Phase::Up, (1.5, 9.0), 1, false);
+        assert_eq!(six.as_deref(), Some("one\nsix"));
+        assert_eq!(selected(&mut back, "\x1b[2;1Hsit"), None);
+        // A key for the program ends it too.
+        assert!(drags(&mut back, (0.5, 0.0), (0.5, 9.0), 1, false).is_some());
+        back.terminal.send(Did::Text("a".to_owned()), true);
+        assert_eq!(back.terminal.selected(), None);
+        // And a full-screen program.
+        assert!(drags(&mut back, (0.5, 0.0), (0.5, 9.0), 1, false).is_some());
+        assert_eq!(selected(&mut back, "\x1b[?1049h"), None);
+    }
+
+    #[test]
+    fn shift_selects_when_a_program_has_the_mouse() {
+        let mut back = says("one two\x1b[?1000h\x1b[?1006h");
+        assert!(!back.terminal.has_mouse());
+        assert_eq!(drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, false), None);
+        let one = drags(&mut back, (0.5, 0.0), (0.5, 3.0), 1, true);
+        assert_eq!(one.as_deref(), Some("one"));
+        // Again: a new one, and not more of the one before.
+        let two = drags(&mut back, (0.5, 4.0), (0.5, 7.0), 1, true);
+        assert_eq!(two.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_drag_over_the_edge_goes_on_evenly_into_rows_that_are_not_here_yet() {
+        for late in [1, 20] {
+            let mut back = Back::new(900, late);
+            button(&mut back, Phase::Down, (5.5, 9.0), 1, false);
+            // Three rows above the edge.
+            button(&mut back, Phase::Move, (-3.0, 0.0), 1, false);
+            let mut last = 900.0;
+            let mut frames = 0;
+            while last > 0.0 && frames < 2000 {
+                let (place, goes_on) = back.frame();
+                assert!(place <= last + 1e-6, "back from {last} to {place}");
+                // 180 rows in a second.
+                assert!(last - place < 3.0, "a jump from {last} to {place}");
+                assert!(goes_on || place == 0.0, "it stopped at {place}");
+                (last, frames) = (place, frames + 1);
+            }
+            assert!(frames < 700, "{frames} frames");
+            back.frame();
+            assert!(!back.frame().1, "no frames at the end");
+            let text = button(&mut back, Phase::Up, (-3.0, 0.0), 1, false).unwrap();
+            let want: Vec<_> = (0..=905).map(|n| n.to_string()).collect();
+            assert!(text == want.join("\n"), "{} bytes", text.len());
+            // They stay as long as they are selected, also when nobody looks at them.
+            back.terminal.pane.shown().scroll_to_end().unwrap();
+            back.writes("\x1b[0m");
+            back.terminal.take();
+            assert_eq!(back.terminal.selected(), Some(text));
+        }
     }
 }

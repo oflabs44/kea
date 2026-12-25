@@ -47,6 +47,8 @@ pub struct Part {
     view: View,
     height: usize,
     rows: usize,
+    /// The line of its last row goes on in the row below it.
+    goes_on: bool,
 }
 
 impl Part {
@@ -69,6 +71,7 @@ impl Part {
             view: View::new()?,
             height: height.into(),
             rows,
+            goes_on: came.goes_on,
         }))
     }
 
@@ -109,6 +112,12 @@ impl Earlier {
 
     pub fn rows(&self) -> usize {
         self.parts.iter().map(|part| part.rows).sum()
+    }
+
+    /// The terminals with the rows, from the oldest: each with how many it has, and whether its last line goes on.
+    pub fn terminals(&self) -> impl Iterator<Item = (&Screen, usize, bool)> {
+        let parts = self.parts.iter().rev();
+        parts.map(|part| (&part.screen, part.rows, part.goes_on))
     }
 
     /// The rows above those that show, when the screen has `above` itself. The first part also says how many rows
@@ -182,6 +191,7 @@ mod tests {
             rows: part.rows as u64,
             output: String::from_utf8(part.output).unwrap(),
             more: part.more as u64,
+            goes_on: part.goes_on,
         };
         let part = Part::new(&came, (100, 37), &Theme::default().terminal());
         let mut earlier = Earlier::new(More::Open);

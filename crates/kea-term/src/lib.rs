@@ -8,6 +8,7 @@
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
 mod keys;
+mod select;
 mod view;
 
 use std::ffi::c_void;
@@ -197,6 +198,8 @@ pub struct Earlier {
     pub output: Vec<u8>,
     /// How many older ones there are.
     pub more: usize,
+    /// The line of the last one goes on in the row below it.
+    pub goes_on: bool,
 }
 
 /// How much a picture has.
@@ -428,6 +431,7 @@ impl Screen {
             rows: count,
             output,
             more: end - count,
+            goes_on: end > 0 && terminal.goes_on(ffi::PointTag::SCREEN, end as u32 - 1)?,
         }))
     }
 
@@ -821,6 +825,11 @@ impl Handle {
             true => !self.flows(tag, y)?,
             false => self.row_says(WRAP_CONTINUATION, tag, y + 1)?,
         })
+    }
+
+    /// The line of this row goes on in the next one. Not when a program erased where they met.
+    fn goes_on(&self, tag: ffi::PointTag::Type, y: u32) -> Result<bool, Error> {
+        Ok(self.row_says(ffi::RowData::WRAP, tag, y)? && self.flows(tag, y)?)
     }
 
     /// Whether a line that went on in the next row does so by itself when it is written again: it

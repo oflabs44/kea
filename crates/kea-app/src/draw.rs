@@ -6,6 +6,8 @@
 use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
 use rune::{Color, GridRow, Shape, Span, TextDecoration, TextStyle};
 
+use crate::editor::look::{CONTRAST, contrast};
+
 /// The width of the lines of boxes, and of the outline of a cursor, in points.
 const LINE: f32 = 1.0;
 /// The width of a cursor that is a line, in points.
@@ -19,6 +21,16 @@ pub struct Look {
     pub cell: (f32, f32),
     /// Behind the rows. A cell with this background draws none.
     pub behind: Rgb,
+}
+
+/// The cells of a row that are selected.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Selected {
+    /// The first column, and the one after the last.
+    pub cols: (u16, u16),
+    pub behind: Rgb,
+    /// For text that nobody could read there in its own colour.
+    pub ink: Rgb,
 }
 
 /// The cursor on a row: at this column, in this colour.
@@ -93,8 +105,15 @@ pub fn rgb([r, g, b]: Rgb) -> Color {
 }
 
 /// One row. Its line has one byte for each column: ASCII, and a space under every other character,
-/// which is pinned to its column so that it cannot move those after it. `shape`: what else is drawn on it.
-pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) -> GridRow {
+/// which is pinned to its column so that it cannot move those after it. `shape`: what else is drawn
+/// on it.
+pub fn row(
+    cells: &[Cell],
+    cursor: Option<Cursor>,
+    selected: Option<Selected>,
+    look: &Look,
+    shape: Shape,
+) -> GridRow {
     let (w, h) = look.cell;
     let mut line = String::with_capacity(cells.len());
     let mut runs: Vec<(usize, usize, Style)> = Vec::new();
@@ -110,6 +129,14 @@ pub fn row(cells: &[Cell], cursor: Option<Cursor>, look: &Look, shape: Shape) ->
         };
         let end = col + width;
         let mut style = Style::of(cell);
+        if let Some(selected) = selected.filter(|s| (s.cols.0..s.cols.1).contains(&(col as u16))) {
+            style.background = selected.behind;
+            if cell.invisible {
+                style.color = selected.behind;
+            } else if contrast(style.color, selected.behind) < CONTRAST {
+                style.color = selected.ink;
+            }
+        }
         let place = [col as f32 * w, 0.0, width as f32 * w, h];
         let mut is_covered = false;
         if let Some(cursor) = cursor.filter(|c| (col..end).contains(&usize::from(c.col))) {
@@ -366,7 +393,7 @@ mod tests {
             behind: BEHIND,
         };
         let mut first = None;
-        view.changed(|_, cells| first = Some(row(cells, cursor, &look, Shape::new())))
+        view.changed(|_, cells| first = Some(row(cells, cursor, None, &look, Shape::new())))
             .unwrap();
         first.unwrap()
     }

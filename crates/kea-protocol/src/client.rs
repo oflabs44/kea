@@ -221,6 +221,9 @@ pub struct Earlier {
     pub output: String,
     /// How many older ones the server has.
     pub more: u64,
+    /// The line of the last one goes on in the row below it. An older server does not say it.
+    #[serde(default)]
+    pub goes_on: bool,
 }
 
 /// What a client says without an answer. One for a stream that is over means nothing: the two can
