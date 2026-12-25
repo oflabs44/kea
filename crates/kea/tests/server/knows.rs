@@ -171,6 +171,40 @@ fn a_change_makes_the_lists_of_other_files_old() {
     });
 }
 
+/// On Linux, Neovim tells a server nothing of them.
+#[test]
+fn a_server_hears_of_a_changed_file_that_no_editor_has_open() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        for kind in ["told", "globs"] {
+            let open = format!("use.{kind}");
+            let lib = format!("lib.{kind}");
+            editors.file(&open, "good\n");
+            let path = editors.file(&lib, "fine\n");
+            editors.edit(&format!("shop/{open}"), &[]);
+            let count = || said(&editors.checks(&open, &[]).0);
+            assert_eq!(count(), is("settled", 0), "{kind}");
+
+            editors.file(&lib, "breaks\n");
+            let (found, _) = editors.checks(&lib, &[]);
+            assert_eq!(said(&found).0, "not_known not_open");
+            assert_eq!(count(), is("settled", 1), "{kind}");
+            // From now on, a question about anything else is enough.
+            editors.file(&lib, "fine again\n");
+            assert_eq!(count(), is("settled", 0), "{kind}");
+            fs::remove_file(&path).unwrap();
+            assert_eq!(count(), is("settled", 1), "{kind}");
+            editors.file(&lib, "fine\n");
+            assert_eq!(count(), is("settled", 0), "{kind}");
+        }
+        // One that the server did not register for.
+        editors.file("other.globs", "breaks\n");
+        editors.checks("other.globs", &[]);
+        let (found, _) = editors.checks("use.globs", &[]);
+        assert_eq!(said(&found), is("settled", 0));
+    });
+}
+
 #[test]
 fn a_file_that_cannot_be_read_again_keeps_its_text_and_its_list() {
     on_each(|folder| {

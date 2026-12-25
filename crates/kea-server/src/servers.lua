@@ -6,6 +6,7 @@
 -- - `kept.servers`: by the ID of the client, see `follow`. It outlives the server of Kea, as all in `kea_kept`.
 -- - `kept.ended`: by buffer, the names of the servers that ended while they had it.
 -- - `kept.disk`: by buffer, what its file was when Neovim read or wrote it last.
+-- - `kept.named`: the files that an agent asked about, see `tell`.
 --
 -- Nothing here waits. The server of Kea asks again until it has an answer, and the person goes on meanwhile.
 local M = _G.kea_editor
@@ -14,9 +15,11 @@ local api = vim.api
 kept.servers = kept.servers or {}
 kept.ended = kept.ended or {}
 kept.disk = kept.disk or {}
+kept.named = kept.named or {}
 
 local PUBLISH = 'textDocument/publishDiagnostics'
 local PULL = 'textDocument/diagnostic'
+local WATCHED = 'workspace/didChangeWatchedFiles'
 -- How long a server must send nothing before its diagnostics count as all of them. Many send them in parts:
 -- lua-language-server says only after half a second that it still works.
 local REST = 700
@@ -26,6 +29,8 @@ local QUIET = 300
 local NEVER = 10000
 -- The bytes of a text, and of a short one such as a code. A server can send anything.
 local LONG, SHORT = 2000, 200
+-- The most files in `kept.named`. All of them are looked at for each question.
+local MOST_NAMED = 1000
 -- Files that are not loaded are read only for the columns in them.
 local MOST_FILE = 4194304
 
@@ -61,17 +66,22 @@ end
 
 -- ---- Following the servers ----
 
--- Neovim sent the server a new text of `buf`. A change there can be an error in any other file, so what it told of
--- those is old too. gopls sends the ones of another package a second later.
+-- Neovim sent the server a new text of a file, or told it of one on the disk. A change there can be an error in any
+-- other file, so what it told of those is old too. gopls sends the ones of another package a second later.
+local function has_change(server)
+  server.told = {}
+  server.changes = server.changes + 1
+  server.changed = now()
+  server.at = now()
+end
+
 local function sent(server, buf, version, is_change)
   server.sent[buf] = version
   server.told[buf] = nil
-  if is_change then
-    server.told = {}
-    server.changes = server.changes + 1
-    server.changed = now()
-  end
   server.at = now()
+  if is_change then
+    has_change(server)
+  end
 end
 
 -- A server sent the diagnostics of a file by itself. They count when they can be for the text of now.
@@ -136,6 +146,8 @@ end
 --   something last.
 -- - `ever`: it sent diagnostics by itself, for any file. `since`: when this began.
 -- - `asked`: by buffer, the last question for diagnostics, see `ask`.
+-- - `files`: by name, what a file of `kept.named` was when the server heard of it last. `began`: the time of day of
+--   `since`.
 local function follow(client)
   if kept.servers[client.id] then
     return kept.servers[client.id]
@@ -146,6 +158,7 @@ local function follow(client)
     end
   end
   local server = { sent = {}, told = {}, asked = {}, changes = 0, changed = 0, at = now(), ever = false, since = now() }
+  server.files, server.began = {}, os.time()
   kept.servers[client.id] = server
   change_not_reopen(client)
   -- The table can be the one of the setup, which other clients share.
@@ -207,8 +220,8 @@ api.nvim_create_autocmd('LspDetach', {
 
 -- ---- The file on the disk ----
 
-local function on_disk(buf)
-  local stat = vim.uv.fs_stat(api.nvim_buf_get_name(buf))
+local function on_disk(file)
+  local stat = vim.uv.fs_stat(file)
   return stat and ('%d.%d %d'):format(stat.mtime.sec, stat.mtime.nsec, stat.size)
 end
 
@@ -216,7 +229,7 @@ api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
   group = group,
   callback = function(event)
     if vim.bo[event.buf].buftype == '' and not vim.bo[event.buf].modified then
-      kept.disk[event.buf] = on_disk(event.buf)
+      kept.disk[event.buf] = on_disk(api.nvim_buf_get_name(event.buf))
     end
   end,
 })
@@ -255,7 +268,7 @@ api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, {
 -- (undo, marks, the servers). Gives how the text stands to the disk: `same`, `newer` (the disk has another text, and
 -- this one is not saved), or `gone`.
 local function read_again(buf)
-  local was, is = kept.disk[buf], on_disk(buf)
+  local was, is = kept.disk[buf], on_disk(api.nvim_buf_get_name(buf))
   if not was or was == is then
     return 'same'
   elseif not is then
@@ -300,6 +313,92 @@ local function read_again(buf)
   return 'same'
 end
 
+-- ---- Changed files that this Neovim does not have open ----
+
+-- What happened to a file, as the protocol numbers it.
+local CREATED, CHANGED, DELETED = 1, 2, 3
+
+local function is_match(pattern, name)
+  local ok, glob = pcall(vim.glob.to_lpeg, pattern)
+  return ok and name ~= nil and glob:match(name) ~= nil
+end
+
+-- Whether a server wants to hear this of a file. Neovim keeps what a server registered for, also on Linux, where it
+-- watches nothing and says so, and most servers then register nothing. Those hear of the files of their own kind in
+-- their folders.
+local function wants(client, file, what)
+  local folders = vim.tbl_map(function(folder)
+    return file_of(folder.uri)
+  end, client.workspace_folders or {})
+  local registered = client.registrations[WATCHED] or {}
+  if #registered == 0 then
+    local kinds = client.config.filetypes
+    return (not kinds or vim.list_contains(kinds, vim.filetype.match({ filename = file })))
+      and vim.iter(folders):any(function(folder)
+        return vim.fs.relpath(folder, file) ~= nil
+      end)
+  end
+  return vim.iter(registered):any(function(one)
+    return vim.iter(one.registerOptions.watchers):any(function(watcher)
+      local pattern = watcher.globPattern
+      if bit.band(watcher.kind or 7, bit.lshift(1, what - 1)) == 0 then
+        return false
+      elseif type(pattern) == 'table' then
+        local base = type(pattern.baseUri) == 'table' and pattern.baseUri.uri or pattern.baseUri
+        return is_match(pattern.pattern, vim.fs.relpath(file_of(base), file))
+      end
+      return is_match(pattern, file)
+        or vim.iter(folders):any(function(folder)
+          return is_match(pattern, vim.fs.relpath(folder, file))
+        end)
+    end)
+  end)
+end
+
+-- Tells the servers of each file that an agent asked about, now or before, and that changed since they heard of it.
+-- On Linux, Neovim tells them only of files that it has open, and gopls and lua_ls do not look at the disk
+-- themselves. One that is asked about for the first time counts as changed when that was after the server began.
+local function tell(names)
+  if names ~= vim.NIL then
+    if vim.tbl_count(kept.named) >= MOST_NAMED then
+      kept.named = {}
+    end
+    for _, name in ipairs(names) do
+      kept.named[name] = true
+    end
+  end
+  for file in pairs(kept.named) do
+    local is, stat, buf = on_disk(file) or 'gone', vim.uv.fs_stat(file), buf_of(file)
+    for _, client in ipairs(vim.lsp.get_clients()) do
+      local server = follow(client)
+      server.files = server.files or {}
+      local was = server.files[file]
+      server.files[file] = is
+      local since = (server.began or 0) - 10
+      local is_new = was ~= is and (was or not stat or stat.ctime.sec >= since)
+      -- One that has the file open hears of its text.
+      if is_new and not (buf and client.attached_buffers[buf]) then
+        local is_created = was == 'gone' or not was and stat and stat.birthtime.sec >= since
+        local what = not stat and DELETED or is_created and CREATED or CHANGED
+        local ok, wanted = pcall(wants, client, file, what)
+        if ok and wanted then
+          client:notify(WATCHED, { changes = { { uri = uri_of(file), type = what } } })
+          has_change(server)
+        end
+      end
+    end
+  end
+end
+
+-- Whether a server can still send something of a file that is not open: one that heard of it a moment ago.
+local function is_awaited(file)
+  return vim.iter(vim.lsp.get_clients()):any(function(client)
+    local server = follow(client)
+    local rests = not next(client.progress.pending or {}) and now() - server.at >= REST
+    return not rests and wants(client, file, CHANGED)
+  end)
+end
+
 -- ---- Diagnostics ----
 
 -- The codes of an error that only means "ask again".
@@ -321,8 +420,8 @@ end
 -- Servers that only send by themselves, and still have a command to ask them. vtsls sends nothing when a clean file
 -- stays clean, and the errors of types long after those of the syntax. By the name of the command:
 -- - `questions`: the arguments of each request for a file.
--- - `word`: what an answer is worth. gopls hears of a changed file only from Neovim, and on Linux Neovim does not
---   tell it of one that is not open. tsserver watches the disk itself.
+-- - `word`: what an answer is worth. gopls hears of a changed file that is not open only when an agent asked about
+--   it, see `tell`. tsserver watches the disk itself.
 -- - `is_sent`: gives whether Neovim has all that the answers name. Without it, the server sends before it answers.
 local COMMANDS = {
   ['typescript.tsserverRequest'] = {
@@ -584,6 +683,7 @@ end
 -- time.
 function M.diagnose(question, names, most, last)
   local files, bufs, can_change = {}, {}, false
+  tell(names)
   -- All of them before the first question: a change in one file can be an error in another one.
   local disks = {}
   for _, buf in ipairs(api.nvim_list_bufs()) do
@@ -612,6 +712,12 @@ function M.diagnose(question, names, most, last)
         bufs[buf] = file
       end
     end
+  end
+  local is_open = vim.iter(files):any(function(file)
+    return file[2]
+  end)
+  if names ~= vim.NIL and not is_open then
+    can_change = vim.iter(names):any(is_awaited)
   end
   if can_change and not last then
     return { true, {}, {}, 0 }
@@ -738,6 +844,7 @@ function M.places(question, kind, names, line, column, most, last)
       questions[id] = nil
     end
   end
+  tell(names)
   local disk = read_again(buf)
   local asked = questions[question]
   local is_old = asked and asked.version ~= api.nvim_buf_get_changedtick(buf)

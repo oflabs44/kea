@@ -65,10 +65,12 @@ It is on after Kea is installed, on each machine for the panes there. What you s
 `kea editor diagnostics --file src/cart.rs` gives the errors and warnings of a file that an editor has open. Without `--file`, it is the whole project of the agent's pane: all files that its editors have open, and what a server told by itself of others. The first word says what the list is worth:
 
 - **fresh**: the servers were asked, and looked at exactly this text. An empty list is good.
-- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure: gopls and lua-language-server do not hear of a changed file that no editor has open.
+- **settled**: a server that only sends by itself sent after the last change, and rests. Likely, not sure: gopls does not know of a changed file that no editor has open and that no agent named.
 - **not known**: the list says nothing, also when it is empty. The reason is beside it, such as that no server runs.
 
 **After an agent changed a file, it asks again.** The command makes the editor read the file again, unless you have text there that is not saved: that text stays, and the answer says that the file on the disk is newer. It waits 10 seconds at most, or `--timeout`, and you go on typing meanwhile. Kea starts no editor of its own for this.
+
+**A changed file that no editor has open:** the agent asks about that file once, with `--file`. Kea then tells the language servers of it, and of each later change. This is what makes gopls right about your open files. For Lua, set `diagnostics.workspaceEvent` to `OnChange` in the settings of lua-language-server: else it does not check the open files again, and the answer is `not known` after 10 seconds. Claude Code names each file before it edits it, so its link needs nothing more.
 
 `kea editor definition`, `references`, and `symbols` ask the same servers. Details: [the protocol](protocol.md#what-the-language-servers-know).
 

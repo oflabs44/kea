@@ -466,6 +466,20 @@ fn claude_hears_what_the_language_servers_know_and_never_that_nothing_is_wrong_w
                 let text = said["content"][0]["text"].as_str().unwrap();
                 assert!(text.contains(why), "{text}");
             }
+            // Before its edit, it names a file that no editor has open, and then it hears what that broke.
+            let lib = home.path.join("shop/lib.told");
+            fs::write(&lib, "fine\n").unwrap();
+            fs::write(home.path.join("shop/use.told"), "good\n").unwrap();
+            editors.edit("shop/use.told", &[]);
+            let args = json!({"uri": format!("file://{}", lib.display())});
+            claude.checks(args, json!({"progressToken": 3})).await;
+            fs::write(&lib, "breaks\n").unwrap();
+            let said = claude.checks(json!({}), json!({"progressToken": 4})).await;
+            let broken = list(&said).to_string();
+            assert!(
+                broken.contains("use.told") && broken.contains("this is bad"),
+                "{broken}"
+            );
             // One that is in no pane.
             let mut other = Claude::starts(&way, 1).await;
             let said = other.checks(json!({}), model()).await;
