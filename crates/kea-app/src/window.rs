@@ -38,7 +38,7 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{Choice, Lists, Owner, Panel};
+use crate::panel::{Choice, Lists, Owner, Panel, named};
 use crate::running::{Running, What};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
@@ -675,7 +675,9 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
-        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key) => return true,
+        Hears::Panel(panel) if panel.ignores(&event.key, press.is_repeat, tx.clock()) => {
+            return true;
+        }
         Hears::Panel(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
@@ -1494,16 +1496,22 @@ impl Window {
     }
 
     /// Neovim has text that is not saved in these files, and somebody closes the panes with it.
-    fn ask_unsaved(&mut self, pane: On<PaneId>, panes: Vec<PaneId>, files: Vec<String>) {
+    fn ask_unsaved(&mut self, pane: On<PaneId>, panes: Vec<PaneId>, files: Vec<String>, now: f64) {
         let is_free = matches!(self.hears, Hears::Leader(_)) && !self.order.waits();
         if self.focus() == Some(pane) && is_free {
             let mut panes: Vec<_> = panes.into_iter().map(|id| pane.machine.on(id)).collect();
             // The keys wait for the last answer, and that is the one of this pane.
             panes.sort_by_key(|id| *id == pane);
-            self.find(Lists::Unsaved { panes, files });
+            let since = now;
+            self.find(Lists::Unsaved {
+                panes,
+                files,
+                since,
+            });
         } else if let Some(What::Editor(editor)) = self.what(pane) {
             // The person is elsewhere, and a question there would take the keys.
-            editor.trouble()(format!("Not closed: {} is not saved.", files.join(", ")));
+            let is = if files.len() == 1 { "is" } else { "are" };
+            editor.trouble()(format!("Not closed: {} {is} not saved.", named(&files)));
         }
     }
 
@@ -1780,7 +1788,7 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
-                Asks::Close { panes, files } => self.ask_unsaved(pane, panes, files),
+                Asks::Close { panes, files } => self.ask_unsaved(pane, panes, files, tx.clock()),
                 Asks::Copy(Register::Clipboard, text) => tx.copy(text),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
@@ -3108,8 +3116,9 @@ pub mod tests {
                 poll(s, 0.0, tx);
             });
             let chosen = fake.window.state.panel().map(|panel| {
-                // The one of the `:q` can still be held.
-                assert!(panel.is_held(&rune::Key::Enter));
+                // The one of the `:q` can still be held, and a second one can come before anybody reads.
+                let enter = |is_repeat, at| panel.ignores(&rune::Key::Enter, is_repeat, at);
+                assert!(enter(true, 9.0) && enter(false, 0.2) && !enter(false, 9.0));
                 panel.chosen().unwrap()
             });
             assert_eq!(chosen.is_some(), focus == 1);

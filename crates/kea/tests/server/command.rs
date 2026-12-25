@@ -454,6 +454,16 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
             own.command("qa!").await;
             gone(&pane, "all").await;
             gone(&other, "all").await;
+
+            // Text that never had a file.
+            let pane = editors.edit("shop/a.txt", &[]);
+            let mut own = window(&connection, &pane).await;
+            own.command("enew").await;
+            own.press(&["i", "x", "escape", ":", "q", "enter"]).await;
+            let Some(Wish::Close { files, .. }) = own.clipboard.next().await else {
+                panic!("no question");
+            };
+            assert_eq!(files, [""]);
         });
     }
 }

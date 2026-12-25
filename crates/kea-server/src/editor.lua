@@ -443,7 +443,9 @@ end
 -- The names of their files, as short as they can be. Empty: it has none.
 function M.unsaved(panes)
   return vim.tbl_map(function(buf)
-    return vim.fn.fnamemodify(api.nvim_buf_get_name(buf), ':~:.')
+    local name = api.nvim_buf_get_name(buf)
+    -- Without a name, `fnamemodify` gives the folder.
+    return name ~= '' and vim.fn.fnamemodify(name, ':~:.') or ''
   end, lost(panes))
 end
 

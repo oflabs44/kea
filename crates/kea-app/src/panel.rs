@@ -50,8 +50,33 @@ pub enum Lists {
     /// What can become of text that is not saved. `panes` close with it, and the last one has the keys.
     Unsaved {
         panes: Vec<On<PaneId>>,
+        /// An empty one has no name, so nobody can save it here.
         files: Vec<String>,
+        /// On the clock of the window.
+        since: f64,
     },
+}
+
+/// What somebody types so soon after a question, in seconds, is no answer: nobody has read it yet.
+const UNREAD: f64 = 0.4;
+
+/// The end of a long name, which tells most, so that one still sees the rest of the question.
+fn short(name: &str) -> String {
+    match name.char_indices().nth_back(MOST_OF_NAME - 1) {
+        Some((at, _)) if at > 0 => format!("…{}", &name[at..]),
+        _ => name.to_owned(),
+    }
+}
+/// In characters.
+const MOST_OF_NAME: usize = 36;
+
+/// The files of a question or a notice, for a person.
+pub fn named(files: &[String]) -> String {
+    match files {
+        [one] if one.is_empty() => "The text without a file name".to_owned(),
+        [one] => short(one),
+        files => format!("{} files", files.len()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +111,7 @@ pub enum Choice {
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
-    if let Lists::Unsaved { panes, .. } = lists {
+    if let Lists::Unsaved { panes, files, .. } = lists {
         let line = |name: &str, place: &str, does| Line {
             sign: None,
             name: name.to_owned(),
@@ -95,19 +120,15 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
             finds: name.to_owned(),
             does,
         };
-        return vec![
-            line(
-                "Save and close",
-                "",
-                Choice::CloseWith(panes.clone(), "save"),
-            ),
-            line(
-                "Close without saving",
-                "",
-                Choice::CloseWith(panes.clone(), "drop"),
-            ),
-            line("Keep it open", "esc", Choice::Keep),
-        ];
+        let with = |how| Choice::CloseWith(panes.clone(), how);
+        let save = line("Save and close", "", with("save"));
+        let drop = line("Close without saving", "", with("drop"));
+        let keep = line("Keep it open", "esc", Choice::Keep);
+        // An Enter never drops text.
+        return match &files[..] {
+            [one] if one.is_empty() => vec![keep, drop],
+            _ => vec![save, drop, keep],
+        };
     }
     if let Lists::Hidden(On { machine, id }) = *lists {
         let mut works = works(machines);
@@ -253,11 +274,15 @@ const LINE_HEIGHT: f32 = 36.0;
 const MOST: usize = 9;
 
 impl Panel {
-    /// The key that opened it is still held, and does nothing in it: a letter, or the Enter of a `:q`.
-    pub fn is_held(&self, key: &Key) -> bool {
+    /// The key is not for it: the one that opened it is still held, a letter or the Enter of a `:q`, or a question
+    /// came while somebody typed.
+    pub fn ignores(&self, key: &Key, is_repeat: bool, now: f64) -> bool {
         match (key, &self.lists) {
-            (Key::Text(_), _) => self.typed.text.is_empty(),
-            (Key::Enter, Lists::Unsaved { .. }) => true,
+            (Key::Text(_) | Key::Enter, Lists::Unsaved { since, .. }) if now < since + UNREAD => {
+                true
+            }
+            (Key::Text(_), _) => is_repeat && self.typed.text.is_empty(),
+            (Key::Enter, Lists::Unsaved { .. }) => is_repeat,
             _ => false,
         }
     }
@@ -346,8 +371,17 @@ impl Panel {
             Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
             Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
             Lists::Unsaved { files, .. } => match &files[..] {
-                [one] => format!("Save {one} before it closes?"),
-                [one, two] => format!("Save {one} and {two} before they close?"),
+                [one] if one.is_empty() => {
+                    "This text has no file name. Close it without saving?".to_owned()
+                }
+                [one] => format!("Save {} before it closes?", short(one)),
+                [one, two]
+                    if !one.is_empty()
+                        && !two.is_empty()
+                        && one.chars().count() + two.chars().count() <= MOST_OF_NAME =>
+                {
+                    format!("Save {one} and {two} before they close?")
+                }
                 files => format!("Save {} files before they close?", files.len()),
             },
         }
@@ -604,6 +638,20 @@ mod tests {
                 status(2, "done"),
             ],
         }
+    }
+
+    #[test]
+    fn a_question_about_a_long_name_is_still_a_question() {
+        let long = format!("docs/{}ä.txt", "Donaudampfschiff".repeat(9));
+        let files = vec![long];
+        let lists = Lists::Unsaved {
+            panes: Vec::new(),
+            files,
+            since: 0.0,
+        };
+        let asks = Panel::new(&[], lists, &Keys::read(START).unwrap()).asks();
+        assert!(asks.ends_with("schiffä.txt before it closes?"), "{asks}");
+        assert!(asks.chars().count() < 65, "{asks}");
     }
 
     fn written(lines: &[&Line]) -> Vec<String> {
