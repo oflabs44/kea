@@ -61,6 +61,9 @@ SOFTWARE.
 | [simdutf](https://github.com/simdutf/simdutf), in libghostty-vt | MIT or Apache 2.0, Copyright 2021 The simdutf authors |
 | [Wuffs](https://github.com/google/wuffs), in libghostty-vt | MIT or Apache 2.0, Copyright 2023 The Wuffs Authors |
 | [Highway](https://github.com/google/highway), in libghostty-vt | BSD 3-Clause (below) or Apache 2.0, Copyright (c) The Highway Project Authors |
+| [ripgrep's libraries](https://github.com/BurntSushi/ripgrep): `ignore`, `globset`, `grep-searcher`, `grep-regex`, `grep-matcher` | MIT or Unlicense, Copyright (c) 2015 Andrew Gallant |
+| [frizbee](https://github.com/saghen/frizbee) | MIT, Copyright (c) 2024 Liam Dyer |
+| [encoding_rs](https://github.com/hsivonen/encoding_rs), in ripgrep's libraries | MIT or Apache 2.0, Copyright Mozilla Foundation, and for its data BSD 3-Clause, Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |
 | [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 | [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
@@ -86,7 +89,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The BSD licence of Highway:
+The BSD licence of Highway. That of the data in encoding_rs is the same, with "Copyright © WHATWG (Apple, Google, Mozilla, Microsoft)":
 
 Copyright (c) The Highway Project Authors. All rights reserved.
 

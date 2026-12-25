@@ -15,3 +15,7 @@
 2 {"jsonrpc":"2.0","method":"stream.taken","params":{"stream":1,"bytes":16384}}
 2 {"jsonrpc":"2.0","method":"stream.detach","params":{"stream":1}}
 2 {"jsonrpc":"2.0","method":"connection.alive","params":{}}
+2 {"jsonrpc":"2.0","id":14,"method":"pick.open","params":{"source":"files","project":1}}
+2 {"jsonrpc":"2.0","id":15,"method":"pick.open","params":{"source":"text","project":1,"all":true}}
+2 {"jsonrpc":"2.0","method":"pick.query","params":{"number":1,"text":"sess list","first":0,"rows":20}}
+2 {"jsonrpc":"2.0","method":"pick.close","params":{}}

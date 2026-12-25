@@ -15,6 +15,7 @@ mod events;
 mod guard;
 mod knows;
 mod own;
+mod pick;
 mod pictures;
 mod remote;
 #[path = "../common/room.rs"]
