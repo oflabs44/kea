@@ -891,6 +891,23 @@ fn a_key_after_a_long_message_is_not_lost() {
             window.command("call setline(1, g:said)").await;
             window.settle().await;
             assert_eq!(window.text()[0].trim(), "1 2");
+
+            // A click goes to its place, and the wheel moves the text.
+            window.command("lua print('a\\nb\\nc')").await;
+            window.until("the message", Screen::is_long_message).await;
+            let own = window.screen().pane().grid.unwrap();
+            window.mouse("left", "press", own, 2, 0).await;
+            window.mouse("left", "release", own, 2, 0).await;
+            let is_there = |screen: &Screen| !screen.is_long_message() && line(screen) == Some(2);
+            window.until("the line of the click", is_there).await;
+            window.command("lua print('a\\nb\\nc')").await;
+            window.until("the message", Screen::is_long_message).await;
+            window.mouse("wheel", "down", own, 0, 0).await;
+            let is_moved = |screen: &Screen| {
+                let first = screen.viewport(own).and_then(|port| port[2].as_u64());
+                !screen.is_long_message() && first > Some(0)
+            };
+            window.until("the moved text", is_moved).await;
         });
     }
 }

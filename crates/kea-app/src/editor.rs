@@ -21,6 +21,7 @@ use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
 use rune::text::advance;
 use rune::{Drag, El, GridRow, Mods, Phase, PointerButton, Shape, WheelEvent, col, el, grid, text};
+use tokio::sync::oneshot;
 
 use crate::draw::{self, Cursor, Look, rgb};
 use crate::layout::{self, LINE, ROOM, Rect};
@@ -32,7 +33,7 @@ use crate::theme::Theme;
 use crate::window::cell;
 use glide::Glide;
 use gutter::{Change, Gutter, Line, Part};
-use look::Look as Meaning;
+use look::{Look as Meaning, ThisLine};
 use stream::{Asks, Pane};
 
 /// A piece of a paste, in bytes. One frame has room for twice as much.
@@ -71,12 +72,12 @@ pub struct Editor {
     /// What Neovim wants of the clipboard. The window takes it.
     pub asks: Vec<Asks>,
     half: Half,
-    last: Last,
+    pub last: Last,
 }
 
 /// What somebody did last here. Only the wheel slides the text: with a key, the cursor stays in its row.
 #[derive(Clone, Copy, PartialEq)]
-enum Last {
+pub enum Last {
     Wheel,
     Other,
 }
@@ -160,8 +161,13 @@ struct Foot {
     records: Option<char>,
 }
 
-/// The number at the end of what one searched, `/word      [1/45]`.
+/// The number at the end of what one searched, `/word      [1/45]`. Neovim writes it at the right end of the row. A
+/// message that only looks like it, such as `/tmp/a [1/45]`, ends before.
 fn found(says: &str) -> Option<String> {
+    let free = says.len() - says.trim_end().len();
+    if free > 2 {
+        return None;
+    }
     let (_, count) = says.trim_end().strip_suffix(']')?.rsplit_once('[')?;
     let (this, all) = count.split_once('/')?;
     let is_number = |n: &str| {
@@ -377,6 +383,7 @@ impl Editor {
             let slides = theme.slide.filter(|_| self.last == Last::Wheel);
             drawn.scroll(
                 screen,
+                theme,
                 &scrolled,
                 slides.map(|lasts| (now, cell(theme.text).1, lasts)),
             );
@@ -401,6 +408,15 @@ impl Editor {
 
     pub fn trouble(&self) -> impl FnOnce(String) + Send + use<> {
         self.pane.trouble()
+    }
+
+    /// Gives Neovim the clipboard that it asked for.
+    pub fn give(&self, answer: oneshot::Sender<String>, text: String) {
+        if text.len() > MOST_COPIED {
+            self.trouble()(TOO_LONG.to_owned());
+        }
+        // Without an answer, it pastes nothing. The server also drops what is too long.
+        let _ = answer.send(text);
     }
 
     pub fn blinks(&mut self) -> bool {
@@ -467,11 +483,7 @@ impl Editor {
                 self.pane.send(Input::Keys(keys.collect()));
             }
             Did::Key(key) => self.pane.send(Input::Keys(vec![key.to_string()])),
-            Did::Paste(text) if text.len() > MOST_COPIED => {
-                let mut shown = self.pane.shown();
-                shown.trouble = Some(TOO_LONG.to_owned());
-                shown.is_new = true;
-            }
+            Did::Paste(text) if text.len() > MOST_COPIED => self.trouble()(TOO_LONG.to_owned()),
             Did::Paste(text) => {
                 let mut pieces = pieces(&text).peekable();
                 while let Some(piece) = pieces.next() {
@@ -758,6 +770,7 @@ impl Drawn {
     fn scroll(
         &mut self,
         screen: &Screen,
+        theme: &Theme,
         scrolled: &BTreeMap<u64, i64>,
         slides: Option<(f64, f32, f64)>,
     ) {
@@ -787,8 +800,9 @@ impl Drawn {
         };
         match slides {
             Some((now, height, lasts)) => {
-                self.glide
-                    .scroll(lines, out.to_vec(), rows.len(), now, height, lasts)
+                let out = out.iter().map(|row| row.left(&self.looks, screen, theme));
+                let out = out.collect();
+                (self.glide).scroll(lines, out, rows.len(), now, height, lasts);
             }
             None => self.glide.land(),
         }
@@ -825,6 +839,11 @@ impl Drawn {
 
         let mode = Mode::of(screen.mode());
         let selects = pane.is_current && matches!(mode, Mode::Visual | Mode::Select);
+        let this = if selects {
+            ThisLine::Numbered
+        } else {
+            ThisLine::Banded
+        };
         // The same number can mean something else now, such as after another colour scheme.
         let grids = (own.iter().map(|(_, grid)| *grid))
             .chain(floats.iter().map(|(.., grid)| *grid))
@@ -835,7 +854,7 @@ impl Drawn {
                 let id = same[0].highlight;
                 looks
                     .entry(id)
-                    .or_insert_with(|| Meaning::of(id, screen, theme, selects));
+                    .or_insert_with(|| Meaning::of(id, screen, theme, this));
             }
         }
         let is_same = |(id, look)| self.looks.get(id).is_none_or(|before| before == look);
@@ -848,7 +867,7 @@ impl Drawn {
         }
         self.looks = looks;
         let is_long = screen.is_long_message();
-        self.cursor = cursor(screen);
+        self.cursor = cursor(screen, &self.looks);
         match own {
             // It waits at the end of the message, which Kea does not say.
             _ if is_long => self.cursor = self.home.filter(|at| Some(at.grid) == pane.grid),
@@ -899,10 +918,19 @@ impl Drawn {
             // It says it in the pane.
             Some(_) if matches!(self.body, Body::Waits(_)) => Messages::Nothing,
             Some((id, grid, count)) => {
-                let has_cursor = !is_long && (on == id || screen.mode().starts_with("cmdline"));
                 let count = if is_long { count - 1 } else { count };
                 let rows = grid.rows().iter().take(count);
                 let mut rows: Vec<&[screen::Cell]> = rows.map(Vec::as_slice).collect();
+                // A script can wait for a key and ask nothing, such as a plugin that jumps.
+                let says = rows
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .map(|cell| cell.text.as_str());
+                let is_question = self.cursor.is_some_and(|at| at.grid == id)
+                    && !is_no_message(&says.collect::<String>());
+                let is_there = on == id || is_question;
+                let has_cursor = !is_long && (is_there || screen.mode().starts_with("cmdline"));
                 if let ([row], false, false) = (&mut rows[..], has_cursor, is_long) {
                     let end = message(row);
                     let text = |cells: &[screen::Cell]| {
@@ -963,13 +991,16 @@ impl Drawn {
                 })
             })
             .collect();
+        // Also a question of a script, for which Neovim keeps the mode.
+        let asks = matches!((&self.messages, self.cursor), (Messages::Asks(sheet), Some(at)) if at.grid == sheet.grid);
         self.keys = match pane.is_current {
             // The next key ends the message, and then does its own work.
             true if is_long => Keys::To(KeysGoTo::Pane),
+            true if asks => Keys::To(KeysGoTo::CommandLine),
             true => Keys::To(screen.keys_go_to()),
             false => Keys::Other,
         };
-        self.mode = mode;
+        self.mode = if asks { Mode::Command } else { mode };
         let place = pane.grid.and_then(|grid| screen.viewport(grid));
         let place = |at: usize| place?.get(at)?.as_u64();
         self.at = place(4).zip(place(5)).map(|(row, col)| (row + 1, col + 1));
@@ -1005,13 +1036,31 @@ fn has_ring(grid: &Grid, looks: &HashMap<u64, Meaning>) -> bool {
 }
 
 /// `None`: Neovim shows none now.
-fn cursor(screen: &Screen) -> Option<At> {
+fn cursor(screen: &Screen, looks: &HashMap<u64, Meaning>) -> Option<At> {
     if screen.is_busy() || !screen.pane().is_current {
+        return None;
+    }
+    let screen::Cursor {
+        mut grid,
+        mut row,
+        col,
+    } = screen.cursor();
+    // For a question of a script (`getchar()`), Neovim names the row of the whole screen.
+    if let Some(messages) = screen.message_rows()
+        && grid == screen::WHOLE
+        && row >= messages.row
+    {
+        (grid, row) = (messages.grid, row - messages.row);
+    }
+    // While Neovim is busy, a new size puts it into the first cell, before the text.
+    let cells = screen.grid(grid).and_then(|grid| grid.rows().get(row));
+    let cell = cells.and_then(|cells| cells.get(col));
+    let look = cell.and_then(|cell| looks.get(&cell.highlight));
+    if screen.pane().grid == Some(grid) && look.is_some_and(|look| Part::is_before(look.part)) {
         return None;
     }
     let form = screen.cursor_form();
     let shape = form.and_then(|form| field(form, "cursor_shape")?.as_str());
-    let screen::Cursor { grid, row, col } = screen.cursor();
     Some(At {
         grid,
         row: u16::try_from(row).ok()?,
@@ -1132,13 +1181,23 @@ impl Sheet {
             };
             let font = theme.font;
             let width = advance(&says, font) + 2.0 * CHIP;
-            // At the end of a long line, it covers some of it.
-            let most = f32::from(self.cols) * w - width;
-            let left = x + ((col as f32 + 1.5) * w).min(most);
+            let free = 1.5 * w;
+            let wanted = col as f32 * w + free;
+            let left = wanted.min(f32::from(self.cols) * w - width);
+            let behind = row.band.unwrap_or(theme.surface);
             let says = text(says).font(font).color(rgb(theme.quiet));
-            let chip = el().center().radius(ROUND_ROW).fill(rgb(theme.selected));
-            let chip = chip.child(says).size(width, h - 4.0);
-            Some(chip.absolute(left, y + f32::from(at) * h + 2.0))
+            // The font has more room above its letters than below them.
+            let chip = el().center().pb(1.0).radius(ROUND_ROW);
+            let chip = chip.fill(rgb(look::mix(theme.ink, behind, 0.1)));
+            let chip = chip.child(says).size(width, h - 4.0).absolute(free, 2.0);
+            let all = width + free;
+            let place = el().absolute(x + left - free, y + f32::from(at) * h);
+            let place = place.size(all, h).child(chip);
+            // At the end of a long line, it covers some of it, which fades before it.
+            Some(match left < wanted {
+                true => place.fill(rgb(behind)).mask_fade_x(free / all, 0.0),
+                false => place,
+            })
         });
         let folds: Vec<El> = folds.collect();
         let cursor = cursor.filter(|c| c.grid == self.grid);
@@ -1219,6 +1278,22 @@ fn marks_number(current_line: CurrentLine) -> bool {
 }
 
 impl Row {
+    /// As it leaves the window: the cursor is in another line now. `looks`: those that it was made with.
+    fn left(&self, looks: &HashMap<u64, Meaning>, screen: &Screen, theme: &Theme) -> Row {
+        let same = self.from.chunk_by(|a, b| a.highlight == b.highlight);
+        let plain = same.map(|same| same[0].highlight);
+        let plain = plain.map(|id| (id, Meaning::of(id, screen, theme, ThisLine::Plain)));
+        let plain: HashMap<_, _> = plain.collect();
+        if !self.line.is_this && plain.iter().all(|(id, look)| looks[id] == *look) {
+            return self.clone();
+        }
+        let line = Line {
+            is_this: false,
+            ..self.line
+        };
+        Row::new(&self.from, line, None, &plain, theme)
+    }
+
     fn shape(&self, cell: (f32, f32)) -> Shape {
         (self.gutter.iter()).fold(Shape::new(), |shape, drawn| drawn.draw(shape, cell))
     }
@@ -1363,7 +1438,7 @@ mod tests {
     fn the_footer_has_the_number_of_a_match() {
         assert_eq!(found("/pub      [1/45]  ").as_deref(), Some("1 of 45"));
         assert_eq!(found("?a[0]     W [2/>99]").as_deref(), Some("2 of >99"));
-        for no in ["/a[1/b]", "see [1/45]", "/pub"] {
+        for no in ["/a[1/b]", "see [1/45]", "/pub", "/tmp/a [1/45]        "] {
             assert_eq!(found(no), None);
         }
     }
@@ -1386,7 +1461,10 @@ mod tests {
                 highlight: 0,
             };
             let from: Vec<_> = says.chars().map(cell).collect();
-            let looks = HashMap::from([(0, Meaning::of(0, &Screen::default(), &theme, false))]);
+            let looks = HashMap::from([(
+                0,
+                Meaning::of(0, &Screen::default(), &theme, ThisLine::Banded),
+            )]);
             Sheet {
                 grid: 3,
                 cols: 80,
@@ -1401,6 +1479,41 @@ mod tests {
         // It ran. Neovim leaves it there until it has a message.
         assert_eq!(shows(":w", false), None);
         assert_eq!(shows("3L written", false).as_deref(), Some("3L written"));
+    }
+
+    #[test]
+    fn a_message_shows_only_while_its_pane_has_the_keys_and_a_question_always() {
+        let theme = Theme::default();
+        let shows = Shows {
+            theme: &theme,
+            cell: (8.0, 20.0),
+            has_keys: false,
+            is_lit: true,
+            composed: "",
+            shimmer: crate::sidebar::Shimmer::Still,
+            is_calm: false,
+        };
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1000.0,
+            h: 600.0,
+        };
+        let count = |is_question, is_active| {
+            let sheet = Sheet {
+                grid: 3,
+                cols: 80,
+                rows: Vec::new(),
+            };
+            let editor = Editor::new(stream::halves().0);
+            editor.drawn.borrow_mut().messages = match is_question {
+                true => Messages::Asks(sheet),
+                false => Messages::Says(sheet),
+            };
+            editor.over(None, area, &shows, is_active).len()
+        };
+        assert_eq!([count(false, true), count(false, false)], [1, 0]);
+        assert_eq!([count(true, true), count(true, false)], [1, 1]);
     }
 
     /// A window of 4 rows with the lines 11 to 14 of a file, with the cursor in this line, and a float on the
@@ -1424,6 +1537,55 @@ mod tests {
             event("kea_pane", pane),
         ]);
         screen
+    }
+
+    /// The number and the text of the line with the cursor, in the first row, and the cursor in this column.
+    fn with_this_line(col: u64) -> Screen {
+        let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
+        let look = |id: u64, name: &str| {
+            let item = [("kind", "ui"), ("ui_name", name), ("hi_name", name)];
+            let item = item.map(|(key, value)| (key.into(), value.into()));
+            let (none, item) = (Value::Map(Vec::new()), Value::Map(item.to_vec()));
+            let info = Value::Array(vec![item]);
+            event("hl_attr_define", vec![id.into(), none.clone(), none, info])
+        };
+        let cells = |text: &str, id: u64, count: u64| {
+            Value::Array(vec![text.into(), id.into(), count.into()])
+        };
+        let cells = vec![cells("1", 1, 1), cells(" ", 1, 3), cells("x", 2, 16)];
+        let row = vec![2.into(), 0.into(), 0.into(), cells.into(), false.into()];
+        let mut screen = screen(10, true);
+        screen.redraw(&[
+            look(1, "CursorLineNr"),
+            look(2, "CursorLine"),
+            event("grid_line", row),
+            event("grid_cursor_goto", vec![2.into(), 0.into(), col.into()]),
+        ]);
+        screen
+    }
+
+    #[test]
+    fn a_cursor_before_the_text_is_not_drawn() {
+        for (col, is_there) in [(0, false), (3, false), (4, true)] {
+            let mut drawn = Drawn::default();
+            drawn.take(&with_this_line(col), &Theme::default(), None);
+            assert_eq!(drawn.cursor.is_some(), is_there, "{col}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_slides_out_is_not_the_one_with_the_cursor() {
+        let (screen, theme) = (with_this_line(4), Theme::default());
+        let mut drawn = Drawn::default();
+        drawn.take(&screen, &theme, None);
+        let Body::Text(sheet) = &drawn.body else {
+            panic!("no text")
+        };
+        let row = &sheet.rows[0];
+        let left = row.left(&drawn.looks, &screen, &theme);
+        assert_eq!((row.band, left.band), (Some(theme.selected), None));
+        assert_eq!(row.cells[2].color, theme.ink);
+        assert_ne!(left.cells[2].color, theme.ink);
     }
 
     #[test]

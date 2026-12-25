@@ -12,6 +12,17 @@ use kea_term::{Rgb, Underline};
 use super::gutter::{Part, Sign};
 use crate::theme::Theme;
 
+/// How the line with the cursor looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThisLine {
+    /// It has a band, and its number is bright.
+    Banded,
+    /// Only its number is bright, because text is selected.
+    Numbered,
+    /// As the other ones, because it slides out and the cursor is in another line now.
+    Plain,
+}
+
 /// What a group is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -44,8 +55,10 @@ pub enum Role {
     ThisMatch,
     /// The bracket that belongs to the one under the cursor.
     Pair,
-    /// Lines that stand for others, and columns that mark a width.
-    Folded,
+    /// The first line of a closed fold.
+    Fold,
+    /// Columns that mark a width, and the places of a snippet.
+    Column,
     Error,
     Warning,
     Information,
@@ -127,9 +140,8 @@ impl Look {
         self.italic == Some(true)
     }
 
-    /// The look of the highlight with this ID. 0 is plain text. `selects`: text is selected, and then the line with
-    /// the cursor has no colour of its own.
-    pub fn of(id: u64, screen: &Screen, theme: &Theme, selects: bool) -> Look {
+    /// The look of the highlight with this ID. 0 is plain text.
+    pub fn of(id: u64, screen: &Screen, theme: &Theme, this: ThisLine) -> Look {
         let Some((attributes, info)) = screen.highlight(id) else {
             return Look::default();
         };
@@ -148,7 +160,10 @@ impl Look {
                 let part = name("ui_name").and_then(part);
                 let own = field(item, "id").and_then(Value::as_u64).unwrap_or(id);
                 let look = match role {
-                    Some(Role::ThisLine) if selects => Look::default(),
+                    Some(Role::ThisLine) if this != ThisLine::Banded => Look::default(),
+                    Some(Role::ThisLineNumber) if this == ThisLine::Plain => {
+                        Role::LineNumber.look(theme)
+                    }
                     Some(role) if name("kind") != Some("terminal") => role.look(theme),
                     _ => given(own).unwrap_or_default(),
                 };
@@ -157,14 +172,31 @@ impl Look {
             }),
         };
         let has = |key| field(attributes, key).and_then(Value::as_bool) == Some(true);
+        let is_this = |item: &Value| {
+            let name = field(item, "ui_name").and_then(Value::as_str);
+            name.and_then(role) == Some(Role::ThisLine)
+        };
+        // Something else has its colour over the band, such as a diff. It is brighter there.
+        let background = look.background.map(|color| {
+            let is_lit = look.is_band && color != theme.selected;
+            match this == ThisLine::Banded && is_lit && items.iter().any(is_this) {
+                true => mix(theme.ink, color, 0.1),
+                false => color,
+            }
+        });
+        let mut underline = lines(attributes);
+        if underline.under == Underline::Single && is_only_neovims(items, screen) {
+            underline.under = Underline::None;
+        }
         Look {
-            color: match look.background {
+            background,
+            color: match background {
                 Some(behind) if matches!(look.part, None | Some(Part::Mark | Part::Folded)) => {
                     Some(readable(look.color.unwrap_or(theme.ink), behind, theme.ink))
                 }
                 _ => look.color,
             },
-            underline: lines(attributes),
+            underline,
             bold: look.bold.or(Some(has("bold"))),
             italic: look.italic.or(Some(has("italic"))),
             is_veil: field(attributes, "blend").and_then(Value::as_u64) > Some(0),
@@ -188,6 +220,21 @@ impl Look {
             ..self
         }
     }
+}
+
+/// In a diff, Neovim draws a line under the row with the cursor, as a highlight without a name. Kea has a band there.
+/// `false`: a group has a line of its own too, such as that of a diagnostic, or there is none of Neovim's.
+fn is_only_neovims(items: &[Value], screen: &Screen) -> bool {
+    let has_name = |item: &&Value| {
+        let name = |key| field(item, key).and_then(Value::as_str).unwrap_or_default();
+        !(name("ui_name").is_empty() && name("hi_name").is_empty())
+    };
+    let is_under = |item: &Value| {
+        let own = field(item, "id").and_then(Value::as_u64);
+        let own = own.and_then(|id| screen.highlight(id));
+        own.is_some_and(|(own, _)| lines(own).under == Underline::Single)
+    };
+    !items.iter().all(|item| has_name(&item)) && !items.iter().filter(has_name).any(is_under)
 }
 
 /// The lines come from Neovim: a group says there which kind it has.
@@ -346,7 +393,9 @@ impl Role {
                 bold: Some(true),
                 ..tint(theme.active, 0.35)
             },
-            Role::Folded => Look {
+            // Its chip and its chevron say it. With a band, many of them are one block of colour.
+            Role::Fold => text(theme.quiet),
+            Role::Column => Look {
                 is_band: true,
                 background: Some(mix(theme.selected, theme.surface, 0.5)),
                 ..text(theme.quiet)
@@ -444,12 +493,13 @@ fn known(name: &str) -> Option<Role> {
             Role::Same
         }
         "LspInlayHint" | "LspCodeLens" | "LspCodeLensSeparator" | "ComplMatchIns" => Role::Comment,
-        "SnippetTabstop" | "SnippetTabstopActive" => Role::Folded,
+        "SnippetTabstop" | "SnippetTabstopActive" => Role::Column,
         "Visual" | "VisualNOS" => Role::Selection,
         "Search" | "Substitute" => Role::Match,
         "IncSearch" | "CurSearch" => Role::ThisMatch,
         "MatchParen" => Role::Pair,
-        "Folded" | "ColorColumn" | "CursorColumn" => Role::Folded,
+        "Folded" => Role::Fold,
+        "ColorColumn" | "CursorColumn" => Role::Column,
         "Error" | "ErrorMsg" | "StderrMsg" | "@comment.error" => Role::Error,
         "Todo" | "WarningMsg" | "@comment.warning" | "@comment.todo" => Role::Warning,
         "@comment.note" => Role::Information,
@@ -534,7 +584,7 @@ mod tests {
         ]);
         let mut screen = Screen::default();
         screen.redraw(&[define]);
-        Look::of(1, &screen, theme, false)
+        Look::of(1, &screen, theme, ThisLine::Banded)
     }
 
     #[test]
@@ -556,6 +606,24 @@ mod tests {
         ] {
             assert_eq!(role(name), is, "{name}");
         }
+    }
+
+    #[test]
+    fn the_line_with_the_cursor_is_a_brighter_band_in_a_diff_and_not_a_line_under_it() {
+        let theme = Theme::default();
+        let under = [("underline", Value::from(true))];
+        let diff = ("ui_name", "DiffAdd");
+        let other = look(&[diff], &[], &theme);
+        let this = look(
+            &[("ui_name", "CursorLine"), diff, ("ui_name", "")],
+            &under,
+            &theme,
+        );
+        assert_eq!(this.underline.under, Underline::None);
+        assert!(this.is_band && this.background != other.background);
+        // A line of a group stays.
+        let link = look(&[("ui_name", "CursorLine"), diff], &under, &theme);
+        assert_eq!(link.underline.under, Underline::Single);
     }
 
     #[test]
@@ -622,7 +690,7 @@ mod tests {
             "DiffText",
             "LspReferenceText",
             "PmenuSel",
-            "Folded",
+            "ColorColumn",
         ];
         for word in words {
             for behind in behind {

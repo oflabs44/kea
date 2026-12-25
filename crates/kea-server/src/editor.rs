@@ -1007,12 +1007,13 @@ impl Editor {
             (Err(refusal), _) => return Err(refusal),
         };
         // A long message goes with the next key, as a short one does (`editor.lua`). Neovim would take some keys for
-        // the message alone, such as `j`.
+        // the message alone, such as `j`, and every click and wheel.
         let is_for_it = match &typed {
             Typed::Keys(names) => (names.first())
                 .is_some_and(|name| !["enter", "escape", "space"].contains(&name.as_str())),
             Typed::Text { .. } => true,
-            Typed::Mouse(_) | Typed::Room(_) => false,
+            Typed::Mouse(mouse) => mouse.action == "press" || mouse.button == "wheel",
+            Typed::Room(_) => false,
         };
         if is_for_it && nvim.shows_long_message().await.or_else(refused)? {
             feed.keys("<CR>");

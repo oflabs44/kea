@@ -27,7 +27,7 @@ pub enum Part {
 
 impl Part {
     /// Whether it is before the text.
-    fn is_before(part: Option<Part>) -> bool {
+    pub fn is_before(part: Option<Part>) -> bool {
         matches!(part, Some(Part::Sign | Part::Number | Part::Fold))
     }
 }
@@ -216,11 +216,11 @@ impl Drawn {
                 diagnostic(shape, mark, corner, size, color)
             }
             What::Git(Change::Added | Change::Changed) => {
-                shape.rect([(x + w / 2.0 - 1.5).round(), 0.0, 3.0, h], color)
+                shape.rect([(x + w / 2.0).round() - 3.0, 0.0, 2.0, h], color)
             }
             // Between this line and the next one, where the others were.
             What::Git(Change::Removed) => {
-                let (x, a) = ((x + w / 2.0 - 1.5).round(), 5.0);
+                let (x, a) = ((x + w / 2.0).round() - 3.0, 4.0);
                 shape.fill([[x, h - 2.0 * a], [x + a, h - a], [x, h]], color)
             }
             What::Closed | What::Open => {
