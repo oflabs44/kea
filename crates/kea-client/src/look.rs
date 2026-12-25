@@ -338,9 +338,18 @@ impl Setting {
                     .max()
                 {
                     Some(end) => below(text, end, &format!("{key} = {value}")),
-                    None => (0..0, format!("{key} = {value}\n")),
+                    None => {
+                        // A mark of Windows comes before everything.
+                        let start = text.len() - text.trim_start_matches('\u{feff}').len();
+                        (start..start, format!("{key} = {value}\n"))
+                    }
                 }
             }
+        };
+        // The value itself has no line end.
+        let new = match text.contains("\r\n") {
+            true => new.replace('\n', "\r\n"),
+            false => new,
         };
         Ok([&text[..at.start], &new, &text[at.end..]].concat())
     }

@@ -187,7 +187,7 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
     fs::create_dir_all(&folder).unwrap();
     fs::write(&mine, "# Mine.\n[env]\nKEY = 'xyzzy'\n").unwrap();
     std::os::unix::fs::symlink(&mine, &file).unwrap();
-    let kea = |args: &[&str]| {
+    let kea = &|args: &[&str]| {
         let out = home.kea(args);
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (out.status.code(), text(out.stdout), text(out.stderr))
@@ -207,6 +207,34 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
     let (code, _, why) = kea(&["settings", "get", "font.sise"]);
     assert!(code == Some(2) && why.contains("font.sise"), "{why}");
     assert_eq!(fs::read_to_string(&mine).unwrap(), changed);
+
+    // Agents can do it at the same time, and none loses what another one wrote.
+    std::thread::scope(|all| {
+        for set in [
+            ["cursor.blink", "true"],
+            ["line_height", "1.5"],
+            ["scroll.smooth", "false"],
+        ] {
+            all.spawn(move || assert_eq!(kea(&["settings", "set", set[0], set[1]]).0, Some(0)));
+        }
+    });
+    let all = fs::read_to_string(&mine).unwrap();
+    for wrote in ["blink = true", "line_height = 1.5", "smooth = false"] {
+        assert!(all.contains(wrote), "{all}");
+    }
+
+    // Under a table without a header, the new line would be the 'line_height' of the editor.
+    let refuses = |name: &str| {
+        let (code, _, why) = kea(&["settings", "set", name, "2"]);
+        assert_eq!(code, Some(1), "{why}");
+    };
+    fs::write(&mine, "terminal = {}\n").unwrap();
+    refuses("terminal.line_height");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "terminal = {}\n");
+    // A link to nothing stays.
+    fs::remove_file(&mine).unwrap();
+    refuses("line_height");
+    assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
 }
 
 /// Two servers on one machine, each with a build of its own, and one of them is reached as another

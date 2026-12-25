@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
-use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use kea_protocol::text::{Environment, Text};
@@ -74,43 +74,74 @@ impl Settings {
 
     /// Writes one setting into the file, and leaves all else in it as it is. A file that is wrong stays as it is.
     pub fn set(profile: &Profile, setting: &Setting, word: &str) -> Result<(), String> {
-        let new = of_file(profile, |text| {
-            Settings::read(text, profile)?;
-            let new = setting.put(text, word)?;
-            Settings::read(&new, profile).map_err(|_| {
-                let name = setting.name;
-                format!(
-                    "there is no place for one more line in its table. Write {name} there yourself"
-                )
-            })?;
-            Ok(new)
-        })?;
         let path = profile.settings()?;
-        write(&path, &new).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        let named = |why: String| format!("{}: {why}", path.display());
+        let failed = |e: io::Error| format!("cannot write {}: {e}", path.display());
+        let file = place(&path).map_err(failed)?;
+        // One after the other: agents can do this at the same time. The file itself is a new one each time.
+        let folder = File::open(file.parent().unwrap_or(&file)).map_err(failed)?;
+        folder.lock().map_err(failed)?;
+
+        let old = text_of(&file).map_err(failed)?;
+        let was = Settings::read(&old, profile).map_err(named)?;
+        let new = setting.put(&old, word).map_err(named)?;
+        // In a table without a header of its own, the new line can be wrong, or be another setting.
+        let is_right = |is: Settings| {
+            let mut others = look::ALL.iter().filter(|other| other.name != setting.name);
+            others.all(|other| other.of(&is) == other.of(&was))
+        };
+        if !Settings::read(&new, profile).is_ok_and(is_right) {
+            let name = setting.name;
+            return Err(named(format!(
+                "there is no place for one more line in its table. Write {name} there yourself"
+            )));
+        }
+        write(&file, &old, &new).map_err(failed)
+    }
+}
+
+/// Where the file is, or will be. A link stays one: the file can be in a folder with others of the person.
+fn place(path: &Path) -> io::Result<PathBuf> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    match fs::canonicalize(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => match path.is_symlink() {
+            true => Err(io::Error::other("it is a link to a file that is not there")),
+            false => Ok(path.to_owned()),
+        },
+        file => file,
     }
 }
 
 /// The new text takes the place of the old one at once, so nobody reads a half of it and none is lost.
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    // A link stays one: the file can be in a folder with others of the person.
-    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+fn write(path: &Path, old: &str, text: &str) -> io::Result<()> {
     let new = path.with_extension(format!("toml.{}", std::process::id()));
-    let mut file = fs::File::create_new(&new)?;
+    let mut file = File::create_new(&new)?;
     let written = (|| {
         if let Ok(old) = fs::metadata(path) {
             file.set_permissions(old.permissions())?;
         }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
+        // An editor does not wait for this.
+        if text_of(path)? != old {
+            return Err(io::Error::other("it changed just now. Try again"));
+        }
         fs::rename(&new, path)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&new);
     }
     written
+}
+
+/// A file that is not there is an empty one.
+fn text_of(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        text => text,
+    }
 }
 
 /// Variables by their names. Kea does not know what they are for.
@@ -147,17 +178,13 @@ pub fn machines(profile: &Profile) -> Result<Vec<Machine>, String> {
     of_file(profile, |text| read(text, profile, &known))
 }
 
-/// An error names the file. One that is not there is an empty one.
+/// An error names the file.
 fn of_file<T>(
     profile: &Profile,
     read: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, String> {
     let path = profile.settings()?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
+    let text = text_of(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     read(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
@@ -477,6 +504,15 @@ mod tests {
         assert_eq!(
             set(&first, "current_line", "line"),
             format!("line_height = 1.5\ncurrent_line = \"line\"\n{mine}")
+        );
+        // The line ends of Windows, and the mark that some of its editors write first.
+        assert_eq!(
+            set("\u{feff}[font]\r\n", "font.size", "14"),
+            "\u{feff}[font]\r\nsize = 14\r\n"
+        );
+        assert_eq!(
+            set("\u{feff}[font]\r\n", "line_height", "1.5"),
+            "\u{feff}line_height = 1.5\r\n[font]\r\n"
         );
         assert_eq!(set("[font]", "font.size", "14"), "[font]\nsize = 14\n");
         assert_eq!(set("", "font.size", "14"), "[font]\nsize = 14\n");
