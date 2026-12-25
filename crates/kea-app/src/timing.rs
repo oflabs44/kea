@@ -5,6 +5,8 @@
 //!   screen, or 0 when it does not say. `came`: the first output after the key was here. In a quiet pane, that is
 //!   the answer.
 //! - `frame <time>`: a frame was drawn, that long after the start.
+//! - `place <time> <points>`: the text of the active pane was drawn at another place, by the wheel or the trackpad.
+//!   In points from where it was at the start, down is more.
 //! - `gap <start> <length> ...`: in the first seconds, no frame was drawn for that long. Then the longest
 //!   wait for a drawable, the longest try to draw, and the tries that drew nothing with Rune's reason.
 //!   Short waits and no such try: nothing asked for a frame.
@@ -79,6 +81,7 @@ thread_local! {
     static GOT: Cell<u32> = const { Cell::new(0) };
     /// The `drawn` of each key, in microseconds.
     static TIMES: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
+    static PLACE: Cell<f64> = const { Cell::new(0.0) };
     static LAST_FRAME: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     static ANSWER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The frames that were drawn for a key and are not on the screen yet.
@@ -129,6 +132,11 @@ pub fn watch(app: App<Window>) -> App<Window> {
     .on_frame_drawn(move |runtime| {
         if let Some((_, at)) = LAST_FRAME.get() {
             drawn(start, at, runtime.window_viewport());
+        }
+        if let (Some(place), Some((_, at))) = (runtime.state.place(), LAST_FRAME.get())
+            && PLACE.replace(place) != place
+        {
+            println!("place {} {place:.2}", (at - start).as_micros());
         }
         let answer = runtime.state.first();
         if ANSWER.replace(answer.clone()) != answer

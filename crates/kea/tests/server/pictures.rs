@@ -461,13 +461,14 @@ fn a_click_and_a_wheel_reach_the_window_under_them() {
                     .await;
             }
 
-            // The wheel scrolls the pane under it, and the keys stay where they were.
+            // The wheel scrolls the pane under it, by the one row that the window asks for, and the keys stay where they
+            // were.
             other.settle().await;
             let below = other.screen().pane().grid.unwrap();
             other.mouse("wheel", "down", below, 3, 3).await;
             let scrolled = |screen: &Screen| {
                 let first = &screen.grid(below).unwrap().text()[0];
-                !first.ends_with(" line 1")
+                first.ends_with(" line 2")
             };
             other.until("it scrolled", scrolled).await;
             assert!(!other.screen().pane().is_current);

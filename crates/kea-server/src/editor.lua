@@ -667,6 +667,8 @@ end
 local function begin()
   -- The footer has the mode and what is recorded.
   vim.o.showmode = false
+  -- One row or column for each event of the wheel: the window asks for each one when the text needs it.
+  vim.o.mousescroll = 'ver:1,hor:1'
   vim.opt.shortmess:append('q')
   keep_names()
   no_text()

@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use kea_client::Size;
 use kea_term::{Cell, CursorShape, Rgb, View, WheelTo};
-use rune::{El, GridRow, Shape, TextStyle, el, grid, text};
+use rune::{El, GridRow, Shape, TextStyle, WheelEvent, el, grid, text};
 
 use crate::draw::{self, Cursor, Look, rgb};
+use crate::glide::{Glide, NOTCH, Step};
 use crate::layout::ROOM;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Tell};
@@ -24,7 +25,7 @@ pub struct Terminal {
     size: Option<Size>,
     /// As its program reported it, or empty.
     folder: String,
-    /// The part of a row that the wheel moved and that did not scroll yet.
+    /// The part of an arrow key that the wheel moved and that was not sent yet.
     wheel: f32,
     drawn: RefCell<Drawn>,
     bar: ScrollBar,
@@ -38,8 +39,10 @@ struct Drawn {
     background: Rgb,
     cursor: Option<kea_term::Cursor>,
     rows: Vec<Row>,
+    glide: Glide<Row>,
 }
 
+#[derive(Clone)]
 struct Row {
     cells: Vec<Cell>,
     /// Rune does not shape a row again while it is the same one.
@@ -82,8 +85,13 @@ impl Terminal {
         }
         let new = (shown.contact.clone(), shown.trouble.clone());
         self.folder = shown.screen.folder().unwrap_or_default();
-        let copied = (shown.picture()).and_then(|view| copy(view, self.drawn.get_mut()));
+        let drawn = self.drawn.get_mut();
+        let size = drawn.size;
+        let copied = (shown.picture()).and_then(|view| copy(view, drawn));
         drop(shown);
+        if drawn.size != size {
+            drawn.glide.land();
+        }
         if let Err(e) = copied {
             self.pane.tell(Tell::Failed(e.to_string()));
         }
@@ -134,6 +142,7 @@ impl Terminal {
         let mut shown = self.pane.shown();
         // One types at the end, so it has to show.
         shown.is_new |= shown.screen.scroll_to_end().is_ok();
+        self.drawn.get_mut().glide.land();
         shown.trouble = None;
         drop(shown);
         // Another client can have given the pane its size. Who types gets it back.
@@ -147,28 +156,32 @@ impl Terminal {
         self.pane.tell(Tell::Input(input));
     }
 
-    /// Scrolls by so many rows. Down is more than 0. False: not by a whole row yet.
-    pub fn scroll(&mut self, rows: f32, is_showing: bool) -> bool {
-        self.wheel += rows;
-        let rows = self.wheel.trunc();
-        self.wheel -= rows;
-        if rows == 0.0 {
-            return false;
-        }
-        let mut shown = self.pane.shown();
-        match shown.screen.wheel_to() {
-            // Down moves the rows down, so older ones come.
+    /// The wheel or the trackpad over the pane. `height`: of a row.
+    pub fn wheel(
+        &mut self,
+        event: &WheelEvent,
+        height: f32,
+        is_calm: bool,
+        is_showing: bool,
+        now: f64,
+    ) -> Step {
+        let to = self.pane.shown().screen.wheel_to();
+        match to {
             Ok(WheelTo::Rows) => {
-                shown.is_new |= shown.screen.scroll(-rows as isize).is_ok();
-                if let Ok([before, shown, all]) = shown.screen.place() {
-                    self.bar.moved(Part { before, shown, all });
-                }
+                let glide = &mut self.drawn.get_mut().glide;
+                glide.moved(event, height, is_calm, now);
+                return self.look(now);
             }
             Ok(WheelTo::Arrows) => {
-                drop(shown);
+                let ticks = event.ticks.filter(|_| !event.precise);
+                self.wheel += ticks.map_or(event.dy / height, |ticks| ticks * NOTCH);
+                let rows = self.wheel.trunc();
+                self.wheel -= rows;
                 let name = if rows > 0.0 { "up" } else { "down" };
                 let count = (rows.abs() as usize).min(MOST_ARROWS);
-                if let Ok(key) = name.parse::<kea_term::Key>() {
+                if count > 0
+                    && let Ok(key) = name.parse::<kea_term::Key>()
+                {
                     self.input(
                         Box::new(move |screen| screen.press(&vec![key; count])),
                         is_showing,
@@ -178,7 +191,79 @@ impl Terminal {
             // Programs do not get the mouse yet.
             Ok(WheelTo::Mouse) | Err(_) => {}
         }
-        true
+        Step::default()
+    }
+
+    /// Moves the text on, for this frame.
+    pub fn look(&mut self, now: f64) -> Step {
+        if self.drawn.get_mut().glide.rests() {
+            return Step::default();
+        }
+        let before = self.scroll(now);
+        let mut step = self.drawn.get_mut().glide.step(now);
+        // At the end of a gesture, the nearest row can be the one before.
+        let after = self.scroll(now);
+        step.changed |= before || after;
+        self.bar.shift(-self.drawn.get_mut().glide.behind());
+        step
+    }
+
+    /// Shows the rows that the text needs next. They are all here, so this is at once. False: it has them.
+    fn scroll(&mut self, now: f64) -> bool {
+        let drawn = self.drawn.get_mut();
+        let rows = drawn.glide.asks(now);
+        if rows == 0 {
+            return false;
+        }
+        let mut shown = self.pane.shown();
+        // The rows that go out as they are now, with what the program wrote since the last frame.
+        let fresh = (shown.picture()).and_then(|view| copy(view, drawn));
+        let before = shown.screen.place();
+        let moved = shown.screen.scroll(rows as isize);
+        let (Ok(()), Ok([from, ..]), Ok(()), Ok([to, visible, all])) =
+            (fresh, before, moved, shown.screen.place())
+        else {
+            drawn.glide.ended(now);
+            return false;
+        };
+        let lines = to as i64 - from as i64;
+        let count = lines.unsigned_abs() as usize;
+        let all_rows = drawn.rows.len();
+        let out = match lines > 0 {
+            true => 0..count.min(all_rows),
+            false => all_rows - count.min(all_rows)..all_rows,
+        };
+        let out = drawn.rows[out].to_vec();
+        let copied = (shown.picture()).and_then(|view| copy(view, drawn));
+        drop(shown);
+        if let Err(e) = copied {
+            self.pane.tell(Tell::Failed(e.to_string()));
+        }
+        if lines != 0 {
+            drawn.glide.scrolled(lines, out, now);
+            let part = Part {
+                before: to,
+                shown: visible,
+                all,
+            };
+            let height = drawn.glide.height() * all_rows as f32;
+            self.bar.moved(part, height, -drawn.glide.behind());
+        }
+        if lines != rows {
+            drawn.glide.ended(now);
+        }
+        lines != 0
+    }
+
+    /// What is left of a gesture ends.
+    pub fn stop(&mut self) {
+        self.drawn.get_mut().glide.land();
+    }
+
+    /// How far the text went, in points.
+    #[cfg(feature = "timing")]
+    pub fn place(&self) -> f64 {
+        self.drawn.borrow().glide.place()
     }
 
     /// The colour behind the rows, which a program can choose.
@@ -190,6 +275,7 @@ impl Terminal {
     pub fn view(&self, shows: &Shows) -> El {
         let theme = shows.theme;
         let mut drawn = self.drawn.borrow_mut();
+        let drawn = &mut *drawn;
         let look = Look {
             font: theme.mono,
             cell: shows.cell,
@@ -200,16 +286,24 @@ impl Terminal {
         let (cols, _) = drawn.size;
         let is_full = shows.has_keys;
         let is_lit = shows.is_lit || !shows.has_keys;
-        let rows = (drawn.rows.iter_mut().zip(0..)).map(|(row, y)| {
-            let cursor = cursor.filter(|c| c.row == y && is_lit).map(|c| Cursor {
-                col: c.col,
-                shape: if is_full {
-                    c.shape
-                } else {
-                    CursorShape::Hollow
-                },
-                color: c.color.unwrap_or(theme.cursor),
-            });
+        let height = drawn.rows.len() as f32 * h;
+        let offset = drawn.glide.offset();
+        let (first, above, below) = drawn.glide.around();
+        // The cursor counts from the first row of the grid.
+        let from = above.len() as u16;
+        let rows = above.iter_mut().chain(&mut drawn.rows).chain(below);
+        let rows = rows.zip(0u16..).map(|(row, y)| {
+            let cursor = cursor
+                .filter(|c| c.row + from == y && is_lit)
+                .map(|c| Cursor {
+                    col: c.col,
+                    shape: if is_full {
+                        c.shape
+                    } else {
+                        CursorShape::Hollow
+                    },
+                    color: c.color.unwrap_or(theme.cursor),
+                });
             match &row.drawn {
                 Some((before, drawn)) if *before == cursor => drawn.clone(),
                 _ => {
@@ -220,19 +314,26 @@ impl Terminal {
             }
         });
         let mut cells = grid(cols, w, h, rows.collect()).color(rgb(theme.ink));
-        let height = drawn.rows.len() as f32 * h;
         let [top, _, _, left] = ROOM;
+        let y = (first - i64::from(from)) as f32 * h;
         let mut composed = None;
         if let Some(c) = cursor.filter(|_| shows.has_keys) {
             // The window of the input method goes there.
-            cells = cells.grid_caret(c.col, c.row).ime_cursor();
+            cells = cells.grid_caret(c.col, c.row + from).ime_cursor();
             composed = unfinished(shows, look.font, (c.col, c.row), (left, top));
         }
         el().w_full()
             .h_full()
-            .child(cells.absolute(left, top))
+            .child(
+                el().absolute(0.0, top).w_full().h(height).clip_y().child(
+                    el().w_full()
+                        .h_full()
+                        .live_offset(offset)
+                        .child(cells.absolute(left, y)),
+                ),
+            )
             .children(composed)
-            .child((self.bar).view(top, height, shows.is_calm, theme))
+            .child((self.bar).view(top, shows.is_calm, theme))
     }
 
     /// What the first cell shows.
