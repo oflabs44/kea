@@ -141,6 +141,57 @@ impl Sign {
     }
 }
 
+/// Whether the files that some panes show are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Files {
+    /// They show none.
+    None,
+    Saved,
+    /// At least one has text that would be lost.
+    Unsaved,
+}
+
+/// The dot for [`Files::Unsaved`], and the space before it.
+const UNSAVED: (f32, f32) = (6.0, 8.0);
+
+impl Files {
+    pub fn of<'a>(panes: impl IntoIterator<Item = &'a Content>) -> Files {
+        panes
+            .into_iter()
+            .fold(Files::None, |all, content| match content {
+                Content::Editor(editor) if editor.unsaved => Files::Unsaved,
+                Content::Editor(_) if all == Files::None => Files::Saved,
+                _ => all,
+            })
+    }
+
+    /// The room that it takes after a name.
+    pub fn width(self) -> f32 {
+        match self {
+            Files::None => 0.0,
+            Files::Saved | Files::Unsaved => UNSAVED.0 + UNSAVED.1,
+        }
+    }
+
+    /// What stands after the name. A saved file has the room too, so that the name does not move with a dot.
+    pub fn view(self, theme: &Theme) -> Option<El> {
+        let (size, before) = UNSAVED;
+        let room = el().size(size, size).ml(before);
+        match self {
+            Files::None => None,
+            Files::Saved => Some(room),
+            Files::Unsaved => Some(room.radius(size / 2.0).fill(rgb(theme.quiet))),
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Files::None | Files::Saved => "",
+            Files::Unsaved => ", not saved",
+        }
+    }
+}
+
 pub const DOT: f32 = 8.0;
 
 /// At the right end of the row of an agent that needs a person, is done, or has failed.

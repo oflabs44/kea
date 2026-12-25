@@ -20,7 +20,7 @@ use rune::{
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use crate::agent::{self, Sign};
+use crate::agent::{self, Files, Sign};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
@@ -1805,6 +1805,7 @@ impl Window {
             false => (theme.font, theme.quiet),
         };
         let left = title_left(buttons);
+        let files = Files::of([&pane.content]);
         let name = match status {
             Some(ProgramStatus::Working) => {
                 // Between the sign and what is right of the name.
@@ -1817,6 +1818,7 @@ impl Window {
         let bar = bar(buttons, theme)
             .child(sign)
             .child(name.ml(8.0))
+            .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
             .child(close);

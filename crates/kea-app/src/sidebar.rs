@@ -14,7 +14,7 @@ use rune::{
     spacer, text,
 };
 
-use crate::agent::{self, Sign, word};
+use crate::agent::{self, Files, Sign, word};
 use crate::draw::rgb;
 use crate::footer::short;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
@@ -164,6 +164,8 @@ pub struct Row<'a> {
     pub is_current: bool,
     /// Of the agent in it that matters most. An open project has none, because its tabs say it.
     pub status: Option<ProgramStatus>,
+    /// Of all panes in it. An open project has none, as above.
+    pub files: Files,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
@@ -204,6 +206,7 @@ fn rows<'a>(
                     &project.hidden,
                 )
                 .map(|agent| agent.reported.status),
+                files: files(project.tabs.iter().map(|tab| &tab.layout), &project.hidden),
             });
             continue;
         }
@@ -213,6 +216,7 @@ fn rows<'a>(
             sign: None,
             is_current: false,
             status: None,
+            files: Files::None,
         });
         rows.extend(project.tabs.iter().map(|tab| {
             let agent = most(work, [&tab.layout], &[]);
@@ -223,6 +227,7 @@ fn rows<'a>(
                     .map(|pane| Sign::of(&pane.content, agent.map(|agent| &agent.reported))),
                 is_current: Some(machine.on(tab.id)) == shown,
                 status: agent.map(|agent| agent.reported.status),
+                files: files([&tab.layout], &[]),
             }
         }));
         if !project.hidden.is_empty() {
@@ -233,10 +238,23 @@ fn rows<'a>(
                 sign: None,
                 is_current: false,
                 status: agent.map(|agent| agent.reported.status),
+                files: files([], &project.hidden),
             });
         }
     }
     rows
+}
+
+fn files<'a>(tabs: impl IntoIterator<Item = &'a Layout>, hidden: &'a [HiddenPane]) -> Files {
+    let tabs = tabs
+        .into_iter()
+        .flat_map(|layout| place(layout, Rect::default()).panes);
+    let hidden = hidden.iter().map(|hidden| &hidden.pane);
+    Files::of(
+        tabs.map(|(pane, _)| pane)
+            .chain(hidden)
+            .map(|pane| &pane.content),
+    )
 }
 
 /// Its own name, or what runs in it.
@@ -384,7 +402,14 @@ impl Sidebar<'_> {
         let sections = self.sections.iter().map(|section| {
             let rows = section.rows.iter().map(|row| {
                 let status = row.status.map(word);
-                (row.is, &row.name, row.sign, row.is_current, status)
+                (
+                    row.is,
+                    &row.name,
+                    row.sign,
+                    row.is_current,
+                    status,
+                    row.files,
+                )
             });
             let rows: Vec<_> = rows.collect();
             let is_old = section.is_old;
@@ -566,7 +591,7 @@ impl Row<'_> {
             None => self.name.to_string(),
         };
         let line = row()
-            .label(label)
+            .label(label + self.files.word())
             .w_full()
             .h(self.is.height())
             .items_center()
@@ -607,8 +632,11 @@ impl Row<'_> {
                 .on_press(move |s: &mut Window| s.find(Lists::Hidden(id))),
         };
         let dot = self.status.and_then(|status| agent::dot(status, theme));
+        // Without the gap of the row between them.
+        let name = row().grow(1.0).min_w(0.0).items_center();
+        let name = name.child(self.name(theme, shimmer));
         line.pr(AFTER)
-            .child(self.name(theme, shimmer).grow(1.0))
+            .child(name.children(self.files.view(theme)))
             .children(dot)
     }
 
@@ -621,7 +649,7 @@ impl Row<'_> {
             Is::Open(_) | Is::Folded(_) => (PROJECT, theme.font, theme.quiet),
         };
         if self.status == Some(ProgramStatus::Working) {
-            let room = WIDTH - LINE - before - AFTER;
+            let room = WIDTH - LINE - before - AFTER - self.files.width();
             return shimmer.over(&self.name, font, theme.ink, room);
         }
         named(&self.name, font, color).group_color(rgb(theme.ink))
