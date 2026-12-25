@@ -1,6 +1,7 @@
 //! The commands of the server itself.
 
 use std::ffi::OsString;
+use std::io;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
 };
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, shell};
+use crate::{editor, ending, engine, environment, file, servers, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -128,6 +129,7 @@ pub fn all() -> Registry {
         "Print the text of an editor as it is now, also what is not saved",
         editor_read,
     );
+    servers::add(&mut all);
     all.add_work(
         "pane.send",
         "Paste text into a terminal or an editor, as if somebody did it there. `--enter` presses Enter after it. \
@@ -989,11 +991,21 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
         let why = "the lines count from 1, and `last` is not before `first`";
         return refuse(Reason::InvalidParams, why);
     }
+    let mut notices = Vec::new();
     let read = match (args.pane, args.file) {
         (Some(_), Some(_)) => {
             return refuse(Reason::InvalidParams, "give a pane or a file, and not both");
         }
-        (None, Some(file)) => read_file(&core, file, first, args.last).await?,
+        (None, Some(file)) => {
+            let (read, busy) = read_file(&core, file, first, args.last).await?;
+            if busy {
+                notices.push(
+                    "another editor did not answer. It can have this file too, with newer text that is not saved"
+                        .to_owned(),
+                );
+            }
+            read
+        }
         (pane, None) => {
             let Some(pane) = pane.or_else(|| seen(&core)) else {
                 return refuse(Reason::NoEditor, NONE_SEEN);
@@ -1007,7 +1019,6 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
         let why = format!("the text has only {} lines", read.lines);
         return refuse(Reason::InvalidParams, why);
     }
-    let mut notices = Vec::new();
     if read.cut {
         notices.push(format!(
             "cut here: the text goes on after line {}, and has {} lines. '--first' and '--last' choose others",
@@ -1031,16 +1042,14 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
 }
 
 /// Any Neovim can have loaded a file, also without a pane. Two can have it: then the one with text that is
-/// not saved has more to say.
+/// not saved has more to say. Also gives whether one did not answer.
 async fn read_file(
     core: &Core,
     file: Text,
     first: u64,
     last: Option<u64>,
-) -> Result<Passage, Refusal> {
-    let mut names = vec![file.clone()];
-    let real = real_path(&PathBuf::from(OsString::from(file))).await;
-    names.extend(real.map(|real| Text::from(real.into_os_string())));
+) -> Result<(Passage, bool), Refusal> {
+    let names = names_of(file.clone()).await;
     let mut asked = JoinSet::new();
     for editor in core.editors() {
         let names = names.clone();
@@ -1055,14 +1064,35 @@ async fn read_file(
         }
     }
     match (found, trouble) {
-        (Some(read), _) => Ok(read),
+        (Some(read), trouble) => Ok((read, trouble.is_some())),
         // That one can have it.
         (None, Some(refusal)) => Err(refusal),
-        (None, None) => refuse(
-            Reason::NoEditor,
-            "no editor has this file open, so all of it is on the disk: read it there",
-        ),
+        (None, None) => Err(not_open(&file).await),
     }
+}
+
+/// A file by the name that somebody gave, and by its real one.
+pub async fn names_of(file: Text) -> Vec<Text> {
+    let mut names = vec![file.clone()];
+    let real = real_path(&PathBuf::from(OsString::from(file))).await;
+    names.extend(real.map(|real| Text::from(real.into_os_string())));
+    names
+}
+
+/// Why a file that no editor has cannot be asked for.
+pub async fn not_open(file: &Text) -> Refusal {
+    let path = PathBuf::from(OsString::from(file.clone()));
+    let asked = tokio::task::spawn_blocking(move || std::fs::metadata(path));
+    let why = match timeout(REAL_PATH, asked).await {
+        Ok(Ok(Ok(found))) if found.is_dir() => "this is a folder, and no file",
+        Ok(Ok(Err(error))) if error.kind() == io::ErrorKind::NotFound => {
+            "there is no such file, and no editor has one with this name"
+        }
+        _ => {
+            "no editor has this file open, so all of it is on the disk: read it there, or open it with 'kea edit'"
+        }
+    };
+    Refusal::new(Reason::NoEditor, why)
 }
 
 async fn the_editor_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, editor::Editor), Refusal> {
