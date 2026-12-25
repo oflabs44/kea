@@ -40,8 +40,9 @@ use crate::pick::{self, Pick};
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
 };
+use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, servers, shell};
+use crate::{editor, ending, engine, environment, file, servers, setup, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -169,6 +170,19 @@ pub fn all() -> Registry {
         "editor.messages",
         "Print what an editor said: the list of `:messages`, the newest at the end",
         editor_messages,
+    );
+    all.add_work(
+        "editor.setup",
+        "Open the setup of Kea's Neovim, its `init.lua`, in an editor: in one that the tab has for it, or else beside \
+         the pane. `editor restart` makes a change count",
+        editor_setup,
+    );
+    all.add_work(
+        "editor.restart",
+        "Restart the Neovim of a pane, or every one without a pane, so that a change of its setup counts. The panes, \
+         files, and cursors come back. With text that is not saved, or in the middle of a command or a question, it \
+         is refused and nothing restarts",
+        editor_restart,
     );
     all.add_work(
         "pane.send",
@@ -878,7 +892,14 @@ async fn ended(core: &Core, pane: &PaneRef) -> Result<Exit, Refusal> {
     };
     let (_, waits_for) = core.look(look)?;
     let decided = |model: &Model| match look(model) {
-        Ok((Life::Starting | Life::Running { .. } | Life::Ending, _)) => None,
+        Ok((
+            Life::Starting
+            | Life::Running { .. }
+            | Life::Ending
+            | Life::Restarting { .. }
+            | Life::StartingAgain,
+            _,
+        )) => None,
         Ok((Life::Ended(exit), _)) => Some(Ok(exit)),
         Ok((Life::Lost, _)) => {
             let why = "the worker of this program is gone, so nobody knows how it ended";
@@ -922,7 +943,10 @@ pub fn is_possible_room(room: EditorRoom) -> bool {
 fn is_starting(content: &Content) -> bool {
     match content {
         Content::Terminal(terminal) => terminal.state == Life::Starting,
-        Content::Editor(editor) => editor.state == Life::Starting,
+        Content::Editor(editor) => match editor.state {
+            Life::Starting | Life::Restarting { .. } | Life::StartingAgain => true,
+            Life::Running { .. } | Life::Ended(_) | Life::Ending | Life::Lost => false,
+        },
         Content::Empty | Content::Unknown(_) => false,
     }
 }
@@ -968,7 +992,7 @@ pub fn to_show(
         let ended = match &model.look(id)?.0.content {
             Content::Terminal(terminal) => match terminal.state {
                 Life::Ended(exit) => Some(exit),
-                Life::Starting | Life::Running { .. } | Life::Ending | Life::Lost => None,
+                _ => None,
             },
             Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         };
@@ -1167,6 +1191,16 @@ fields! {
         pane: Option<PaneRef>,
     }
 
+    struct EditorSetup {
+        /// The pane beside which it opens
+        pane: PaneRef,
+    }
+
+    struct EditorRestart {
+        /// The pane of the editor. Its Neovim can have others too. Without one: every editor of this server
+        pane: Option<PaneRef>,
+    }
+
     struct Messages {
         /// What it said, one message after the other
         text: Lines,
@@ -1193,6 +1227,51 @@ async fn editor_messages(
     let (_, editor) = the_editor_of(&core, &pane).await?;
     let text = Lines(editor.messages().await?);
     Ok(Messages { text }.into())
+}
+
+async fn editor_setup(core: Arc<Core>, args: EditorSetup) -> Result<Answer<NewPane>, Refusal> {
+    let (login, _) = core.login.get().await;
+    let env = environment::for_editor(&login, &core.starter);
+    let Some(file) = setup::file(&env).await else {
+        return refuse(Reason::System, "the folder of the setup does not answer");
+    };
+    let opens = PaneEdit {
+        pane: args.pane,
+        file: file.into_os_string().into(),
+        line: None,
+        column: None,
+        direction: None,
+        reuse: Some(true),
+    };
+    pane_edit(core, opens).await
+}
+
+async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<Nothing>, Refusal> {
+    let programs = match args.pane {
+        None => restart::running(&core),
+        Some(pane) => core.look(|model| {
+            let pane = model.resolve(&pane)?;
+            match &model.look(pane)?.0.content {
+                Content::Editor(editor) => Ok(vec![editor.program]),
+                _ => refuse(Reason::NoEditor, "the pane has no editor"),
+            }
+        })?,
+    };
+    match restart(&core, programs, &[]).await {
+        Ok(()) => Ok(Nothing {}.into()),
+        Err(No::Refused(refusal)) => Err(refusal),
+        Err(No::Unsaved(texts)) => {
+            let files = texts.into_iter().map(|(_, _, file)| match &file[..] {
+                "" => "text without a file name".to_owned(),
+                _ => file,
+            });
+            let why = format!(
+                "nothing restarted, because this text is not saved: {}. It is the person's: ask them to save it",
+                files.collect::<Vec<_>>().join(", ")
+            );
+            refuse(Reason::Unsaved, why)
+        }
+    }
 }
 
 /// Which editor pane an agent means that names none.
@@ -1555,9 +1634,14 @@ async fn editor_of(
             "the Neovim of this pane has ended. Text that was not saved is in its swap file: open \
              the file again to get it back",
         ),
-        (None, Life::Starting | Life::Running { .. } | Life::Ending) => {
-            refuse(Reason::Ended, "the Neovim of this pane is ending")
-        }
+        (
+            None,
+            Life::Starting
+            | Life::Running { .. }
+            | Life::Ending
+            | Life::Restarting { .. }
+            | Life::StartingAgain,
+        ) => refuse(Reason::Ended, "the Neovim of this pane is ending"),
     }
 }
 
@@ -2095,6 +2179,14 @@ async fn real_path(path: &Path) -> Option<PathBuf> {
     timeout(REAL_PATH, asked).await.ok()?.ok()?.ok()
 }
 
+/// Starts the Neovim of a pane again, after the one before ended.
+pub async fn start_again(core: &Arc<Core>, pane: PaneId) -> Result<(), Refusal> {
+    let (login, _) = core.login.get().await;
+    let id = new_worker_id()?;
+    let worker = core.act(|draft| draft.model.worker_for(pane, id))?;
+    start_neovim(core, pane, worker, &login).await
+}
+
 async fn start_neovim(
     core: &Arc<Core>,
     pane: PaneId,
@@ -2114,6 +2206,8 @@ async fn start_neovim(
             "the pane was ended before Neovim started",
         );
     };
+    let env = environment::for_editor(login, &core.starter);
+    setup::file(&env).await;
     let mut tries = 1;
     loop {
         core.settled().await;
@@ -2122,6 +2216,8 @@ async fn start_neovim(
             let why = format!("the path is too long for a socket: {}", socket.display());
             return refuse(Reason::System, why);
         }
+        // One that was killed left it, when this one starts in its place.
+        let _ = std::fs::remove_file(&socket);
         let start = Start {
             program: shown.program,
             command: shown.command.clone(),
@@ -2130,7 +2226,7 @@ async fn start_neovim(
                 Some(_) => folder.clone(),
                 None => core.home.clone().into_os_string().into(),
             },
-            env: environment::for_editor(login, &core.starter),
+            env: env.clone(),
         };
         let started = match core.link(&worker) {
             Some(link) => link.start(start, None).await,
@@ -2245,7 +2341,7 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
         let keeps = matches!(unsaved, Unsaved::Keep);
         return Ok(match state {
             Life::Ended(_) | Life::Lost | Life::Ending => Closing::End(Wish::Always),
-            Life::Starting => Closing::Hide,
+            Life::Starting | Life::Restarting { .. } | Life::StartingAgain => Closing::Hide,
             Life::Running { .. } => match close_editor(core, pane, unsaved).await {
                 Ok(editor::Closing::Closed) => Closing::Gone,
                 // Also when Neovim does not answer: nobody knows then what it has.
@@ -2274,7 +2370,8 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
     };
     Ok(match (terminal.state, link) {
         (Life::Lost | Life::Ending, _) | (Life::Ended(_), None) => ends(true),
-        (Life::Starting, _) | (Life::Running { .. }, None) => ends(false),
+        (Life::Starting | Life::Restarting { .. } | Life::StartingAgain, _)
+        | (Life::Running { .. }, None) => ends(false),
         (Life::Running { .. }, Some(_)) if !terminal.interactive => ends(false),
         (Life::Running { pid }, Some(link)) => {
             match ending::inspect(&link, terminal.program).await {

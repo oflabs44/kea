@@ -164,7 +164,7 @@ impl Editors {
     }
 
     /// The setup of the person, before the first Neovim starts.
-    fn with_setup(folder: &Path, init: Option<&str>) -> Editors {
+    pub fn with_setup(folder: &Path, init: Option<&str>) -> Editors {
         let editors = Editors::new(folder);
         let setup = setup_folder(&editors.home);
         fs::remove_file(setup.join("init.vim")).unwrap();
@@ -180,7 +180,7 @@ impl Editors {
         super::panes(&project.tabs[0].layout, None).len() + project.hidden.len()
     }
 
-    fn capture(&self, pane: &str) -> Value {
+    pub fn capture(&self, pane: &str) -> Value {
         self.home.call(&["capture", pane])
     }
 

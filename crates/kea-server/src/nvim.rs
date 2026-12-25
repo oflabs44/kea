@@ -16,7 +16,7 @@ use kea_nvim::{Value, field};
 use kea_protocol::client::{self, Cells, EditorRoom, Event, MOST_COPIED, Register};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Asked, PaneId};
-use kea_protocol::worker::{Place, Size};
+use kea_protocol::worker::{Place, ProgramId, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -94,6 +94,8 @@ struct Shared {
     asked: Mutex<(u16, u16)>,
     /// It did not answer a request in time, and none since then.
     is_silent: AtomicBool,
+    /// It has nothing to lose and ends now, and another one starts for its panes.
+    is_leaving: AtomicBool,
 }
 
 /// What `editor.lua` leaves to Kea of the commands that close panes.
@@ -114,6 +116,8 @@ pub enum Quit {
         /// Else it goes.
         saves: bool,
     },
+    /// All editors restart, after the text in these buffers is saved: those that the question named.
+    Restart(Vec<(ProgramId, u64)>),
 }
 
 /// What Neovim draws, and who sees it.
@@ -206,6 +210,7 @@ impl Nvim {
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
             is_silent: AtomicBool::new(false),
+            is_leaving: AtomicBool::new(false),
         });
         let reads = Arc::downgrade(&shared);
         tokio::spawn(async move {
@@ -237,7 +242,7 @@ impl Nvim {
             if let Some(shared) = reads.upgrade() {
                 // Whoever waits hears it, because its reply is dropped.
                 *lock(&shared.open) = Open::Over;
-                shared.end_streams(Reason::Ended, ENDED);
+                shared.end();
             }
         });
         (Nvim { shared, said }, wanted)
@@ -297,6 +302,16 @@ impl Nvim {
         drawn
             .client(stream)
             .is_some_and(|client| client.draws.messages)
+    }
+
+    /// Whether it said that it ends now, and that nothing is lost with it.
+    pub fn is_leaving(&self) -> bool {
+        self.shared.is_leaving.load(Ordering::Relaxed)
+    }
+
+    /// The same for one that shows no file yet, so it has nothing to lose.
+    pub fn leaves(&self) {
+        self.shared.is_leaving.store(true, Ordering::Relaxed);
     }
 
     /// Whether its whole screen must be asked for this size now.
@@ -664,6 +679,19 @@ impl Shared {
                     });
                 }
             }
+            Message::Notice { name, args } if name == "kea_leaves" => {
+                let leaves = args.first().and_then(Value::as_bool) == Some(true);
+                self.is_leaving.store(leaves, Ordering::Relaxed);
+            }
+            Message::Notice { name, args } if name == "kea_restart" => {
+                let saves = args.iter().filter_map(|one| {
+                    let [program, buffer] = one.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    Some((ProgramId(program.as_u64()?), buffer.as_u64()?))
+                });
+                let _ = self.quits.send(Quit::Restart(saves.collect()));
+            }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
             Message::Request { id, name, args } if name == "kea_paste" => {
                 self.wants_paste(id, register(args.first()));
@@ -743,6 +771,13 @@ impl Shared {
         });
     }
 
+    fn end(&self) {
+        match self.is_leaving.load(Ordering::Relaxed) {
+            true => self.end_streams(Reason::Restarting, "Neovim restarts"),
+            false => self.end_streams(Reason::Ended, ENDED),
+        }
+    }
+
     fn end_streams(&self, reason: Reason, why: &str) {
         let clients = std::mem::take(&mut lock(&self.drawn).clients);
         for client in clients {
@@ -753,7 +788,7 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        self.end_streams(Reason::Ended, ENDED);
+        self.end();
     }
 }
 

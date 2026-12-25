@@ -1,85 +1,6 @@
 -- Kea's own defaults for the editor. The server gives this to each Neovim that it starts, as `--cmd`, so it
 -- runs before the person's `init.lua`, and what that file says wins. `docs/editor-setup.md` lists it all.
 
-local config = vim.fn.stdpath('config')
-
--- The person's file. Kea writes it once, when there is none, and never changes it.
-local start = [=[
--- Your setup for the editor in Kea. This file is yours: Kea wrote it once and never changes it.
---
--- It is apart from the Neovim of your terminal: ~/.config/nvim does not count here, and plugins,
--- data, and undo files have folders of their own too (`:echo stdpath('data')`).
---
--- Kea's own defaults run before this file, so what you set here wins. They are in
--- docs/editor-setup.md of Kea's repository. `:checkhealth vim.lsp` shows the language servers.
---
--- For example:
--- vim.o.relativenumber = true
---
--- Language servers run in the folders of a project, and can run code of the project. To turn all off:
--- vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)
---
--- Plugins are welcome. Kea brings none and downloads nothing: what you add here, Neovim's own
--- `vim.pack` gets on this machine. For finer colours, folds, and indent, this is nvim-treesitter.
--- Its first start needs the network, git, a C compiler, and the `tree-sitter` program, and takes a while.
--- After that first install, close the files of this project once: the Neovim that installed does not get
--- the finer colours, the next one does.
---
--- vim.pack.add({ { src = 'https://github.com/nvim-treesitter/nvim-treesitter', version = 'main' } }, { confirm = false })
--- require('nvim-treesitter').install({ 'typescript', 'tsx', 'javascript', 'svelte', 'html', 'css', 'rust', 'go' })
--- vim.api.nvim_create_autocmd('FileType', {
---   callback = function(event)
---     -- A Svelte file of more than 1000 lines makes each key wait while a tag is not finished.
---     if event.match == 'svelte' and vim.api.nvim_buf_line_count(event.buf) > 1000 then
---       return
---     end
---     -- Without a parser for the file type, Neovim's own colours stay.
---     if pcall(vim.treesitter.start, event.buf) then
---       -- Neovim's own indent goes wrong for these when the finer colours are on.
---       if vim.list_contains({ 'typescript', 'typescriptreact', 'javascript', 'svelte', 'html', 'css' }, event.match) then
---         vim.bo[event.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
---       end
---     end
---   end,
--- })
---
--- For the files of a folder, this is oil.nvim, with mini.icons for its icons. Its first start needs the
--- network and git. Space e opens the folder of the file, and Space E the working folder. There, Enter opens,
--- `-` goes up, and `g?` shows all keys. A folder is text: change a name, add or delete a line, and `:w` does
--- it to the files, after a question that `y` or `n` answers. What you delete goes to the system's trash.
---
--- vim.g.mapleader = ' '
--- if not pcall(vim.pack.add, { 'https://github.com/nvim-mini/mini.icons', 'https://github.com/stevearc/oil.nvim' }, { confirm = false }) then
---   vim.notify('oil.nvim could not be installed. The next start tries again.', vim.log.levels.WARN)
--- else
---   require('mini.icons').setup()
---   local oil = require('oil')
---   oil.setup({
---     delete_to_trash = true,
---     view_options = {
---       show_hidden = true,
---       is_always_hidden = function(name)
---         return name == '.DS_Store'
---       end,
---     },
---   })
---   vim.keymap.set('n', '<leader>e', oil.open, { desc = 'The folder of this file' })
---   vim.keymap.set('n', '<leader>E', function()
---     oil.open(vim.uv.cwd())
---   end, { desc = 'The working folder' })
--- end
-]=]
-if vim.fn.filereadable(config .. '/init.vim') == 0 then
-  -- Without it, the editor works all the same: an error here would end this Neovim.
-  pcall(vim.fn.mkdir, config, 'p')
-  -- `x`: never over a file that exists, also when two start at the same time.
-  local file = vim.uv.fs_open(config .. '/init.lua', 'wx', 420)
-  if file then
-    vim.uv.fs_write(file, start)
-    vim.uv.fs_close(file)
-  end
-end
-
 -- Text that was not saved can be in a swap file of the Neovim of the terminal, which was also Kea's
 -- before 25 December 2026. With its folder as the second one, `:recover` finds it (`other_swap` in
 -- `editor.lua` tells about it). Kea's own must exist, or Neovim would write new ones into the second.
@@ -205,3 +126,24 @@ for name, server in pairs({
   -- Nobody made a project of the folders outside of one, so nobody trusts the code there.
   vim.lsp.enable(name, vim.g.kea_in_project)
 end
+
+-- A loop without an end in the person's file would lock them out of every editor. So it becomes an error, which has the
+-- file and the line, and the editor goes on. Only time that Lua itself works counts, and not a download or a question.
+-- The compiler is off until then, because it never looks at the hook.
+local LONGEST = 5
+local from = os.clock()
+jit.off()
+debug.sethook(function()
+  if os.clock() - from > LONGEST then
+    from = os.clock()
+    error(('this ran for %d seconds, so Kea stopped it'):format(LONGEST), 2)
+  end
+end, '', 1000000)
+vim.api.nvim_create_autocmd('VimEnter', {
+  group = group,
+  once = true,
+  callback = function()
+    debug.sethook()
+    jit.on()
+  end,
+})

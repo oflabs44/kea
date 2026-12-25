@@ -491,6 +491,19 @@ function M.unsaved(panes)
   end, lost(panes))
 end
 
+-- Writes the text of these buffers.
+function M.save(bufs)
+  for _, buf in ipairs(bufs) do
+    local wrote = api.nvim_buf_call(buf, function()
+      return { pcall(plainly, vim.cmd, 'silent write') }
+    end)
+    if not wrote[1] then
+      -- Not in there, where the message gets the place in this code.
+      error(wrote[2], 0)
+    end
+  end
+end
+
 -- Kea itself closes windows, and has asked about their text.
 local closes = false
 
@@ -530,15 +543,7 @@ function M.close(pane, unsaved, about)
     end
   end
   if unsaved == 'save' then
-    for _, buf in ipairs(lost({ pane })) do
-      local wrote = api.nvim_buf_call(buf, function()
-        return { pcall(plainly, vim.cmd, 'silent write') }
-      end)
-      if not wrote[1] then
-        -- Not in there, where the message gets the place in this code.
-        error(wrote[2], 0)
-      end
-    end
+    M.save(lost({ pane }))
   end
   local drops = lost({ pane })
   if #drops > 0 and unsaved ~= 'drop' then
@@ -1656,6 +1661,146 @@ end
 function M.not_closed(why)
   api.nvim_echo({ { 'Not closed: ' .. why, 'ErrorMsg' } }, true, {})
 end
+
+-- ---- A restart, such as after a change of the setup ----
+
+-- A file can be gone from the disk, and then its text is only here.
+local function is_only_here(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].buftype ~= '' or name == '' then
+    return false
+  end
+  local _, _, code = vim.uv.fs_stat(name)
+  return code == 'ENOENT' and (api.nvim_buf_line_count(buf) > 1 or api.nvim_buf_get_lines(buf, 0, 1, true)[1] ~= '')
+end
+
+-- Why this Neovim cannot restart, or where the next one goes on:
+-- - `{ 'unsaved', { { buffer, file }, … } }`: this text would be lost, whether a pane shows it or not.
+-- - `{ 'can', { { pane, line, column, view }, … }, pane with the keys }`.
+function M.restarts()
+  -- The rest of what somebody types would do something else in the next one.
+  if vim.fn.mode(1) ~= 'n' then
+    error('somebody is in the middle of typing or of a selection in this editor', 0)
+  end
+  local bufs = api.nvim_list_bufs()
+  for _, buf in ipairs(bufs) do
+    if runs(buf) then
+      error('a program still runs in a terminal of this editor', 0)
+    end
+  end
+  local texts = {}
+  for _, buf in ipairs(bufs) do
+    if is_unsaved(buf) or is_only_here(buf) then
+      table.insert(texts, { buf, file_of(buf, ':~') })
+    end
+  end
+  if #texts > 0 then
+    return { 'unsaved', texts }
+  end
+  local panes = {}
+  for pane, win in pairs(shown()) do
+    -- Help and the like cover the file, and the next Neovim opens the file.
+    if name_of(win) ~= '' then
+      local at = api.nvim_win_get_cursor(win)
+      local place = spot(api.nvim_win_get_buf(win), at[1], at[2] + 1)
+      table.insert(panes, { pane, place[1], place[2], api.nvim_win_call(win, vim.fn.winsaveview) })
+    end
+  end
+  return { 'can', panes, kept.pane or vim.NIL }
+end
+
+-- Ends this Neovim when it can restart. The server hears it before, so that it knows an end that hangs.
+function M.end_for_next()
+  local can = M.restarts()
+  if can[1] ~= 'can' then
+    error('there is text now that is not saved', 0)
+  end
+  local confirm = vim.o.confirm
+  vim.o.confirm = false
+  closes = true
+  vim.rpcnotify(channel, 'kea_leaves', true)
+  local _, why = pcall(plainly, vim.cmd, 'qall')
+  -- It is still here.
+  vim.rpcnotify(channel, 'kea_leaves', false)
+  closes = false
+  vim.o.confirm = confirm
+  error(why or 'something in the setup kept Neovim from its end', 0)
+end
+
+-- The file of a pane is open again.
+function M.go_back(pane, view)
+  local win = shown()[pane]
+  if win then
+    api.nvim_win_call(win, function()
+      vim.fn.winrestview(view)
+    end)
+  end
+end
+
+-- `texts`: the Neovim, the buffer, and the file of each. It can be the text of other editors too.
+function M.ask_restart(texts)
+  local names, saves = {}, {}
+  for _, one in ipairs(texts) do
+    if one[3] == '' then
+      return M.not_restarted('there is text without a file name that is not saved.')
+    end
+    table.insert(names, vim.fs.basename(one[3]))
+    table.insert(saves, { one[1], one[2] })
+  end
+  vim.schedule(function()
+    local what = #names == 1 and names[1] or #names == 2 and names[1] .. ' and ' .. names[2]
+    local says = ('Save %s before the editor restarts?'):format(what or #names .. ' files')
+    if not what then
+      says = says .. '\n' .. table.concat(names, ', ')
+    end
+    if vim.fn.confirm(says, '&Save and restart\n&Not now', 1) == 1 then
+      pcall(vim.rpcnotify, channel, 'kea_restart', unpack(saves))
+    end
+  end)
+end
+function M.not_restarted(why)
+  api.nvim_echo({ { 'Not restarted: ' .. why, 'ErrorMsg' } }, true, {})
+end
+
+-- The setup counts when a Neovim starts. So a save in its folder offers a restart, while it is another one than at the
+-- start. The texts from then outlive a server.
+kept.setup = kept.setup or {}
+local setup = vim.uv.fs_realpath(vim.fn.stdpath('config'))
+-- The name of a file of the setup, or nil.
+local function in_setup(buf)
+  local file = vim.bo[buf].buftype == '' and vim.uv.fs_realpath(api.nvim_buf_get_name(buf))
+  return file and setup and vim.startswith(file, setup .. '/') and file or nil
+end
+local function text_in(buf)
+  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, true), '\n')
+end
+api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
+  group = group,
+  callback = function(event)
+    local file = in_setup(event.buf)
+    if not file then
+      return
+    end
+    local known = kept.setup[file]
+    local text = text_in(event.buf)
+    if event.event == 'BufReadPost' then
+      kept.setup[file] = known or { first = text, last = text }
+      return
+    end
+    -- One that is new has no text from the start.
+    known = known or { first = '', last = '' }
+    kept.setup[file] = known
+    local is_new = text ~= known.last
+    known.last = text
+    local differs = vim.iter(kept.setup):any(function(_, one)
+      return one.first ~= one.last
+    end)
+    -- The same ID, so that several saves have one note.
+    if is_new and differs then
+      api.nvim_echo({ { 'The setup changed.' } }, true, { id = 'kea_setup' })
+    end
+  end,
+})
 
 -- ---- A file that somebody else changed on the disk ----
 --

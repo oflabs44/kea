@@ -22,6 +22,8 @@ pub enum Input {
     Messages,
     /// `["show", buffer]`: shows the text of this buffer in the pane, as `:buffer` does.
     Show(u64),
+    /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
+    Restart,
 }
 
 impl Input {
@@ -49,6 +51,7 @@ impl Input {
                 choice.map_or(Value::Nil, |choice| (choice as u64).into()),
             ],
             Input::Messages => vec!["messages".into()],
+            Input::Restart => vec!["restart".into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
         };
         let mut bytes = Vec::new();
@@ -89,6 +92,7 @@ impl Input {
                 },
             },
             "messages" => Input::Messages,
+            "restart" => Input::Restart,
             "show" => Input::Show(parts.get(1)?.as_u64()?),
             _ => return None,
         })

@@ -19,6 +19,7 @@ use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
+use kea_nvim::talk::Offer;
 use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Width};
 use rune::text::advance;
@@ -529,10 +530,13 @@ impl Editor {
         self.pane.send(Input::Messages);
     }
 
-    /// Shows the text of this buffer again, which no pane has.
-    pub fn show_hidden(&mut self, buffer: u64) {
+    /// Does what a note offers.
+    pub fn take_offer(&mut self, offer: Offer) {
         self.said.get_mut().close();
-        self.pane.send(Input::Show(buffer));
+        self.pane.send(match offer {
+            Offer::Show(buffer) => Input::Show(buffer),
+            Offer::Restart => Input::Restart,
+        });
     }
 
     /// The top and the bottom of a row of the pane, which is here.
