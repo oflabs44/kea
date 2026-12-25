@@ -1021,6 +1021,10 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`pick.preview`** gives a `file` around a `line`, for the place beside the list: `is` (`lines` or `binary`), `first` (the number of the first line), and `rows`, at most 80 lines of 240 characters. It opens nothing in an editor. When the disk does not answer for 2 seconds, it is refused with `no_answer`.
 
+**`pick.folders`** gives the folders in a `folder`, for a person who looks for one to open as a project. `folder` in the result is its whole path, and `rows` are as above, by their names. `~` at the start of `folder` is the home folder of the server, and so is no `folder` at all, so a client need not know it. With `all`, those with a dot at the front come too. A link to a folder counts as one. `cut` is true when there can be more: it stops at 5,000 folders, at 1 second, and at a link whose disk does not answer for half a second. A folder that is not there, or that the user may not read, is refused with `folder`, and one whose disk does not answer for 2 seconds with `no_answer`. The server waits for a disk on threads apart, at most 64, so nothing else waits.
+
+**`project.open`** goes to the first project that has a `folder`, or makes one. It gives the `project` and its first `tab`. A new project has the name of the folder. When another project has that name, it gets a number: `shop 2`. Its tab has an empty pane.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:

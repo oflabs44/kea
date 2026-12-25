@@ -29,6 +29,7 @@ use crate::draw::rgb;
 use crate::editor::command;
 use crate::editor::stream::{self, Asks};
 use crate::editor::{Editor, Spot};
+use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
 use crate::footer;
 use crate::keys::{Typed, typed};
@@ -383,6 +384,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.arrive(end, kept, tx);
     }
     is_new |= s.take_search(now, tx);
+    is_new |= s.take_folders(now, tx);
     s.reveal(shown, tx);
     let (changed, next) = s.order.look(now);
     is_new |= changed;
@@ -618,6 +620,12 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .window_drag()
     });
     let Some(layout) = s.layout() else {
+        if let Some(machine) = s.has_nothing() {
+            let several = s.machines.len() > 1;
+            let name = several.then(|| &s.machines[machine.0].name[..]);
+            let start = choice::start(machine, name, over.is_none(), (area.w, area.h), theme);
+            return window.child(at(area).child(start)).children(over);
+        }
         let says = s
             .says()
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
@@ -680,6 +688,12 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         is_repeat: tx.key_repeat(),
         takes_text: s.takes_text(tx.clock()),
     };
+    // The project comes, and this is for its pane.
+    let is_early = s.folders().is_some_and(Folders::opens) && !press.is_repeat;
+    if is_early && let Some(did) = typed(event).and_then(Did::typed) {
+        s.does(did, tx);
+        return true;
+    }
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
@@ -873,9 +887,8 @@ impl Window {
                 pane.id.0
             ),
             Shown::With(pane) => format!("There is no pane {}.", pane.id.0),
-            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) if work.projects.is_empty() => {
-                "There is no project. Make one with 'kea project new <name>'.".to_owned()
-            }
+            // The window has a row for it.
+            _ if self.has_nothing().is_some() => return None,
             Shown::First | Shown::FirstOf(_) | Shown::Tab(_) => {
                 match &self.shortcuts.now.ways(Action::NewTab)[..] {
                     "" => "There is no tab. Open one with 'kea tab new <project>'.".to_owned(),
@@ -883,6 +896,13 @@ impl Window {
                 }
             }
         })
+    }
+
+    /// The machine that shows, when it has no project yet. Enter opens a folder there.
+    fn has_nothing(&self) -> Option<At> {
+        let is_waiting = matches!(self.shown, Shown::With(_)) || self.order.says().is_some();
+        let work = self.server().now().filter(|_| !is_waiting)?;
+        work.projects.is_empty().then(|| self.shown.machine())
     }
 
     /// As it is drawn: with the border where a person moved it. `None`: there is no tab.
@@ -1136,10 +1156,17 @@ impl Window {
     fn does(&mut self, did: Did, tx: &mut Tx) {
         // The panel is of the window, and the next keys are for its field.
         if let Did::Chose(Choice::Act(
-            action @ (Action::Find | Action::Files | Action::Text | Action::Hidden),
+            action @ (Action::Find
+            | Action::Files
+            | Action::Text
+            | Action::Hidden
+            | Action::OpenFolder),
         )) = did
         {
             return self.act(action, tx);
+        }
+        if let Did::Chose(Choice::Folders(machine)) = did {
+            return self.open_folder(machine, tx);
         }
         let is_early = self.order.awaits_empty();
         let did = match self.order.take(did) {
@@ -1171,6 +1198,9 @@ impl Window {
                 }
             }
         }
+        if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
+            return self.open_folder(machine, tx);
+        }
         match did {
             Did::Text(_) | Did::Paste(_) | Did::Key(_) => self.send(did, tx),
             Did::Chose(choice) => match choice {
@@ -1179,6 +1209,10 @@ impl Window {
                 Choice::Close(pane) => self.close(pane, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Edit(edit) => self.edit(edit, tx),
+                Choice::Folders(machine) => self.open_folder(machine, tx),
+                // It changes only the panel.
+                Choice::Into(_) => {}
+                Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
         }
@@ -1207,6 +1241,23 @@ impl Window {
     /// action in it that makes them wait again, the rest waits for that one.
     fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
         let now = tx.clock();
+        if self.folders().is_some_and(Folders::opens) {
+            let why = match &end {
+                End::Goes(..) => None,
+                End::Refused(refused) => {
+                    let machine = self
+                        .folders()
+                        .and_then(|folders| folders.elsewhere.as_deref());
+                    Some(folders::why(refused, machine))
+                }
+                End::Late => Some("No answer. The project can still come.".to_owned()),
+                End::Lost => Some("The connection ended. The project can still come.".to_owned()),
+            };
+            match why {
+                Some(why) => return self.fail_folders(why),
+                None => self.close_panel(),
+            }
+        }
         let starts = self.empty.as_ref().and_then(|empty| match empty.does {
             Does::Starts { key } => Some((empty.pane, key)),
             _ => None,
@@ -1521,6 +1572,90 @@ impl Window {
         is_new
     }
 
+    /// Opens the panel with the folders of this machine.
+    pub fn open_folder(&mut self, machine: At, tx: &mut Tx) {
+        let there = &self.machines[machine.0];
+        let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
+        self.composed.clear();
+        let folders = Folders::new(machine, elsewhere);
+        self.hears = Hears::Panel(Box::new(Panel::open_folder(folders)));
+        self.list_folders(tx);
+    }
+
+    pub fn folders(&self) -> Option<&Folders> {
+        match &self.hears {
+            Hears::Panel(panel) => panel.folders(),
+            Hears::Leader(_) => None,
+        }
+    }
+
+    /// Asks the server for the folder in the field, when that is another one than before.
+    pub fn list_folders(&mut self, tx: &mut Tx) {
+        let Some((folders, typed)) = self.panel().and_then(Panel::folders_mut) else {
+            return;
+        };
+        let machine = folders.machine;
+        let Some(folder) = folders.typed(typed) else {
+            return;
+        };
+        let args = [
+            ("folder".to_owned(), json!(folder)),
+            ("all".to_owned(), json!(true)),
+        ];
+        let answer = self.call("pick.folders", machine, None, Map::from_iter(args));
+        if let Some((folders, _)) = self.panel().and_then(Panel::folders_mut) {
+            folders.asks(folder, answer, tx.clock());
+        }
+    }
+
+    /// Tab in the panel.
+    pub fn look_into_chosen(&mut self, tx: &mut Tx) {
+        if let Some(folder) = self.folders().and_then(Folders::into) {
+            self.pick(Choice::Into(folder), tx);
+        }
+    }
+
+    /// What came for the folders. Gives whether there is something new to draw.
+    fn take_folders(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let Some((folders, typed)) = self.panel().and_then(Panel::folders_mut) else {
+            return false;
+        };
+        let (is_new, opens) = folders.take(typed, now);
+        if let Some(next) = folders.next_look() {
+            tx.wake_at_key(SEARCH, next);
+        }
+        if let Some(folder) = opens {
+            let machine = folders.machine;
+            self.pick(Choice::Project(machine, folder), tx);
+        }
+        is_new
+    }
+
+    fn fail_folders(&mut self, why: String) {
+        if let Some((folders, _)) = self.panel().and_then(Panel::folders_mut) {
+            folders.failed(why);
+        }
+    }
+
+    /// Goes to the project of this folder, or makes it. The panel stays until it is there.
+    fn open_project(&mut self, machine: At, folder: &str, tx: &mut Tx) {
+        let args = [("folder".to_owned(), json!(folder))];
+        let answer = self.call("project.open", machine, None, Map::from_iter(args));
+        if answer.is_none() {
+            return self.fail_folders("Not connected.".to_owned());
+        }
+        if let Some((folders, _)) = self.panel().and_then(Panel::folders_mut) {
+            folders.begins();
+        }
+        self.wait(To::NewTab, machine, answer, tx);
+    }
+
+    /// As far as the window knows.
+    pub fn projects(&self, machine: At) -> &[Project] {
+        let work = self.machines[machine.0].server.last();
+        work.map_or(&[], |work| &work.projects)
+    }
+
     fn edit(&mut self, edit: Edit, tx: &mut Tx) {
         let Some(pane) = self.focus().filter(|pane| pane.machine == edit.machine) else {
             return;
@@ -1551,7 +1686,18 @@ impl Window {
 
     /// A person chose this in the panel.
     pub fn pick(&mut self, choice: Choice, tx: &mut Tx) {
-        self.close_panel();
+        match &choice {
+            Choice::Into(folder) => {
+                if let Some(panel) = self.panel() {
+                    panel.look_into(folder);
+                    tx.scroll_into_view("found-0");
+                }
+                return self.list_folders(tx);
+            }
+            // It closes when the project is there.
+            Choice::Project(..) => {}
+            _ => self.close_panel(),
+        }
         self.does(Did::Chose(choice), tx);
     }
 
@@ -1745,6 +1891,7 @@ impl Window {
                 let answer = self.call("tab.new", machine, focus, Map::from_iter(args));
                 self.wait(To::NewTab, machine, answer, tx);
             }
+            Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
@@ -2914,7 +3061,7 @@ pub mod tests {
         };
         // It has said nothing of a tab yet, and then the first one comes.
         fake.has(vec![]);
-        assert!(fake.window.state.says().unwrap().contains("project new"));
+        assert_eq!(fake.window.state.has_nothing(), Some(HERE));
         fake.has(vec![project(1, "bar", vec![])]);
         assert!(fake.window.state.says().unwrap().contains("ctrl+b c"));
         fake.has(both(&[10, 11, 12]));
@@ -3423,6 +3570,128 @@ pub mod tests {
         fake.window
             .update(|s, tx| s.pick(Choice::Show(HERE.on(TabId(99)), None), tx));
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(11))));
+    }
+
+    impl Fake {
+        /// A key of the system, for the field of the panel too.
+        fn system_key(&mut self, key: rune::Key) {
+            let mods = rune::Mods::NONE;
+            self.window.hooks.on_key_capture = Some(on_key);
+            self.window.key(KeyEvent { key, mods });
+            self.frame();
+        }
+
+        fn writes(&mut self, text: &str) {
+            for c in text.chars() {
+                self.system_key(rune::Key::Text(c.to_string()));
+            }
+        }
+
+        /// The server lists these folders.
+        fn lists(&mut self, folder: &str, names: &[&str]) {
+            let rows = names.iter().map(
+                |name| json!({ "text": name, "marks": [], "file": format!("{folder}/{name}") }),
+            );
+            let rows: Vec<_> = rows.collect();
+            self.did(json!({ "folder": folder, "rows": rows, "cut": false }));
+        }
+
+        fn in_field(&self) -> Option<String> {
+            match &self.window.state.hears {
+                Hears::Panel(panel) => Some(panel.field_text().to_owned()),
+                Hears::Leader(_) => None,
+            }
+        }
+    }
+
+    fn asks_for(folder: &str) -> Vec<(&'static str, Value)> {
+        vec![("pick.folders", json!({ "folder": folder, "all": true }))]
+    }
+
+    fn opens(folder: &str) -> Vec<(&'static str, Value)> {
+        vec![("project.open", json!({ "folder": folder }))]
+    }
+
+    #[test]
+    fn a_folder_opens_from_the_empty_window_and_the_next_letter_is_for_its_pane() {
+        use rune::Key::{Enter, Tab};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), asks_for("~/"));
+        fake.lists("/me", &[".git", "code", "music"]);
+        fake.writes("co");
+        fake.system_key(Tab);
+        assert_eq!(fake.in_field().unwrap(), "~/code/");
+        assert_eq!(fake.called(), asks_for("~/code/"));
+        // Faster than the server: only the very folder that one typed opens then.
+        fake.writes("shop");
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), []);
+        fake.lists("/me/code", &["shop", "shop-api"]);
+        assert_eq!(fake.called(), opens("/me/code/shop"));
+        // The panel stays until it is there.
+        assert!(fake.in_field().is_some());
+        fake.writes("t");
+        assert_eq!(fake.in_field().unwrap(), "~/code/shop");
+        fake.has_empty(vec![project(1, "shop", vec![tab(10, &[1])])], &[1]);
+        fake.did(json!({ "project": 1, "tab": 10 }));
+        assert_eq!(fake.in_field(), None);
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        let (command, args) = fake.called().remove(0);
+        assert_eq!((command, &args["pane"]), ("pane.start", &json!(1)));
+    }
+
+    #[test]
+    fn what_one_typed_stays_when_a_folder_does_not_open() {
+        use rune::Key::{Backspace, Enter};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        fake.system_key(Enter);
+        fake.lists("/me", &["code", "old"]);
+        // Nobody saw the rows yet, and the name is another one.
+        fake.writes("code/sh");
+        fake.system_key(Enter);
+        fake.lists("/me/code", &["shop"]);
+        assert_eq!(fake.called(), []);
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), opens("/me/code/shop"));
+        fake.refuses();
+        assert_eq!(fake.in_field().unwrap(), "~/code/sh");
+        // Once more.
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), opens("/me/code/shop"));
+        fake.loses();
+        // A folder that is not there opens nothing, and the one before it shows again.
+        fake.writes("/");
+        assert_eq!(fake.called(), asks_for("~/code/sh/"));
+        fake.refuses();
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), []);
+        fake.system_key(Backspace);
+        assert_eq!(fake.called(), []);
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), opens("/me/code/shop"));
+    }
+
+    #[test]
+    fn with_the_mouse_a_folder_opens_too_and_on_its_own_machine() {
+        let mut fake = Fake::two();
+        fake.called();
+        fake.window
+            .update(|s, tx| s.pick(Choice::Folders(At(1)), tx));
+        assert_eq!(fake.other_called().1, ["pick.folders"]);
+        let rows = json!([{ "text": "web", "marks": [], "file": "/far/web" }]);
+        fake.did(json!({ "folder": "/far", "rows": rows, "cut": false }));
+        // The second row looks into the folder, and the first one opens it.
+        let x = 500.0 - SIDE / 2.0;
+        fake.mouse((x, 82.0 + 46.0 + 6.0 + 54.0), (x, 82.0 + 46.0 + 6.0 + 54.0));
+        assert_eq!(fake.in_field().unwrap(), "~/web/");
+        assert_eq!(fake.other_called().1, ["pick.folders"]);
+        fake.did(json!({ "folder": "/far/web", "rows": [], "cut": false }));
+        fake.mouse((x, 82.0 + 46.0 + 6.0 + 18.0), (x, 82.0 + 46.0 + 6.0 + 18.0));
+        assert_eq!(fake.other_called().1, ["project.open"]);
+        assert_eq!(fake.called(), []);
     }
 
     #[test]

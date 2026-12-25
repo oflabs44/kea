@@ -360,6 +360,67 @@ fn a_preview_has_the_lines_around_a_place_and_never_what_nobody_can_read() {
     assert_eq!(reason, "system");
 }
 
+// ---- Folders ----
+
+#[test]
+fn the_folders_in_a_folder_are_listed_and_a_wrong_one_is_refused() {
+    let (home, folder) = shop(&[
+        ("b/x", ""),
+        ("A/x", ""),
+        ("a file", ""),
+        (".git/x", ""),
+        ("deep/er/x", ""),
+        ("bad\u{1b}[2J/x", ""),
+    ]);
+    symlink(folder.join("deep/er"), folder.join("link")).unwrap();
+    symlink(folder.join("a file"), folder.join("link to a file")).unwrap();
+    symlink("/nowhere", folder.join("lost")).unwrap();
+    fs::create_dir(folder.join("locked")).unwrap();
+    fs::set_permissions(folder.join("locked"), Permissions::from_mode(0o000)).unwrap();
+    let server = home.serve();
+    let list = |folder: &Path, more: &[&str]| {
+        let folder = folder.to_str().unwrap();
+        pick(&home, &[&["folders", "--folder", folder], more].concat())
+    };
+    let shown = list(&folder, &[]);
+    let names = ["A", "b", "bad\u{fffd}[2J", "deep", "link", "locked"];
+    assert_eq!(texts(&shown), names);
+    let path = folder.to_str().unwrap();
+    assert_eq!(shown["folder"], path);
+    assert_eq!(shown["rows"][0]["file"], format!("{path}/A"));
+    assert_eq!(shown["cut"], false);
+    assert_eq!(texts(&list(&folder, &["--all"]))[0], ".git");
+
+    // As the window asks, which does not know the home folder.
+    let mut client = server.client();
+    let mut ask = |folder: String| client.call("pick.folders", json!({ "folder": folder }));
+    let own = ask("~".to_owned()).unwrap().result["folder"].clone();
+    let own = own.as_str().unwrap();
+    assert!(Path::new(own).is_absolute());
+    let up = ask(format!("{path}/link/..")).unwrap().result;
+    assert_eq!(up["folder"], format!("{path}/deep"));
+    for (wrong, reason) in [
+        (format!("{path}/nowhere"), Reason::Folder),
+        (format!("{path}/a file"), Reason::Folder),
+        (format!("{path}/locked"), Reason::Folder),
+        ("shop".to_owned(), Reason::InvalidParams),
+    ] {
+        assert_eq!(ask(wrong.clone()).err(), Some(reason), "{wrong}");
+    }
+    fs::set_permissions(folder.join("locked"), Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_folder_with_very_many_folders_is_cut() {
+    let (home, folder) = shop(&[]);
+    for at in 0..5010 {
+        fs::create_dir(folder.join(at.to_string())).unwrap();
+    }
+    let _server = home.serve();
+    let shown = pick(&home, &["folders", "--folder", folder.to_str().unwrap()]);
+    assert!(shown["cut"] == true && texts(&shown).len() <= 5000);
+}
+
 // ---- Text ----
 
 #[test]

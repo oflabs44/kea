@@ -13,11 +13,12 @@ use rune::{
 };
 
 use crate::agent::{self, Sign, word};
-use crate::command::{Action, COMMANDS};
+use crate::command::{Action, COMMANDS, Command};
 use crate::draw::rgb;
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
+use crate::folders::{Folders, HOME};
 use crate::keys::{Typed, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
@@ -40,6 +41,8 @@ enum Has {
     Lines(Lines),
     /// What a server finds.
     Search(Box<Search>),
+    /// The folders of a machine, to open one as a project.
+    Folders(Box<Folders>),
 }
 
 struct Lines {
@@ -83,6 +86,12 @@ pub enum Choice {
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Edit(Edit),
+    /// Opens the panel with the folders of this machine.
+    Folders(At),
+    /// Looks into this folder: the panel stays, with this in its field.
+    Into(String),
+    /// Opens this folder, by its whole path, as a project of the machine.
+    Project(At, String),
     Act(Action),
 }
 
@@ -121,14 +130,26 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
     }
     // What waits for a person is first.
     lines.sort_by_key(|line| !matches!(line.status, Some(ProgramStatus::Blocked { .. })));
-    lines.extend(COMMANDS.iter().map(|command| Line {
+    let line = |command: &Command, place: String, finds: String, does| Line {
         sign: None,
         name: command.says.to_owned(),
         status: None,
-        place: keys.ways(command.action),
-        finds: command.says.to_owned(),
-        does: Choice::Act(command.action),
-    }));
+        place,
+        finds,
+        does,
+    };
+    for command in COMMANDS {
+        if command.action == Action::OpenFolder && machines.len() > 1 {
+            // Each machine has folders of its own.
+            lines.extend(works(machines).map(|(at, machine, _)| {
+                let finds = format!("{} {}", command.says, machine.name);
+                line(command, machine.name.clone(), finds, Choice::Folders(at))
+            }));
+            continue;
+        }
+        let (place, finds) = (keys.ways(command.action), command.says.to_owned());
+        lines.push(line(command, place, finds, Choice::Act(command.action)));
+    }
     lines
 }
 
@@ -203,7 +224,7 @@ fn found<'a>(lines: &'a [Line], typed: &str) -> Vec<&'a Line> {
 
 /// How well these letters fit, at their best places in the text: a letter beside the one before counts
 /// most, and then one at the start of a word. `None`: they are not all there in this order.
-fn score(letters: &[char], text: &[char]) -> Option<u32> {
+pub fn score(letters: &[char], text: &[char]) -> Option<u32> {
     let is_start = |at: usize| at == 0 || !text[at - 1].is_alphanumeric();
     // The best score with the last letter at each place of the text.
     let mut ends: Vec<Option<u32>> = Vec::new();
@@ -279,8 +300,12 @@ impl Lines {
 }
 
 impl Panel {
-    /// The letter that opened it is still held, and does nothing in it.
+    /// The key that opened it is still held, and does nothing in it.
     pub fn is_held(&self, key: &Key) -> bool {
+        // Enter opened it, and would open the first folder too.
+        if matches!((key, &self.has), (Key::Enter, Has::Folders(_))) {
+            return true;
+        }
         let is_new = self.typed.range() == (0, self.typed.text.len());
         matches!(key, Key::Text(_)) && is_new
     }
@@ -295,11 +320,23 @@ impl Panel {
         Panel::with(Has::Search(Box::new(search)), text)
     }
 
+    /// The person goes on from the home folder.
+    pub fn open_folder(folders: Folders) -> Panel {
+        let mut panel = Panel::with(Has::Folders(Box::new(folders)), HOME.to_owned());
+        panel.typed.set_selection(HOME.len(), HOME.len());
+        panel
+    }
+
     fn with(has: Has, text: String) -> Panel {
         let mut typed = TextEdit::new(&text);
         typed.set_selection(0, text.len());
         typed.focused = true;
         Panel { has, typed }
+    }
+
+    #[cfg(test)]
+    pub fn field_text(&self) -> &str {
+        &self.typed.text
     }
 
     #[cfg(feature = "timing")]
@@ -310,15 +347,36 @@ impl Panel {
     pub fn searches(&self) -> Option<&Search> {
         match &self.has {
             Has::Search(search) => Some(search),
-            Has::Lines(_) => None,
+            Has::Lines(_) | Has::Folders(_) => None,
         }
     }
 
     pub fn search_mut(&mut self) -> Option<&mut Search> {
         match &mut self.has {
             Has::Search(search) => Some(search),
-            Has::Lines(_) => None,
+            Has::Lines(_) | Has::Folders(_) => None,
         }
+    }
+
+    pub fn folders(&self) -> Option<&Folders> {
+        match &self.has {
+            Has::Folders(folders) => Some(folders),
+            Has::Lines(_) | Has::Search(_) => None,
+        }
+    }
+
+    /// With what is in the field.
+    pub fn folders_mut(&mut self) -> Option<(&mut Folders, &str)> {
+        match &mut self.has {
+            Has::Folders(folders) => Some((folders, &self.typed.text)),
+            Has::Lines(_) | Has::Search(_) => None,
+        }
+    }
+
+    /// The person looks into this folder.
+    pub fn look_into(&mut self, folder: &str) {
+        self.typed.set_selection(0, self.typed.text.len());
+        self.typed.insert(folder);
     }
 
     /// The person changed the keys. The lines stay where they are.
@@ -334,9 +392,13 @@ impl Panel {
     }
 
     /// What Enter does. `is_split`: a file gets a pane of its own.
-    pub fn chosen(&self, is_split: bool, now: f64) -> Option<Choice> {
-        match &self.has {
+    pub fn chosen(&mut self, is_split: bool, now: f64) -> Option<Choice> {
+        match &mut self.has {
             Has::Lines(lines) => lines.chosen(&self.typed.text),
+            Has::Folders(folders) => {
+                let folder = folders.enter()?;
+                Some(Choice::Project(folders.machine, folder))
+            }
             Has::Search(search) => {
                 let row = search.chosen(now)?;
                 Some(Choice::Edit(search.edit(row, is_split)))
@@ -352,6 +414,8 @@ impl Panel {
                 tx.scroll_into_view("found-0");
             }
             Has::Search(search) => search.typed(&self.typed.text, tx.clock()),
+            // The window asks the server.
+            Has::Folders(_) => tx.scroll_into_view("found-0"),
         }
     }
 
@@ -364,6 +428,7 @@ impl Panel {
                 lines.at
             }
             Has::Search(search) => search.step(by),
+            Has::Folders(folders) => folders.step(by),
         };
         tx.scroll_into_view(format!("found-{at}"));
     }
@@ -372,7 +437,7 @@ impl Panel {
     pub fn view(&self, size: (f32, f32), theme: &Theme) -> El {
         let place = search::Place::of(size);
         let stand = match &self.has {
-            Has::Lines(_) => in_window(size, WIDTH.min(size.0 * 0.8)),
+            Has::Lines(_) | Has::Folders(_) => in_window(size, WIDTH.min(size.0 * 0.8)),
             Has::Search(_) => in_window(size, place.width),
         };
         let (list, count) = match &self.has {
@@ -384,6 +449,7 @@ impl Panel {
                 let list = search.view(&place, stand.room, theme);
                 (list, Some(search.count()))
             }
+            Has::Folders(folders) => (folders.view(stand.room, theme), folders.elsewhere.clone()),
         };
         card(&stand, self.asks(), theme)
             .key("panel")
@@ -396,6 +462,7 @@ impl Panel {
     fn asks(&self) -> String {
         match &self.has {
             Has::Search(search) => search.asks.clone(),
+            Has::Folders(_) => "Open a folder as a project".to_owned(),
             Has::Lines(lines) => match &lines.lists {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
@@ -403,7 +470,7 @@ impl Panel {
         }
     }
 
-    /// `count`: of what was found.
+    /// `count`: of what was found, or the machine.
     fn field(&self, count: Option<String>, theme: &Theme) -> El {
         let asks = self.asks();
         let font = TextStyle {
@@ -441,6 +508,10 @@ impl Panel {
                     s.pick_found(true, tx);
                     return true;
                 }
+                if event.key == Key::Tab && s.folders().is_some() {
+                    s.look_into_chosen(tx);
+                    return true;
+                }
                 let (Some(by), Some(panel)) = (steps(event), s.panel()) else {
                     return false;
                 };
@@ -473,6 +544,9 @@ impl Window {
             return;
         };
         panel.changed(tx);
+        if panel.folders().is_some() {
+            return self.list_folders(tx);
+        }
         let is_text = |search: &Search| search.source == PickSource::Text;
         if panel.searches().is_some_and(is_text) {
             self.sought = panel.typed.text.clone();
@@ -1005,6 +1079,11 @@ mod tests {
         let pc = At(1);
         let does = Choice::Show(pc.on(TabId(10)), Some(pc.on(PaneId(2))));
         assert_eq!(found[0].does, does);
+        let folders = all.iter().filter_map(|line| match line.does {
+            Choice::Folders(at) => Some((at, &line.place[..])),
+            _ => None,
+        });
+        assert_eq!(folders.collect::<Vec<_>>(), [(HERE, "mac"), (pc, "pc")]);
         let hidden = lines(&machines, Lists::Hidden(pc.on(ProjectId(1))));
         assert_eq!(hidden[0].does, Choice::BringBack(pc.on(PaneId(4))));
     }

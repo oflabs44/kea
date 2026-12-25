@@ -176,6 +176,28 @@ impl Model {
         id
     }
 
+    /// A free name for a project of this folder: that of the folder, with a number when another project has it.
+    pub fn name_for(&self, folder: &Path) -> String {
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        let name = name.to_string_lossy();
+        let name = name.replace(char::is_control, "\u{fffd}");
+        let name = match name.trim() {
+            "" => "Folder",
+            name => name,
+        };
+        // With room for the number.
+        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
+        let name = match name.bytes().all(|b| b.is_ascii_digit()) {
+            // Only digits are an ID.
+            true => format!("Folder {name}"),
+            false => name.to_owned(),
+        };
+        let is_free = |name: &String| self.projects.iter().all(|project| project.name != *name);
+        let numbered = (2..).map(|number| format!("{name} {number}"));
+        let mut names = std::iter::once(name.clone()).chain(numbered);
+        names.find(is_free).expect("there is always a next number")
+    }
+
     fn new_pane(&mut self, folder: Text, runs: Option<Runs>) -> Pane {
         let id = PaneId(self.id());
         let content = self.content(runs);
