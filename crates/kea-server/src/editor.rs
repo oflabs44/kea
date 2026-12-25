@@ -130,9 +130,10 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
         text("--listen"),
         socket.into(),
         text("--cmd"),
-        text(DEFAULTS),
-        text("--cmd"),
         text(WAIT),
+        text("--cmd"),
+        // After the wait: a message from before a window attached makes Neovim abort then.
+        text(DEFAULTS),
     ]
 }
 

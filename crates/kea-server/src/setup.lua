@@ -18,7 +18,8 @@ local start = [=[
 -- vim.lsp.enable('gopls', false)
 ]=]
 if vim.fn.filereadable(config .. '/init.vim') == 0 then
-  vim.fn.mkdir(config, 'p')
+  -- Without it, the editor works all the same: an error here would end this Neovim.
+  pcall(vim.fn.mkdir, config, 'p')
   -- `x`: never over a file that exists, also when two start at the same time.
   local file = vim.uv.fs_open(config .. '/init.lua', 'wx', 420)
   if file then
@@ -32,7 +33,8 @@ end
 -- `editor.lua` tells about it). Kea's own must exist, or Neovim would write new ones into the second.
 local swap = vim.fn.stdpath('state') .. '/swap'
 local terminal = vim.fs.normalize(vim.fn.stdpath('state') .. '/../../nvim/swap')
-if vim.fn.mkdir(swap, 'p') == 1 and vim.fn.isdirectory(terminal) == 1 then
+pcall(vim.fn.mkdir, swap, 'p')
+if vim.fn.isdirectory(terminal) == 1 then
   vim.opt.directory:append((terminal:gsub('[\\, ]', '\\%0')) .. '//')
 end
 

@@ -129,10 +129,19 @@ end
 -- A swap file of the current file in the other folders for them (`setup.lua`). Neovim itself looks only in
 -- the one where it makes its own.
 local function other_swap()
-  local name = api.nvim_buf_get_name(0):gsub('/', '%%') .. '.swp'
-  return vim.iter(vim.opt.directory:get()):skip(1):map(function(folder)
-    return vim.fs.joinpath(folder, name)
-  end):find(vim.uv.fs_stat)
+  -- Neovim names it by the real file, not by a link to it.
+  local file = api.nvim_buf_get_name(0)
+  local name = (vim.uv.fs_realpath(file) or file):gsub('/', '%%')
+  for _, folder in ipairs(vim.list_slice(vim.opt.directory:get(), 2)) do
+    -- A second Neovim with the file made the `.swo`, and it can be the only one that is left.
+    for _, ending in ipairs({ '.swp', '.swo' }) do
+      local swap = vim.fs.joinpath(folder, name .. ending)
+      -- Its own can be there, when Neovim cannot write into the first folder.
+      if vim.uv.fs_stat(swap) and swap ~= vim.fn.swapname('%') then
+        return swap
+      end
+    end
+  end
 end
 
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it

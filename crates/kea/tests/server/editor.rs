@@ -880,6 +880,48 @@ fn a_language_server_runs_when_its_program_is_there() {
 }
 
 #[test]
+fn a_folder_that_kea_cannot_make_stops_no_file() {
+    for folder in neovims() {
+        for case in ["config", "state", "link"] {
+            let editors = Editors::with_setup(&folder, None);
+            let home = &editors.home.path;
+            let own = setup_folder(&editors.home);
+            fs::remove_dir(&own).unwrap();
+            fs::remove_dir(own.parent().unwrap()).unwrap();
+            let closed = home.join(if case == "state" { "state" } else { "config" });
+            fs::create_dir_all(&closed).unwrap();
+            let mode = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode));
+            match case {
+                "link" => {
+                    std::os::unix::fs::symlink(home.join("gone"), own.parent().unwrap()).unwrap();
+                }
+                _ => mode(0o555).unwrap(),
+            }
+            let out = editors.home.kea(&["edit", &editors.first, "shop/b.txt"]);
+            mode(0o755).unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{case}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_swap_file_of_its_own_is_not_the_one_of_another_neovim() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, None);
+        let state = editors.home.path.join("state");
+        fs::create_dir_all(state.join("nvim/swap")).unwrap();
+        // Neovim cannot write into the first folder, so it takes the second.
+        let own = state.join(format!("kea-{}/nvim/swap", editors.home.profile()));
+        fs::create_dir_all(&own).unwrap();
+        fs::set_permissions(&own, fs::Permissions::from_mode(0o555)).unwrap();
+        let out = editors.home.kea(&["edit", &editors.first, "shop/b.txt"]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+        assert_eq!(fs::read_dir(state.join("nvim/swap")).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn a_key_after_a_restart_goes_to_its_own_pane() {
     for folder in neovims() {
         let mut editors = Editors::new(&folder);
@@ -918,12 +960,30 @@ fn unsaved_text_of_a_neovim_with_the_folders_from_before_is_found() {
         }
         old.env_remove("NVIM_APPNAME");
         assert!(!old.output().unwrap().status.success());
-        let before = || fs::read_dir(home.join("state/nvim/swap")).unwrap().count();
+        let swaps = home.join("state/nvim/swap");
+        let before = || fs::read_dir(&swaps).unwrap().count();
         assert_eq!(before(), 1);
 
+        // A swap file has the name of the real file. The `.swo` is of a second Neovim.
+        std::os::unix::fs::symlink("b.txt", home.join("shop/link.txt")).unwrap();
+        let swp = fs::read_dir(&swaps)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let swo = swp.with_extension("swo");
+        for (file, from, to) in [("shop/link.txt", &swp, &swp), ("shop/b.txt", &swp, &swo)] {
+            fs::rename(from, to).unwrap();
+            let out = editors.home.kea(&["edit", &editors.first, file]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains(to.to_str().unwrap()), "{file}: {said}");
+            let pane = String::from_utf8(out.stdout).unwrap();
+            let pane = pane.trim().strip_prefix("pane: ").unwrap();
+            editors.home.call(&["pane", "close", pane]);
+        }
+        fs::rename(&swo, &swp).unwrap();
         let out = editors.home.kea(&["edit", &editors.first, "shop/b.txt"]);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(said.contains("state/nvim/swap/"), "{said}");
         assert_eq!(before(), 1, "the new one is in Kea's own folder");
         let pane = String::from_utf8(out.stdout).unwrap();
         let pane = pane.trim().strip_prefix("pane: ").unwrap();
