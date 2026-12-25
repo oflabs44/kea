@@ -527,9 +527,10 @@ end
 local key_runs = false
 
 -- Whether it ran all that somebody typed. For `state()`, a terminal of its own is never idle, and neither is
--- Insert mode with an open completion menu (`a`), which opens by itself as one types.
+-- Insert mode with an open completion menu (`a`), or a command with an open list. Both open by themselves as one types.
 function M.is_idle()
-  return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (vim.fn.state('a') ~= '' and not key_runs)
+  local has_list = vim.fn.state('a') ~= '' or vim.fn.wildmenumode() == 1
+  return vim.fn.state('S') == '' or vim.fn.mode() == 't' or (has_list and not key_runs)
 end
 
 local function mark(id, line, col)
