@@ -1835,6 +1835,33 @@ local function is_running(pid)
   local ok, state = pcall(vim.fn.system, { 'ps', '-o', 'stat=', '-p', tostring(pid) })
   return pid > 0 and (not ok or state:find('^%s*[^Z%s]') ~= nil)
 end
+-- The swap files of the same file as `swap` that lost editors left. No `glob()`: it finds none
+-- for a name with `[`, and runs what a name has between two backticks in a shell.
+local function lost_copies(swap, own)
+  local folder, start = vim.fs.dirname(swap), vim.fs.basename(swap):sub(1, -2)
+  local copies = { swap }
+  for name in vim.fs.dir(folder) do
+    local copy = vim.fs.joinpath(folder, name)
+    if name:sub(1, -2) == start and copy ~= swap and copy ~= own then
+      local info = vim.fn.swapinfo(copy)
+      if info.dirty == 1 and not is_running(info.pid or 0) then
+        table.insert(copies, copy)
+      end
+    end
+  end
+  return copies
+end
+-- The lines in a swap file, and whether some of it is broken. Another Neovim reads it: `:recover` for a file looks for copies with a pattern, as `glob()`
+-- does, and for a copy it gives the buffer the name in that copy, which can be of another place.
+local function text_of(copy)
+  local says = 'lua io.stdout:write(vim.mpack.encode(vim.api.nvim_buf_get_lines(0, 0, -1, true)))'
+  local reads = { vim.v.progpath, '--clean', '--headless', '-r', copy, '-c', says, '-c', 'qall!' }
+  local read = vim.system(reads, { stdin = false }):wait(10000)
+  if read.code ~= 0 or read.stdout == '' then
+    error('nobody can read ' .. copy, 0)
+  end
+  return vim.mpack.decode(read.stdout), read.stderr:find('E31[0-2]:') ~= nil
+end
 api.nvim_create_autocmd('SwapExists', {
   group = group,
   callback = function(event)
@@ -1868,20 +1895,33 @@ api.nvim_create_autocmd('SwapExists', {
         vim.bo[buf].readonly = false
         return
       end
-      local says = ('An editor ended before it saved %s. Its text is still there.'):format(name)
+      -- What came back from a copy before is not in the buffer any more, so a save does not need to end that copy.
+      api.nvim_clear_autocmds({ group = group, event = 'BufWritePost', buffer = buf })
       vim.bo[buf].readonly = false
-      -- With several, Neovim asks which one, so nobody knows here which one the text is from. This buffer has one too.
-      local own = vim.fn.swapname(buf)
-      local is_only = vim.iter(vim.fn.glob(swap:sub(1, -2) .. '?', true, true)):all(function(one)
-        return one == swap or one == own
-      end)
-      if vim.fn.confirm(says, '&Bring that text back\n&Open the file as it is', 1) == 1 then
-        local recover = { args = { vim.fn.fnameescape(file) }, bang = true, mods = { silent = true } }
-        local ok, why = pcall(plainly, vim.cmd.recover, recover)
+      local copies = lost_copies(swap, vim.fn.swapname(buf))
+      local says = ('An editor ended before it saved %s. Its text is still there.'):format(name)
+      local choices = { '&Bring that text back' }
+      if #copies > 1 then
+        says = ('%d editors ended before they saved %s. Their texts are still there.'):format(#copies, name)
+        choices = vim.iter(ipairs(copies)):map(function(at, copy)
+          return ('&%d: bring back the text of %s'):format(at, os.date('%d %b, %H:%M:%S', vim.fn.getftime(copy)))
+        end):totable()
+      end
+      table.insert(choices, '&Open the file as it is')
+      local copy = copies[vim.fn.confirm(says, table.concat(choices, '\n'), 1)]
+      if copy then
+        local ok, lines, is_broken = pcall(text_of, copy)
         if not ok then
-          api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+          api.nvim_echo({ { 'The text cannot come back: ' .. lines, 'ErrorMsg' } }, true, {})
           return
-        elseif not is_only then
+        end
+        api.nvim_buf_set_lines(buf, 0, -1, true, lines)
+        if is_broken then
+          local warns = 'A part of that text is broken: look for lines that begin with ???. The old copy stays.'
+          api.nvim_echo({ { warns, 'WarningMsg' } }, true, {})
+          return
+        elseif #copies > 1 then
+          -- The others are still there to take, and Neovim asks only while the first one is.
           return
         end
         -- With the text in the file, nobody needs the old copy, and Neovim would ask again each time.
@@ -1893,7 +1933,7 @@ api.nvim_create_autocmd('SwapExists', {
             if vim.bo[buf].modified then
               return
             end
-            vim.fn.delete(swap)
+            vim.fn.delete(copy)
             return true
           end,
         })
