@@ -26,7 +26,7 @@ The editor ran the setup of the terminal's Neovim, with its plugins. Whose setup
 
 - **The list of language servers is ours to keep**: the command, the file types, and the files that mark the folder of a project. They come from nvim-lspconfig.
 - **A language server starts without a question**, and some run code of the project. Editors such as VS Code ask first whether you trust a folder. Kea does not: the person made the folder a project, and mostly also runs it in the pane beside. An agent that runs `kea edit` starts them too. A file outside of all project folders starts none. A question for each folder would be a decision of its own.
-- **Colours are only what Neovim has.** For TypeScript, Rust, Go, and PHP that is the older kind, and for Svelte there is nothing. Parsers that come with Kea are a decision of their own.
+- **Colours are only what Neovim has, until you add a plugin.** For TypeScript, Rust, Go, and PHP that is the older kind; for Svelte, Neovim 0.12 has nothing. Oladayo on 25 December 2026: "kea has its own setup doesnt mean we should not use plugins where necessary". So Kea brings no parsers: plugins that compete with Kea or look like a terminal stay out, and others are welcome in your own `init.lua`. The starting file shows nvim-treesitter as an example.
 - **The terminal's Neovim and Kea's do not see each other's swap files by themselves.** Kea looks into the other folder and tells about it. The terminal's Neovim does not look into Kea's.
 
 ## The change from the old folders

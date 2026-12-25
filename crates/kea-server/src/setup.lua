@@ -18,6 +18,28 @@ local start = [=[
 --
 -- Language servers run in the folders of a project, and can run code of the project. To turn all off:
 -- vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)
+--
+-- Plugins are welcome. Kea brings none and downloads nothing: what you add here, Neovim's own
+-- `vim.pack` gets on this machine. For finer colours, folds, and indent, this is nvim-treesitter.
+-- Its first start needs the network, git, a C compiler, and the `tree-sitter` program, and takes a while.
+--
+-- vim.pack.add({ { src = 'https://github.com/nvim-treesitter/nvim-treesitter', version = 'main' } }, { confirm = false })
+-- require('nvim-treesitter').install({ 'typescript', 'tsx', 'javascript', 'svelte', 'html', 'css', 'rust', 'go' })
+-- vim.api.nvim_create_autocmd('FileType', {
+--   callback = function(event)
+--     -- A Svelte file of more than 1000 lines makes each key wait while a tag is not finished.
+--     if event.match == 'svelte' and vim.api.nvim_buf_line_count(event.buf) > 1000 then
+--       return
+--     end
+--     -- Without a parser for the file type, Neovim's own colours stay.
+--     if pcall(vim.treesitter.start, event.buf) then
+--       -- Neovim's own indent goes wrong for these when the finer colours are on.
+--       if vim.list_contains({ 'typescript', 'typescriptreact', 'javascript', 'svelte', 'html', 'css' }, event.match) then
+--         vim.bo[event.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+--       end
+--     end
+--   end,
+-- })
 ]=]
 if vim.fn.filereadable(config .. '/init.vim') == 0 then
   -- Without it, the editor works all the same: an error here would end this Neovim.

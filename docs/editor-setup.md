@@ -27,7 +27,9 @@ They run before your file, so your file wins. They are in `crates/kea-server/src
 - **Completion:** the menu opens as you type, with what the language server knows and then words of open files. `Ctrl+N` and `Ctrl+P` choose, `Ctrl+Y` takes, `Ctrl+E` closes. The options are `autocomplete`, `complete=o,.,w,b`, and `completeopt=menuone,noselect,popup,fuzzy`.
 - **Swap files:** the folder of the terminal's Neovim is the second one in `directory`. So Kea says when a file has text there that was not saved, and `:recover` finds it. When Neovim cannot write into Kea's own folder, it makes its swap files in that second one, which is better than none.
 
-Diagnostics and colours are as Neovim has them. It has no colours for Svelte.
+Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for Svelte.
+
+**Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
 
 ## Language servers
 
