@@ -48,6 +48,8 @@ pub struct Part {
     view: View,
     height: usize,
     rows: usize,
+    /// The line of its last row goes on in the row below it.
+    goes_on: bool,
 }
 
 impl Part {
@@ -59,11 +61,14 @@ impl Part {
         let mut screen = Screen::new(came.cols.get(), rows)?;
         screen.set_colors(colors)?;
         screen.write(came.output.as_bytes());
+        // After a full last row, the cursor waits behind it, and would get an empty row of its own at a new width.
+        screen.write(b"\r");
         Ok(Some(Part {
             screen,
             view: View::new()?,
             height: rows.into(),
             rows: rows.into(),
+            goes_on: came.goes_on,
         }))
     }
 
@@ -121,6 +126,12 @@ impl Earlier {
 
     pub fn rows(&self) -> usize {
         self.parts.iter().map(|part| part.rows).sum()
+    }
+
+    /// The terminals with the rows, from the oldest: each with how many it has, and whether its last line goes on.
+    pub fn terminals(&self) -> impl Iterator<Item = (&Screen, usize, bool)> {
+        let parts = self.parts.iter().rev();
+        parts.map(|part| (&part.screen, part.rows, part.goes_on))
     }
 
     /// The rows above those that show, when the screen has `above` itself. An answer also says how many rows there
@@ -242,6 +253,7 @@ mod tests {
             rows: part.rows as u64,
             output: String::from_utf8(part.output).unwrap(),
             more: part.more as u64,
+            goes_on: part.goes_on,
         };
         (came, part.before)
     }

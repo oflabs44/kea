@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::earlier::{Earlier, More, Part};
 use crate::link::{Line, Wake};
+use crate::select::{Place, Selection, Text, Unit};
 
 /// How long a program can hold back what it draws, as in Alacritty. One that crashed never ends that.
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
@@ -55,6 +56,8 @@ pub struct Shown {
     /// The last finished picture that was taken of the screen.
     view: View,
     pub earlier: Earlier,
+    selection: Selection,
+    seen: Seen,
     /// The pane got larger, and the server filled it with rows from before the picture. Here, it is empty below the
     /// text, until the next picture.
     is_short: bool,
@@ -65,6 +68,14 @@ pub struct Shown {
     pub is_new: bool,
     /// What went wrong last, for a person. It goes when somebody types.
     pub trouble: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Seen {
+    /// The row of the text that is the first one of the picture, as in [`Place`].
+    pub top: i64,
+    /// From the first to the last place of what is selected.
+    pub selected: Option<(Place, Place)>,
 }
 
 /// What the window draws.
@@ -87,6 +98,8 @@ impl Shown {
             screen,
             view,
             earlier: Earlier::new(More::Open),
+            selection: Selection::None,
+            seen: Seen::default(),
             is_short: false,
             pictures: 0,
             draws: Draws::Now,
@@ -95,17 +108,140 @@ impl Shown {
         })
     }
 
-    /// The newest finished picture.
-    pub fn picture(&mut self) -> Result<&mut View, kea_term::Error> {
+    /// The newest finished picture, and where it is in the text.
+    pub fn picture(&mut self) -> Result<(&mut View, Seen), kea_term::Error> {
         if let Draws::Now = self.draws {
             self.update()?;
         }
-        Ok(&mut self.view)
+        Ok((&mut self.view, self.seen))
     }
 
     fn update(&mut self) -> Result<(), kea_term::Error> {
         self.join()?;
-        self.view.update(&mut self.screen)
+        self.view.update(&mut self.screen)?;
+        let [above, ..] = self.screen.place()?;
+        self.seen = Seen {
+            top: above as i64 - self.earlier.up as i64,
+            selected: self.look_at_selection()?,
+        };
+        Ok(())
+    }
+
+    fn text(&self) -> Text<'_> {
+        Text {
+            screen: &self.screen,
+            earlier: &self.earlier,
+        }
+    }
+
+    /// Where the selection is after what the program wrote. It ends when its text is another one now, or gone.
+    fn look_at_selection(&mut self) -> Result<Option<(Place, Place)>, kea_term::Error> {
+        let Some(range) = self.selection.range() else {
+            return Ok(None);
+        };
+        let ends = self.text().ends(range)?;
+        let is_same = match (&self.selection, ends) {
+            (_, None) => false,
+            (
+                Selection::Held {
+                    live: Some(live), ..
+                },
+                Some((_, to)),
+            ) => self.text().is_same(live, to)?,
+            _ => true,
+        };
+        if !is_same {
+            self.selection = Selection::None;
+            return Ok(None);
+        }
+        Ok(ends.filter(|(from, to)| from < to))
+    }
+
+    /// The button went down in this row and this many cells from the left. `extends`: what is selected already goes
+    /// on to here. `mouse`: as in [`Selection::Dragging`].
+    pub fn press(
+        &mut self,
+        (row, x): (i64, f32),
+        unit: Unit,
+        extends: bool,
+        mouse: (f32, f32),
+    ) -> Result<(), kea_term::Error> {
+        let range = match std::mem::take(&mut self.selection) {
+            Selection::Held { mut range, .. } if extends => {
+                self.text().extend(&mut range, row, x)?;
+                range
+            }
+            _ => self.text().range(unit, row, x)?,
+        };
+        self.selection = Selection::Dragging { range, mouse };
+        Ok(())
+    }
+
+    /// Where the mouse holds the selection, and what it takes there.
+    pub fn held(&self) -> Option<((f32, f32), Unit)> {
+        match &self.selection {
+            Selection::Dragging { range, mouse } => Some((*mouse, range.unit())),
+            Selection::None | Selection::Held { .. } => None,
+        }
+    }
+
+    /// The mouse holds the selection here now. False: it takes nothing else there.
+    pub fn drag(
+        &mut self,
+        (row, x): (i64, f32),
+        mouse: (f32, f32),
+    ) -> Result<bool, kea_term::Error> {
+        let Shown {
+            screen,
+            earlier,
+            selection,
+            ..
+        } = self;
+        let Selection::Dragging { range, mouse: at } = selection else {
+            return Ok(false);
+        };
+        *at = mouse;
+        let text = Text { screen, earlier };
+        text.extend(range, row, x)
+    }
+
+    /// The button is up. Gives the text when there is some.
+    pub fn release(&mut self) -> Result<Option<String>, kea_term::Error> {
+        if let Selection::Dragging { range, .. } = std::mem::take(&mut self.selection) {
+            let Some((from, to)) = self.text().ends(&range)?.filter(|(from, to)| from < to) else {
+                return Ok(None);
+            };
+            let text = self.text().read(from, to)?;
+            let live = self.text().live(&range)?;
+            self.selection = Selection::Held { range, text, live };
+        }
+        self.selected()
+    }
+
+    /// The text that is selected. `None`: nothing is, or only blanks are.
+    pub fn selected(&self) -> Result<Option<String>, kea_term::Error> {
+        let text = match &self.selection {
+            Selection::None => return Ok(None),
+            Selection::Held { text, .. } => text.clone(),
+            Selection::Dragging { range, .. } => match self.text().ends(range)? {
+                Some((from, to)) => self.text().read(from, to)?,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(text).filter(|text| !text.is_empty()))
+    }
+
+    pub fn unselect(&mut self) {
+        self.is_new |= self.selection.range().is_some();
+        self.selection = Selection::None;
+    }
+
+    /// The earlier rows go, and what is selected in them.
+    fn forget_earlier(&mut self, more: More) {
+        if self.selection.needs_earlier() {
+            self.unselect();
+        }
+        self.earlier = Earlier::new(more);
     }
 
     /// Right below the earlier rows comes the first one that the screen has, also when the program wrote more.
@@ -153,6 +289,10 @@ impl Shown {
         let (cols, rows) = (size.cols.get(), size.rows.get());
         // The server answers here too.
         let cell = (size.cell_width, size.cell_height);
+        // The lines wrap in other places then, so the columns are of other characters.
+        if self.screen.size()?.0 != cols {
+            self.unselect();
+        }
         let was_full = self.screen.is_at_last_row()? && !self.screen.is_alternate()?;
         let _answers = self.screen.resize(cols, rows, cell)?;
         self.is_short |= was_full && !self.screen.is_at_last_row()?;
@@ -164,7 +304,7 @@ impl Shown {
     /// Without the rows between them and the screen, the earlier ones go.
     fn drop_cut(&mut self) {
         if self.earlier.is_cut() {
-            self.earlier = Earlier::new(More::Open);
+            self.forget_earlier(More::Open);
         }
     }
 
@@ -195,8 +335,8 @@ impl Shown {
     /// The program can clear the rows before the screen, and only the server knows it. So when nobody looks at the
     /// earlier ones, they go.
     pub fn drop_unseen(&mut self) {
-        if self.earlier.rows() > 0 && self.is_at_end() {
-            self.earlier = Earlier::new(More::Open);
+        if self.earlier.rows() > 0 && !self.selection.needs_earlier() && self.is_at_end() {
+            self.forget_earlier(More::Open);
         }
     }
 
@@ -210,11 +350,11 @@ impl Shown {
         let is_covered = self.earlier.more == More::Covered;
         Ok(match self.screen.is_alternate()? {
             true if is_picture => {
-                self.earlier = Earlier::new(More::Covered);
+                self.forget_earlier(More::Covered);
                 false
             }
             true if !is_covered => {
-                self.earlier = Earlier::new(More::Open);
+                self.forget_earlier(More::Open);
                 false
             }
             false if is_covered => {
@@ -509,7 +649,7 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
             }
             Line::Up(connection) => {
                 match half.show(&connection, pane, &wake).await {
-                    Ok(Stop::Lost) => {}
+                    Ok(Stop::Lost) => was_there = true,
                     Ok(Stop::Over(why)) => break why,
                     Ok(Stop::Again(why)) => {
                         half.says(Contact::Lost(why));
@@ -521,7 +661,8 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                         continue;
                     }
                     Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
-                        // What somebody types before the first screen waits for it.
+                        // What somebody types before the first screen waits for it. After that, the pane says
+                        // that it is not connected.
                         if !was_there {
                             sleep(EARLY).await;
                         } else if !rest(&mut half, &wake).await {
@@ -619,6 +760,7 @@ async fn read(
                 screen.set_colors(colors)?;
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
+                shown.unselect();
                 shown.is_short = false;
                 shown.pictures += 1;
                 shown.draws = match bytes {
@@ -766,7 +908,7 @@ mod tests {
     fn drawn(shown: &mut Shown) -> Option<String> {
         let mut row = None;
         if std::mem::take(&mut shown.is_new) || matches!(shown.draws, Draws::Now) {
-            let view = shown.picture().unwrap();
+            let (view, _) = shown.picture().unwrap();
             view.changed(|y, cells| {
                 if y == 0 {
                     row = Some(cells.iter().map(|c| c.text.as_str()).collect());

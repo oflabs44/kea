@@ -693,11 +693,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match typed(event) {
         None => return false,
-        Some(Typed::Copy) => {
-            if let Some(What::Editor(editor)) = s.focused().map(|running| &mut running.what) {
-                editor.copy();
-            }
-        }
+        Some(Typed::Copy) => s.copy(tx),
         // A key that is still held from before chooses nothing.
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
@@ -1551,6 +1547,7 @@ impl Window {
                 Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
                 None => {}
             },
+            Action::Copy => self.copy(tx),
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
@@ -1769,6 +1766,45 @@ impl Window {
         }
     }
 
+    /// The left button on a terminal.
+    fn select(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
+        if drag.phase == Phase::Down {
+            self.stop();
+            if let Some(tab) = self.at() {
+                self.click(tab, Some(pane), tx);
+            }
+        }
+        let cell = cell(self.theme.mono);
+        let now = tx.clock();
+        let Some(What::Terminal(terminal)) = self.what(pane) else {
+            return;
+        };
+        let (step, text) = terminal.drag(&drag.into(), cell, now);
+        if let Some(text) = text {
+            // Where the system has such a clipboard, as on Linux. The middle button pastes it.
+            tx.offer_primary_selection(move |_: &Window| text.clone());
+        }
+        if let Some(next) = step.next {
+            tx.wake_at(next);
+        }
+        if !step.changed {
+            tx.live_only();
+        }
+    }
+
+    /// Copies what is selected in the pane that has the keys.
+    fn copy(&mut self, tx: &mut Tx) {
+        match self.focused().map(|running| &mut running.what) {
+            Some(What::Editor(editor)) => editor.copy(),
+            Some(What::Terminal(terminal)) => {
+                if let Some(text) = terminal.selected() {
+                    tx.copy(text);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// As far as the person wants the wheel to go. With a key held it can be a mapping, and that runs once for a notch.
     fn scaled(&self, event: &WheelEvent) -> WheelEvent {
         let held = event.mods;
@@ -1984,7 +2020,13 @@ impl Window {
             match &running.what {
                 What::Terminal(terminal) => {
                     let is_calm = shows.is_calm;
-                    body.fill(rgb(terminal.background()))
+                    let body = match terminal.has_mouse() {
+                        true => body.cursor(Cursor::Text),
+                        false => body,
+                    };
+                    body.key("text")
+                        .fill(rgb(terminal.background()))
+                        .on_drag(move |s: &mut Window, drag, tx| s.select(id, drag, tx))
                         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
                             s.wheel(id, None, &event, is_calm, tx)
                         })
@@ -2096,7 +2138,7 @@ impl Window {
 pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
-    use crate::link::{End as Gone, Link};
+    use crate::link::Link;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
     use kea_client::{Axis, Cause, HiddenPane, ProjectId, Reason, Refused};
@@ -3255,8 +3297,8 @@ pub mod tests {
         // Not before it is known what is here.
         fake.other_is(Server::Known(work));
         assert_eq!(fake.window.state.shown, Shown::First);
-        fake.server.send_replace(Server::Over {
-            end: Gone::NoServer,
+        fake.server.send_replace(Server::Away {
+            since: 0,
             why: "no Kea server runs".to_owned(),
             work: None,
         });

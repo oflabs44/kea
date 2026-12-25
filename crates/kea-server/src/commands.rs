@@ -1175,6 +1175,7 @@ pub async fn earlier(
         rows,
         output,
         more,
+        goes_on,
         ..
     } = read.ok_or_else(gone)?;
     Ok(Earlier {
@@ -1182,6 +1183,7 @@ pub async fn earlier(
         rows: rows as u64,
         output: String::from_utf8_lossy(&output).into_owned(),
         more: more as u64,
+        goes_on,
     })
 }
 
