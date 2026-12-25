@@ -68,7 +68,8 @@ struct Editors {
 
 /// Where the person's own setup for Kea's Neovim is.
 fn setup_folder(home: &Home) -> PathBuf {
-    home.path.join(format!("config/kea-{}/nvim", home.profile()))
+    home.path
+        .join(format!("config/kea-{}/nvim", home.profile()))
 }
 
 impl Editors {
@@ -847,7 +848,10 @@ fn a_language_server_runs_when_its_program_is_there() {
         let program = home.join("bin/rust-analyzer");
         fs::create_dir(home.join("bin")).unwrap();
         // It says where it runs, and then never answers.
-        let script = format!("#!/bin/sh\npwd > '{}/runs'\ncat > /dev/null\n", home.display());
+        let script = format!(
+            "#!/bin/sh\npwd > '{}/runs'\ncat > /dev/null\n",
+            home.display()
+        );
         fs::write(&program, script).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(home.join("shop/crate/src")).unwrap();
