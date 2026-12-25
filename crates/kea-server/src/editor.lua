@@ -126,6 +126,15 @@ function M.has_unsaved()
   return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
 end
 
+-- A swap file of the current file in the other folders for them (`setup.lua`). Neovim itself looks only in
+-- the one where it makes its own.
+local function other_swap()
+  local name = api.nvim_buf_get_name(0):gsub('/', '%%') .. '.swp'
+  return vim.iter(vim.opt.directory:get()):skip(1):map(function(folder)
+    return vim.fs.joinpath(folder, name)
+  end):find(vim.uv.fs_stat)
+end
+
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
 -- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
 function M.open(pane, file, line, own_folder)
@@ -157,6 +166,7 @@ function M.open(pane, file, line, own_folder)
       api.nvim_win_set_buf(0, buf)
     else
       plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+      vim.w[win].kea_swap = vim.w[win].kea_swap or other_swap()
     end
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
@@ -261,9 +271,10 @@ local function waits_unless(free)
 end
 
 -- Neovim does not draw its windows in a half-typed command, or while a script waits for a key
--- (`getchar()`, the `S` of `state()`).
+-- (`getchar()`, the `S` of `state()`). An open completion menu (`a`) also has the `S`, and it draws then.
 function M.can_draw()
-  waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and vim.fn.state('S') == '')
+  local state = vim.fn.state('Sa')
+  waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and (state == '' or state:find('a') ~= nil))
 end
 
 -- Makes the tab page of `win` current for a moment, with no autocommand, and goes back. The server

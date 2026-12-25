@@ -29,6 +29,8 @@ use crate::model::{Refusal, refuse};
 use crate::nvim::{self, Nvim, Trouble};
 
 const LUA: &str = include_str!("editor.lua");
+/// Kea's defaults, which run before the setup of the person.
+const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
 /// Neovim's own screen, which nobody sees. It must have room for one row of each window.
 const HIDDEN: (u16, u16) = (240, 80);
@@ -127,6 +129,8 @@ pub fn arguments(socket: &Path) -> Vec<Text> {
         text("--headless"),
         text("--listen"),
         socket.into(),
+        text("--cmd"),
+        text(DEFAULTS),
         text("--cmd"),
         text(WAIT),
     ]
@@ -316,6 +320,10 @@ impl Editor {
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);
+        }
+        // Such as for the Enter after an error in the setup. Still a part of it: no file is open yet.
+        while nvim.waits().await? {
+            sleep(RETRY).await;
         }
         self.all_again(&nvim).await?;
         for (pane, editor) in self.panes() {

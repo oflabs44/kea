@@ -66,21 +66,27 @@ struct Editors {
     first: String,
 }
 
+/// Where the person's own setup for Kea's Neovim is.
+fn setup_folder(home: &Home) -> PathBuf {
+    home.path.join(format!("config/kea-{}/nvim", home.profile()))
+}
+
 impl Editors {
     fn new(folder: &Path) -> Editors {
         let home = Home::with_workers(Way::Session);
         let at = home.path.display();
         let shell = home.path.join("login");
         let script = format!(
-            "#!/bin/sh\nexport PATH='{}:/usr/bin:/bin' HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+            "#!/bin/sh\nexport PATH='{at}/bin:{}:/usr/bin:/bin' HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
              XDG_DATA_HOME='{at}/data' XDG_STATE_HOME='{at}/state' XDG_CACHE_HOME='{at}/cache'\n\
              for last; do :; done\nexec /bin/sh -c \"$last\"\n",
             folder.display()
         );
         fs::write(&shell, script).unwrap();
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::create_dir_all(home.path.join("config/nvim")).unwrap();
-        fs::write(home.path.join("config/nvim/init.vim"), SETUP).unwrap();
+        let setup = setup_folder(&home);
+        fs::create_dir_all(&setup).unwrap();
+        fs::write(setup.join("init.vim"), SETUP).unwrap();
         fs::create_dir(home.path.join("shop")).unwrap();
         let lines: String = (1..=100).map(|n| format!("line {n}\n")).collect();
         fs::write(home.path.join("shop/a.txt"), &lines).unwrap();
@@ -128,6 +134,35 @@ impl Editors {
             .collect();
         let keys: Vec<_> = keys.iter().map(String::as_str).collect();
         self.press(pane, &keys);
+    }
+
+    /// What an expression of Lua gives in the Neovim of a pane, as text.
+    fn lua(&self, pane: &str, expression: &str) -> String {
+        let out = self.home.path.join("said.txt");
+        let _ = fs::remove_file(&out);
+        let write = format!(
+            ":lua vim.fn.writefile({{tostring({expression}), 'end'}}, '{}')",
+            out.display()
+        );
+        self.type_text(pane, &write);
+        self.press(pane, &["enter"]);
+        let mut said = String::new();
+        eventually("Neovim said it", || {
+            said = fs::read_to_string(&out).unwrap_or_default();
+            said.ends_with("end\n")
+        });
+        said.trim_end_matches("end\n").trim_end().to_owned()
+    }
+
+    /// The setup of the person, before the first Neovim starts.
+    fn with_setup(folder: &Path, init: Option<&str>) -> Editors {
+        let editors = Editors::new(folder);
+        let setup = setup_folder(&editors.home);
+        fs::remove_file(setup.join("init.vim")).unwrap();
+        if let Some(init) = init {
+            fs::write(setup.join("init.lua"), init).unwrap();
+        }
+        editors
     }
 
     /// How many panes the project has.
@@ -675,7 +710,7 @@ fn keys_that_nobody_waits_for_arrive_in_order() {
 fn a_question_of_the_setup_is_shown_and_can_be_answered() {
     for folder in neovims() {
         let editors = Editors::new(&folder);
-        let setup = editors.home.path.join("config/nvim/init.vim");
+        let setup = setup_folder(&editors.home).join("init.vim");
         fs::write(setup, "let g:name = input('Your name? ')\n").unwrap();
         let (_, reason, why) = (editors.home).fails(&["edit", &editors.first, "shop/b.txt"]);
         assert_eq!(reason, "no_answer");
@@ -689,7 +724,7 @@ fn a_question_of_the_setup_is_shown_and_can_be_answered() {
         editors.press(pane, &["enter"]);
         eventually("the file is open", || {
             let captured = editors.capture_waiting(pane);
-            captured["waits"].is_null() && rows(&captured)[0] == "other"
+            captured["waits"].is_null() && rows(&captured)[0].ends_with("other")
         });
     }
 }
@@ -741,5 +776,134 @@ fn a_folder_with_two_names_has_one_neovim() {
             assert_eq!(editor(pane).program, first.program);
         }
         assert_eq!(editor(&by_link).file, Text::Utf8(path("link/a.txt")));
+    }
+}
+
+#[test]
+fn the_setup_is_apart_and_kea_writes_the_first_file_only_once() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, None);
+        // The setup of the terminal's Neovim, which has no say here.
+        let terminal = editors.home.path.join("config/nvim");
+        fs::create_dir_all(&terminal).unwrap();
+        fs::write(terminal.join("init.lua"), "vim.g.terminal = 1\n").unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        for (what, around) in [
+            ("config", "config"),
+            ("data", "data"),
+            ("state", "state"),
+            ("cache", "cache"),
+        ] {
+            let own = format!("{around}/kea-{}/nvim", editors.home.profile());
+            assert_eq!(
+                editors.lua(&pane, &format!("vim.fn.stdpath('{what}')")),
+                editors.home.path.join(own).display().to_string()
+            );
+        }
+        assert_eq!(editors.lua(&pane, "vim.g.terminal"), "nil");
+        assert_eq!(editors.lua(&pane, "vim.o.number"), "true");
+
+        let init = setup_folder(&editors.home).join("init.lua");
+        let first = fs::read_to_string(&init).unwrap();
+        assert!(first.lines().all(|line| line.starts_with("--")), "{first}");
+        // The next Neovim leaves what the person made of it, and it wins over Kea's defaults.
+        let mine = "vim.g.before = vim.o.scrolloff\nvim.o.number = false\n";
+        fs::write(&init, mine).unwrap();
+        editors.home.call(&["pane", "close", &pane]);
+        let pane = editors.edit("shop/a.txt", &[]);
+        assert_eq!(fs::read_to_string(&init).unwrap(), mine);
+        assert_eq!(editors.lua(&pane, "vim.o.number"), "false");
+        assert_eq!(editors.lua(&pane, "vim.g.before"), "8");
+        assert_eq!(rows(&editors.capture(&pane))[0].trim(), "line 1");
+    }
+}
+
+#[test]
+fn an_error_in_the_setup_is_shown_and_the_editor_goes_on() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, Some("vim.o.number = false\nnone.x = 1\n"));
+        let (_, reason, why) = (editors.home).fails(&["edit", &editors.first, "shop/b.txt"]);
+        assert_eq!(reason, "no_answer");
+        let pane = why.rsplit(' ').next().unwrap();
+        let waits = editors.capture_waiting(pane)["waits"].to_string();
+        assert!(
+            waits.contains("init.lua:2:") && waits.contains("global 'none'"),
+            "{waits}"
+        );
+        editors.press(pane, &["enter"]);
+        eventually("the file is open", || {
+            let captured = editors.capture_waiting(pane);
+            // Without a number: what came before the error counts.
+            captured["waits"].is_null() && rows(&captured)[0].trim() == "other"
+        });
+    }
+}
+
+#[test]
+fn a_language_server_runs_when_its_program_is_there() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, None);
+        let home = &editors.home.path;
+        let program = home.join("bin/rust-analyzer");
+        fs::create_dir(home.join("bin")).unwrap();
+        // It says where it runs, and then never answers.
+        let script = format!("#!/bin/sh\npwd > '{}/runs'\ncat > /dev/null\n", home.display());
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(home.join("shop/crate/src")).unwrap();
+        for file in ["Cargo.lock", "crate/Cargo.toml", "crate/src/main.rs"] {
+            fs::write(home.join("shop").join(file), "").unwrap();
+        }
+        fs::write(home.join("shop/App.svelte"), "<p>hello</p>\n").unwrap();
+
+        editors.edit("shop/crate/src/main.rs", &[]);
+        let mut runs = String::new();
+        eventually("the server runs", || {
+            runs = fs::read_to_string(home.join("runs")).unwrap_or_default();
+            runs.ends_with('\n')
+        });
+        // In the folder of the workspace, not of the crate.
+        let shop = fs::canonicalize(home.join("shop")).unwrap();
+        assert_eq!(runs.trim(), shop.display().to_string());
+
+        let svelte = editors.edit("shop/App.svelte", &[]);
+        assert_eq!(editors.lua(&svelte, "vim.bo.filetype"), "svelte");
+        assert_eq!(editors.lua(&svelte, "vim.lsp.is_enabled('svelte')"), "true");
+        let clients = "#vim.lsp.get_clients({bufnr = 0, _uninitialized = true})";
+        assert_eq!(editors.lua(&svelte, clients), "0");
+        assert_eq!(rows(&editors.capture(&svelte))[0].trim(), "1 <p>hello</p>");
+    }
+}
+
+#[test]
+fn unsaved_text_of_a_neovim_with_the_folders_from_before_is_found() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, None);
+        let home = &editors.home.path;
+        // As one that an older Kea started, or the one of the terminal, and it was killed.
+        let dies = "lua vim.api.nvim_buf_set_lines(0, 0, 1, false, {'never saved'}) \
+                    vim.cmd.preserve() vim.uv.kill(vim.uv.os_getpid(), 9)";
+        let mut old = editors.home.command(folder.join("nvim"));
+        old.args(["--headless", "shop/b.txt", "-c", dies]);
+        for name in ["config", "data", "state", "cache"] {
+            old.env(format!("XDG_{}_HOME", name.to_uppercase()), home.join(name));
+        }
+        old.env_remove("NVIM_APPNAME");
+        assert!(!old.output().unwrap().status.success());
+        let before = || fs::read_dir(home.join("state/nvim/swap")).unwrap().count();
+        assert_eq!(before(), 1);
+
+        let out = editors.home.kea(&["edit", &editors.first, "shop/b.txt"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("state/nvim/swap/"), "{said}");
+        assert_eq!(before(), 1, "the new one is in Kea's own folder");
+        let pane = String::from_utf8(out.stdout).unwrap();
+        let pane = pane.trim().strip_prefix("pane: ").unwrap();
+        editors.type_text(pane, ":recover");
+        editors.press(pane, &["enter"]);
+        eventually("the text is there again", || {
+            editors.press(pane, &["enter"]);
+            rows(&editors.capture(pane))[0].ends_with("never saved")
+        });
     }
 }
