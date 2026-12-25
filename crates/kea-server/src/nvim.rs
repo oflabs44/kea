@@ -258,10 +258,9 @@ impl Nvim {
             .extract_if(.., |client| !panes.contains(&client.pane))
             .collect::<Vec<_>>();
         for client in gone {
-            client.stream.end(Refusal {
-                reason: Reason::NoSuchPane,
-                why: "the pane is gone".to_owned(),
-            });
+            client
+                .stream
+                .end(Refusal::new(Reason::NoSuchPane, "the pane is gone"));
         }
     }
 
@@ -481,10 +480,9 @@ impl Shared {
     fn end_streams(&self) {
         let clients = std::mem::take(&mut lock(&self.drawn).clients);
         for client in clients {
-            client.stream.end(Refusal {
-                reason: Reason::Ended,
-                why: "Neovim has ended".to_owned(),
-            });
+            client
+                .stream
+                .end(Refusal::new(Reason::Ended, "Neovim has ended"));
         }
     }
 }

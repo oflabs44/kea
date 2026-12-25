@@ -217,10 +217,9 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
     }
 }
 
-/// The pane on this side of another one: of those that touch it there, the one beside most of it, and
+/// The pane on this side of a place: of those that touch it there, the one beside most of it, and
 /// then the first. `None`: it is at that edge.
-pub fn neighbour(panes: &[(&Pane, Rect)], from: PaneId, side: Direction) -> Option<PaneId> {
-    let (_, here) = panes.iter().find(|(pane, _)| pane.id == from)?;
+pub fn neighbour(panes: &[(&Pane, Rect)], here: &Rect, side: Direction) -> Option<PaneId> {
     let beside = panes.iter().filter_map(|(pane, there)| {
         // The first one is left of the second, or above it.
         let (a, b) = match side {
@@ -358,7 +357,8 @@ pub mod tests {
         use Direction::*;
         let next = |layout: &Layout, from, side| {
             let panes = place(layout, AREA).panes;
-            neighbour(&panes, PaneId(from), side).map(|pane| pane.0)
+            let from = panes.iter().find(|(pane, _)| pane.id.0 == from);
+            neighbour(&panes, &from.unwrap().1, side).map(|pane| pane.0)
         };
         for (from, side, to) in [
             // 3 is beside more of 1 than 2 is, and 4 does not touch it.

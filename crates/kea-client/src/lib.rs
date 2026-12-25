@@ -29,7 +29,7 @@ use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
-pub use kea_protocol::rpc::{Reason, Refused};
+pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
     Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Need, Pane, PaneId,
     PaneStatus, Part, Position, Project, ProjectId, Reported, ScreenState, Status as ProgramStatus,
@@ -37,7 +37,7 @@ pub use kea_protocol::state::{
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
-pub use kea_protocol::worker::{Exit, Size};
+pub use kea_protocol::worker::{Exit, ProgramId, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -48,6 +48,9 @@ pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
 pub use stream::{Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared, Task};
+
+/// A command that the server did not do.
+pub type Refused = rpc::Refused<RequestId>;
 
 /// How long the server has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -83,7 +86,7 @@ pub enum Error {
     /// The server says what makes no sense, or nothing.
     Lost(String),
     /// The server understood, and said no.
-    Refused(Refused<RequestId>),
+    Refused(Refused),
 }
 
 /// What the server says about itself.

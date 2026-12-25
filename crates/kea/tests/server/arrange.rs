@@ -63,7 +63,10 @@ fn a_hidden_pane_goes_on_and_comes_back() {
     let row: Vec<_> = list.lines().nth(1).unwrap().split_whitespace().collect();
     assert_eq!(row, ["1", "shop", "1", "1", "1"]);
     let project = show(&["project", "show", "shop"]);
-    assert!(project.contains("  hidden:\n    pane 4  /"), "{project}");
+    assert!(
+        project.contains("  hidden:\n    pane 4  empty  /"),
+        "{project}"
+    );
 
     // Right of the other one when nothing says where.
     let shown = home.call(&["pane", "show", "4", "--beside", "3"]);

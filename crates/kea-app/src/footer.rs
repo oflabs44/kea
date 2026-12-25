@@ -177,9 +177,14 @@ pub fn view(
         Some(_) => (None, None),
         None => (machine, folder),
     };
+    // The dot is close to its text. A machine and a folder stand further apart.
+    let gap = match trouble {
+        Some(_) => 8.0,
+        None => 18.0,
+    };
     row()
         .px(14.0)
-        .gap(18.0)
+        .gap(gap)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
         .pt(LINE)

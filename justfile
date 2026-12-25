@@ -10,6 +10,7 @@ check: lint-macos
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy -p kea-app --features timing --all-targets --locked -- -D warnings
     cargo test --workspace --locked
+    cargo test -p kea-app --features timing --locked timing::
 
 # On Linux, the lint also runs for macOS: an import or a function that only one system uses fails here
 [linux]

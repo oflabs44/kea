@@ -28,7 +28,7 @@ Pull requests, diffs, task lists, inboxes, and orchestration are plugins, or the
 | **Machine** | A computer that runs a Kea server. |
 | **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. |
 | **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
-| **Pane** | A space on the screen that runs one app. It can be hidden and still exist. |
+| **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
 | **Command** | A named action with typed arguments. Every action is one. |
 | **Client** | Something connected to a server: the Kea app, the `kea` command line, another server. |
@@ -50,6 +50,7 @@ Machine: pc
 
 ### Rules
 
+- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it. [Decision 7](decisions/7-empty-pane.md) has the reasons.
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
@@ -204,6 +205,7 @@ profile = "dev"
 | `kea split -- claude` | A new pane with a program, on the right of the one that you are in. `split` is short for `pane split` |
 | `kea pane split 3 up -- claude` | The same beside pane 3, above it |
 | `kea tab new shop -- npm test` | A new tab with a program |
+| `kea split --app empty`, `kea pane start 5 -- claude` | An empty pane, and later a program in it |
 | `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit` |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
@@ -411,7 +413,7 @@ command = ["claude"]
 
 - Any key can run any command of the window. A plugin can suggest keys. The person's keys win.
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
-- `new_pane` lists what a new pane can open. An entry without a command is the person's shell.
+- `new_pane` lists what a new pane can open. An entry without a command is the person's shell. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.

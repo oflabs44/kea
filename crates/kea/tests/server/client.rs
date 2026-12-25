@@ -15,7 +15,7 @@ use kea_protocol::client::{
 };
 use kea_protocol::frame;
 use kea_protocol::hello::{MachineId, Versions};
-use kea_protocol::rpc::{Reason, Refused};
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{Position, State};
 use serde_json::Value;
 
@@ -387,6 +387,7 @@ fn connect(socket: &Path) -> Client {
         stream,
         last: 0,
         machine: None,
+        cause: None,
     }
 }
 
@@ -394,6 +395,8 @@ pub struct Client {
     pub stream: UnixStream,
     last: u64,
     pub machine: Option<MachineId>,
+    /// Of the last refusal.
+    pub cause: Option<Cause>,
 }
 
 impl Client {
@@ -438,8 +441,9 @@ impl Client {
         self.send(&ask.encode(&asked).unwrap());
         match self.next() {
             Some(FromServer::Answer { id, result }) if id == asked => Ok(result),
-            Some(FromServer::Refused(Refused { id, reason, .. })) if id == Some(asked) => {
-                Err(reason)
+            Some(FromServer::Refused(refused)) if refused.id == Some(asked) => {
+                self.cause = refused.cause;
+                Err(refused.reason)
             }
             other => panic!("{ask:?}: {other:?}"),
         }
