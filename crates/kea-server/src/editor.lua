@@ -268,6 +268,11 @@ function M.can_draw()
   waits_unless(vim.fn.mode():sub(1, 1) ~= 'c' and vim.fn.state('S') == '')
 end
 
+-- Whether it ran all that somebody typed.
+function M.is_idle()
+  return vim.fn.state('S') == ''
+end
+
 -- Makes the tab page of `win` current for a moment, with no autocommand, and goes back. The server
 -- also leaves when something between the two failed.
 local back, before

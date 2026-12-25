@@ -544,6 +544,13 @@ fn the_clipboard_is_the_one_of_the_client() {
             let asked = timeout(Duration::from_millis(300), window.clipboard.next()).await;
             assert!(asked.is_err(), "{asked:?}");
 
+            // Also not when it still waits to run while the client types.
+            editors.type_text(&pane, ":sleep 3 | normal P");
+            editors.press(&pane, &["enter"]);
+            window.press(&["j"]).await;
+            let asked = timeout(Duration::from_secs(4), window.clipboard.next()).await;
+            assert!(asked.is_err(), "{asked:?}");
+
             // Too long only as JSON: the connection stays, and the next copy arrives.
             window
                 .command("call setreg('+', repeat(nr2char(1), 1000000))")

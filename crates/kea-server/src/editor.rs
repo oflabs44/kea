@@ -228,7 +228,7 @@ enum Reply {
 }
 
 /// How long the keys of one may take before those of another come.
-const SETTLE: Duration = Duration::from_secs(1);
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// The most text of one paste, in bytes.
 const MOST_PASTED: usize = 512 << 10;
@@ -771,9 +771,19 @@ impl Editor {
             return;
         };
         if nvim.changes_typist(typist) {
-            // When it is stuck, the input after this says so.
-            let _ = timeout(SETTLE, ran_all(&nvim)).await;
-            nvim.typed_by(typist);
+            // Until all of it ran, the clipboard is nobody's. The next input tries again.
+            nvim.typed_by(None);
+            let settled = async {
+                ran_all(&nvim).await?;
+                // It answers in the middle of a `:sleep` too.
+                while nvim.lua("is_idle", vec![]).await? != Value::Boolean(true) {
+                    sleep(RETRY).await;
+                }
+                Ok::<_, Trouble>(())
+            };
+            if typist.is_some() && matches!(timeout(SETTLE, settled).await, Ok(Ok(()))) {
+                nvim.typed_by(typist);
+            }
         }
     }
 
