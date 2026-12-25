@@ -231,6 +231,10 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             )?))
         }
         Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
+        // Without a server, because an agent waits for it at its start.
+        Some("guide") if matches!(&words[1..], [hello] if hello == "hello") => {
+            Ok(Invocation::Say(format!("{}\n", guide::HELLO)))
+        }
         Some("guide") => {
             let claude = matches!(&words[1..], [agent] if agent == "claude");
             if claude && options.on.is_some() {

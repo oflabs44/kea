@@ -126,6 +126,7 @@ fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
     let said = home
         .command("sh")
         .args(["-c", hook])
+        .env("KEA_BIN", env!("CARGO_BIN_EXE_kea"))
         .output()
         .unwrap()
         .stdout;
