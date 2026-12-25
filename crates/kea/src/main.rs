@@ -83,8 +83,10 @@ changes come as one.
 Options:
   --json            Print one JSON object on each line: 'run' and 'revision',
                     'projects' (the ID of every project), 'changed' (each project
-                    that is new or different, whole), 'workers' (all), and
-                    'statuses' (all). The first line has every project. See 'events.changed' in
+                    that is new or different, whole), 'workers' (all),
+                    'statuses' (all), and 'seen' (the editor pane that agents
+                    see: its file, and what is selected there when that rests).
+                    The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'
   --profile <name>  Which Kea: see 'kea --help'

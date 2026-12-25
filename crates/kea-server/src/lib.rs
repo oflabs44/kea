@@ -26,6 +26,7 @@ mod login;
 mod mark;
 mod model;
 mod nvim;
+mod person;
 mod registry;
 mod shell;
 mod start;

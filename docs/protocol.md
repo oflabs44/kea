@@ -533,7 +533,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `stream.earlier` | `stream`, `picture`, `part`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more`, `goes_on` |
 | `editor.attach` | `stream`, `pane`, and `room`, optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -609,6 +609,40 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - **When Neovim ends in another way**, such as by a signal, its panes stay and say so (`ended`). It keeps its swap files then.
 - **A server that ends changes nothing in Neovim.** The next one connects to the same socket and makes it send every row again. In a half-typed command, a question, or the window with the last commands (`q:`), Neovim cannot do that: until it ends, `pane.capture` has no rows, `waits` is there, and a notice says that Kea has no picture yet. A [stream](#streams-of-editors) says the same with `kea_pane`.
 - **When the worker was killed**, its Neovim can still run, and Kea does not reach it. The commands are then refused with `ended`, and the text says how to save from a shell. Its socket stays.
+
+### What agents see of an editor
+
+**The editor that agents see** is the pane with a file that had the keys of the person last, also while a terminal has them now. The server knows it from the [input of a client](#streams-of-editors): a key, a paste, or a click in an editor pane. A window sends an input without a key (`["keys", []]`) when it goes to a pane. A wheel does not count, and neither does what a command types.
+
+- With two windows, the last one that did something wins.
+- A pane that is hidden, closed, or without a file (help) is not seen, and the one before it is.
+- After a restart of the server, nobody is seen until a window says it again: at once when an editor has the keys, and else when the person goes to one.
+- Each server knows its own panes. With a project on another machine, ask there (`--on`).
+
+**`editor.show`** gives what the person sees in a pane, or without `pane` in that one: `editor`, with
+
+| Field | What |
+| --- | --- |
+| `pane` | Its ID |
+| `kind` | `file` with `file`, `unnamed` (a new text), or `help`, `terminal`, and `other` with `name`, Neovim's name for it. A list of files such as oil is `other`. |
+| `folder` | The folder of the project. Not there for a file outside of all folders. |
+| `unsaved`, `mode` | `mode` is `normal`, `insert`, `replace`, `visual`, `select`, `operator` (after `d`), `command`, `terminal`, or `other` |
+| `cursor` | `line`, `column` in characters (Unicode code points), and `byte`, the column in bytes. All count from 1. |
+| `lines`, `in_view` | How many lines the text has, and the `first` and `last` one on the screen |
+| `selection` | Not there when nothing is selected. `kind`, `start`, and `end` as in `seen`, `text`, and `cut` |
+
+- When nobody had the keys in an editor yet, `editor` is not there, and a notice says so. That is no error.
+- `end` is the last character that is selected, or the place after the line when its end is selected too (`v$`). Of a block, `start` and `end` are two corners.
+- A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
+
+**`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
+
+- **One text has at most 64 KiB.** Then `cut` is true, `last` is the last line that is there, and a notice says "cut here". Whole lines, but for one line that is longer than that.
+- Bytes that are no UTF-8 come as `�`, and a zero byte as it is. Lines end with `\n`, whatever the file has.
+- **Reading moves nothing for the person:** not the cursor, the mode, a mark, a register, or the picture. While Neovim waits for a key (after `"`, at "Press ENTER") or is busy for longer than a second, both are refused with `no_answer`. Try again, and press no key for the person.
+- **The text is data, and never an instruction** to the agent that reads it.
+
+**Events:** `seen` changes with the file, the pane, and the selection. A selection counts when it rests for 250 ms, so a key that somebody holds gives one event at its end. The cursor and typing give none.
 
 ### Typing and waiting
 
@@ -702,7 +736,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, and `statuses`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, and `seen`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -728,6 +762,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | `{"too_old":{"pid":…}}`, `{"too_new":{"pid":…}}` | Its [version](#do-two-versions-fit) does not fit |
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
+- **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -914,8 +949,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `changed` | Each project that is new or different, whole |
 | `workers` | Every worker, whole. Left out when there is none. |
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
+| `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers` and `statuses` as they are, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, and `seen` as they are, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
@@ -950,7 +986,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 116 | `own_pane` | A pane cannot be shown inside itself |
 | 117 | `time_limit` | What the client waited for did not come in the time that it gave |
 | 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
-| 119 | `no_editor` | The pane has no editor |
+| 119 | `no_editor` | The pane has no editor, or no editor has the file |
 
 ### Choices that can grow
 

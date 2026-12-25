@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
-use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Worker};
+use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, Worker};
 use crate::worker::{Exit, Size};
 
 /// The versions of this build, for the link between a client and a server. Other links count
@@ -390,6 +390,9 @@ pub struct Changed {
     /// Every status, always all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<PaneStatus>,
+    /// The editor that agents see, always whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,6 +474,10 @@ pub enum Kind {
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the
     /// cursor.
     EditorPicture,
+    /// What a person sees in an editor: [`crate::state::EditorView`].
+    EditorView,
+    /// Lines of a file, as one text. For a person, they are the whole result.
+    Lines,
     /// Rows of a terminal: a list of texts. For a person, they are the whole result.
     Rows,
     /// Keys to press, one word for each: `enter`, `ctrl+c`, `a`.
