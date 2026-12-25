@@ -21,6 +21,12 @@ vim.o.scrolloff = 0
 vim.keymap.set('n', 'X', ':let g:ran = 1<CR>')
 vim.keymap.set('n', 'Y', ':echo ')
 vim.keymap.set('n', 'Q', ':q<CR>')
+vim.g.asked = 0
+vim.api.nvim_create_user_command('Slow', '', { nargs = 1, complete = function()
+  vim.g.asked = vim.g.asked + 1
+  vim.uv.sleep(200)
+  return { 'abcdefgh' }
+end })
 ";
 
 fn editors(folder: &Path) -> Editors {
@@ -261,6 +267,27 @@ fn a_mapping_flashes_nothing_and_history_is_a_list() {
             .await;
             window.press(&["left", "backspace"]).await;
             until_typed(&mut window, ":sef").await;
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+            // A slow completion holds up one key, or the next one too, and not each of them.
+            keys(&mut window, ":Slow ").await;
+            // Neovim does not say that a command with a completion in Lua has one.
+            sees(&mut window, "the completion of a plugin", |screen| {
+                let list = screen.command_line().and_then(|line| line.list);
+                list.is_some_and(|list| list.rows == ["abcdefgh"])
+            })
+            .await;
+            for end in 0..7 {
+                until_typed(&mut window, &format!(":Slow {}", &"abcdef"[..end.min(6)])).await;
+                sleep(Duration::from_millis(250)).await;
+                if end < 6 {
+                    keys(&mut window, &"abcdef"[end..=end]).await;
+                }
+            }
+            window.press(&["escape"]).await;
+            until_closed(&mut window).await;
+            let asked: u32 = editors.lua(&pane, "vim.g.asked").parse().unwrap();
+            assert!((1..=2).contains(&asked), "{asked}");
         });
     }
 }

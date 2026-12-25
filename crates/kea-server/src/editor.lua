@@ -1043,11 +1043,14 @@ local enters = keys({ '<CR>', '<NL>', '<kEnter>' })
 -- They change the text, but nobody typed it.
 local recalls = keys({ '<Up>', '<Down>', '<S-Up>', '<S-Down>', '<C-n>', '<C-p>', '<PageUp>', '<PageDown>' })
 
--- `closed` becomes `runs` when a command line opens, and `waits` when Neovim waits for a key in it. There,
--- `M.history` makes it `history`.
+-- `closed` becomes `runs` when a command line opens, and `waits` when Neovim waits for a key in it. There, a slow
+-- completion makes it `quiet`: the list comes only with Tab, until the command ends. `M.history` makes both `history`.
 local line = 'closed'
 -- In `history`: the text that somebody typed, the rows that have it, and which one took its place.
 local recalled
+
+-- In milliseconds. Such as `:e **/` in a large folder, which would hold up each key.
+local SLOW = 100
 
 -- Neovim's own completion, as one types (`:help cmdline-autocompletion`). It inserts nothing before somebody
 -- chooses. With another 'wildmode' it would.
@@ -1057,13 +1060,21 @@ local function complete()
     return
   end
   -- In the pattern of a `:s` there is nothing to offer, and to ask for it there would leave the matches of the live
-  -- preview lit after `Esc`.
-  if vim.fn.getcmdcompltype() == '' then
+  -- preview lit after `Esc`. Neovim says no type either for a command that a plugin completes in Lua.
+  local own = typed:match("^[%d,.$%%'<>+-]*(%u%w*)")
+  if vim.fn.getcmdcompltype() == '' and not (own and vim.fn.exists(':' .. own) == 2) then
     return
   end
   -- The programs of `:!` can be in many folders, and to read them takes too long for each key.
   if vim.startswith(vim.o.wildmode, 'noselect') and not typed:find('^[^%a]*!') then
+    local began = vim.uv.hrtime()
     vim.fn.wildtrigger()
+    -- It runs as a key does, and this after it.
+    vim.schedule(function()
+      if line == 'waits' and vim.uv.hrtime() - began > SLOW * 1e6 then
+        line = 'quiet'
+      end
+    end)
   end
 end
 
