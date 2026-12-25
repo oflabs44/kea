@@ -19,6 +19,9 @@ pub const PROGRESS: &str = "kea_progress";
 /// The answer to a question is a secret. `editor.lua` sends it.
 pub const SECRET: &str = "kea_secret";
 
+/// Whether Neovim refuses to quit now because of Kea, which asks instead. `editor.lua` sends it.
+pub const REFUSES: &str = "kea_refuses";
+
 /// So many notes go to a client. It counts the others.
 const MOST_NOTES: usize = 3;
 /// The most of one note, in bytes. `:messages` has all of it.
@@ -185,6 +188,8 @@ pub(crate) struct Talk {
     /// How many command lines and questions have closed.
     closed: u64,
     is_secret: bool,
+    /// What it says about that is not for a person.
+    refuses: bool,
     foot: Foot,
     /// All that was said since the last key, for a client that has it as rows.
     rows: Vec<String>,
@@ -285,6 +290,7 @@ impl Talk {
                 return false;
             }
             SECRET => self.is_secret = true,
+            REFUSES => self.refuses = flag(0),
             PROGRESS => self.goes_on(args.first().and_then(Value::as_str)),
             NOTES => self.told.notes = Notes::read(args),
             QUESTION => self.told.question = Question::read(args),
@@ -306,6 +312,9 @@ impl Talk {
         level: Level,
     ) {
         let text = joined(&pieces);
+        if self.refuses && ["E37:", "E162:"].iter().any(|code| text.contains(code)) {
+            return;
+        }
         if !matches!(kind, "empty" | "search_cmd" | "confirm") {
             self.rows.extend(text.lines().map(str::to_owned));
             let over = self.rows.len().saturating_sub(MOST_ROWS);

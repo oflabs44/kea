@@ -128,6 +128,11 @@ for key, step in pairs({ ['<Down>'] = 1, ['<Up>'] = -1 }) do
     return kea_editor.arrow(step)
   end, { expr = true, desc = 'In the list, or a command of before' })
 end
+for _, key in ipairs({ '<Left>', '<Right>' }) do
+  vim.keymap.set('c', key, function()
+    return kea_editor.side(key)
+  end, { expr = true, desc = 'In the text, also with a list' })
+end
 -- Kea lists the commands of before itself, in place of Neovim's window for them (`:help cmdline-window`).
 vim.o.cedit = ''
 vim.keymap.set('c', '<C-f>', '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })

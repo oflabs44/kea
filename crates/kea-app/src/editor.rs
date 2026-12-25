@@ -707,6 +707,7 @@ impl Editor {
             glide,
             bar,
             kept,
+            command,
             ..
         } = &mut *drawn;
         let all = el().w_full().h_full();
@@ -715,7 +716,8 @@ impl Editor {
             Body::Waits(says) => {
                 let line = |says: String, color| text(says).font(theme.font).color(rgb(color));
                 let why = "There is no picture yet. Neovim waits for a key.".to_owned();
-                let said = (!says.is_empty()).then(|| {
+                // The window draws a command line.
+                let said = (!says.is_empty() && command.is_none()).then(|| {
                     let says = text(says.clone()).font(theme.text);
                     says.color(rgb(theme.ink)).mt(8.0)
                 });

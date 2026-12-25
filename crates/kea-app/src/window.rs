@@ -1161,7 +1161,7 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
-                Choice::Close(pane) => self.close(pane, None, tx),
+                Choice::Close(pane) => self.close(pane, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
@@ -1497,15 +1497,12 @@ impl Window {
         self.hears = Hears::Leader(Leader::Off);
         match self.starts_in(pane) {
             true => self.does(Did::Chose(Choice::Close(pane)), tx),
-            false => self.close(pane, None, tx),
+            false => self.close(pane, tx),
         }
     }
 
-    /// `unsaved`: what becomes of text that is not saved.
-    fn close(&mut self, pane: On<PaneId>, unsaved: Option<&str>, tx: &mut Tx) {
-        let mut args = about(pane.id);
-        args.extend(unsaved.map(|how| ("unsaved".to_owned(), json!(how))));
-        let answer = self.call("pane.close", pane.machine, Some(pane), args);
+    fn close(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        let answer = self.call("pane.close", pane.machine, Some(pane), about(pane.id));
         if self.focus() == Some(pane) {
             self.wait(To::Next, pane.machine, answer, tx);
         }
@@ -1551,7 +1548,7 @@ impl Window {
             }
             Action::Close => {
                 if let Some(pane) = focus {
-                    self.close(pane, None, tx);
+                    self.close(pane, tx);
                 }
             }
             Action::NewTab => {

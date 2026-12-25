@@ -10,7 +10,7 @@ use std::time::Duration;
 use kea_nvim::command::{HISTORY, MATCHES, TYPES};
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
-use kea_nvim::talk::{Answer, PROGRESS, Question, SECRET};
+use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
 use kea_nvim::view::{Draws, Follower, View};
 use kea_nvim::{Value, field};
 use kea_protocol::client::{self, Cells, EditorRoom, Event, MOST_COPIED, Register};
@@ -109,6 +109,8 @@ pub enum Quit {
     /// The person said what becomes of the text in these panes.
     Answered {
         panes: Vec<PaneId>,
+        /// The text that the question named.
+        buffers: Vec<u64>,
         /// Else it goes.
         saves: bool,
     },
@@ -616,7 +618,7 @@ impl Shared {
                 drawn.events.push(event);
             }
             Message::Notice { name, args }
-                if [TYPES, HISTORY, MATCHES, PROGRESS, SECRET].contains(&&name[..]) =>
+                if [TYPES, HISTORY, MATCHES, PROGRESS, SECRET, REFUSES].contains(&&name[..]) =>
             {
                 let event = Value::Array(vec![name.into(), args.into()]);
                 let mut drawn = lock(&self.drawn);
@@ -650,12 +652,13 @@ impl Shared {
                 }
             }
             Message::Notice { name, args } if name == "kea_close" => {
-                if let [panes, saves] = args.as_slice()
-                    && let Some(panes) = panes.as_array()
+                if let [panes, buffers, saves] = args.as_slice()
+                    && let (Some(panes), Some(buffers)) = (panes.as_array(), buffers.as_array())
                 {
                     let panes = panes.iter().filter_map(Value::as_u64).map(PaneId);
                     let _ = self.quits.send(Quit::Answered {
                         panes: panes.collect(),
+                        buffers: buffers.iter().filter_map(Value::as_u64).collect(),
                         saves: saves.as_bool() == Some(true),
                     });
                 }
