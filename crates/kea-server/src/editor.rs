@@ -241,6 +241,8 @@ pub enum Typed {
     },
     /// Show the last messages.
     Messages,
+    /// Show the text of this buffer in the pane.
+    Show(u64),
     /// The size of the pane and of its tab, of the client that uses it now.
     Room(EditorRoom),
 }
@@ -313,7 +315,11 @@ impl Typed {
     /// changes nothing else.
     fn needs_focus(&self) -> bool {
         match self {
-            Typed::Keys(_) | Typed::Text { .. } | Typed::Answer { .. } | Typed::Messages => true,
+            Typed::Keys(_)
+            | Typed::Text { .. }
+            | Typed::Answer { .. }
+            | Typed::Messages
+            | Typed::Show(_) => true,
             Typed::Mouse(mouse) => mouse.action == "press",
             Typed::Room(_) => false,
         }
@@ -1397,6 +1403,12 @@ impl Editor {
                 feed.keys(&keys);
             }
             Typed::Messages => nvim.tell("nvim_exec_lua", nvim::lua("messages", vec![])),
+            Typed::Show(buffer) => {
+                nvim.tell(
+                    "nvim_exec_lua",
+                    nvim::lua("show_buffer", vec![buffer.into()]),
+                );
+            }
             Typed::Keys(names) => {
                 // A command, or a client that has the question as rows.
                 let is_held = matches!(&*self.stage.borrow(), Stage::Held(_));
@@ -1558,6 +1570,7 @@ impl Shows {
                 answer: Said::Choice(choice),
             },
             Some(Input::Messages) => Typed::Messages,
+            Some(Input::Show(buffer)) => Typed::Show(buffer),
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {

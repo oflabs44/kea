@@ -1366,8 +1366,9 @@ api.nvim_create_autocmd('WinClosed', {
         return
       end
       local file = file_of(buf, ':~:.')
-      local note = "%s is not saved, and no pane shows it now. ':buffer %d' brings it back"
-      api.nvim_echo({ { note:format(file ~= '' and file or 'Text without a file name', buf), 'WarningMsg' } }, true, {})
+      local note = "%s is not saved, and no pane shows it now. ':buffer %d' brings it back."
+      note = note:format(file ~= '' and file or 'Text without a file name', buf)
+      api.nvim_echo({ { note, 'WarningMsg' } }, true, { id = 'kea_hidden_' .. buf })
     end)
   end,
 })
@@ -1430,7 +1431,7 @@ function M.lets_answer()
 end
 -- When the last question that one writes an answer to began. An Enter from before would take what stands there.
 local asked_at = 0
-local ENTER_AFTER = 300
+local ENTER_AFTER = 400
 vim.on_key(function(key, typed)
   if not typed or typed == '' then
     return
@@ -1556,6 +1557,12 @@ function M.messages_page(entries)
     api.nvim_echo({ { 'No messages yet.' } }, false, {})
   else
     show_page('messages', pieces, true)
+  end
+end
+-- What a note about hidden text offers.
+function M.show_buffer(buf)
+  if api.nvim_buf_is_valid(buf) then
+    plainly(vim.cmd.buffer, buf)
   end
 end
 function M.messages()

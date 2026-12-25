@@ -144,10 +144,10 @@ impl Running {
     }
 
     /// Sends what somebody typed.
-    pub fn send(&mut self, did: Did) {
+    pub fn send(&mut self, did: Did, now: f64) {
         match &mut self.what {
             What::Terminal(terminal) => terminal.send(did, self.contact == Contact::Showing),
-            What::Editor(editor) => editor.send(did),
+            What::Editor(editor) => editor.send(did, now),
         }
     }
 

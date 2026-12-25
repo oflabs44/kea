@@ -4,6 +4,7 @@
 //! [`shows`] is the one table that decides what a person sees of a message, and where.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
@@ -26,6 +27,10 @@ pub const REFUSES: &str = "kea_refuses";
 const MOST_NOTES: usize = 3;
 /// The most of one note, in bytes. `:messages` has all of it.
 const LONGEST: usize = 4 << 10;
+/// After this time, a client that comes new does not get it any more.
+const OLD: Duration = Duration::from_secs(10);
+/// The begin of the ID that `editor.lua` gives a note about text that no pane shows. The number of its buffer follows.
+const HIDDEN: &str = "kea_hidden_";
 /// The most that is kept of what one command wrote, in bytes, and the most rows of messages for an older client.
 const MOST_OUTPUT: usize = 1 << 20;
 const MOST_ROWS: usize = 200;
@@ -63,12 +68,14 @@ impl Level {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
-    /// It grows with each new one, so a client knows how many it did not get.
+    /// It grows with each new one, so a client knows how many it did not get. 0 for [`Level::Progress`].
     pub number: u64,
     pub level: Level,
     pub text: String,
     /// So many times in a row.
     pub times: u64,
+    /// It is about the text in this buffer, which no pane shows. [`crate::input::Input::Show`] brings it back.
+    pub hidden: Option<u64>,
 }
 
 /// The last ones, the newest at the end.
@@ -170,6 +177,7 @@ struct Kept {
     note: Note,
     /// Neovim's name for it. The same one again takes its place.
     id: Value,
+    since: Instant,
     /// The pane that had the keys when it came. `None`: none was there yet.
     pane: Option<u64>,
 }
@@ -356,19 +364,31 @@ impl Talk {
             && last.note.level == level
         {
             last.note.times += 1;
+            last.since = Instant::now();
             return;
         }
         let is_named = id.as_str().is_some();
         self.notes.retain(|kept| !is_named || kept.id != id);
-        self.last += 1;
+        let hidden = id
+            .as_str()
+            .and_then(|id| id.strip_prefix(HIDDEN)?.parse().ok());
+        let number = match level {
+            Level::Progress => 0,
+            _ => {
+                self.last += 1;
+                self.last
+            }
+        };
         self.notes.push_back(Kept {
             note: Note {
-                number: self.last,
+                number,
                 level,
                 text: text.to_owned(),
                 times: 1,
+                hidden,
             },
             id,
+            since: Instant::now(),
             pane: None,
         });
         if self.notes.len() > MOST_NOTES {
@@ -424,7 +444,10 @@ impl Talk {
     // ---- What a client gets ----
 
     pub(crate) fn notes_of(&self, pane: u64) -> Notes {
+        let is_new =
+            |kept: &&Kept| kept.note.level == Level::Progress || kept.since.elapsed() < OLD;
         let own = self.notes.iter().filter(|kept| kept.pane == Some(pane));
+        let own = own.filter(is_new);
         Notes(own.map(|kept| kept.note.clone()).collect())
     }
 
@@ -704,6 +727,7 @@ impl Notes {
                 note.level.name().into(),
                 note.text.as_str().into(),
                 note.times.into(),
+                note.hidden.map_or(Value::Nil, Value::from),
             ])
         });
         event(NOTES, notes.collect())
@@ -711,7 +735,7 @@ impl Notes {
 
     fn read(args: &[Value]) -> Notes {
         let notes = args.iter().filter_map(|note| {
-            let [number, level, text, times, ..] = note.as_array()?.as_slice() else {
+            let [number, level, text, times, more @ ..] = note.as_array()?.as_slice() else {
                 return None;
             };
             Some(Note {
@@ -719,6 +743,7 @@ impl Notes {
                 level: Level::of(level.as_str()?),
                 text: text.as_str()?.to_owned(),
                 times: times.as_u64()?,
+                hidden: more.first().and_then(Value::as_u64),
             })
         });
         Notes(notes.collect())

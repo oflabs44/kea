@@ -22,6 +22,9 @@ use crate::pane::{Contact, Half, INPUT_DROPPED, SIZES, Stop, unsure};
 /// Neovim waits no longer for the clipboard.
 const PASTE: Duration = Duration::from_secs(2);
 
+/// What the window draws itself.
+const DRAWS: [Draws; 2] = [Draws::CommandLine, Draws::Messages];
+
 /// Another pane of the same Neovim can have it: there is one for a project.
 const BUSY: &str = "Some of the input did not reach Neovim: it is busy, or in the middle of a command in another pane.";
 
@@ -178,7 +181,7 @@ impl Half for Reader {
     ) -> Result<Stop, Error> {
         let room = *self.room.borrow_and_update();
         let stream = connection
-            .attach_editor(PaneName::Id(pane), room, vec![Draws::CommandLine])
+            .attach_editor(PaneName::Id(pane), room, DRAWS.to_vec())
             .await?;
         let EditorStream {
             output,
