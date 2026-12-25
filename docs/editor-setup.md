@@ -21,7 +21,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 
 They run before your file, so your file wins. They are in `crates/kea-server/src/setup.lua`.
 
-- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`.
+- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `smoothscroll`, `linebreak`, `breakindent`.
 - **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. The indent of 2 is only a fallback: an `.editorconfig` of the project wins, and then the rule that Neovim has for the file type (Rust: 4 spaces, Go and Makefiles: tabs). Neovim has no such rule for PHP.
 - **Searching:** `ignorecase`, `smartcase`.
 - **Completion:** the menu opens as you type, with what the language server knows and then words of open files. `Ctrl+N` and `Ctrl+P` choose, `Ctrl+Y` takes, `Ctrl+E` closes. The options are `autocomplete`, `complete=o,.,w,b`, and `completeopt=menuone,noselect,popup,fuzzy`.

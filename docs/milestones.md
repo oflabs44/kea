@@ -80,7 +80,7 @@ Neovim, drawn natively, one per folder, with Kea's layout. The shared leader wit
 
 From the trials: the safe way to attach to Neovim (never without multigrid, see the architecture, section 7), and a hidden tab that is drawn on request.
 
-Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the sliding wheel, the scroll bar, and the dot for unsaved text.
+Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the mouse, and your clipboard. Kea draws the gutter (shapes for diagnostics, bars for Git, chevrons for folds, the numbers), a fold, the free rows of a diff, the text under the finger while one scrolls (`glide.rs`, the same for a terminal), the scroll bar, and the dot for unsaved text.
 
 **The rule (architecture, section 7): Kea draws everything.** Still Neovim's own rows or layout, each with its step:
 
