@@ -62,7 +62,7 @@ blink = false
 show = true
 
 [claude]
-# Claude Code in a pane hears by itself which file and lines you select. For this, the server opens a port that only
+# Claude Code in a pane hears by itself which file and lines you select, and sends them to Anthropic with your next message. For this, the server opens a port that only
 # programs of this machine with its secret can use. A change counts from the next start of the server, on each machine.
 link = true
 

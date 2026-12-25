@@ -82,7 +82,7 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Fai
         Wanted::Get(setting) => one(setting),
         Wanted::Set(setting, word) => {
             Settings::set(profile, setting, word).map_err(Failure::Other)?;
-            if setting.name == "claude.link" {
+            if setting.name == "claude.link" && !json {
                 // A person who switches it off must not think that nothing goes out any more.
                 let _ = writeln!(std::io::stderr(), "{NOT_YET}");
             }

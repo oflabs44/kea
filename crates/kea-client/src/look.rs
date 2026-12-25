@@ -236,7 +236,7 @@ pub const ALL: &[Setting] = &[
     setting(
         "claude.link",
         Takes::Switch,
-        "Whether a Claude Code in a pane of this machine sees your selection live, from the next start of the server",
+        "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server",
     ),
 ];
 
