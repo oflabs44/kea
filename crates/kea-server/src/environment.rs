@@ -151,13 +151,23 @@ pub fn for_pane(
     worker: &WorkerId,
 ) -> Environment {
     let own = Text::Utf8(own_pane(pane, worker));
-    let mut all = for_editor(base, starter);
+    let mut all = for_program(base, starter);
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
     all
 }
 
-/// Several panes can share one Neovim, so it has no pane of its own.
+/// Several panes can share one Neovim, so it has no pane of its own. Its setup, data, state, and cache
+/// are apart from those of the terminal's Neovim, in the folders of the profile (`Profile` in
+/// `kea-client` names them the same).
 pub fn for_editor(base: &Environment, starter: &Starter) -> Environment {
+    let name = Text::Utf8("NVIM_APPNAME".to_owned());
+    let folder = Text::Utf8(format!("kea-{}/nvim", starter.profile));
+    let own = Environment(vec![(name, folder)]);
+    with(&for_program(base, starter), own)
+}
+
+/// What every program gets, in a terminal and as an editor.
+fn for_program(base: &Environment, starter: &Starter) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),

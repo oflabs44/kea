@@ -158,18 +158,20 @@ impl Nvim {
         answer.unwrap_or(Err(Trouble::Silent))
     }
 
-    /// Whether Neovim waits for a key.
+    /// Whether Neovim waits for a key. Neovim 0.14 does requests while it shows a long message until
+    /// Enter (the mode `r`), but draws no window then.
     pub async fn waits(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
-        Ok(field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+        let name = field(&mode, "mode").and_then(Value::as_str);
+        let message = name.is_some_and(|name| name.starts_with('r'));
+        Ok(message || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
     }
 
     /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
     pub async fn asks(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
         let name = field(&mode, "mode").and_then(Value::as_str);
-        let line = name.is_some_and(|name| name.starts_with('c'));
-        Ok(line || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+        Ok(name.is_some_and(|name| name.starts_with('c')) || self.waits().await?)
     }
 
     /// Refuses while Neovim waits for a key.

@@ -287,7 +287,8 @@ Neovim runs in the background, and Kea draws its text, cursor, command line, mes
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
 - Neovim splits and closes its windows, and Kea's layout follows, also for windows that a plugin opens: help, quickfix, a file tree, and a diff become panes, and `:tabnew` becomes a tab. The `Ctrl+W` keys that focus, move, or size a pane are Kea's commands.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
-- It is the Neovim of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.
+- **It has its own setup**, apart from the person's Neovim in a terminal ([decision 8](decisions/8-own-neovim-setup.md)). Its folders are inside Kea's own for the profile. `init.lua` there is the person's: Kea writes it once and never changes it. Kea's defaults run before it, and need no plugin and no download ([the setup of the editor](editor-setup.md)).
+- It is the Neovim program of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.
 - Neovim draws only its current tab page. So the server asks it to draw a hidden one when an agent reads it, and on a timer only while a client shows that tab. When Neovim cannot draw now, because it waits for a key, the answer has a field that says the picture is an old one.
 
 ### Views from plugins
@@ -420,7 +421,7 @@ command = ["claude"]
 | Group | Lives on | Has |
 | --- | --- | --- |
 | **Yours** | The machine you sit at | Theme, fonts, keys |
-| **The server's** | Each machine | Shell, Neovim, plugins and their settings, variables for every pane |
+| **The server's** | Each machine | Shell, Neovim and its setup for Kea, plugins and their settings, variables for every pane |
 
 Agents can change settings with a command. They cannot grant access.
 
