@@ -12,6 +12,9 @@
 //!   Short waits and no such try: nothing asked for a frame.
 //! - `size <time> <width> <height>`: the first frame of a new size, that long after the start.
 //!
+//! `timing/even.py <output>` says how evenly the text moved. A run also writes what the trackpad did, and
+//! `--press wheel:<output> <pane>` does it again ([`wheel`]).
+//!
 //! To measure: `kea tab new <project> -- python3 crates/kea-app/timing/echo.py`, with `flood` after it
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
 //! <pane>`, and type. `timing/attach.py kea attach <pane>` does the same with the command line.
@@ -26,6 +29,7 @@
 //! One key must be done before the next comes. Adapted from Kea v1 (`src/timing.rs`, see `NOTICE.md`).
 
 pub mod press;
+pub mod wheel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

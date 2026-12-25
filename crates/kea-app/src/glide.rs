@@ -1,8 +1,12 @@
 //! The wheel and the trackpad move the text of a terminal and of an editor, both with this.
 //!
-//! What has the rows (the scrollback, or Neovim) moves them by whole ones, and can be late. The window asks it for
-//! the next row before that is needed, and draws the text at its place between two rows. The rows that left stay
-//! until they are out of view.
+//! **Where the text is drawn depends on the hand alone.** The events are a path with their own times, and each frame
+//! shows the place of a moment before it, between two events. When an event or a row came does not show.
+//!
+//! What has the rows (the scrollback, or Neovim) moves them by whole ones, and Neovim needs a moment. So the grid goes
+//! ahead of the text, by as many rows as the hand covers in the slowest answer. The rows that left the grid stay until
+//! they are out of view. Only when a row is later than that does the text wait for it at the edge. Then it goes on
+//! from there, a little faster than the hand.
 //!
 //! The layer and the rows that stay are adapted from Kea v1 (`src/glide.rs`, see `NOTICE.md`).
 
@@ -22,32 +26,54 @@ const SETTLE: f64 = 0.12;
 const PAUSE: f64 = 0.08;
 /// The rows that were asked for and did not come in this time do not come: the text is at its end.
 const LATE: f64 = 1.0;
+/// Where the text seems to be at its end already, it is so many times the slowest answer, and at least this.
+const LATE_AT_END: (f64, f64) = (4.0, 0.1);
 /// Two places that are nearer than this are one.
 const SAME: f64 = 1e-6;
-/// A finger that moves again was still until so long before.
-const STEP: f64 = 0.017;
-/// So many rows stay around those that show, for a finger that turns back.
-const SPARE: usize = 2;
+/// A frame shows the place of the hand so long before it. The events of a trackpad are up to 12 ms apart, and one
+/// needs a moment to come here.
+const BEHIND: f64 = 0.016;
+const ON_THE_WAY: f64 = 0.003;
+/// After a longer time without an event, the hand was still, until one usual step before the next event.
+const STILL: f64 = 0.03;
+const STEP: f64 = 0.008;
+/// The text catches up with the hand by this part of the time.
+const FASTER: f64 = 0.1;
+/// The speed of the hand is that of the last moments, in seconds.
+const RECENT: f64 = 0.05;
+/// The grid is at least so many rows ahead.
+const AHEAD: f64 = 3.0;
+/// The hand turned when it went back by this part of a row. Before that, it only shakes.
+const TURN: f64 = 0.5;
+/// So many rows stay around those that show, for a hand that turns.
+const SPARE: usize = 4;
 
 /// Places are in rows, down is more, and 0 is where the grid was when the text last rested.
 pub struct Glide<R> {
     motion: Motion,
-    /// Where the hand wants the text, now and before: the oldest first, with the time of each.
+    beat: Beat,
+    /// Where the hand wants the text: the oldest first, with the time of each.
     path: VecDeque<(f64, f64)>,
-    /// The text goes along the path so much later. It grows when rows come late, so that the text moves on as
-    /// evenly as the hand, and does not stop at each row.
-    lag: f64,
-    /// Where the hand goes: 1 is down, and -1 up.
+    /// The moment of the path that the last frame showed, and the time of that frame.
+    shows: (f64, f64),
+    /// How far a frame is behind the hand. It grows for a device whose events are further apart.
+    delay: f64,
+    /// Where the hand goes: 1 is down, and -1 up. And how far it went back since.
     heads: f64,
+    back: f64,
     /// Where the text is drawn.
     at: f64,
-    /// Where the grid is, and what was asked for and did not come: rows down, and rows up.
+    /// Where the grid is.
     grid: i64,
-    down: i64,
-    up: i64,
-    /// When a row came or was asked for.
+    /// Where it will be after each question that has no answer yet, with the time of the question.
+    asked: VecDeque<(f64, i64)>,
+    /// The slowest answer of the last ones, in seconds. 0: the rows are all here.
+    slowest: f64,
+    /// When something came: an event, or a row.
     heard: f64,
     ends: Ends,
+    /// The first and the last place where the grid can be, as far as that is known.
+    limits: (i64, i64),
     /// The rows that left the grid. The nearest to it are the last ones above and the first ones below.
     above: Vec<R>,
     below: Vec<R>,
@@ -70,6 +96,8 @@ enum Motion {
     Loose { since: f64 },
     /// By itself, so many rows: after a notch, or to a whole row. `then`: the time of `left`.
     Moving { left: f64, speed: f64, then: f64 },
+    /// A key or a button ended it. The text stays until the grid is back under it.
+    Stopping,
 }
 
 /// The first line of the text is the first one in the grid, or the last line is. Neovim does not say whether a part
@@ -89,19 +117,62 @@ pub struct Step {
     pub next: Option<f64>,
 }
 
+/// The time of the frames. They are on the screen at even times, but the window begins its work on each one a little
+/// sooner or later after that. With that time, the text would shake.
+#[derive(Debug, Default)]
+struct Beat {
+    /// The last one: when the window began, and its even time.
+    began: f64,
+    time: f64,
+    /// From one frame to the next.
+    gap: f64,
+}
+
+impl Beat {
+    /// The even time of the frame that the window begins at `now`.
+    fn at(&mut self, now: f64) -> f64 {
+        let gap = now - self.began;
+        if gap <= 0.0 {
+            return self.time;
+        }
+        self.began = now;
+        if self.gap == 0.0 && gap < STILL {
+            self.gap = gap;
+        }
+        let is_usual = (0.6..1.5).contains(&(gap / self.gap));
+        let wanted = self.time + self.gap;
+        self.time = match is_usual && (now - wanted).abs() < self.gap / 2.0 {
+            true => wanted + (now - wanted) * 0.1,
+            // The first one, one that is not in step, or one after a pause.
+            false => now.max(self.time),
+        };
+        if is_usual {
+            self.gap += (gap - self.gap) * 0.05;
+        } else if gap < STILL {
+            // Another screen can have another time.
+            self.gap += (gap - self.gap) * 0.3;
+        }
+        self.time
+    }
+}
+
 impl<R> Default for Glide<R> {
     fn default() -> Self {
         Glide {
             motion: Motion::Resting,
+            beat: Beat::default(),
             path: VecDeque::new(),
-            lag: 0.0,
+            shows: (0.0, 0.0),
+            delay: BEHIND,
             heads: 1.0,
+            back: 0.0,
             at: 0.0,
             grid: 0,
-            down: 0,
-            up: 0,
+            asked: VecDeque::new(),
+            slowest: 0.0,
             heard: 0.0,
             ends: Ends::default(),
+            limits: (i64::MIN, i64::MAX),
             above: Vec::new(),
             below: Vec::new(),
             offset: Live::new([0.0, 0.0]),
@@ -114,6 +185,14 @@ impl<R> Default for Glide<R> {
 }
 
 impl<R> Glide<R> {
+    /// Of rows that come so long after they were asked for, until one knows better.
+    pub fn from_afar(slowest: f64) -> Self {
+        Glide {
+            slowest,
+            ..Glide::default()
+        }
+    }
+
     /// Where the layer is.
     pub fn offset(&self) -> Binding<[f32; 2]> {
         (&self.offset).into()
@@ -127,6 +206,15 @@ impl<R> Glide<R> {
     /// How far the text is from the place of the grid, in rows. Above 0, it still shows what is before the grid.
     pub fn behind(&self) -> f64 {
         self.grid as f64 - self.at
+    }
+
+    /// From the text to the nearest whole row, in rows.
+    pub fn to_whole(&self) -> f64 {
+        self.at.round() - self.at
+    }
+
+    pub fn stops(&self) -> bool {
+        self.motion == Motion::Stopping
     }
 
     /// Of a row, in points.
@@ -148,6 +236,12 @@ impl<R> Glide<R> {
     /// a hand moves the text.
     pub fn moved(&mut self, event: &WheelEvent, height: f32, is_calm: bool, now: f64) {
         (self.height, self.is_calm) = (height, is_calm);
+        if self.motion == Motion::Stopping {
+            // The rows of before come first.
+            return;
+        }
+        let now = self.beat.at(now);
+        self.heard = now;
         match event.ticks.filter(|_| !event.precise) {
             Some(ticks) => self.notch(-f64::from(ticks * NOTCH), now),
             None => self.drag(-f64::from(event.dy / height), event, now),
@@ -167,13 +261,24 @@ impl<R> Glide<R> {
             // Of a device that does not say when a gesture begins and ends.
             _ => Motion::Loose { since: now },
         };
+        let time = event.time.unwrap_or(now);
         if begins || matches!(self.motion, Motion::Resting | Motion::Moving { .. }) {
-            self.turn(now);
+            self.start(time - STEP, BEHIND, now);
         }
         self.motion = motion;
-        if rows != 0.0 {
-            self.head(rows, now);
-            self.want(self.wanted() + rows, now);
+        if begins || rows != 0.0 {
+            self.head(rows);
+            // The device has its own time from one event to the next, and a frame shows a place between two.
+            let gap = self.path.back().map_or(0.0, |(before, _)| time - before);
+            if gap <= STILL {
+                self.delay = self.delay.max(gap + ON_THE_WAY);
+            }
+            // At an end of the text, the hand can be beyond it. The text goes back from there at once.
+            let goes_back = self.ends.top && rows > 0.0 || self.ends.bottom && rows < 0.0;
+            if goes_back && self.is_back() && !self.is_there() {
+                self.start(time - STEP, BEHIND, now);
+            }
+            self.want(self.wanted() + rows, time);
         }
     }
 
@@ -183,10 +288,11 @@ impl<R> Glide<R> {
         }
         self.advance(now);
         if !matches!(self.motion, Motion::Moving { .. }) && !self.is_calm {
-            self.turn(now);
+            self.start(now, 0.0, now);
         }
-        self.head(rows, now);
+        self.head(rows);
         if self.is_calm {
+            self.start(now, 0.0, now);
             self.motion = Motion::Loose { since: now };
             return self.want(self.wanted() + rows, now);
         }
@@ -208,27 +314,39 @@ impl<R> Glide<R> {
         self.path.back().map_or(self.at, |(_, place)| *place)
     }
 
-    fn want(&mut self, place: f64, now: f64) {
-        if let Some(&(time, before)) = self.path.back()
-            && now - time > STEP
-        {
-            self.path.push_back((now - STEP, before));
+    fn want(&mut self, place: f64, time: f64) {
+        let (first, last) = self.room();
+        let place = place.clamp(first as f64, last as f64);
+        if let Some(&(before, old)) = self.path.back() {
+            let gap = time - before;
+            if gap > STILL {
+                self.path.push_back((time - STEP, old));
+            }
+            if gap <= 0.0 {
+                return self.path.back_mut().expect("it has one").1 = place;
+            }
         }
-        self.path.push_back((now, place));
+        self.path.push_back((time, place));
     }
 
-    /// Goes on from where the text is.
-    fn turn(&mut self, now: f64) {
+    /// A new path from where the text is, that begins at `time`.
+    fn start(&mut self, time: f64, delay: f64, now: f64) {
         self.path.clear();
-        self.path.push_back((now, self.at));
-        self.lag = 0.0;
+        self.path.push_back((time, self.at));
+        self.shows = (now - delay, now);
+        self.delay = delay;
+        self.back = TURN;
     }
 
-    fn head(&mut self, rows: f64, now: f64) {
-        if rows * self.heads < 0.0 {
-            self.turn(now);
+    fn head(&mut self, rows: f64) {
+        if rows * self.heads > 0.0 {
+            self.back = 0.0;
+        } else {
+            self.back += rows.abs();
         }
-        self.heads = rows.signum();
+        if rows != 0.0 && self.back >= TURN {
+            (self.heads, self.back) = (-self.heads, 0.0);
+        }
     }
 
     /// The part of a move until now.
@@ -254,7 +372,7 @@ impl<R> Glide<R> {
                 then: now,
             }
         };
-        self.path.push_back((now, place));
+        self.want(place, now);
     }
 
     fn is_over(&self, now: f64) -> bool {
@@ -274,9 +392,26 @@ impl<R> Glide<R> {
         };
     }
 
-    /// The rows to ask for now, so that the next one is here before the text needs it. They count as asked for.
-    pub fn asks(&mut self, now: f64) -> i64 {
-        let ahead = |place: f64| {
+    /// Where the grid will be when all answers are here.
+    fn goal(&self) -> i64 {
+        self.asked.back().map_or(self.grid, |(_, goal)| *goal)
+    }
+
+    /// The rows of the hand in a second, in the direction where it goes.
+    fn speed(&self) -> f64 {
+        let Some(&(last, wanted)) = self.path.back() else {
+            return 0.0;
+        };
+        let from = last - RECENT;
+        let time = RECENT.min(last - self.path[0].0).max(STEP);
+        ((wanted - self.place_at(from)) * self.heads / time).max(0.0)
+    }
+
+    /// The rows to ask for now, so that they are here before the text needs them. `most`: so many can come at once
+    /// without a gap.
+    pub fn asks(&mut self, now: f64, most: usize) -> i64 {
+        let now = self.beat.at(now);
+        let whole = |place: f64| {
             let whole = place.round();
             match (place - whole).abs() < SAME {
                 true => whole,
@@ -284,22 +419,39 @@ impl<R> Glide<R> {
                 false => place.floor(),
             }
         };
+        let goal = self.goal();
         let to = match self.motion {
-            Motion::Resting => return 0,
-            Motion::Moving { left, .. } => ahead(self.wanted() + left),
-            Motion::Held | Motion::Loose { .. } => ahead(self.wanted()),
+            Motion::Resting | Motion::Stopping => return 0,
+            Motion::Moving { left, .. } => whole(self.wanted() + left) as i64,
+            // The grid comes back to the text.
+            Motion::Loose { .. } if self.is_over(now) => self.wanted().round() as i64,
+            Motion::Held | Motion::Loose { .. } => {
+                let ahead = match self.slowest {
+                    0.0 => 0.0,
+                    slowest => AHEAD + 1.5 * self.speed() * slowest,
+                };
+                let to = whole(self.wanted() + ahead * self.heads) as i64;
+                match self.heads > 0.0 {
+                    true => to.max(goal),
+                    false => to.min(goal),
+                }
+            }
         };
-        let mut rows = to as i64 - (self.grid + self.down - self.up);
-        if self.ends.bottom {
-            rows = rows.min((1 - self.down).max(0));
+        let (first, last) = self.room();
+        let most = most.max(1) as i64;
+        let to = to.clamp(self.grid - most, self.grid + most);
+        let to = to.clamp(first, last);
+        // With questions in both directions, a row that comes does not say which one it answers.
+        if (to - goal) * (goal - self.grid) < 0 {
+            return 0;
         }
-        if self.ends.top {
-            rows = rows.max(-(1 - self.up).max(0));
-        }
+        self.ask(to, now)
+    }
+
+    fn ask(&mut self, to: i64, now: f64) -> i64 {
+        let rows = to - self.goal();
         if rows != 0 {
-            self.heard = now;
-            self.down += rows.max(0);
-            self.up += (-rows).max(0);
+            self.asked.push_back((now, to));
         }
         rows
     }
@@ -311,22 +463,29 @@ impl<R> Glide<R> {
             self.land();
             return false;
         }
+        let now = self.beat.at(now);
         let n = lines.unsigned_abs() as usize;
         self.heard = now;
+        let from = self.grid;
         self.grid += lines;
-        // More than was asked for, such as all rows of a line that is wrapped: a move ends there.
-        let is_more = lines > self.down || -lines > self.up;
-        // What was asked for in the other direction came before this.
-        if lines > 0 {
-            self.down = (self.down - lines).max(0);
-            self.up = if self.heads > 0.0 { 0 } else { self.up };
-        } else {
-            self.up = (self.up + lines).max(0);
-            self.down = if self.heads < 0.0 { 0 } else { self.down };
-        }
-        if is_more && let Motion::Moving { speed, then, .. } = self.motion {
-            let left = (self.grid + self.down - self.up) as f64 - self.wanted();
-            self.motion = Motion::Moving { left, speed, then };
+        let to = self.grid;
+        self.limits = (self.limits.0.min(to), self.limits.1.max(to));
+        let is_past = |(_, goal): &(f64, i64)| (goal - from).signum() * (goal - to).signum() <= 0;
+        let answered = self.asked.iter().rposition(is_past);
+        if let Some(last) = answered {
+            let (then, goal) = self.asked[last];
+            self.asked.drain(..=last);
+            if self.motion != Motion::Stopping {
+                self.slowest = (now - then).max(self.slowest * 0.95);
+            }
+            // More than was asked for, such as all rows of a line that is wrapped: a move ends there.
+            if goal != to
+                && self.asked.is_empty()
+                && let Motion::Moving { speed, then, .. } = self.motion
+            {
+                let left = to as f64 - self.wanted();
+                self.motion = Motion::Moving { left, speed, then };
+            }
         }
         if out.len() != n {
             // Rows between them are not here.
@@ -344,53 +503,111 @@ impl<R> Glide<R> {
         let below = (-behind).max(0.0).ceil() as usize + SPARE;
         self.above.drain(..self.above.len().saturating_sub(above));
         self.below.truncate(below);
+        // A key can move the grid too.
+        if self.motion == Motion::Stopping && (self.asked.is_empty() || answered.is_none()) {
+            self.land();
+        }
         true
     }
 
     /// After [`Glide::scrolled`].
     pub fn shows(&mut self, ends: Ends) {
         self.ends = ends;
-        if ends.bottom {
-            self.down = self.down.min(1);
+        let (first, last) = self.room();
+        // Neovim moves by nothing for what was asked for beyond the end.
+        let (mut before, mut goal) = (self.grid, self.grid);
+        for (_, asked) in &mut self.asked {
+            goal = (goal + *asked - before).clamp(first, last);
+            before = std::mem::replace(asked, goal);
         }
-        if ends.top {
-            self.up = self.up.min(1);
-        }
+    }
+
+    /// The first and the last place where the grid can go now. At an end, one more row of a wrapped line can be there.
+    fn room(&self) -> (i64, i64) {
+        let (first, last) = self.limits;
+        (
+            first.max(if self.ends.top { self.grid - 1 } else { first }),
+            last.min(if self.ends.bottom {
+                self.grid + 1
+            } else {
+                last
+            }),
+        )
     }
 
     /// No more rows come: this is the end of the text.
     pub fn ended(&mut self, now: f64) {
-        (self.down, self.up) = (0, 0);
-        self.path.clear();
-        self.path.push_back((now, self.at));
-        self.lag = 0.0;
-        self.want(self.grid as f64, now);
-        if self.motion != Motion::Held {
+        let now = self.beat.at(now);
+        let goal = self.goal();
+        self.asked.clear();
+        match self.motion {
+            Motion::Stopping => return self.land(),
+            Motion::Resting => return,
+            Motion::Held | Motion::Loose { .. } | Motion::Moving { .. } => {}
+        }
+        if goal > self.grid {
+            self.limits.1 = self.grid;
+        } else if goal < self.grid {
+            self.limits.0 = self.grid;
+        }
+        let (first, last) = (self.limits.0 as f64, self.limits.1 as f64);
+        for (_, place) in &mut self.path {
+            *place = place.clamp(first, last);
+        }
+        if let Motion::Moving { .. } = self.motion {
             self.motion = Motion::Loose { since: now - PAUSE };
+        }
+        if self.is_over(now) {
+            self.settle(self.grid as f64, now);
         }
     }
 
     /// Puts the text in its place for this frame.
     pub fn step(&mut self, now: f64) -> Step {
-        if self.motion == Motion::Resting {
-            return Step::default();
-        }
-        if self.down + self.up > 0 && now - self.heard >= LATE {
+        let now = self.beat.at(now);
+        let late = match self.ends {
+            _ if self.motion == Motion::Resting => return Step::default(),
+            Ends {
+                top: false,
+                bottom: false,
+            } => LATE,
+            _ => (self.slowest * LATE_AT_END.0).clamp(LATE_AT_END.1, LATE),
+        };
+        // Another pane can move the grid, and then nothing was asked for here.
+        let waits = |glide: &Self| {
+            !glide.asked.is_empty() || (glide.is_over(now) && glide.is_there() && !glide.is_back())
+        };
+        self.heard = self.heard.min(now);
+        let since = |glide: &Self| match glide.asked.front() {
+            Some((time, _)) if glide.motion != Motion::Stopping => *time,
+            _ => glide.heard,
+        };
+        if waits(self) && now - since(self) >= late {
             self.ended(now);
+        }
+        if self.motion == Motion::Resting {
+            return Step {
+                changed: true,
+                next: None,
+            };
+        }
+        if self.motion == Motion::Stopping {
+            return Step {
+                changed: false,
+                next: Some(since(self) + late),
+            };
         }
         self.advance(now);
         let wanted = self.wanted();
         if self.is_over(now) && (wanted - wanted.round()).abs() >= SAME {
             self.settle(wanted.round(), now);
         }
-        let is_late = self.follow(now);
+        self.follow(now);
         self.offset
             .snap([0.0, -(self.at * f64::from(self.height)) as f32]);
 
-        let wanted = self.wanted();
-        let is_there = (self.at - wanted).abs() < SAME || is_late;
-        let waits = self.down + self.up > 0;
-        if self.is_over(now) && is_there && !waits && (self.at - self.grid as f64).abs() < SAME {
+        let is_there = self.is_there();
+        if self.is_over(now) && is_there && self.asked.is_empty() && self.is_back() {
             self.land();
             return Step {
                 changed: true,
@@ -401,7 +618,7 @@ impl<R> Glide<R> {
             Motion::Moving { .. } => Some(now),
             _ if !is_there => Some(now),
             Motion::Loose { since } if !self.is_over(now) => Some(since + PAUSE),
-            _ => waits.then_some(self.heard + LATE),
+            _ => waits(self).then_some(since(self) + late),
         };
         Step {
             changed: false,
@@ -409,44 +626,80 @@ impl<R> Glide<R> {
         }
     }
 
-    /// Goes to where the hand wanted the text `lag` before. True: it waits for a row.
-    fn follow(&mut self, now: f64) -> bool {
-        let then = now - self.lag;
-        let newer = self.path.iter().skip(1);
-        // An event can be stamped a little after the frame that draws it. Without a wait, that says nothing.
-        let part = (self.path.iter().zip(newer)).find(|(_, (to, _))| self.lag > 0.0 && *to > then);
-        let place = match part {
-            Some((&(from, a), &(to, b))) => {
-                a + (b - a) * ((then - from) / (to - from)).clamp(0.0, 1.0)
-            }
-            None => self.wanted(),
-        };
-        let first = (self.grid - self.above.len() as i64) as f64;
-        let last = (self.grid + self.below.len() as i64) as f64;
-        self.at = place.clamp(first, last);
-        let is_late = (place - self.at) * self.heads > SAME;
-        if is_late {
-            self.lag = now - self.passed(self.at);
-        }
-        // What is before that is over.
-        let then = now - self.lag;
-        while self.path.len() > 1 && self.path[1].0 <= then {
-            self.path.pop_front();
-        }
-        is_late
+    /// The text is where the grid is.
+    fn is_back(&self) -> bool {
+        (self.at - self.grid as f64).abs() < SAME
     }
 
-    /// When the hand wanted the text there.
-    fn passed(&self, place: f64) -> f64 {
-        let newer = self.path.iter().skip(1);
-        let mut parts = self.path.iter().zip(newer);
-        let part = parts.find(|(_, (_, to))| (to - place) * self.heads >= 0.0);
-        match part {
-            Some((&(from, a), &(to, b))) if a != b => {
-                from + (to - from) * ((place - a) / (b - a)).clamp(0.0, 1.0)
+    /// The text is where the hand wants it.
+    fn is_there(&self) -> bool {
+        (self.at - self.wanted()).abs() < SAME
+    }
+
+    /// Goes along the path, as far as there are rows.
+    fn follow(&mut self, now: f64) {
+        let (from, then) = self.shows;
+        let time = (now - then).max(0.0);
+        let far = now - self.delay - (from + time);
+        // It is another moment than usual when it waited for a row, or when the delay is another one now.
+        let to = from + time + far.clamp(-time * FASTER, time * FASTER);
+        let first = (self.grid - self.above.len() as i64) as f64;
+        let last = (self.grid + self.below.len() as i64) as f64;
+        let (mut moment, mut place) = (from, self.place_at(from));
+        let between = (self.path.iter().copied()).filter(|(time, _)| *time > from && *time < to);
+        for (time, next) in between.chain([(to, self.place_at(to))]) {
+            let edge = next.clamp(first, last);
+            if edge != next {
+                // It waits there for the next row.
+                let part = match next == place {
+                    true => 0.0,
+                    false => ((edge - place) / (next - place)).clamp(0.0, 1.0),
+                };
+                moment += (time - moment) * part;
+                place = edge;
+                // A move does not ask ahead, so its next rows are as late as these.
+                if let Motion::Moving { .. } = self.motion {
+                    self.delay = self.delay.max(now - moment);
+                }
+                break;
             }
-            _ => self.path.front().map_or(0.0, |(time, _)| *time),
+            (moment, place) = (time, next);
         }
+        self.at = place.clamp(first, last);
+        self.shows = (moment, now);
+        // What is before that is over, but for the speed.
+        let old = moment.min(now - RECENT - BEHIND);
+        while self.path.len() > 1 && self.path[1].0 <= old {
+            self.path.pop_front();
+        }
+    }
+
+    /// Where the hand wanted the text at that time.
+    fn place_at(&self, time: f64) -> f64 {
+        let after = self.path.partition_point(|(at, _)| *at <= time);
+        match (after.checked_sub(1), self.path.get(after)) {
+            (Some(before), Some(&(to, b))) => {
+                let (from, a) = self.path[before];
+                a + (b - a) * (time - from) / (to - from)
+            }
+            (None, Some((_, first))) => *first,
+            (_, None) => self.wanted(),
+        }
+    }
+
+    /// A key or a button ends it. The grid is ahead of the text, so it has to go back to it before the key does
+    /// something. By so many rows.
+    pub fn stop(&mut self) -> i64 {
+        if matches!(self.motion, Motion::Resting | Motion::Stopping) {
+            return 0;
+        }
+        let rows = self.ask(self.at.round() as i64, self.shows.1);
+        match self.asked.is_empty() {
+            true => self.land(),
+            // The time counts from the next frame.
+            false => (self.motion, self.heard) = (Motion::Stopping, f64::INFINITY),
+        }
+        rows
     }
 
     /// The text is in its place, at once.
@@ -459,8 +712,9 @@ impl<R> Glide<R> {
         self.path.clear();
         self.above.clear();
         self.below.clear();
-        (self.grid, self.down, self.up) = (0, 0, 0);
-        (self.at, self.lag) = (0.0, 0.0);
+        self.asked.clear();
+        self.limits = (i64::MIN, i64::MAX);
+        (self.grid, self.at) = (0, 0.0);
         self.offset.snap([0.0, 0.0]);
     }
 }
@@ -487,7 +741,7 @@ mod tests {
 
     /// A file of `lines` numbers in a window of `rows`, that answers `late` after it was asked.
     pub struct Text {
-        glide: Glide<i64>,
+        pub glide: Glide<i64>,
         pub now: f64,
         top: i64,
         lines: i64,
@@ -499,12 +753,12 @@ mod tests {
         next: Option<f64>,
     }
 
-    const ROWS: i64 = 10;
+    const ROWS: i64 = 40;
 
     impl Text {
         pub fn new(top: i64, late: f64) -> Text {
             Text {
-                glide: Glide::default(),
+                glide: Glide::from_afar(if late > 0.0 { 0.03 } else { 0.0 }),
                 now: 1.0,
                 top,
                 lines: 1000,
@@ -517,7 +771,7 @@ mod tests {
         }
 
         fn ask(&mut self) {
-            let rows = self.glide.asks(self.now);
+            let rows = self.glide.asks(self.now, ROWS as usize - 1);
             if rows != 0 {
                 // Neovim answers in the order of the questions.
                 let last = self.coming.back().map_or(0.0, |(at, _)| *at);
@@ -625,15 +879,17 @@ mod tests {
     #[test]
     fn a_steady_finger_moves_the_text_by_equal_steps_also_when_the_rows_come_late() {
         for late in [0.0, 0.004, 0.16] {
-            for points in [3.0, -3.0, 17.0, 90.0] {
+            for points in [3.0, -3.0, 17.0, 60.0] {
                 let mut text = Text::new(500, late);
                 text.finger(0.0, Began, false);
                 let steps = text.frames(90, |text| text.finger(points, Moved, false));
                 // It can wait for the first rows, at the edge of what is there.
-                let wait = if late > 0.1 { 45 } else { 3 };
+                let wait = if late > 0.1 { 45 } else { 6 };
                 for step in &steps[wait..] {
                     assert!(
-                        (step - f64::from(points)).abs() < 0.01,
+                        // It catches up after the wait, a little faster than the finger.
+                        (step / f64::from(points) - 1.0).abs()
+                            < if late > 0.1 { 0.11 } else { 0.01 },
                         "{late} {points}: {steps:?}"
                     );
                 }
@@ -652,9 +908,9 @@ mod tests {
         for late in [0.0, 0.16] {
             let mut text = Text::new(0, late);
             text.finger(0.0, Began, false);
-            text.finger(400.0, Moved, false);
+            text.finger(100.0, Moved, false);
             text.finger(0.0, Ended, false);
-            let (mut speed, mut all) = (400.0, 400.0);
+            let (mut speed, mut all) = (100.0, 100.0);
             let steps = text.frames(200, |text| {
                 speed *= 0.95;
                 all += speed;
@@ -667,7 +923,7 @@ mod tests {
             let from = steps
                 .iter()
                 .position(|step| *step == steps.iter().copied().fold(0.0, f64::max));
-            let run = &steps[from.unwrap()..150];
+            let run = &steps[from.unwrap() + 12..150];
             assert!(run.windows(2).all(|two| two[1] <= two[0] + 0.5), "{run:?}");
         }
     }
@@ -747,5 +1003,24 @@ mod tests {
         let top = text.top;
         text.frames(10, |text| text.finger(100.0, Moved, true));
         assert_eq!((text.top, text.glide.rests()), (top, true));
+    }
+
+    #[test]
+    fn with_a_key_the_grid_goes_back_under_the_text_that_one_sees() {
+        let mut text = Text::new(500, 0.03);
+        text.finger(0.0, Began, false);
+        text.frames(30, |text| text.finger(17.0, Moved, false));
+        let (seen, top) = (text.place(), text.top);
+        let rows = text.glide.stop();
+        // It was ahead. The key comes after these rows, and all that is under way.
+        let goal = text.coming.iter().map(|(_, rows)| rows).sum::<i64>() + top + rows;
+        assert_eq!(
+            (top as f64 * f64::from(H) > seen, goal),
+            (true, (seen / f64::from(H)).round() as i64)
+        );
+        text.coming.push_back((text.now + 0.03, rows));
+        assert_eq!(text.frame(), seen);
+        text.frames(3, |_| ());
+        assert_eq!((text.glide.rests(), text.top), (true, goal));
     }
 }

@@ -211,7 +211,7 @@ impl Terminal {
     /// Shows the rows that the text needs next. They are all here, so this is at once. False: it has them.
     fn scroll(&mut self, now: f64) -> bool {
         let drawn = self.drawn.get_mut();
-        let rows = drawn.glide.asks(now);
+        let rows = drawn.glide.asks(now, usize::from(drawn.size.1));
         if rows == 0 {
             return false;
         }

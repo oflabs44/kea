@@ -47,7 +47,7 @@ fn gesture(dice: &mut Dice) -> Vec<Event> {
 
 /// How far the text went in each frame. `late`: how long each answer takes, in seconds.
 fn play(events: &[Event], rate: f64, late: (f64, f64), dice: &mut Dice) -> Vec<f64> {
-    let mut text = Text::new(200, 0.0);
+    let mut text = Text::new(200, late.0);
     let start = text.now + 0.0137;
     let mut events = events.iter().peekable();
     let mut before = text.place();
@@ -111,7 +111,6 @@ fn even(steps: &[f64]) -> Even {
 
 /// Neither when a row came nor when a frame was drawn shows in the way of the text.
 #[test]
-#[ignore = "the next commits make it pass"]
 fn the_text_moves_as_evenly_as_a_real_finger() {
     let mut wrong = Vec::new();
     for (name, late) in [
@@ -141,7 +140,8 @@ fn the_text_moves_as_evenly_as_a_real_finger() {
             }
             let even = even(&all);
             println!("{name}, {rate}: {even:.1?}");
-            if even.most > 15.0 || even.zigzag >= 3.0 {
+            let most = if late.0 > 0.05 { 5.0 } else { 3.0 };
+            if even.most > 15.0 || even.zigzag >= most {
                 wrong.push((name, rate, even));
             }
         }

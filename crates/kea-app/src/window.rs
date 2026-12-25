@@ -1689,6 +1689,8 @@ impl Window {
         tx: &mut Tx,
     ) -> bool {
         let now = tx.clock();
+        #[cfg(feature = "timing")]
+        crate::timing::wheel::heard(event, now);
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -1951,6 +1953,24 @@ impl Window {
         let focus = self.focus()?;
         let terminal = self.running.iter().find(|t| t.id == focus)?;
         Some(terminal.contact().clone())
+    }
+
+    /// The hand does this in the active pane, at this moment. False: only the place of the text changed.
+    #[cfg(feature = "timing")]
+    pub fn replay(&mut self, mut event: WheelEvent, at: std::time::Instant, tx: &mut Tx) -> bool {
+        // The clock of the window began somewhere else.
+        event.time = Some(tx.clock() - at.elapsed().as_secs_f64());
+        (event.x, event.y) = (200.0, 200.0);
+        let Some(pane) = self.focus() else {
+            return false;
+        };
+        let cell = cell(self.theme.text);
+        let spot = match self.what(pane) {
+            Some(What::Editor(editor)) => editor.spot(cell),
+            _ => None,
+        };
+        self.wheel(pane, spot, &event, false, tx);
+        false
     }
 
     /// How far the text of the active pane went, in points.
