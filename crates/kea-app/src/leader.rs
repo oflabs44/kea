@@ -109,11 +109,7 @@ type Hint = (bool, String, &'static str);
 
 /// What can follow the keys that came after the leader. Over the window, which has this size.
 pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> El {
-    let font = TextStyle {
-        weight: 600.0,
-        line_height: 18.0,
-        ..theme.mono
-    };
+    let font = theme.key;
     let hints = keys.hints(before).into_iter();
     // Several keys that do the same kind of thing take a whole row.
     let (wide, narrow): (Vec<Hint>, Vec<Hint>) = hints

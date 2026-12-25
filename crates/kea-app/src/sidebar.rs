@@ -422,8 +422,10 @@ impl Sidebar<'_> {
             )
         });
         let sections: Vec<_> = sections.collect();
+        let TextStyle { size, family, .. } = theme.font;
         let version = (
             sections,
+            (size.to_bits(), family),
             self.has_top,
             self.fits(),
             // Not the time in it: a band that moves goes on by itself.

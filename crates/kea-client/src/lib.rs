@@ -7,6 +7,7 @@
 
 mod copy;
 mod keys;
+pub mod look;
 mod machine;
 mod profile;
 mod settings;
@@ -47,7 +48,7 @@ pub use copy::StateCopy;
 pub use keys::{KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use profile::{Profile, home};
-pub use settings::Variables;
+pub use settings::{Settings, Variables};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared, Task};
 
