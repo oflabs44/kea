@@ -12,8 +12,8 @@
 //!   Short waits and no such try: nothing asked for a frame.
 //! - `size <time> <width> <height>`: the first frame of a new size, that long after the start.
 //!
-//! `timing/even.py <output>` says how evenly the text moved. A run also writes what the trackpad did, and
-//! `--press wheel:<output> <pane>` does it again ([`wheel`]).
+//! What the wheel and the trackpad do has lines of its own ([`wheel`]). `--press wheel:<output> <pane>` does it again,
+//! and `timing/even.py <output>` says how evenly the text moved.
 //!
 //! To measure: `kea tab new <project> -- python3 crates/kea-app/timing/echo.py`, with `flood` after it
 //! for a program that also writes a lot. Then run `cargo run --release -p kea-app --features timing --
@@ -33,7 +33,7 @@ pub mod wheel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::{App, FrameOutcome, FrameStage, StageBoundary, Tx};
@@ -92,6 +92,9 @@ thread_local! {
     static DRAWN: RefCell<HashMap<u64, Drawn>> = RefCell::default();
 }
 
+/// From here on, the times of the output count.
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 /// The first output after the last key. The thread of the connection writes it.
 static CAME_BACK: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -99,6 +102,8 @@ static CAME_BACK: Mutex<Option<Instant>> = Mutex::new(None);
 pub fn came() {
     let mut came = CAME_BACK.lock().unwrap_or_else(PoisonError::into_inner);
     came.get_or_insert_with(Instant::now);
+    drop(came);
+    wheel::arrived();
 }
 
 pub fn pressed(tx: &Tx) {
@@ -109,7 +114,7 @@ pub fn pressed(tx: &Tx) {
 
 pub fn watch(app: App<Window>) -> App<Window> {
     press::start(app.handle());
-    let start = Instant::now();
+    let start = *START;
     app.on_frame_stage(|event| {
         SINCE.with_borrow_mut(|since| match event.stage() {
             FrameStage::Acquire => since.acquire.step(event.boundary(), event.at()),

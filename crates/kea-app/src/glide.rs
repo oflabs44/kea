@@ -240,7 +240,6 @@ impl<R> Glide<R> {
             // The rows of before come first.
             return;
         }
-        let now = self.beat.at(now);
         self.heard = now;
         match event.ticks.filter(|_| !event.precise) {
             Some(ticks) => self.notch(-f64::from(ticks * NOTCH), now),
@@ -410,7 +409,6 @@ impl<R> Glide<R> {
     /// The rows to ask for now, so that they are here before the text needs them. `most`: so many can come at once
     /// without a gap.
     pub fn asks(&mut self, now: f64, most: usize) -> i64 {
-        let now = self.beat.at(now);
         let whole = |place: f64| {
             let whole = place.round();
             match (place - whole).abs() < SAME {
@@ -463,7 +461,6 @@ impl<R> Glide<R> {
             self.land();
             return false;
         }
-        let now = self.beat.at(now);
         let n = lines.unsigned_abs() as usize;
         self.heard = now;
         let from = self.grid;
@@ -537,7 +534,6 @@ impl<R> Glide<R> {
 
     /// No more rows come: this is the end of the text.
     pub fn ended(&mut self, now: f64) {
-        let now = self.beat.at(now);
         let goal = self.goal();
         self.asked.clear();
         match self.motion {
@@ -562,7 +558,8 @@ impl<R> Glide<R> {
         }
     }
 
-    /// Puts the text in its place for this frame.
+    /// Puts the text in its place for this frame. Also after the events that came for
+    /// it: they have its time.
     pub fn step(&mut self, now: f64) -> Step {
         let now = self.beat.at(now);
         let late = match self.ends {

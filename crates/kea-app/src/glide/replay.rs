@@ -115,6 +115,8 @@ fn the_text_moves_as_evenly_as_a_real_finger() {
     let mut wrong = Vec::new();
     for (name, late) in [
         ("terminal", (0.0, 0.0)),
+        // Neovim on the same machine.
+        ("editor, 1 to 2 ms", (0.001, 0.002)),
         ("editor, 5 to 30 ms", (0.005, 0.03)),
         ("editor, 80 to 120 ms", (0.08, 0.12)),
     ] {

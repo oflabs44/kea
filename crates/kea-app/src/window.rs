@@ -351,6 +351,9 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(next);
         }
     }
+    // As Rune does with those of the system: in a frame, after this.
+    #[cfg(feature = "timing")]
+    crate::timing::wheel::waiting(|event, ago| s.replay(event, ago, tx));
     s.answer(tx);
     s.enter();
     let blinks = s.focused().is_some_and(Running::blinks);
@@ -1690,7 +1693,7 @@ impl Window {
     ) -> bool {
         let now = tx.clock();
         #[cfg(feature = "timing")]
-        crate::timing::wheel::heard(event, now);
+        crate::timing::wheel::heard(event, tx.input_time());
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -1955,14 +1958,13 @@ impl Window {
         Some(terminal.contact().clone())
     }
 
-    /// The hand does this in the active pane, at this moment. False: only the place of the text changed.
+    /// The hand did this in the active pane, `ago` seconds before this frame.
     #[cfg(feature = "timing")]
-    pub fn replay(&mut self, mut event: WheelEvent, at: std::time::Instant, tx: &mut Tx) -> bool {
-        // The clock of the window began somewhere else.
-        event.time = Some(tx.clock() - at.elapsed().as_secs_f64());
+    fn replay(&mut self, mut event: WheelEvent, ago: f64, tx: &mut Tx) {
+        event.time = Some(tx.clock() - ago);
         (event.x, event.y) = (200.0, 200.0);
         let Some(pane) = self.focus() else {
-            return false;
+            return;
         };
         let cell = cell(self.theme.text);
         let spot = match self.what(pane) {
@@ -1970,7 +1972,6 @@ impl Window {
             _ => None,
         };
         self.wheel(pane, spot, &event, false, tx);
-        false
     }
 
     /// How far the text of the active pane went, in points.

@@ -397,6 +397,8 @@ impl Editor {
         }
         self.asks.append(&mut shown.asks);
         if let Some((screen, scrolled)) = shown.picture() {
+            #[cfg(feature = "timing")]
+            crate::timing::wheel::came(scrolled.values().sum());
             let drawn = self.drawn.get_mut();
             drawn.scroll(screen, theme, &scrolled, now);
             drawn.take(
@@ -591,29 +593,36 @@ impl Editor {
 
     /// Moves the text on, for this frame, and asks Neovim for the rows that come next.
     fn glide(&mut self, now: f64) -> Step {
-        let own = self.own();
-        let Drawn {
-            glide, bar, body, ..
-        } = self.drawn.get_mut();
+        let Drawn { glide, bar, .. } = self.drawn.get_mut();
         if glide.rests() {
             return Step::default();
         }
         let mut step = glide.step(now);
         bar.shift(-glide.behind());
-        if let (Some(at), Some(grid), Body::Text(sheet)) = (self.under, own, body) {
-            // With more at once, rows between two pictures would be missing.
-            let rows = glide.asks(now, sheet.rows.len());
-            if rows != 0 {
-                // It hears when they do not come.
-                step.next = step.next.or(glide.step(now).next);
-            }
-            self.roll(rows, grid, at);
+        if self.ask(now) {
+            // It hears when they do not come.
+            step.next = step.next.or(self.drawn.get_mut().glide.step(now).next);
         }
         step
     }
 
+    /// Asks for the rows that come next. False: there are none.
+    fn ask(&mut self, now: f64) -> bool {
+        let Drawn { glide, body, .. } = self.drawn.get_mut();
+        let (Some(at), Body::Text(sheet)) = (self.under, body) else {
+            return false;
+        };
+        let grid = sheet.grid;
+        // With more at once, rows between two pictures would be missing.
+        let rows = glide.asks(now, sheet.rows.len());
+        self.roll(rows, grid, at);
+        rows != 0
+    }
+
     /// Asks Neovim for the next rows, or for those before when negative.
     fn roll(&self, rows: i64, grid: u64, at: (u16, u16)) {
+        #[cfg(feature = "timing")]
+        crate::timing::wheel::asked(rows);
         let action = if rows > 0 { "down" } else { "up" };
         for _ in 0..rows.unsigned_abs() {
             self.mouse("wheel", action, grid, at, Mods::default());
