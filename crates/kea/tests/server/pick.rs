@@ -349,7 +349,9 @@ fn a_preview_has_the_lines_around_a_place_and_never_what_nobody_can_read() {
     );
     assert_eq!(shown["rows"].as_array().unwrap().len(), 80);
     // The file can be shorter by now.
-    assert_eq!(preview("a.txt", &["--line", "900"])["rows"], json!([]));
+    for line in ["900", "9000000000000000000"] {
+        assert_eq!(preview("a.txt", &["--line", line])["rows"], json!([]));
+    }
     let shown = preview("long", &[]);
     assert_eq!(shown["rows"], json!(["x".repeat(240), "end"]));
     assert_eq!(preview("bin", &[])["is"], "binary");

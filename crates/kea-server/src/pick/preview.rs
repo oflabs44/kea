@@ -43,7 +43,10 @@ pub fn of(file: &Path, line: u64) -> io::Result<Preview> {
     }
     let first = line.saturating_sub(LINES / 2).max(1);
     for _ in 1..first {
-        reader.skip_until(b'\n')?;
+        // The file ends before the line, which can have any number.
+        if reader.skip_until(b'\n')? == 0 {
+            break;
+        }
     }
     let mut rows = Vec::new();
     let mut bytes = Vec::new();

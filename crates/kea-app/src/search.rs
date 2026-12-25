@@ -477,12 +477,13 @@ fn lines(result: &Map<String, Value>) -> Preview {
     let rows = result.get("rows").and_then(Value::as_array);
     let rows = rows.into_iter().flatten().filter_map(Value::as_str);
     let rows: Vec<_> = rows.map(str::to_owned).collect();
+    let first = result.get("first").and_then(Value::as_u64).unwrap_or(1);
     match result.get("is").and_then(Value::as_str) {
+        Some("lines") if rows.is_empty() && first > 1 => {
+            Preview::Nothing("The file is shorter now, without this line.")
+        }
         Some("lines") if rows.is_empty() => Preview::Nothing("This file is empty."),
-        Some("lines") => Preview::Lines {
-            first: result.get("first").and_then(Value::as_u64).unwrap_or(1),
-            rows,
-        },
+        Some("lines") => Preview::Lines { first, rows },
         _ => Preview::Nothing("This file is not a text."),
     }
 }
