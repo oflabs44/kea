@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -24,10 +25,14 @@ use crate::streams::Stream;
 
 /// How long Neovim may do something else, such as a long search, before a request gives up.
 const SILENT: Duration = Duration::from_secs(5);
+/// The same when it did not answer the request before either. It still gets this one.
+const STILL_SILENT: Duration = Duration::from_millis(20);
 /// The pause between two looks whether Neovim waits for a key.
 const LOOK: Duration = Duration::from_millis(100);
 /// How long a client may take to say what is in its clipboard. Neovim does nothing else meanwhile.
 const PASTE: Duration = Duration::from_secs(2);
+
+const ENDED: &str = "Neovim has ended";
 
 /// Why a request has no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +83,8 @@ struct Shared {
     /// The size that its whole screen was asked to have last. It can have another one: it keeps room for
     /// its windows.
     asked: Mutex<(u16, u16)>,
+    /// It did not answer a request in time, and none since then.
+    is_silent: AtomicBool,
 }
 
 /// What Neovim draws, and who sees it.
@@ -110,8 +117,17 @@ struct Client {
     /// `None`: it only looks.
     room: Option<EditorRoom>,
     has: Has,
+    clipboard: Gives,
     /// How many bytes were made for it.
     at: u64,
+}
+
+/// Whether a client is asked for its clipboard.
+#[derive(Clone, Copy, PartialEq)]
+enum Gives {
+    Asked,
+    /// It did not answer. Each time holds up Neovim, so it is not asked again before its next input.
+    Silent,
 }
 
 /// What a client has.
@@ -152,6 +168,7 @@ impl Nvim {
             pastes: Mutex::default(),
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
+            is_silent: AtomicBool::new(false),
         });
         let reads = Arc::downgrade(&shared);
         tokio::spawn(async move {
@@ -183,7 +200,7 @@ impl Nvim {
             if let Some(shared) = reads.upgrade() {
                 // Whoever waits hears it, because its reply is dropped.
                 *lock(&shared.open) = Open::Over;
-                shared.end_streams();
+                shared.end_streams(Reason::Ended, ENDED);
             }
         });
         Nvim { shared, said }
@@ -199,7 +216,22 @@ impl Nvim {
         std::mem::replace(&mut *lock(&self.shared.asked), size) != size
     }
 
+    /// The connection ends here, and Neovim can live.
+    pub fn give_up(&self) {
+        // When Neovim ended it, nobody is left to hear this.
+        if matches!(*lock(&self.shared.open), Open::Live { .. }) {
+            self.shared.end_streams(
+                Reason::NoAnswer,
+                "Kea lost its connection to this Neovim, which can still run, and tries again",
+            );
+        }
+    }
+
     // ---- Clients ----
+
+    pub fn has_client(&self, stream: &Arc<Stream>) -> bool {
+        lock(&self.shared.drawn).client(stream).is_some()
+    }
 
     /// Shows a pane to a client. The stream then asks for its first picture.
     pub fn show(&self, stream: Arc<Stream>, pane: PaneId, room: Option<EditorRoom>) -> Viewed {
@@ -209,6 +241,7 @@ impl Nvim {
             pane,
             room,
             has: Has::Nothing,
+            clipboard: Gives::Asked,
             at: 0,
         });
         drop(drawn);
@@ -319,14 +352,28 @@ impl Nvim {
     /// The same for one of the few requests that Neovim always does. Only one that is stuck, as in a
     /// loop without an end, does not answer in time. It can still do it later.
     pub async fn send_soon(&self, method: &str, params: Vec<Value>) -> Result<Value, Trouble> {
-        let answer = timeout(SILENT, self.send(method, params)).await;
-        answer.unwrap_or(Err(Trouble::Silent))
+        let limit = match self.shared.is_silent.load(Ordering::Relaxed) {
+            true => STILL_SILENT,
+            false => SILENT,
+        };
+        let answer = timeout(limit, self.send(method, params)).await;
+        answer.unwrap_or_else(|_| {
+            self.shared.is_silent.store(true, Ordering::Relaxed);
+            Err(Trouble::Silent)
+        })
     }
 
     /// Whether Neovim waits for a key.
     pub async fn waits(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
         Ok(field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Whether it shows a message and waits for any key, to go on.
+    pub async fn shows_message(&self) -> Result<bool, Trouble> {
+        let mode = self.send_soon("nvim_get_mode", vec![]).await?;
+        let name = field(&mode, "mode").and_then(Value::as_str);
+        Ok(matches!(name, Some("r" | "rm")))
     }
 
     /// Whether its setup asks something: it waits for a key, or for a line (`input()`).
@@ -389,6 +436,7 @@ impl Shared {
     fn hear(self: &Arc<Self>, message: Message, tell: &watch::Sender<Said>) {
         match message {
             Message::Answer { id, result } => {
+                self.is_silent.store(false, Ordering::Relaxed);
                 if let Open::Live { waiting, .. } = &mut *lock(&self.open)
                     && let Some(reply) = waiting.remove(&id)
                 {
@@ -461,6 +509,13 @@ impl Shared {
             let _ = self.out.send(rpc::answer(id, Value::Nil));
             return;
         };
+        let gives = lock(&self.drawn)
+            .client(&client)
+            .map(|client| client.clipboard);
+        if gives != Some(Gives::Asked) {
+            let _ = self.out.send(rpc::answer(id, false.into()));
+            return;
+        }
         lock(&self.pastes).insert(id, client.clone());
         client.say(Event::PasteWanted {
             stream: client.id,
@@ -471,19 +526,22 @@ impl Shared {
         tokio::spawn(async move {
             sleep(PASTE).await;
             if let Some(shared) = shared.upgrade()
-                && lock(&shared.pastes).remove(&id).is_some()
+                && let Some(stream) = lock(&shared.pastes).remove(&id)
             {
+                if let Some(client) = lock(&shared.drawn).client(&stream) {
+                    client.clipboard = Gives::Silent;
+                }
                 let _ = shared.out.send(rpc::answer(id, false.into()));
             }
         });
     }
 
-    fn end_streams(&self) {
+    fn end_streams(&self, reason: Reason, why: &str) {
         let clients = std::mem::take(&mut lock(&self.drawn).clients);
         for client in clients {
             client.stream.end(Refusal {
-                reason: Reason::Ended,
-                why: "Neovim has ended".to_owned(),
+                reason,
+                why: why.to_owned(),
             });
         }
     }
@@ -491,7 +549,7 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        self.end_streams();
+        self.end_streams(Reason::Ended, ENDED);
     }
 }
 
@@ -625,6 +683,9 @@ impl Viewed {
         self.drawn(|drawn| {
             let at = (drawn.clients.iter()).position(|one| Arc::ptr_eq(&one.stream, stream))?;
             let mut client = drawn.clients.remove(at);
+            if room.is_none() {
+                client.clipboard = Gives::Asked;
+            }
             client.room = room.or(client.room);
             let (pane, looks) = (client.pane, client.room.is_none());
             drawn.clients.push(client);
