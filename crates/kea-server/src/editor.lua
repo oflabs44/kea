@@ -3563,9 +3563,13 @@ end, api.nvim_create_namespace('kea_wheel'))
 
 -- The mappings that can follow another key, for `hints.rs`. It knows those of Kea and of Neovim itself.
 local mappings
+-- The window shows them after 300 milliseconds, and one needs time to read. When Neovim gives up on a mapping sooner than
+-- this, only its own keys show, because by then only those work.
+local TO_READ = 800
 local function tell_mappings()
   local all = {}
-  for _, mode in ipairs({ 'n', 'x', 'o', 'i' }) do
+  local can_read = not vim.o.timeout or vim.o.timeoutlen >= TO_READ
+  for _, mode in ipairs(can_read and { 'n', 'x', 'o', 'i' } or {}) do
     -- Those of the buffer win, so they are the last.
     for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
       for _, map in ipairs(some) do

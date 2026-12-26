@@ -27,6 +27,8 @@ map('n', '<leader>cc', 'ifive<Esc>', 'Line')
 map('n', '<leader><C-n>', 'isix<Esc>', 'Next')
 map('n', 'gd', 'iseven<Esc>', 'Go there')
 map('x', 'gd', '<Esc>', 'Only with a selection')
+vim.api.nvim_create_autocmd('LspAttach', { callback = function() map('n', 'gl', 'x', 'Of the server') end })
+function Attach() vim.api.nvim_exec_autocmds('LspAttach', { data = { client_id = 99 } }) end
 map('o', 'gx', 'l', 'Only after d')
 "#;
 
@@ -105,7 +107,7 @@ fn each_key_that_can_follow_says_what_it_does_in_this_mode() {
 
 #[test]
 fn neovim_does_with_the_keys_what_it_did_before() {
-    editing("vim.o.timeoutlen = 200", async |window| {
+    editing("vim.o.timeoutlen = 800", async |window| {
         // Neovim gives up on the leader, and then it is only a Space.
         after(window, &["space"]).await;
         sees(window, "the end", |s| s.hints().is_empty()).await;
@@ -135,6 +137,23 @@ fn neovim_does_with_the_keys_what_it_did_before() {
         sleep(Duration::from_millis(400)).await;
         let hints = after(window, &["g"]).await;
         assert_eq!(find(&hints, "b"), Some(("iseven<Esc>", true)));
+        // Of another buffer, and of a language server that comes later.
+        window
+            .command("edit b.txt | nnoremap <buffer> gb x| lua vim.defer_fn(Attach, 500)")
+            .await;
+        sleep(Duration::from_millis(1000)).await;
+        let hints = after(window, &["g"]).await;
+        assert_eq!(find(&hints, "b"), Some(("x", true)));
+        assert_eq!(find(&hints, "l"), Some(("Of the server", false)));
+
+        // Too short to read: from the first moment only what still works then.
+        window.command("set timeoutlen=300").await;
+        sleep(Duration::from_millis(400)).await;
+        let hints = after(window, &["g"]).await;
+        assert_eq!(find(&hints, "d"), Some((own, false)));
+        window.press(&["escape", "space"]).await;
+        sees(window, "the leader", |s| s.foot().keys == "<20>").await;
+        assert_eq!(window.screen().hints(), []);
     });
 }
 
