@@ -410,7 +410,10 @@ function List(buf)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(('name '):rep(60), ' '))
     vim.bo[buf].modified = false
     vim.b[buf].oil_ready = true
-    vim.api.nvim_exec_autocmds('User', { pattern = 'OilEnter', data = { buf = buf } })
+    local ok, why = pcall(vim.api.nvim_exec_autocmds, 'User', { pattern = 'OilEnter', data = { buf = buf } })
+    local file = io.open(vim.env.HOME .. '/trace', 'a')
+    file:write(vim.inspect({ 'fires', ok, why, vim.o.eventignore, #vim.api.nvim_get_autocmds({ event = 'User' }), vim.api.nvim_get_mode(), vim.v.errmsg, debug.traceback() }), '\\n')
+    file:close()
   end, 200)
 end
 vim.api.nvim_create_autocmd('BufAdd', { nested = true, callback = function(event)
