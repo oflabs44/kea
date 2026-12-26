@@ -40,8 +40,6 @@ const ABOVE: f32 = 6.0;
 const END: f32 = 16.0;
 /// The pages have rows at the bottom, in this order.
 const PAGES: [Which; 2] = [Which::Tasks, Which::Settings];
-/// Above and below the rows of the pages.
-const BESIDE_PAGES: f32 = 5.0;
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -640,7 +638,6 @@ impl Sidebar<'_> {
         // They do not scroll with the projects.
         let pages = col()
             .w_full()
-            .py(BESIDE_PAGES)
             .border_sides([LINE, 0.0, 0.0, 0.0], line)
             .children(pages);
         col()
@@ -673,7 +670,7 @@ impl Sidebar<'_> {
             });
             ABOVE + machine + rows.sum::<f32>() + LINE
         });
-        let pages = LINE + 2.0 * BESIDE_PAGES + PAGES.len() as f32 * Is::TAB;
+        let pages = LINE + PAGES.len() as f32 * Is::TAB;
         TITLE + sections.sum::<f32>() + pages <= self.height
     }
 }
