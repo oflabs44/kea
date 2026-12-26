@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Command, Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Question,
-    Refused, Role, StateCopy, Status, TabId, Task, Text,
+    Command, Connection, Error, Look, Machine, Notification, PaneId, PaneName, PaneStatus, Project,
+    Question, Refused, Role, StateCopy, Status, TabId, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -78,6 +78,8 @@ pub struct Work {
     pub questions: Vec<Question>,
     /// The oldest first.
     pub tasks: Vec<Task>,
+    /// The newest last.
+    pub notifications: Vec<Notification>,
 }
 
 impl Server {
@@ -437,6 +439,7 @@ impl Follower {
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),
+                        notifications: self.copy.notifications().to_vec(),
                     })));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));
                 }

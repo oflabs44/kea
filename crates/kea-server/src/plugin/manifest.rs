@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::aside;
+use super::needs::Needs;
 use crate::commands;
 use crate::core::Core;
 use crate::model::{Refusal, refuse};
@@ -19,6 +20,8 @@ use crate::registry::{Object, nothing_left};
 
 const MOST_ARGUMENTS: usize = 64 << 10;
 const MOST_MANIFEST: u64 = 64 << 10;
+
+const MOST_HELP: usize = 4 << 10;
 
 /// What the program `kea` does itself, without the server.
 const OF_THE_PROGRAM: [&str; 10] = [
@@ -29,8 +32,21 @@ const OF_THE_PROGRAM: [&str; 10] = [
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
-    about: String,
+    pub about: String,
+    #[serde(default)]
+    pub help: String,
+    #[serde(default)]
+    network: bool,
+    #[serde(default)]
+    run: Vec<String>,
     commands: Vec<Does>,
+}
+
+impl Manifest {
+    pub fn needs(&self) -> Needs {
+        let (network, run) = (self.network, self.run.clone());
+        Needs { network, run }
+    }
 }
 
 #[derive(Deserialize)]
@@ -38,6 +54,8 @@ pub struct Manifest {
 struct Does {
     name: String,
     about: String,
+    #[serde(default)]
+    changes: bool,
     #[serde(default)]
     args: Vec<Takes>,
 }
@@ -114,6 +132,11 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
 
 fn check(manifest: &Manifest) -> Result<(), String> {
     can_be_called(&manifest.name)?;
+    manifest.needs().check()?;
+    let is_text = |c: char| c == '\n' || !c.is_control();
+    if manifest.help.len() > MOST_HELP || !manifest.help.chars().all(is_text) {
+        return Err("'help' is plain text of at most 4 KiB".to_owned());
+    }
     let mut names = Vec::new();
     let mut abouts = vec![&manifest.about];
     for command in &manifest.commands {
@@ -168,6 +191,7 @@ pub fn described(manifest: Manifest) -> Vec<Command> {
         name: format!("{}.{}", manifest.name, does.name),
         short: None,
         about: does.about,
+        changes: does.changes,
         args: does.args.into_iter().map(field).collect(),
         result: vec![result.clone()],
     });

@@ -12,8 +12,8 @@ use std::time::Duration;
 use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Comment, Diagnosis, EditorView, Label, Message, PaneId, Places, Project,
-    ProjectId, TabId, Task, Worker, WorkerId, with_worker,
+    Action, Agent, Asked, Comment, Diagnosis, EditorView, Label, Message, Notified, PaneId, Places,
+    Project, ProjectId, TabId, Task, Worker, WorkerId, with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -105,6 +105,7 @@ impl Registry {
             name: name.to_owned(),
             short: None,
             about: about.to_owned(),
+            changes: false,
             args: A::describe(),
             result: R::describe(),
         };
@@ -544,6 +545,8 @@ arguments! {
     Vec<PickRow> => Kind::List(Box::new(Kind::PickRow)),
     Vec<Plugin> => Kind::List(Box::new(Kind::Plugin)),
     Vec<Comment> => Kind::List(Box::new(Kind::Comment)),
+    Vec<Notified> => Kind::List(Box::new(Kind::Notification)),
+    Vec<Action> => Kind::List(Box::new(Kind::Action)),
     Vec<Message> => Kind::List(Box::new(Kind::Message)),
     Task => Kind::Task,
     Vec<Task> => Kind::List(Box::new(Kind::Task)),

@@ -146,16 +146,7 @@ local function offer(buf)
 end
 
 -- The person said yes, to the offer or in the command panel. 0 is the buffer that they are in.
-function M.colours_get(buf)
-  if not api.nvim_buf_is_valid(buf) then
-    return
-  end
-  buf = buf == 0 and api.nvim_get_current_buf() or buf
-  local why = why_not(buf)
-  if why then
-    local text = why:gsub('^%l', string.upper) .. '.'
-    return M.note({ title = 'Nothing to get for this file', text = text, level = 'warning' }, 'kea_finer_')
-  end
+local function get(buf)
   local kind = KINDS[vim.bo[buf].filetype]
   kept.colours[kind[1]] = true
   local says = ('Getting the finer colours for %s\u{2026}'):format(kind[1])
@@ -174,13 +165,14 @@ function M.colours_done(name, why)
   end
 end
 
--- Offers them to the person, or says why there is nothing to offer.
-function M.colours_ask(pane)
+-- Offers them to the person, or gets them, or says why there is nothing to get. `buf`: nil for the file of the pane.
+function M.colours_ask(pane, buf, gets)
   local win = assert(M.shown()[pane], 'the pane shows no file now')
-  local buf = api.nvim_win_get_buf(win)
+  buf = buf ~= vim.NIL and buf or api.nvim_win_get_buf(win)
+  assert(api.nvim_buf_is_valid(buf), 'this file is not open any more')
   local why = why_not(buf)
   if not why then
-    offer(buf)
+    (gets and get or offer)(buf)
   end
   return why
 end

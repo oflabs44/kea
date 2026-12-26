@@ -1,6 +1,7 @@
 //! `kea guide`: what an agent in a pane needs to know, made from the commands of the server, so that it
 //! names none that is not there. Adapted from Kea v1 (`src/skill.rs`), which had a skill and a hook.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Write};
@@ -8,7 +9,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
-use kea_client::{Command, Layout, Profile, Project};
+use kea_client::{Command, Layout, Plugin, Profile, Project};
 use serde_json::json;
 
 use crate::cli::{Failure, clean};
@@ -38,20 +39,16 @@ above its input, and hears of it with each message. Run it again after an update
 plugin runs it, so they are always those of the Kea that is installed.
 ";
 
+/// Behind the words about a command of a plugin.
+pub const CHANGES: &str = " (changes something)";
+
 /// How an agent calls the `kea` of its pane, in the shell.
 const KEA: &str = "\"$KEA_BIN\"";
 
 /// The command that it names needs no server, so every server has it.
 const THEMES: &str = "\
-The look of the whole window, with the code in editors, is Kea's theme, and not a plugin
-or a colorscheme of Neovim. It belongs to the machine that the person sits at.
-  \"$KEA_BIN\" theme list                 (all themes, and the folder for new ones)
-  \"$KEA_BIN\" theme set one-dark-pro     (each open window has it in a second)
-  \"$KEA_BIN\" theme print kea-light      (all colours, as a file to start from)
-To make one, write <name>.toml in that folder, which you may have to make. Three lines are
-enough, such as ink = \"#e8e9e0\": surface, ink, and active. Kea makes the other colours, or
-the file has them. Then 'theme check <name>', mend what it says a person cannot read, and
-set it. From then on, each save shows at once.
+The look of the window, with the code in editors, is Kea's theme, and not a colorscheme of
+Neovim. To choose or make one: \"$KEA_BIN\" theme --help
 
 ";
 
@@ -218,7 +215,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 18] = [
+const EXAMPLES: [Example; 19] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -274,6 +271,10 @@ const EXAMPLES: [Example; 18] = [
         "send 7 'Is it up?'",
     ),
     plain(
+        "Tell the person something that can wait. 'notify --help' has more",
+        "notify 'The build failed' --level error",
+    ),
+    plain(
         "Give work to a new agent. 'task new' gives the 28, and 'task show 28' the report later. More: 'task --help'",
         "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
@@ -290,8 +291,36 @@ fn words(example: &Example) -> Vec<OsString> {
     words.collect()
 }
 
-/// `place`: where the agent is, from [`place`].
-pub fn text(commands: &[Command], place: Option<String>) -> String {
+/// So many plugins have their name in the guide.
+const NAMED: usize = 8;
+
+/// One line for all of them, because an agent reads the guide without asking for this.
+fn plugins(all: &[Plugin], commands: &[Command]) -> String {
+    let name = |plugin: &Plugin| {
+        let group = format!("{}.", plugin.name);
+        let mut own = commands.iter().filter(|c| c.name.starts_with(&group));
+        let changes = if own.any(|command| command.changes) {
+            CHANGES
+        } else {
+            ""
+        };
+        format!("{}{changes}", clean(&plugin.name))
+    };
+    let mut names: Vec<_> = all.iter().take(NAMED).map(name).collect();
+    if all.len() > NAMED {
+        names.push(format!("and {} more", all.len() - NAMED));
+    }
+    match names.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\nPlugins: {}. What for: 'plugin list', '<plugin> --help'\n",
+            names.join(", ")
+        ),
+    }
+}
+
+/// `place`: where the agent is, from [`place`]. `all`: the plugins that are on there.
+pub fn text(commands: &[Command], place: Option<String>, all: &[Plugin]) -> String {
     let place = place.map_or(String::new(), |place| format!("{place}\n"));
     let mut text = format!(
         "\
@@ -369,27 +398,40 @@ All commands. '{KEA} <command> --help' explains one, and '--json' after a comman
 gives its result as JSON:
 "
     );
-    let names: Vec<_> = (commands.iter())
-        .map(|command| clean(&command.name.replace('.', " ")))
-        .collect();
-    let mut line = String::new();
-    for name in names {
-        if line.len() + name.len() > 76 {
-            text += &format!(" {line}\n");
-            line.clear();
-        }
-        line += &format!(" {name},");
+    let is_own = |command: &&Command| {
+        let group = command.name.split('.').next();
+        !all.iter().any(|plugin| Some(&*plugin.name) == group)
+    };
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for command in commands.iter().filter(is_own) {
+        let (group, name) = command.name.split_once('.').unwrap_or(("", &command.name));
+        groups.entry(group).or_default().push(clean(name));
     }
-    text + &format!(" {}\n", line.trim_end_matches(','))
+    for (group, names) in groups {
+        let mut line = format!("  {}:", clean(group));
+        for name in names {
+            if line.len() + name.len() > 85 {
+                text += &format!("{line}\n");
+                line = "   ".to_owned();
+            }
+            line += &format!(" {name}");
+        }
+        text += &format!("{line}\n");
+    }
+    text + &plugins(all, commands)
+}
+
+pub fn project_of<'a>(projects: &'a [Project], own: &str) -> Option<&'a Project> {
+    let (_, worker) = own.split_once('@')?;
+    let is_own =
+        |project: &&Project| (project.worker.as_ref()).is_some_and(|w| w.as_str() == worker);
+    projects.iter().find(is_own)
 }
 
 /// Says where the pane of `KEA_PANE` is. Nothing when this server does not have it.
 pub fn place(projects: &[Project], own: &str) -> Option<String> {
-    let (id, worker) = own.split_once('@')?;
-    let id: u64 = id.parse().ok()?;
-    let is_own =
-        |project: &&Project| (project.worker.as_ref()).is_some_and(|w| w.as_str() == worker);
-    let project = projects.iter().find(is_own)?;
+    let id: u64 = own.split_once('@')?.0.parse().ok()?;
+    let project = project_of(projects, own)?;
     let name = clean(&project.name);
     if project.hidden.iter().any(|hidden| hidden.pane.id.0 == id) {
         return Some(format!(
@@ -438,7 +480,8 @@ mod tests {
                 panic!("'{}': {why}", example.words);
             }
         }
-        let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 96, "{guide}");
+        let guide = text(&commands, Some("You are here.".to_owned()), &[]);
+        // An agent has it in its context for its whole work. A new area gets one line here, and the rest its own help.
+        assert!(guide.len() < 4600, "{}: {guide}", guide.len());
     }
 }

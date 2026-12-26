@@ -2,7 +2,7 @@
 //! question. The form has the lines of the panel (`panel.rs`), so that all of them look the same. The window has such cards
 //! too, for what no pane can say.
 
-use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question, Says};
+use kea_nvim::talk::{Answer, Level, Note, Notes, Question, Says};
 use kea_term::Rgb;
 use rune::text::{RichLayoutOptions, advance, measure_with};
 use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, WheelEvent, col, el, row, text};
@@ -14,6 +14,7 @@ use crate::command::Action;
 use crate::draw::{AROUND, floating, rgb};
 use crate::layout::{LINE, Rect, TITLE};
 use crate::machine::On;
+use crate::notices::Sent;
 use crate::order::Did;
 use crate::panel::{Choice, LINE_HEIGHT, step};
 use crate::shortcuts::InList;
@@ -249,7 +250,11 @@ pub struct Said {
     /// The one that the person opened. It is there until they fold it, also when it is an old one from the list.
     open: Option<Note>,
     /// The numbers of those that the person closed.
-    pub closed: Vec<u64>,
+    closed: Vec<u64>,
+    /// The same of those that the server says are closed or done, such as when the pane comes back.
+    pub over: Vec<u64>,
+    /// Those of the server that have their card here.
+    sent: Vec<Sent>,
 }
 
 /// So many are on the screen, and the list has the others.
@@ -315,6 +320,28 @@ impl Said {
                 first: first.min(new),
             },
         };
+    }
+
+    /// These have their card here. `is_own`: no Neovim says something in this pane, so they are all that it has.
+    pub fn send(&mut self, sent: Vec<Sent>, is_own: bool, now: f64) {
+        if self.sent == sent {
+            return;
+        }
+        if is_own {
+            self.take(Notes(sent.iter().map(Sent::note).collect()), now);
+        }
+        // Its details came, or it is gone.
+        if let Some(open) = &self.open
+            && self.sent(open.number).is_some()
+        {
+            let new = sent.iter().find(|one| one.id.id == open.number);
+            self.open = new.map(Sent::note);
+        }
+        self.sent = sent;
+    }
+
+    pub fn sent(&self, number: u64) -> Option<&Sent> {
+        self.sent.iter().find(|one| one.id.id == number)
     }
 
     /// What went wrong in Kea itself. It takes the place of the one before.
@@ -420,7 +447,8 @@ impl Said {
     }
 
     fn card(&self, note: &Note) -> Card {
-        match note.says.is_only_title() && note.offer.is_none() {
+        let is_small = note.says.is_only_title() && note.offer.is_none();
+        match is_small && self.sent(note.number).is_none() {
             _ if self.is_open(note) => Card::Open,
             true => Card::Small,
             false => Card::Folded,
@@ -441,7 +469,8 @@ impl Said {
         let missed = (last - first).saturating_sub(new.count() as u64) as usize;
         let notes = self.notes.0.iter().filter(|note| {
             let is_there = note.offer.is_some() || note.number >= first;
-            let is_closed = self.closed.contains(&note.number);
+            let mut closed = self.closed.iter().chain(&self.over);
+            let is_closed = closed.any(|number| *number == note.number);
             note.level > Level::Progress && (self.is_open(note) || is_there && !is_closed)
         });
         let mut all: Vec<_> = notes.chain(&self.own).collect();
@@ -460,6 +489,16 @@ impl Said {
     fn leave_out(&self, notes: &mut Vec<&Note>) {
         let oldest = notes.iter().position(|note| !self.is_open(note));
         oldest.map(|at| notes.remove(at));
+    }
+
+    /// About where the cards are in a pane that ends in the corner of a window with this size.
+    pub fn place(&self, (w, height): (f32, f32)) -> Option<Rect> {
+        let y = match self.end {
+            End::Bottom => height - 2.0 * TITLE,
+            End::Top => TITLE,
+        };
+        let (x, h) = (0.0, TITLE);
+        (!self.shown().0.is_empty()).then_some(Rect { x, y, w, h })
     }
 
     #[cfg(test)]
@@ -492,8 +531,11 @@ impl Said {
             let is_only = notes.len() == 1 && more == 0;
             let cards = notes.iter().map(|note| match self.card(note) {
                 Card::Small => small(id, note, inside, is_only, theme),
-                Card::Folded => full(id, who, note, None, inside, theme),
-                Card::Open => full(id, who, note, Some(most), inside, theme),
+                Card::Folded => full(id, who, note, self.sent(note.number), None, inside, theme),
+                Card::Open => {
+                    let sent = self.sent(note.number);
+                    full(id, who, note, sent, Some(most), inside, theme)
+                }
             });
             let rest = (more > 0).then(|| rest(more, inside, theme));
             let cards = rest.into_iter().chain(cards);
@@ -644,11 +686,13 @@ fn full(
     id: Option<On<PaneId>>,
     who: &str,
     note: &Note,
+    sent: Option<&Sent>,
     open: Option<f32>,
     wide: f32,
     theme: &Theme,
 ) -> Drawn {
     let (number, says) = (note.number, &note.says);
+    let who = sent.map_or(who, |sent| &sent.who);
     let selects = |words: El| words.selectable(open.is_some());
     let lines = if open.is_some() {
         usize::MAX
@@ -709,14 +753,18 @@ fn full(
     let divides = || el().w_full().h(LINE).fill(rgb(theme.line));
     // ---- The buttons ----
     let mut buttons = Vec::new();
-    if let (Some(offer), Some(id)) = (note.offer, id) {
-        let key = match offer {
-            Offer::Show(buffer) => format!("show-{buffer}"),
-            Offer::Colours(buffer) => format!("colours-{buffer}"),
-            Offer::Restart => "restart".to_owned(),
-        };
-        let does = button(offer.says(), theme.active, theme).key(key);
-        buttons.push(does.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx)));
+    if let Some(offer) = note.offer {
+        let does = button(offer.says(), theme.active, theme).key(format!("offer-{number}"));
+        buttons
+            .push(does.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, number, tx)));
+    }
+    for (nth, action) in (1..).zip(sent.iter().flat_map(|sent| &sent.one.actions)) {
+        let id = sent.map(|sent| sent.id);
+        let does = button(&action.label, theme.active, theme).key(format!("action-{nth}"));
+        buttons.push(does.on_press(move |s: &mut Window, tx: &mut Tx| {
+            let does = id.map(|id| Did::Chose(Choice::Notice(id, Some(nth))));
+            does.into_iter().for_each(|did| s.does(did, tx));
+        }));
     }
     if !says.details.is_empty() {
         let says = if open.is_some() {
@@ -780,9 +828,15 @@ fn full(
     (card, wide, tall)
 }
 
-fn button(says: &'static str, color: Rgb, theme: &Theme) -> El {
-    let words = text(says).font(theme.medium).color(rgb(color)).nowrap();
-    let button = row().role("button").label(says).cursor(Cursor::Pointer);
+fn button(says: &str, color: Rgb, theme: &Theme) -> El {
+    let words = text(says.to_owned())
+        .font(theme.medium)
+        .color(rgb(color))
+        .nowrap();
+    let button = row()
+        .role("button")
+        .label(says.to_owned())
+        .cursor(Cursor::Pointer);
     let button = button.h_full().px(BUTTON).items_center();
     button.hover_fill(rgb(theme.selected)).child(words)
 }
@@ -790,7 +844,7 @@ fn button(says: &'static str, color: Rgb, theme: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kea_nvim::talk::Choice;
+    use kea_nvim::talk::{Choice, Offer};
 
     use crate::shortcuts::{Keys, start};
 

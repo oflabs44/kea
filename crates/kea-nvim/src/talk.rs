@@ -98,6 +98,18 @@ pub struct Note {
     pub offer: Option<Offer>,
 }
 
+impl Note {
+    /// The name of this note in the list of the server: `program` is its Neovim. The same offer again has the same one.
+    pub fn key(&self, program: u64) -> String {
+        match self.offer {
+            Some(Offer::Show(buffer)) => format!("{program}/show/{buffer}"),
+            Some(Offer::Colours(buffer)) => format!("{program}/colours/{buffer}"),
+            Some(Offer::Restart) => format!("{program}/restart"),
+            None => format!("{program}/{}", self.number),
+        }
+    }
+}
+
 /// The parts of a note. Only the title is always there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Says {
@@ -170,11 +182,11 @@ fn cut(details: &str) -> String {
 /// The one choice that a note has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
-    /// It is about the text in this buffer, which no pane shows. [`crate::input::Input::Show`] brings it back.
+    /// It is about the text in this buffer, which no pane shows. `editor bring` brings it back.
     Show(u64),
-    /// Finer colours for the language of this buffer. [`crate::input::Input::Colours`] gets them.
+    /// Finer colours for the language of this buffer. `editor colours --get` gets them.
     Colours(u64),
-    /// The setup changed, and [`crate::input::Input::Restart`] makes it count.
+    /// The setup changed, and `editor restart --ask` makes it count.
     Restart,
 }
 
@@ -671,6 +683,10 @@ impl Talk {
     /// Those of all panes, each with its pane, the oldest first.
     pub(crate) fn notes(&self) -> impl Iterator<Item = (Option<u64>, &Note)> {
         self.notes.iter().map(|kept| (kept.pane, &kept.note))
+    }
+
+    pub(crate) fn count_from(&mut self, number: u64) {
+        self.last = number;
     }
 
     /// The errors among the notes, the oldest first.

@@ -367,6 +367,11 @@ impl Screen {
         &self.talk
     }
 
+    /// The notes have numbers above this one.
+    pub fn count_notes_from(&mut self, number: u64) {
+        self.talk.count_from(number);
+    }
+
     /// What Neovim said last, each with its pane, the oldest first. On the server.
     pub fn last_notes(&self) -> impl Iterator<Item = (Option<u64>, &Note)> {
         self.talk.notes()

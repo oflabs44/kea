@@ -191,6 +191,7 @@ profile = "dev"
 - One registry holds every command: a stable name, typed arguments, a description, and a result.
 - Keys, clicks, menus, the command line, agents, and plugins all call it.
 - **A feature without a command is not finished.** The main tests drive Kea only through commands.
+- **An agent reads only what it needs, when it needs it.** At its start it gets one short text. `kea guide` has one line for a new area, and the rest is in the `--help` of its commands. A list has titles and numbers, and `show` has the whole. An error names the one command that helps next. What comes without asking is one line. The guide has a limit, and a test holds it.
 - Every state that a person can see, an agent can read.
 - `kea guide` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
 - MCP can come later, as a thin layer over the same commands.
@@ -216,6 +217,7 @@ profile = "dev"
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>`, `kea messages` | A message to the agent in a pane. It waits for its prompt, and says if it arrived. And what waits and what came |
+| `kea notify "The build failed" --action "Show it = edit src/main.rs"` | Tells the person something, with what they can do about it. `notify list` has the last ones, and `kea events` says what the person did |
 | `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
@@ -245,7 +247,7 @@ profile = "dev"
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
-| `kea plugin new hello`, `add`, `load`, `list`, `remove` | Makes a plugin, runs it again after a change, and says what is wrong with it: [Plugins](plugins.md) |
+| `kea plugin new hello`, `add`, `load`, `list`, `remove`, `off`, `on` | Makes a plugin, runs it again after a change, turns it off in a project, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
@@ -350,7 +352,7 @@ The core stays small because everything else is a plugin. You describe what you 
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart and no person.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
-**Built so far:** commands, with nothing in reach outside the plugin ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
+**Built so far:** commands, and the list of what a plugin needs: command lines and the network ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 

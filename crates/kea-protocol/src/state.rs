@@ -97,6 +97,101 @@ pub enum MessageState {
     NotDelivered,
 }
 
+/// Something for the person, from Kea, an agent, a script, or a plugin. All of its texts are safe to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// Never used again. One that takes the place of an older one keeps its number.
+    pub id: u64,
+    /// The sender's own name for it. The next one with the same key takes its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `notify show` gives them. They are too long for each change of the state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_details: bool,
+    pub level: Level,
+    pub from: Sender,
+    /// That of its pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    /// In seconds since 1970.
+    pub since: u64,
+    /// So many times with the same words.
+    pub times: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
+    #[serde(flatten)]
+    pub state: NotificationState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+/// The server finds it out itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "who", rename_all = "snake_case")]
+pub enum Sender {
+    Kea {
+        /// The one that it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
+    },
+    Pane {
+        pane: PaneId,
+        /// The name that it had then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<Label>,
+    },
+    Plugin {
+        name: String,
+    },
+    /// A program in no pane, or on another machine.
+    Unknown,
+}
+
+/// What the person can do about it. Only they start it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub label: String,
+    /// A command of Kea, as the words that one types after `kea`. No shell reads them.
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum NotificationState {
+    New,
+    /// It was in the list that the person opened.
+    Seen,
+    /// The person did this action, counted from 1.
+    Done {
+        action: u64,
+    },
+    /// The person closed it, or its sender took it back.
+    Dismissed,
+}
+
+/// A row of `notify list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Notified {
+    Notification(Notification),
+    /// One of `pick show`, which waits for the person. It is not in the list of the server.
+    Question {
+        question: QuestionId,
+        pane: PaneId,
+        title: String,
+        since: u64,
+    },
+}
+
 /// A piece of work in a project. In the state it has no long texts: `task.show` gives them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -278,6 +373,9 @@ pub struct State {
     /// The questions that wait for the person, always all of them, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// The oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notifications: Vec<Notification>,
     /// The oldest first, without their long texts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<Task>,

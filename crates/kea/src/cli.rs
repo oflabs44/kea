@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::words::{Caller, Found, Parsed, arguments, find, is_help, option_name, usage};
+use kea_client::words::{
+    Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
+};
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
     EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneName,
-    PickRow, Places, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected,
-    Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
+    PickRow, Places, Plugin, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState,
+    Selected, Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -466,7 +468,7 @@ fn without_server(
     let words = match wanted {
         Wanted::Help(text) => return Ok(Alone::Says(help(text, json, &kea_server::commands()))),
         Wanted::Guide => {
-            let guide = crate::guide::text(&kea_server::commands(), None);
+            let guide = crate::guide::text(&kea_server::commands(), None, &[]);
             return Ok(Alone::Says(says_guide(guide, json)));
         }
         Wanted::Events
@@ -553,9 +555,17 @@ async fn once(
             };
         }
         Wanted::Guide => {
-            let (line, commands) = met?;
+            let (line, mut commands) = met?;
             // On another machine there is no pane of this program.
             let own = std::env::var("KEA_PANE").ok().filter(|_| !place.is_far());
+            let mut plugins: Vec<Plugin> = Vec::new();
+            // The server can be older than this program.
+            if commands.iter().any(|command| command.name == "plugin.off") {
+                let all = (line.connection()).call("plugin.list".to_owned(), Map::new());
+                let all = all.await.map_err(failure)?.result.remove("plugins");
+                plugins = serde_json::from_value(all.unwrap_or_default())
+                    .map_err(|e| Failure::Other(format!("cannot read the plugins: {e}")))?;
+            }
             let place = match own {
                 Some(own) => {
                     let all = line
@@ -564,11 +574,18 @@ async fn once(
                     let all = all.await.map_err(failure)?.result.remove("projects");
                     let all: Vec<Project> = serde_json::from_value(all.unwrap_or_default())
                         .map_err(|e| Failure::Other(format!("cannot read the projects: {e}")))?;
+                    if let Some(project) = crate::guide::project_of(&all, &own) {
+                        let is_off = |plugin: &mut Plugin| plugin.off.contains(&project.name);
+                        for off in plugins.extract_if(.., is_off) {
+                            let group = format!("{}.", off.name);
+                            commands.retain(|command| !command.name.starts_with(&group));
+                        }
+                    }
                     crate::guide::place(&all, &own)
                 }
                 None => None,
             };
-            let guide = crate::guide::text(&commands, place);
+            let guide = crate::guide::text(&commands, place, &plugins);
             return Ok(Done::said(says_guide(guide, json)));
         }
         Wanted::Events => {
@@ -598,7 +615,21 @@ async fn once(
     }
     let (command, args) = match read(&commands, words, json, place.is_far())? {
         Asked::Call(command, args) => (command, args),
-        Asked::Help(text) => return Ok(Done::said(text)),
+        Asked::Help(text) => {
+            // A plugin says more about itself than its commands do.
+            let own = match &words[..] {
+                [name, _] if !json => {
+                    let args = Map::from_iter([("name".to_owned(), json!(name.to_str()))]);
+                    let help = line.connection().call("plugin.help".to_owned(), args);
+                    help.await.ok()
+                }
+                _ => None,
+            };
+            let own = own.and_then(|mut help| help.result.remove("text"));
+            let own = own.as_ref().and_then(Value::as_str).map(clean_lines);
+            let own = own.map_or(String::new(), |own| format!("{}\n\n", own.trim_end()));
+            return Ok(Done::said(format!("{own}{text}")));
+        }
     };
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
@@ -813,7 +844,7 @@ fn read<'a>(
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
         // The system limits the length of an argument, on Linux to 128 KiB.
         let long = match &*command.name {
-            "pane.send" | "message.send" => "text",
+            "pane.send" | "message.send" | "notify.send" => "text",
             "task.new" | "task.wait" => "about",
             "task.done" => "report",
             _ => "",
@@ -822,6 +853,23 @@ fn read<'a>(
             && let Some(text) = args.get_mut(long).filter(|text| *text == "-")
         {
             *text = json!(piped(long, 1 << 20)?);
+        }
+        if command.name == "notify.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(details) = args.get_mut("details").filter(|details| *details == "-")
+        {
+            *details = json!(piped("details", 1 << 20)?);
+        }
+        if command.name == "notify.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(Value::Array(actions)) = args.get_mut("action")
+        {
+            for action in actions {
+                let mut words = serde_json::from_value::<Vec<String>>(action["command"].take())
+                    .unwrap_or_default();
+                check_later(commands, &mut words, &caller(is_far))?;
+                action["command"] = json!(words);
+            }
         }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed
@@ -879,7 +927,12 @@ fn piped(name: &str, most: u64) -> Result<String, String> {
 // ---- Text for a person ----
 
 fn command_help(command: &Command) -> String {
-    let mut help = format!("{}.\n\nUsage: {}\n", command.about, usage(command));
+    let mut help = format!(
+        "{}{}.\n\nUsage: {}\n",
+        command.about,
+        changes(command),
+        usage(command)
+    );
     if let Some(short) = &command.short {
         help += &format!("Short: kea {short}\n");
     }
@@ -919,8 +972,16 @@ fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
     format!("{built_in}\nCommands of the server:\n{commands}")
 }
 
+fn changes(command: &Command) -> &'static str {
+    if command.changes {
+        crate::guide::CHANGES
+    } else {
+        ""
+    }
+}
+
 fn list(commands: &[&Command]) -> String {
-    let line = |c: &&Command| format!("  {}\n      {}\n", usage(c), c.about);
+    let line = |c: &&Command| format!("  {}\n      {}{}\n", usage(c), c.about, changes(c));
     clean_lines(&commands.iter().map(line).collect::<String>())
 }
 

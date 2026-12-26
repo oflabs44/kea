@@ -2,6 +2,7 @@
 //! can end and come back, and say in the same words what is wrong with it.
 
 use std::borrow::Cow;
+use std::cell::Ref;
 
 use kea_client::{PaneId, ProgramId};
 
@@ -79,6 +80,13 @@ impl Running {
     }
 
     /// The notes, and what went wrong.
+    pub fn says_now(&self) -> Ref<'_, Said> {
+        match &self.what {
+            What::Terminal(terminal) => terminal.said.borrow(),
+            What::Editor(editor) => editor.said.borrow(),
+        }
+    }
+
     pub fn said(&mut self) -> &mut Said {
         match &mut self.what {
             What::Terminal(terminal) => terminal.said.get_mut(),

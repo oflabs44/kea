@@ -700,8 +700,14 @@ fn a_closed_window_holds_only_its_own_program() {
     // everything else goes on.
     server.taken(1, end + 100);
     server.type_in(2, "quiet\n");
-    let echo = server.output();
-    assert_eq!((echo.program.0, &echo.bytes[..]), (2, &b"quiet\r\n"[..]));
+    let mut echo = Vec::new();
+    // The end of the line can come by itself.
+    while echo.len() < b"quiet\r\n".len() {
+        let output = server.output();
+        assert_eq!(output.program.0, 2);
+        echo.extend_from_slice(&output.bytes);
+    }
+    assert_eq!(echo, b"quiet\r\n");
     server.resize(1, size(100, 30)).unwrap();
     assert!(server.inspect(1).0.is_some());
     server.sh(3, "exit 3");

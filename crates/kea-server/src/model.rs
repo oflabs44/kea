@@ -22,6 +22,7 @@ use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState}
 use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
+use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
@@ -184,6 +185,8 @@ pub struct Model {
     pub before: BTreeMap<TabId, PaneId>,
     /// Those that wait for the person, and the last ones that they answered.
     pub questions: Vec<questions::Asked>,
+    /// For the person. They have a file of their own.
+    pub notifications: Arc<Notifications>,
     /// Without their long texts. `work.json` has them whole, and `tasks.rs` changes both.
     pub tasks: Arc<Vec<Task>>,
 }
@@ -1548,6 +1551,13 @@ impl Model {
             }
             Content::Editor(editor) => {
                 let program = editor.program;
+                let is_over = matches!(
+                    state,
+                    Life::StartingAgain | Life::Ending | Life::Ended(_) | Life::Lost
+                );
+                if is_over && self.notifications.offers(program) {
+                    Arc::make_mut(&mut self.notifications).ended(program);
+                }
                 for pane in panes_mut(Arc::make_mut(&mut self.projects[at])) {
                     if let Content::Editor(editor) = &mut pane.content
                         && editor.program == program
@@ -2378,6 +2388,7 @@ mod tests {
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),
+            notifications: Arc::default(),
             tasks: Arc::default(),
         };
         let answers = [
@@ -2412,6 +2423,7 @@ mod tests {
                 person: Person::default(),
                 before: BTreeMap::new(),
                 questions: Vec::new(),
+                notifications: Arc::default(),
                 tasks: Arc::default(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));

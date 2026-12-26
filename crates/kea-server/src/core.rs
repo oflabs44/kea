@@ -1,5 +1,6 @@
 //! The state, and the one way to change it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -29,8 +30,9 @@ use crate::login::Login;
 use crate::mark;
 use crate::messages::Messages;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
+use crate::notify::{self, Notifications};
 use crate::pick;
-use crate::plugin::Plugins;
+use crate::plugin::{self, Plugins};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -92,7 +94,8 @@ pub struct Core {
     /// Never held over an `.await`.
     current: Mutex<Current>,
     revision: watch::Sender<u64>,
-    saver: Saver,
+    saver: Saver<Vec<u8>>,
+    pub notifications: Saver<Arc<Notifications>>,
 }
 
 struct Current {
@@ -100,6 +103,8 @@ struct Current {
     model: Model,
     /// The revision that changed each project last.
     changed: BTreeMap<ProjectId, u64>,
+    /// The revision that changed the notifications last.
+    notified: u64,
     /// The revision that changed the tasks last, as clients see them.
     tasks_changed: u64,
     /// The last revision that the disk gets. Later ones changed only what is not saved.
@@ -152,13 +157,20 @@ impl Core {
             saved,
             mut model,
         } = loaded;
+        let folder = &starter.folder;
+        let saver = Saver::start(folder, file::NAME, saved, |bytes: &Vec<u8>| {
+            Cow::from(bytes)
+        })?;
         model.tasks = Arc::new(messages.tasks());
-        let saver = Saver::start(&starter.folder, saved)?;
+        model.notifications = Arc::new(notify::load(folder));
+        let notified = model.notifications.revision;
+        let notifications = Saver::start(folder, notify::NAME, notified, notify::encode)?;
         if saved < revision {
             saver.save(revision, file::encode(revision, &model));
         }
         Ok(Core {
             saver,
+            notifications,
             machine: starter.machine.clone(),
             registry: commands::all(),
             plugins: Plugins::default(),
@@ -188,6 +200,7 @@ impl Core {
                 changed: model.projects.iter().map(|p| (p.id, revision)).collect(),
                 tasks_changed: revision,
                 model,
+                notified: revision,
                 to_save: revision,
                 links: BTreeMap::new(),
                 editors: BTreeMap::new(),
@@ -267,7 +280,11 @@ impl Core {
                 let own = self.plugins.describe(command).ok_or(no)?;
                 &Handler::Wait(Box::new(move |core, args| {
                     let own = own.clone();
-                    Ok(Box::pin(async move { core.plugins.call(own, args).await }))
+                    Ok(Box::pin(async move {
+                        let from = plugin::caller(&core);
+                        plugin::is_on(&core, &own, from)?;
+                        core.plugins.call(own, args, from).await
+                    }))
                 }))
             }
         };
@@ -333,12 +350,7 @@ impl Core {
 
     /// Waits until a revision is on disk or cannot be written, and says which.
     pub async fn tried(&self, revision: u64) -> bool {
-        let mut progress = self.saver.progress.clone();
-        match progress.wait_for(|p| p.tried >= revision).await {
-            Ok(progress) => progress.saved >= revision,
-            // The thread that writes is gone.
-            Err(_) => false,
-        }
+        self.saver.tried(revision).await
     }
 
     /// The same for everything until now.
@@ -392,7 +404,10 @@ impl Core {
             model.forget_panes();
             model.forget_questions();
         }
+        let list = &model.notifications;
+        let same_notifications = list.revision == current.model.notifications.revision;
         if same_projects
+            && same_notifications
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.person == current.model.person
@@ -419,6 +434,11 @@ impl Core {
             // Under the lock, so that an older state never takes the place of a newer one.
             self.saver.save(revision, bytes);
             current.to_save = revision;
+        }
+        if !same_notifications {
+            let list = model.notifications.clone();
+            self.notifications.save(list.revision, list);
+            current.notified = revision;
         }
         let changed = (model.projects.iter())
             .map(|new| {
@@ -646,6 +666,7 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
             questions: current.model.open_questions(),
+            notifications: current.model.notifications.list.clone(),
             tasks: current.model.shown_tasks(),
         }
     }
@@ -672,6 +693,8 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
             questions: current.model.open_questions(),
+            notifications: (after.is_none_or(|after| current.notified > after.revision))
+                .then(|| current.model.notifications.list.clone()),
             tasks: after
                 .is_none_or(|after| current.tasks_changed > after.revision)
                 .then(|| current.model.shown_tasks()),

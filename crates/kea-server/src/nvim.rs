@@ -5,7 +5,7 @@ use std::io;
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_nvim::card::CARD;
 use kea_nvim::command::{FILES, HISTORY, MATCHES, TYPES};
@@ -102,6 +102,8 @@ struct Shared {
     ran: watch::Sender<bool>,
     /// Some client does not have the last notes yet.
     late: Notify,
+    /// It said something, which can be a note.
+    said_more: Notify,
     /// The requests of Neovim for a clipboard that wait for this client.
     pastes: Mutex<BTreeMap<u32, Arc<Stream>>>,
     /// Neovim can have begun or stopped to wait for a key, which it does not say.
@@ -244,12 +246,17 @@ impl Nvim {
             moved_comments: watch::Sender::default(),
             ran: watch::Sender::new(false),
             late: Notify::new(),
+            said_more: Notify::new(),
             pastes: Mutex::default(),
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
             is_silent: AtomicBool::new(false),
             is_leaving: AtomicBool::new(false),
         });
+        // So no note has the number of one from before, of another Neovim in the same panes or for another server.
+        let begins = SystemTime::now().duration_since(UNIX_EPOCH);
+        let begins = begins.map_or(0, |since| since.as_millis() as u64);
+        lock(&shared.drawn).screen.count_notes_from(begins);
         let reads = Arc::downgrade(&shared);
         tokio::spawn(async move {
             let read = async {
@@ -264,6 +271,7 @@ impl Nvim {
                     for message in reader.read()? {
                         shared.hear(message, &tell);
                     }
+                    shared.said_more.notify_one();
                 }
             };
             let write = async {
@@ -508,6 +516,11 @@ impl Nvim {
                 drawn.publish(&self.said.borrow(), &[]);
             }
         }
+    }
+
+    /// Waits until it said something.
+    pub async fn said_more(&self) {
+        self.shared.said_more.notified().await;
     }
 
     /// Gives the clients the notes that came too soon after others. It never ends.
