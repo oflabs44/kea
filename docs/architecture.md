@@ -265,9 +265,9 @@ A known command wins over a file with that name. `kea ./split` opens the file. E
 
 ### The one exception
 
-**Only a person grants access:** a plugin's permissions, and what another machine may do. The app asks, and only the app can answer.
+**Only a person grants what another machine may do.** The app asks, and only the app can answer. About a plugin Kea asks nothing ([decision 14](decisions/14-no-question-for-plugins.md)).
 
-This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what it was not allowed is enforced. The guard is only about who can give the permission.
+This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what its manifest does not name is out of its reach.
 
 ## 7. Apps in a pane
 
@@ -346,10 +346,10 @@ The core stays small because everything else is a plugin. You describe what you 
 **The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
 
 - **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
-- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
+- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart and no person.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
-**Built so far:** commands, with no permission at all ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
+**Built so far:** commands, with nothing in reach outside the plugin ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
@@ -362,7 +362,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - **A view is optional.** A plugin that only agents use has none.
 - **A view has no powers.** It shows the plugin's state and calls its commands. So an agent can always do what the view can do.
 - The server sends the view's code to the app. This is how a plugin on the PC shows its view on the Mac.
-- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over a permission question.
+- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over Kea's own parts.
 - The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
 - A view is **TSX with Rune's own elements**, with no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
 - The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors. Node runs TypeScript that only adds types: no `enum`, and imports end in `.ts`.
@@ -373,10 +373,10 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 **Safety.**
 - Plugins never run in a worker or in the server's process. Each has a process of its own.
-- The manifest says what it needs: network, files, command lines to run, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
+- The manifest says what it needs: network, files, command lines to run, control of panes. To add or load the plugin gives it exactly that, with no question, and `kea plugin list` says it in plain words. A list that grew on the disk counts only after `kea plugin load` ([decision 14](decisions/14-no-question-for-plugins.md)).
 - Network and files are enforced by the sandbox, and no program runs in it. Without a sandbox, no plugin runs. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
 - **Open for milestone E:** the view engine runs in the app, so a view is checked by an app. With no app connected, the command says that the view is not checked yet. An agent that writes a view then gets no error to read.
-- **A program with the person's login, such as `gh`, runs by whole command lines.** The manifest has the line, such as `gh pr list --repo {repo}`, and the person allows exactly that. Kea runs it outside the sandbox, and the plugin only fills in the words in `{ }`. A changed line asks again. The line does all that it says, and the plugin sees all that comes back: the question must say so.
+- **A program with the person's login, such as `gh`, runs by whole command lines.** The manifest has the line, such as `gh pr list --repo {repo}`, and Kea runs exactly that, outside the sandbox. The plugin only fills in the words in `{ }`. The line does all that it says, and the plugin sees all that comes back.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 

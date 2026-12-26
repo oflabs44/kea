@@ -116,11 +116,11 @@ Step 3 comes first (Oladayo, 25 December 2026: "what about the integration of th
 
 ## E. Plugins
 
-The plugin host, the manifest, permissions, live reload, views in the three places, and the ready parts (code, diff, lists). `kea guide` teaches an agent to write one. One real plugin proves it: a pull request watcher, written by an agent inside Kea. The link for Claude Code is in the core (decision 12). Claude Code, Pi, and Codex themselves always run as they are, in a terminal pane, and Kea never replaces them.
+The plugin host, the manifest with what a plugin may do, live reload, views in the three places, and the ready parts (code, diff, lists). `kea guide` teaches an agent to write one. One real plugin proves it: a pull request watcher, written by an agent inside Kea. The link for Claude Code is in the core (decision 12). Claude Code, Pi, and Codex themselves always run as they are, in a terminal pane, and Kea never replaces them.
 
 The main idea is that an agent builds plugins while Kea runs, from inside Kea. In Oladayo's words: "I should be able to use Kea to build Kea." So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
 
-From the trials: Node brought by Kea, the two layers around a plugin, and the scheduled check for Node's security releases. A program that needs its sign-in, such as `gh`, runs by whole command lines that the person allows ([decision 13](decisions/13-what-a-plugin-may-run.md)).
+From the trials: Node brought by Kea, the two layers around a plugin, and the scheduled check for Node's security releases. A program that needs its sign-in, such as `gh`, runs by whole command lines from the manifest ([decision 13](decisions/13-what-a-plugin-may-run.md)), and Kea asks nothing ([decision 14](decisions/14-no-question-for-plugins.md)).
 
 | Step | What one can do after it |
 | --- | --- |
@@ -130,7 +130,7 @@ From the trials: Node brought by Kea, the two layers around a plugin, and the sc
 
 **Done when:**
 - Oladayo says a wish to an agent inside Kea, and the plugin appears. The pull request watcher is built that way;
-- an agent does the whole round from inside its pane with `kea` commands only (make, load, read the error, look at the view, change), and the person only allows the permissions;
+- an agent does the whole round from inside its pane with `kea` commands only (make, load, read the error, look at the view, change), and Kea asks the person nothing;
 - Claude Code, Pi, and Codex can each write a small plugin that works;
 - a broken plugin harms nothing, and the agent can read why;
 - the pull request watcher works from the command line with no view open.
