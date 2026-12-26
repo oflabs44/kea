@@ -211,6 +211,8 @@ profile = "dev"
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
 | `kea pane rename 3 server`, `kea capture server` | Gives pane 3 a name. Each command that takes a pane takes its name too. `--name` names a new one (`--pane-name` for `kea tab new`, whose `--name` is that of the tab) |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
+| `kea pane focus 3 left`, `kea pane swap 3 next`, `kea pane move 3 left`, `kea pane even 3` | Goes to the pane beside it, exchanges two, moves one to an edge of the tab, or gives all the same size |
+| `kea tab focus --to next` | Shows another tab in the window where you typed last |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>` | A message to a pane |

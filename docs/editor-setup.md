@@ -23,7 +23,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 - **Save it.** Kea says "The setup changed" and offers "Restart the editor". It says nothing when the text is again as it was when you opened it. Only a save in Kea's editor counts; after another change, restart it yourself.
 - **Restart it:** that choice, "Restart the editor" in the command panel, or `kea editor restart`. All editors of this server restart, because they share one setup. `kea editor restart 5` restarts only the Neovim of pane 5.
 
-**What comes back:** the panes, their files, the cursors, and the scroll positions. Undo goes back as far as the undo files, which Neovim writes when you save. **What does not:** folds that you made by hand, files that no pane showed, splits and help inside a pane, and the marks and registers that Neovim does not keep itself.
+**What comes back:** the panes, their files, the cursors, and the scroll positions. Undo goes back as far as the undo files, which Neovim writes when you save. **What does not:** folds that you made by hand, files that no pane showed, windows that a plugin or a script opened inside a pane, and the marks and registers that Neovim does not keep itself.
 
 **Text that is not saved is never lost.** Then Kea names the files, and offers to save them first or to leave it. A command is refused, and no option goes around that. Also nothing restarts while you type, select, or have a question open, or while a program runs in a `:terminal` of an editor.
 
@@ -41,7 +41,8 @@ They run before your file, so your file wins. They are in `crates/kea-server/src
 - **Searching:** `ignorecase`, `smartcase`.
 - **Completion:** the menu opens as you type, with what the language server knows and then words of open files. `Ctrl+N` and `Ctrl+P` choose, `Ctrl+Y` takes, `Ctrl+E` closes. The options are `autocomplete`, `complete=o,.,w,b`, and `completeopt=menuone,noselect,popup,fuzzy`.
 - **The command line:** what fits shows as you type, and nothing is inserted before you choose. `Tab`, `Shift+Tab`, and the arrow keys go through the list; without a list, up and down go through the commands of before. Left and right always move in what you typed. `q:`, `q/`, `q?`, or `Ctrl+F` in the command line list those, and what you type then filters them. The options are `wildmode=noselect:lastused,full` and an empty `cedit`. With another `wildmode`, or when it takes long to find what fits, the list comes with `Tab`.
-- **Closing:** `:q`, `:wq`, `:x`, `ZZ`, and `ZQ` close the pane, and Kea asks when text would be lost. `:qa`, `:wqa`, and `:xa` do it for all editor panes of the tab. With `!`, nothing asks. When help or a split of Neovim covers the pane, `:q` closes that first. A mapping of yours to `:q` asks too. "Close without saving" drops only the text that the question named: when there is more by then, nothing closes, and Kea asks again. `:bd`, `:cq`, and a script do what Neovim does. When a script, or a `:close`, closes a pane whose text is not saved, Neovim keeps the text, and a note names the file and says how to see it again.
+- **Closing:** `:q`, `:wq`, `:x`, `ZZ`, and `ZQ` close the pane, and Kea asks when text would be lost. `:qa`, `:wqa`, and `:xa` do it for all editor panes of the tab. With `!`, nothing asks. When a window of Neovim covers the pane, such as a list, `:q` closes that first. A mapping of yours to `:q` asks too. "Close without saving" drops only the text that the question named: when there is more by then, nothing closes, and Kea asks again. `:bd`, `:cq`, and a script do what Neovim does. When a script, or a mapping to `<Cmd>close<CR>`, closes a pane whose text is not saved, Neovim keeps the text, and a note names the file and says how to see it again.
+- **Splits, tabs, and `Ctrl+W`** act on the panes and tabs of Kea: see [below](#panes-and-tabs).
 - **A file that changes on the disk** is read again by Kea alone, so Neovim's own watcher is off (`loaded_autoread`). With text that is not saved, or in the middle of a question, Kea waits and asks.
 - **Swap files:** the folder of the terminal's Neovim is the second one in `directory`. So Kea says when a file has text there that was not saved, and `:recover` finds it. When Neovim cannot write into Kea's own folder, it makes its swap files in that second one, which is better than none.
 
@@ -54,9 +55,49 @@ Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for S
 **The files of a folder:** until Kea has its own file tree, the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
 
 - `Space` `e` opens the folder of the file, and `Space` `E` the working folder. `kea edit <folder>` does it too. The lines make Space the leader of your mappings.
-- `Enter` opens, `-` goes up, and `g?` shows all keys. Oil's keys for a split, a tab, and the preview (`Ctrl+S`, `Ctrl+H`, `Ctrl+T`, `Ctrl+P`) are of little use yet: they make windows of Neovim, and a pane shows one at a time.
+- `Enter` opens, `-` goes up, and `g?` shows all keys. Oil's keys for a split, a tab, and the preview (`Ctrl+S`, `Ctrl+H`, `Ctrl+T`, `Ctrl+P`) are of little use yet: they make windows of Neovim, and a pane shows one at a time. `Ctrl+W` goes between them.
 - A folder is text. Change a name, add or delete a line, and `:w` does it to the files, after a question that `y` or `n` answers.
 - **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
+
+## Panes and tabs
+
+**What you type acts on the panes and tabs of Kea**, and a file, a count, and words such as `:vertical` and `:botright` mean what they mean in Neovim:
+
+| You type | What happens |
+| --- | --- |
+| `:split`, `:vsplit`, `:new`, `:vnew` | A pane beside this one, with the same text at the same place, a file, or nothing. The options `splitright` and `splitbelow` say the side. A number before it does nothing: the pane gets half |
+| `:tabnew`, `:tabedit`, `:tab split` | A tab after the last one of the project |
+| `:close`, `:only`, `:tabclose` | Close this pane, the other editors of the tab, or the tab. Text that is not saved asks first, also with `!`. A program goes on, and its pane is hidden. `:only` leaves terminals and agents where they are |
+| `gt`, `gT`, `:tabnext`, `:tabprevious`, `:tabfirst`, `:tablast` | Another tab of the project, with a count too |
+| `:resize +5`, `:vertical resize -5`, `:resize` | A bigger or smaller pane, or as big as it can be. Kea has no command for an exact size |
+| `:help` | A page in a pane beside this one. The next `:help` in the tab uses it again |
+| `:terminal`, `:terminal npm test` | A terminal pane of Kea, in the working folder of the editor, with your shell or this program |
+
+After `Ctrl+W`, also with `Ctrl` held for a letter, and with the arrow keys:
+
+| Keys | What they do |
+| --- | --- |
+| `h` `j` `k` `l` | Go to the pane on that side, also a terminal. When a plugin has a window of its own there in the same pane, they go to that first |
+| `w` `W` `t` `b` `p` | Go to the next, the previous, the first, the last pane, or the one before |
+| `s` `v` `n` `^` | Split, split to the side, a new text, a split with the file of before |
+| `q` `c` `o` | `:q`, `:close`, `:only` |
+| `x` | Change places with the next pane |
+| `H` `J` `K` `L` | Move the pane to that edge of the tab |
+| `=` `+` `-` `>` `<` `_` `\|` | The same size for all, bigger, smaller, as high or as wide as it can be |
+
+`r`, `R`, `T`, and a number before `_` or `|` only say that Kea does not have them. All other keys are Neovim's.
+
+**What a script or a plugin opens stays inside its pane**, as a window of Neovim that covers it. So does `:copen`, a program that a mapping starts with `:terminal`, and a line with more than one command, such as `:split | terminal`. Help, and a plain shell, get a pane of Kea also then.
+
+**For your own mappings, `:Kea` does what a command does when you type it:**
+
+```lua
+vim.keymap.set('n', '<leader>v', '<Cmd>Kea vsplit<CR>')
+vim.keymap.set('n', '<leader>t', '<Cmd>Kea terminal<CR>')
+vim.keymap.set('n', '<C-h>', '<C-w>h')                               -- works as it is
+vim.keymap.set('n', '<C-l>', function() vim.cmd.wincmd('l') end)     -- this too, for h, j, k, and l
+vim.keymap.del('n', '<C-w>x')                                        -- as Neovim has it
+```
 
 ## Your mappings
 
@@ -65,6 +106,8 @@ All keys in the editor are mappings of Neovim, and Kea sets only these. Your `in
 | Mode | Keys | What they do |
 | --- | --- | --- |
 | Normal | `ZZ`, `ZQ` | Close the pane |
+| Normal, Visual | `Ctrl+W` and a key of the table above | Panes |
+| Normal | `gt`, `gT`, `<C-PageDown>`, `<C-PageUp>` | Tabs |
 | Normal | `q:`, `q/`, `q?` | List the commands of before. Not while you record, because `q` alone ends that |
 | Command line | `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-f>` | Move in the list and in the text |
 | Normal, in a list of messages | `q`, `<Esc>` | Close it. The list has the file type `kea-list`, so a `FileType` command can change them |

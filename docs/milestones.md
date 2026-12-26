@@ -92,7 +92,7 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 | 4a (built) | One command panel for Kea's actions and Neovim's commands; `:` opens it in an editor, a key of Kea's anywhere. A small search field in the pane for `/` and `?`, with the number of matches. `:q`, `:wq`, `:x`, `ZZ`, `ZQ` close the pane, and unsaved text asks first | Replace. Ranges, history, Tab completion, and the live preview of `:s` stay Neovim's own work |
 | 4b (built, waits for the merge) | Messages as a strip in the pane, in plain words, their history as a plain list, one simple form for every question, the card for a file that changed on disk, progress of a language server in the footer | Replace |
 | | (Built, waits for the merge.) The editor's setup from inside Kea: open it, and restart the editor after a change | New |
-| 5 | Splits, tabs, close, and `Ctrl+W` act on Kea's panes and tabs, with commands for your own mappings. Help is a page in a pane, and `:terminal` a terminal pane | Replace |
+| 5 (built, waits for the merge) | Splits, tabs, close, and `Ctrl+W` act on Kea's panes and tabs, with commands for your own mappings. Help is a page in a pane, and `:terminal` a terminal pane | Replace |
 | | The picker, first part: one window of Kea's to pick anything, with files (the last opened first) and a choice (`vim.ui.select`, `vim.ui.input`). A source only gives rows and says what Enter does; listing and matching run in the server; agents get the same sources by a command | Replace |
 | 4c | Hover and diagnostic cards | Keep, Kea draws |
 | 4d | Signature help, keys in a card | Keep, Kea draws |
