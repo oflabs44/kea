@@ -423,7 +423,7 @@ theme = "kea-light"
 check_every = "2m"
 ```
 
-**The keys are in a file of their own,** `keys.toml`, beside the settings file ([decision 6](decisions/6-keys-of-the-person.md)). The app writes it once, at a start when it is not there, and never changes it after that: it is the person's. The code has no other keys for actions (copy, paste, and the keys inside the panel's field are still in the code). What is not in the file has no key, and the command panel lists every action, also one without a key.
+**The keys are in a file of their own,** `keys.toml`, beside the settings file ([decision 6](decisions/6-keys-of-the-person.md)). The app writes it once, at a start when it is not there, and never changes it after that: it is the person's. The code has no other keys for actions (copy, paste, and the keys that edit text in a field are still in the code). What is not in the file has no key, and the command panel lists every action, also one without a key.
 
 ```toml
 leader_anywhere = "ctrl+b"
@@ -432,9 +432,14 @@ leader = "space"
 [leader_map]
 "p r" = "pr.open"
 "v" = "pane.split direction=right"
+"r" = "pane rename 'my server'"
+"i" = { program = ["npm", "test"], side = "right" }
 
 [shortcuts]
 "cmd+t" = "tab.new"
+
+[list_keys]
+"ctrl+n" = "next"
 
 [[new_pane]]
 key = "c"
@@ -442,7 +447,8 @@ name = "Claude"
 command = ["claude"]
 ```
 
-- Any key can run any command of the window. A plugin can suggest keys. The person's keys win.
+- Any key can run any command of the window, any command of Kea in the words that one types after `kea`, or a program in a new pane. A command goes to the server of the pane with the keys, and the window reads its words as the command line does (`kea-client`). `settings` and `theme` are the program `kea` itself, so the window runs that. A plugin can suggest keys. The person's keys win.
+- **Each card and list hears `[list_keys]`**, one set for all, also a later one, such as completion, hover, and the settings page. The only keys in the code for them are Enter, Esc, and the arrows, so that nobody is locked in. A hint names the key from the file.
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
 - `new_pane` lists what a new pane can open. An entry without a command is the person's shell. One with `action = "pick.files"` finds a file of the project and opens it in that pane. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
