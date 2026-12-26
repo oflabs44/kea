@@ -563,7 +563,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.take_notices(tx);
     is_new |= s.take_tasks();
-    is_new |= s.take_views();
+    is_new |= s.take_views(tx);
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -2330,7 +2330,10 @@ impl Window {
             Some(empty) => empty.does.takes_text(now),
             None if matches!(self.shown, Shown::Page(..)) => false,
             // Its fields hear the keys by themselves.
-            None if self.focus().is_some_and(|pane| self.has_view(pane)) => false,
+            None if self.focus().is_some_and(|pane| self.has_view(pane)) => {
+                let view = self.focus().and_then(|pane| self.view_in(pane));
+                view.is_some_and(View::is_lost)
+            }
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -4710,6 +4713,217 @@ export const render = (state) => <>
         fake.called();
         fake.waits_for(2.0);
         assert!(fake.called().is_empty());
+    }
+
+    /// A pane with this view, which drew this state.
+    fn shows_view(code: &str, state: &str) -> Fake {
+        let mut fake = Fake::new(1, pane(1));
+        // As in a real window: only what an input changed moves by itself.
+        fake.window.core_mut().enable_motion_needs_cause();
+        has_view(&mut fake, 7, 0);
+        gives_view(&mut fake, 7, 0, Some(code), state);
+        fake
+    }
+
+    fn gives_view(fake: &mut Fake, load: u64, kept: u64, code: Option<&str>, state: &str) {
+        has_view(fake, load, kept);
+        fake.did(
+            json!({"plugin": "pulls", "load": load, "kept": kept, "state": state, "code": code}),
+        );
+        fake.frame();
+    }
+
+    /// The place, and how much of it one sees, of all with this name.
+    fn drawn(fake: &Fake, label: &str) -> Vec<([f32; 4], f32)> {
+        let all = fake.window.elements().into_iter();
+        let own = all.filter(|one| one.label.as_deref() == Some(label));
+        own.map(|one| (one.rect, one.opacity)).collect()
+    }
+
+    /// Also for a state that comes from the server, where no person did anything.
+    #[test]
+    fn what_a_view_says_moves_and_nothing_else() {
+        let code = r##"import { Item, List, Text } from "@kea/view";
+export const render = (n) => <>
+  <box h={50}>{n % 2 ? <box label="fades" key="f" w={50} h={50} fill="#ff0000" enter="fade spring:1" exit="fade spring:1">
+    <box label="inside" w={9} h={9} /></box> : null}</box>
+  <box label="slides" key={n} w={50} h={50} fill="#ff0000" enter="slide-left:300 spring:1" />
+  {n % 2 ? <box label="still" w={50} h={50} fill="#00ff00" /> : null}
+  <List><Item key={n}><Text>{n}</Text></Item></List></>;"##;
+        let mut fake = shows_view(code, "2");
+        let rest = drawn(&fake, "slides")[0].0[0];
+        assert!(
+            !fake.window.animating(),
+            "it is there at once when the pane shows"
+        );
+        gives_view(&mut fake, 7, 1, None, "3");
+        let (fades, slides) = (drawn(&fake, "fades"), drawn(&fake, "slides"));
+        assert!(fades[0].1 < 0.5, "{fades:?}");
+        assert!(slides[0].0[0] > rest + 100.0, "{slides:?}");
+        assert_eq!(drawn(&fake, "still")[0].1, 1.0);
+        assert_eq!((drawn(&fake, "2").len(), drawn(&fake, "3")[0].1), (0, 1.0));
+        fake.waits_for(4.0);
+        assert_eq!(drawn(&fake, "fades")[0].1, 1.0);
+        assert_eq!(drawn(&fake, "slides")[0].0[0], rest);
+        assert!(!fake.window.animating());
+        gives_view(&mut fake, 7, 2, None, "4");
+        let goes = drawn(&fake, "fades");
+        assert!(goes.len() == 1 && goes[0].1 > 0.5, "{goes:?}");
+        assert!(drawn(&fake, "still").is_empty());
+        fake.waits_for(4.0);
+        assert!(drawn(&fake, "fades").is_empty() && !fake.window.animating());
+    }
+
+    /// What comes into an element later has no motion, when only the element has one.
+    #[test]
+    fn what_is_in_an_element_that_moves_does_not_fade() {
+        let code = r##"export const render = (n) => <box w={90} h={90} enter="fade spring:1">
+  {n > 1 ? <box label="later" w={9} h={9} fill="#ff0000" /> : null}</box>;"##;
+        let mut fake = shows_view(code, "1");
+        gives_view(&mut fake, 7, 1, None, "2");
+        assert_eq!(drawn(&fake, "later")[0].1, 1.0);
+        gives_view(&mut fake, 7, 2, None, "1");
+        assert!(drawn(&fake, "later").is_empty());
+        assert!(!fake.window.animating());
+    }
+
+    #[test]
+    fn a_loop_in_a_view_moves() {
+        let code = r##"export const render = () => <box label="turns" w={50} h={50} fill="#ff0000" loop="slide:1:1:0" />;"##;
+        let mut fake = shows_view(code, "1");
+        let place = |fake: &Fake| drawn(fake, "turns")[0].0[0];
+        let from = place(&fake);
+        fake.waits_for(0.4);
+        // It goes as far as it is wide.
+        let went = place(&fake) - from;
+        assert!((5.0..50.0).contains(&went), "{went}");
+    }
+
+    #[test]
+    fn a_press_after_one_without_an_end_works() {
+        let code = r#"import { Button } from "@kea/view";
+let n = 0;
+export const render = () => <><Button onPress={() => { for (;;); }}>Hangs</Button><Button onPress={() => { n++; }}>{n}</Button></>;"#;
+        let mut fake = shows_view(code, "1");
+        let enter = rune::Key::Enter;
+        fake.presses("k");
+        fake.gets(enter.clone(), false);
+        let says = told_words(&mut fake).unwrap()["words"].to_string();
+        assert!(says.contains("did not work"), "{says}");
+        fake.presses("j");
+        fake.gets(enter, false);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "[Hangs]\n[1]");
+    }
+
+    /// Somebody who writes and does not look must not press what comes to the place of the field.
+    #[test]
+    fn keys_after_a_field_that_went_press_nothing() {
+        let code = r#"import { Button, call, Field } from "@kea/view";
+let open = true;
+export const render = () => <>{open && <Field name="who" onEnter={() => { open = false; }} />}
+<Button onPress={() => call("delete")}>Delete</Button></>;"#;
+        let mut fake = shows_view(code, "1");
+        let enter = rune::Key::Enter;
+        fake.gets(enter.clone(), false);
+        fake.gets(enter.clone(), false);
+        fake.writes("a");
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        for _ in 0..3 {
+            fake.gets(enter.clone(), false);
+        }
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "[Delete]");
+        // Space is the leader in a view, and G goes to the last one.
+        fake.presses(" G");
+        fake.gets(enter.clone(), false);
+        assert!(matches!(
+            fake.window.state.hears,
+            Hears::Leader(Leader::Ended | Leader::Off)
+        ));
+        let pressed = |fake: &mut Fake| {
+            fake.called()
+                .iter()
+                .any(|(name, _)| *name == "plugin.press")
+        };
+        assert!(!pressed(&mut fake));
+        fake.presses("j");
+        fake.gets(enter, false);
+        assert!(pressed(&mut fake));
+    }
+
+    #[test]
+    fn a_new_version_begins_again_when_it_cannot_take_what_the_old_one_remembered() {
+        let old = r#"import { Button } from "@kea/view";
+export const save = () => ({ n: 5 });
+export const render = () => <Button onPress={() => { throw new Error("oh"); }}>old</Button>;"#;
+        let mut fake = shows_view(old, "1");
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        let says = |fake: &mut Fake| {
+            told_words(fake).unwrap()["words"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(says(&mut fake).contains("did not work"));
+        // An error of the old version is none of the new one.
+        gives_view(&mut fake, 8, 0, Some(&old.replace("old<", "newer<")), "1");
+        assert_eq!(says(&mut fake), "[newer]");
+        let new = r#"let n = 1;
+export const restore = (old) => { n = old; };
+export const render = () => <text>{n.toFixed(1)}</text>;"#;
+        gives_view(&mut fake, 9, 0, Some(new), "1");
+        let words = says(&mut fake);
+        assert!(
+            words.starts_with("1.0\n") && words.contains("the old one remembered"),
+            "{words}"
+        );
+        let notice = fake.window.state.views[0].notice().unwrap();
+        assert!(notice.contains("the old one remembered"), "{notice}");
+    }
+
+    /// It goes away from the mouse and comes back, each time because of what it hears.
+    #[test]
+    fn a_mouse_that_does_not_move_is_heard_once() {
+        let code = r##"let over = false, times = 0;
+export const render = () => <box h={300}><text>{times}</text><box label="shy" pin={{ left: over ? 500 : 0, top: 0 }} w={100} h={100}
+  fill="#ff0000" onHover={(on) => { over = on; times++; }} /></box>;"##;
+        let mut fake = shows_view(code, "1");
+        let area = fake.window.state.area().unwrap().0;
+        let (x, y) = (area.x + 50.0, area.y + 80.0);
+        fake.window.pointer_move(x, y);
+        fake.waits_for(1.0);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "1\nshy");
+        // What it did not hear comes with the next move.
+        fake.window.pointer_move(x + 1.0, y);
+        fake.waits_for(1.0);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "2\nshy");
+        // One move can bring the mouse there and out of the pane.
+        fake.window.pointer_move(x, y);
+        fake.frame();
+        fake.window.pointer_move(5.0, y);
+        fake.waits_for(1.0);
+        assert!(drawn(&fake, "shy")[0].0[0] < x);
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_again_when_the_connection_ended() {
+        let mut fake = shows_view(
+            r#"export const render = () => <picture src="a.png" />;"#,
+            "1",
+        );
+        let asks = |fake: &mut Fake| {
+            fake.called()
+                .iter()
+                .any(|(name, _)| *name == "plugin.picture")
+        };
+        assert!(asks(&mut fake));
+        fake.frame();
+        assert!(!asks(&mut fake));
+        fake.waits.clear();
+        fake.frame();
+        fake.frame();
+        assert!(asks(&mut fake));
     }
 
     #[test]

@@ -21,10 +21,12 @@ const MOST: f32 = 100_000.0;
 const MOST_SIZE: f32 = 400.0;
 const MOST_SCALE: f32 = 20.0;
 const MOST_BLUR: f32 = 100.0;
+/// Times its own size.
+const MOST_SLIDE: f64 = 100.0;
 const MOST_STOPS: usize = 16;
 
 /// What works in Rune, and not in a view.
-const OFF: [(&str, &str); 14] = [
+const OFF: [(&str, &str); 15] = [
     (
         "raise",
         "it would paint over what Kea itself shows. The last one in a <box> is on top",
@@ -44,7 +46,11 @@ const OFF: [(&str, &str); 14] = [
     ),
     (
         "matched",
-        "it moves over the whole window. Use 'layout', 'enter', and 'exit'",
+        "it moves over the whole window. Use 'enter' and 'exit'",
+    ),
+    (
+        "layout",
+        "an element is at its new place at once. Use 'enter' and 'exit'",
     ),
     ("matchedCrop", "a view has no 'matched'"),
     (
@@ -214,7 +220,6 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             }
             "enter" => later(e, &mut all.enter, Some(presence(&p, false)?)),
             "exit" => later(e, &mut all.exit, Some(presence(&p, true)?)),
-            "layout" => p.when(e, El::animate_layout)?,
             "loop" => e.looping(looping(&p)?),
             "cursor" => e.cursor(cursor(&p)?),
             "label" => e.label(super::safe(p.text()?)),
@@ -336,6 +341,9 @@ impl Later {
             takes: None,
         });
         let (insertion, removal) = (enter.effect, exit.effect);
+        // In the window, all is there at once (`instant_changes`). This one moves when it comes and goes, and not when
+        // its place changes.
+        let e = e.animated_changes().frame_motion(Anim::INSTANT);
         let e = e.transition(Transition {
             insertion,
             removal,
@@ -627,10 +635,10 @@ fn presence(p: &Prop, is_exit: bool) -> Got<Presence> {
     Ok(all)
 }
 
-/// `spin:2`, `slide:1:20:0`, or `blink:1:0.3`, as `@rune/ui` has it. The first number: how many seconds.
+/// `spin:2`, `slide:1:0.5:0`, or `blink:1:0.3`, as `@rune/ui` has it. The first number: how many seconds. It slides by
+/// parts of its own size.
 fn looping(p: &Prop) -> Got<LoopSpec> {
-    let what =
-        "\"spin:<seconds>\", \"slide:<seconds>:<x>:<y>\", or \"blink:<seconds>:<lowest opacity>\"";
+    let what = "\"spin:<seconds>\", \"slide:<seconds>:<x>:<y>\" (x and y in its own widths and heights, at most 100), or \"blink:<seconds>:<lowest opacity>\"";
     let own = p.value.as_str().unwrap_or_default();
     let mut parts = own.split(':');
     let kind = parts.next().unwrap_or_default();
@@ -638,7 +646,7 @@ fn looping(p: &Prop) -> Got<LoopSpec> {
     match (kind, numbers.as_deref()) {
         (_, Ok([time, ..])) if !(0.05..=3600.0).contains(time) => p.wants(what),
         ("spin", Ok([time])) => Ok(LoopSpec::rotation(*time)),
-        ("slide", Ok([time, x, y])) if [x, y].iter().all(|n| n.abs() <= f64::from(MOST)) => {
+        ("slide", Ok([time, x, y])) if [x, y].iter().all(|n| n.abs() <= MOST_SLIDE) => {
             Ok(LoopSpec::slide(*time, [0.0, 0.0], [*x as f32, *y as f32]))
         }
         ("blink", Ok([time, low])) if (0.0..=1.0).contains(low) => {
@@ -830,9 +838,70 @@ fn picture(own: &Own, with: &With) -> Got<El> {
         }
         Some(Picture::Not(why)) => {
             let says = text(super::safe(&format!("{src}: {why}")));
-            el().child(says.font(theme.font).color(rgb(theme.quiet)).wrap())
+            // In the room of the picture, and not over what is beside it.
+            let says = says.font(theme.font).color(rgb(theme.quiet));
+            el().clip_x()
+                .clip_y()
+                .child(says.wrap().w_full().min_w(0.0))
         }
         Some(Picture::Waits(_) | Picture::Reads(_)) | None => el(),
     }
     .role("img"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// What is in no brackets and no quotes.
+    fn outside(text: &str) -> String {
+        let (mut depth, mut is_quoted) = (0, false);
+        let is_outside = |c: &char| {
+            match c {
+                '"' => is_quoted = !is_quoted,
+                '(' | '{' | '[' if !is_quoted => depth += 1,
+                ')' | '}' | ']' if !is_quoted => depth -= 1,
+                _ => return depth == 0 && !is_quoted,
+            }
+            false
+        };
+        text.chars().filter(is_outside).collect()
+    }
+
+    /// An agent knows only the guide, and a property that is in one of them only helps nobody.
+    #[test]
+    fn the_guide_names_each_property_and_no_other() {
+        let guide = include_str!("../../../kea/src/guide.rs");
+        let guide = guide.split_once("pub const FOR_VIEWS").unwrap().1;
+        let (elements, rest) = guide.split_once("\nALL OF THEM TAKE").unwrap();
+        let (all, _) = rest.split_once("\nEVENTS:").unwrap();
+        // The first word of a line says what they are for.
+        let lines = all.lines().skip(1).filter(|line| line.starts_with(' '));
+        let mut said: String = lines.map(|line| format!("{} ", &line[12..])).collect();
+        for tag in ["<shape ", "<picture ", "<rich "] {
+            let own = elements.split_once(&format!("\n  {tag}")).unwrap().1;
+            said += &outside(own).split_once('>').unwrap().0.replace('=', " ");
+            said += " ";
+        }
+        let said = outside(&said);
+        let names = said.split([' ', ',', '=', '.', '\n']);
+        // The key is not for the look.
+        let said: BTreeSet<_> = names.filter(|name| !["", "key"].contains(name)).collect();
+
+        let own = include_str!("look.rs")
+            .split_once("\npub fn look(")
+            .unwrap()
+            .1;
+        let own = own.split_once("\n}\n").unwrap().0;
+        let arms = own
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('"'));
+        let names = arms.flat_map(|line| {
+            let end = line.find("=>").into_iter().chain(line.find(" if "));
+            let names = &line[..end.min().unwrap_or(line.len())];
+            names.split('"').skip(1).step_by(2)
+        });
+        assert_eq!(said, names.collect());
+    }
 }

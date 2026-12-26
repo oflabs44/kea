@@ -199,32 +199,38 @@ ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are 
   <shape d viewBox="0 0 100 40" fill stroke strokeWidth>   the path of an SVG: a line, a pie, an icon. It
                      fills its w and h, and the line keeps its width. No text in it: use <text>
   <picture src="logo.png" fit="cover">   a PNG or JPEG in the folder of the plugin, at most 2 MB and 4
-                     million pixels. Or fit="contain". Nothing comes from the network
+                     million pixels. Or fit="contain". Nothing comes from the network. When the
+                     file changes, the old picture stays until the next 'plugin load'. A view shows
+                     100 at most, and those of all views have 64 MB of memory (4 bytes a pixel)
   <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours. The
                      function gets nothing: onEnter={() => call("add", { who: field("who") })}
 
 COLORS: ink, quiet, surface, floats, selected, line, active, done, warning, failed, needs_you, blue,
   yellow. "done/20" is 20 % of one. Take these names: they are right in dark and in light. "#rrggbb" and
   "#rrggbbaa" are the same in both, so use them for a brand, with a fill of your own behind the text.
+LIMITS: a text has 20,000 letters, all texts of a view 200,000, and the paths of all its shapes 256 KB.
 LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
 
-ALL OF THEM TAKE
+ALL OF THEM TAKE (what is in brackets is about the word before it)
   size      w h (also "full" and "40%"), minW maxW minH maxH, grow, shrink, aspect
   room      pad px py pt pr pb pl, m mx my mt mr mb ml, gap
   place     align="start|center|end|stretch", justify="start|center|end|between", center, wrap, cols={3},
             pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
   look      fill, border, borderWidth, outline, outlineWidth, radius, corners={[8, 8, 0, 0]}, opacity,
-            shadow="raised|floating|overlay", gradient={["active", "blue"]} with angle={90}, clip
-  scrolls   scrollY, scrollX, stickBottom. Give it an h. The pane itself scrolls already
-  mouse     hover and press (colors), pressScale, cursor="pointer". hoverGroup on a box, and in it
-            revealOnHover, or hoverGroupColor for a text
+            shadow="raised|floating|overlay", gradient={["active", "blue"]}, angle={90}, clip
+  scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already)
+  mouse     hover, press (both are colors), pressScale, cursor="pointer", hoverGroup (on a box. These are
+            for what is in it:) revealOnHover, hoverGroupColor (of a text), hoverTransition={0.2}
   turns     scale, rotate (degrees), origin={{ x: 0.5, y: 0.5 }}
-  motion    enter and exit="fade slide-up:8 scale:0.95 blur:2 spring:0.4", layout (moves to its new place),
-            hoverTransition={0.2}, loop="spin:2", "slide:2:40:0", or "blink:1:0.3". A loop costs power
-            all the time, so use one only while something runs
+  motion    enter, exit="fade slide-up:8 scale:0.95 blur:2 spring:0.4" (when it comes or goes while the
+            pane shows. In a list, give it a key), loop="spin:2" (or "blink:1:0.3", or
+            "slide:2:0.5:0", half of its width to the right. A loop costs power all the time, so use
+            one only while something runs)
   others    key, label (says what a shape or picture is, for a capture too), disabled
-<text> and <rich>: color, size, weight="regular|medium|semibold|bold", lineHeight (points), tracking, mono,
-  tabular, wrap, noWrap, truncate, fadeOut, maxLines, textAlign="start|center|end", selectable
+<text> AND <rich> TAKE
+            color, size, weight="regular|medium|semibold|bold", lineHeight (points),
+            tracking, mono, tabular, wrap, noWrap, truncate, fadeOut, maxLines,
+            textAlign="start|center|end", selectable
 
 EVENTS: a function that changes a variable of yours draws again. call() works in all but onHover.
   onPress, onMiddlePress. Enter and j, k reach each element with onPress. Kea draws a line around it

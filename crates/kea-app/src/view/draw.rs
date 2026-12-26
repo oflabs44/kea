@@ -3,7 +3,8 @@
 
 use kea_client::PaneId;
 use rune::{
-    Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, el, row, spacer, text, text_input,
+    Anim, Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Transition, Tx, col, el, row, spacer,
+    text, text_input,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +16,7 @@ use crate::leader::Leader;
 use crate::machine::On;
 use crate::tasks::ground;
 use crate::theme::Theme;
+use crate::view::hover::Over;
 use crate::view::look::{With, look};
 use crate::view::parts::{Color, Event, Own, Part, line, said};
 use crate::view::picture::Pictures;
@@ -255,9 +257,9 @@ impl Drawing<'_> {
                 }
                 is_escape
             })
-            .on_submit(move |s: &mut Window, _: &mut Tx| match enter {
+            .on_submit(move |s: &mut Window, tx: &mut Tx| match enter {
                 // One can write the next one at once.
-                Some(at) => s.view_event(pane, at, Value::Null, true),
+                Some(at) => s.view_event(pane, at, Value::Null, true, tx),
                 None => s.hear(Hears::Leader(Leader::Ended)),
             })
     }
@@ -294,7 +296,7 @@ impl Drawing<'_> {
                 if may {
                     s.click_pane(pane, tx);
                 }
-                s.view_event(pane, at, arg, may);
+                s.view_event(pane, at, arg, may, tx);
             };
             e = match event {
                 // Also where the keys are, so it goes by the spot.
@@ -303,8 +305,17 @@ impl Drawing<'_> {
                     does(s, Value::Null, true, tx);
                 }),
                 Event::Hover => {
+                    let id = own.id.clone();
                     e.on_hover_change(move |s: &mut Window, is_on: bool, tx: &mut Tx| {
-                        does(s, json!(is_on), false, tx);
+                        s.hover_view(
+                            pane,
+                            Over {
+                                id: id.clone(),
+                                at,
+                                is_on,
+                            },
+                            tx,
+                        );
                     })
                 }
                 Event::Drag => e.on_drag(move |s: &mut Window, drag: &mut Drag, tx: &mut Tx| {
@@ -321,7 +332,17 @@ impl Drawing<'_> {
                 None => e.on_link(|s: &mut Window, href: &str, tx: &mut Tx| s.open_link(href, tx)),
             };
         }
-        let children: Vec<_> = own.children.iter().map(|part| self.inside(part)).collect();
+        let is_moving = own.moves();
+        let children = own.children.iter().map(|part| {
+            let child = self.inside(part);
+            match part {
+                // Else each one that comes or goes later fades, as Rune does it when nobody says how.
+                Part::Own(part) if part.moves() => child,
+                _ if is_moving => still(child),
+                _ => child,
+            }
+        });
+        let children: Vec<_> = children.collect();
         e.children(children)
     }
 
@@ -342,6 +363,12 @@ impl Drawing<'_> {
         let font = if strong { theme.medium } else { theme.font };
         text(line(part)).font(font).color(rgb(color))
     }
+}
+
+/// It is there at once, and gone at once.
+fn still(e: El) -> El {
+    let e = e.instant_changes().transition(Transition::identity());
+    e.transition_motion(Anim::INSTANT, Anim::INSTANT)
 }
 
 /// `x` and `y`: in the element. `dx` and `dy`: since it began. All in points.
