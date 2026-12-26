@@ -407,6 +407,13 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             let shown = home.run(&["editor", "show"]);
             assert_eq!(shown["editor"]["file"], json!(a));
             assert_eq!(shown["editor"]["selection"], Value::Null);
+
+            // The next Neovim tells what somebody selects there too.
+            first.does(&["escape"]).await;
+            home.run(&["editor", "restart"]);
+            let mut first = crate::pictures::Window::attach(&connection, &one, room()).await;
+            first.does(&["g", "g", "V"]).await;
+            late.sees(&a, Some((0, 1)), "line 1").await;
         });
     });
 }

@@ -705,6 +705,10 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                 match half.show(&connection, pane, &wake).await {
                     Ok(Stop::Lost) => was_there = true,
                     Ok(Stop::Over(why)) => break why,
+                    Ok(Stop::Restarts) => {
+                        was_there = false;
+                        continue;
+                    }
                     Ok(Stop::Again(why)) => {
                         half.says(Contact::Lost(why));
                         wake();
@@ -778,6 +782,8 @@ pub enum Stop {
     Lost,
     /// Only the stream, for this reason. The pane is still there, so ask for it again.
     Again(String),
+    /// The same, but it comes back by itself in a moment. What the pane shows stays, and what somebody types waits.
+    Restarts,
     Over(String),
 }
 

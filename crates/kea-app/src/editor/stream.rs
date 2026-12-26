@@ -248,6 +248,7 @@ async fn read(all: &Mutex<Shown>, wake: &Wake, mut output: Output) -> Stop {
                     Reason::Stopped => Stop::Lost,
                     // The server lost its connection to this Neovim, which can still run.
                     Reason::NoAnswer => Stop::Again(why),
+                    Reason::Restarting => Stop::Restarts,
                     Reason::Ended => Stop::Over(format!("{why}.")),
                     _ => Stop::Over(format!("Not connected: {why}")),
                 };

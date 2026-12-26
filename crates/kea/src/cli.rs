@@ -1635,6 +1635,7 @@ fn life(state: Life) -> String {
         Life::Ended(exit) => how_it_ended(exit),
         Life::Ending => "ending".to_owned(),
         Life::Lost => "lost".to_owned(),
+        Life::Restarting { .. } | Life::StartingAgain => "restarting".to_owned(),
     }
 }
 
