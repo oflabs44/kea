@@ -6,15 +6,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use kea_nvim::input::Input as Typed;
 use kea_nvim::screen::Screen;
 use kea_nvim::talk::Offer;
 
 use crate::client::eventually;
 use crate::editor::Editors;
+use crate::notify::{DOES, list, says as says_in, words};
 use crate::streams::{block_on, open};
 use crate::talk::{sees, window};
 use crate::turns::on_each;
+use crate::workers::tab;
 
 /// In place of nvim-treesitter. The parser of C, which Neovim has, takes the name of the one of Rust.
 const PLUGIN: &str = r#"
@@ -117,23 +118,33 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             assert!(!home.join("asked").exists(), "it asked the network");
 
             network("fails");
-            window
-                .input
-                .send_whole(Typed::Colours(buffer).encode())
-                .await;
+            // The second offer took the place of the first one.
+            let offers = list(&editors.home);
+            assert_eq!(offers.len(), 1);
+            let get = words(&offers[0]);
+            assert!(
+                get.ends_with(&["--buffer".to_owned(), buffer.to_string()]),
+                "{get:?}"
+            );
+            let agent = tab(&editors.home, DOES);
+            let refused = says_in(&editors.home, agent, &get.join(" "));
+            assert_eq!(refused["error"]["reason"], "invalid_params");
+            editors
+                .home
+                .call(&get.iter().map(|word| &word[..]).collect::<Vec<_>>());
             sees(&mut window, "why", says("\ncurl: (6)")).await;
             network("works");
             // The row of the command panel, which knows no buffer.
-            let row = Typed::Colours(0).encode();
-            window.input.send_whole(row.clone()).await;
+            let row = ["editor", "colours", &pane, "--get"];
+            editors.home.call(&row);
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
-            window.input.send_whole(row).await;
-            sees(
-                &mut window,
-                "why not",
-                says("This file has finer colours already"),
-            )
-            .await;
+            assert!(
+                editors
+                    .home
+                    .fails(&row)
+                    .2
+                    .contains("has finer colours already")
+            );
         });
         // The one of another folder too, and one that opens later. The indent is the one from before.
         fs::write(home.join("shop/later.rs"), FILE).unwrap();
@@ -158,7 +169,7 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         });
         block_on(async {
             let mut window = window(&open(&editors.home).await, &pane).await;
-            window.input.send_whole(Typed::Colours(0).encode()).await;
+            editors.home.call(&["editor", "colours", &pane, "--get"]);
             sees(&mut window, "the begin", says("Getting the finer")).await;
         });
         let mut asked = String::new();

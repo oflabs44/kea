@@ -15,8 +15,8 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
-    PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen, TabId, Task,
-    Worker,
+    Notification, PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen,
+    TabId, Task, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -634,6 +634,9 @@ pub struct Changed {
     /// The questions that wait for the person, always all of them, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// Always all of them, the oldest first. `None`: they are as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<Vec<Notification>>,
     /// All of them, the oldest first, without their long texts. `None`: as before. They are many, and change seldom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Task>>,
@@ -733,6 +736,10 @@ pub enum Kind {
     Comment,
     /// A message between agents: [`crate::state::Message`].
     Message,
+    /// Something for the person: [`crate::state::Notified`].
+    Notification,
+    /// What the person can do about it: [`crate::state::Action`]. Somebody types `label = command`.
+    Action,
     /// A piece of work: [`crate::state::Task`].
     Task,
     /// A process that the system has: `pid`, `group`, `name`.

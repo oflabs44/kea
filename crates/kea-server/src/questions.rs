@@ -9,7 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Need, PaneId, PaneStatus, Question, QuestionId, Reported, Status};
+use kea_protocol::state::{
+    Need, Notified, PaneId, PaneStatus, Question, QuestionId, Reported, Status,
+};
 use kea_protocol::text::Text;
 use tokio::time::timeout;
 
@@ -53,6 +55,19 @@ enum Is {
 }
 
 impl Model {
+    /// Those that wait, as rows of the notifications.
+    pub fn notified_questions(&self) -> impl Iterator<Item = Notified> {
+        self.waiting().filter_map(|asked| match &asked.is {
+            Is::Waiting(asks) => Some(Notified::Question {
+                question: asked.question.id,
+                pane: asked.question.pane,
+                title: asks.title.clone(),
+                since: asked.since,
+            }),
+            Is::Answered(_) => None,
+        })
+    }
+
     fn waiting(&self) -> impl Iterator<Item = &Asked> {
         (self.questions.iter()).filter(|asked| matches!(asked.is, Is::Waiting(_)))
     }

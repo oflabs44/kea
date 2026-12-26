@@ -3,6 +3,7 @@
 //!
 //! A file is swapped, never changed: a crash leaves the old one or the new one, both whole.
 
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -27,7 +28,7 @@ const VERSION: u32 = 3;
 /// Version 1 had `machine`, and no programs. Version 2 had no `screen` of a terminal.
 const OLDEST: u32 = 1;
 
-const NAME: &str = "state.json";
+pub const NAME: &str = "state.json";
 const MACHINE: &str = "machine";
 
 /// The largest state, as JSON. It must fit in one message, with room for what is around it.
@@ -126,6 +127,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     person: Person::default(),
                     before: Default::default(),
                     questions: Vec::new(),
+                    notifications: Arc::default(),
                     tasks: Arc::default(),
                 },
             };
@@ -177,6 +179,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         person: file.person,
         before: Default::default(),
         questions: Vec::new(),
+        notifications: Arc::default(),
         tasks: Arc::default(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
@@ -227,20 +230,25 @@ pub struct Progress {
     pub saved: u64,
 }
 
-/// Writes the newest state in a thread of its own, because a disk can be slow.
-pub struct Saver {
-    newest: Arc<(Mutex<Option<Snapshot>>, Condvar)>,
+/// Writes the newest state of a file in a thread of its own, because a disk can be slow.
+pub struct Saver<T> {
+    newest: Arc<(Mutex<Option<Snapshot<T>>>, Condvar)>,
     pub progress: watch::Receiver<Progress>,
 }
 
-struct Snapshot {
+struct Snapshot<T> {
     revision: u64,
-    bytes: Vec<u8>,
+    what: T,
 }
 
-impl Saver {
-    /// `revision` is the one on disk.
-    pub fn start(folder: &Path, revision: u64) -> io::Result<Saver> {
+impl<T: Send + 'static> Saver<T> {
+    /// `revision` is the one on disk. `encode`: in that thread.
+    pub fn start(
+        folder: &Path,
+        name: &'static str,
+        revision: u64,
+        encode: fn(&T) -> Cow<'_, [u8]>,
+    ) -> io::Result<Saver<T>> {
         let folder = folder.to_owned();
         let (tell, progress) = watch::channel(Progress {
             tried: revision,
@@ -248,19 +256,29 @@ impl Saver {
         });
         let newest = Arc::new((Mutex::new(None), Condvar::new()));
         let shared = newest.clone();
-        (thread::Builder::new().name("kea state file".into())).spawn({
+        (thread::Builder::new().name(format!("kea {name}"))).spawn({
             let complain = complainer()?;
-            move || write_all(&folder, &shared, &tell, &complain)
+            move || write_all((&folder, name), encode, &shared, &tell, &complain)
         })?;
         Ok(Saver { newest, progress })
     }
 
     /// Takes the place of an older state that is not written yet.
-    pub fn save(&self, revision: u64, bytes: Vec<u8>) {
+    pub fn save(&self, revision: u64, what: T) {
         let (newest, came) = &*self.newest;
-        let snapshot = Snapshot { revision, bytes };
+        let snapshot = Snapshot { revision, what };
         *newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
         came.notify_one();
+    }
+
+    /// Waits until a revision is on disk or cannot be written, and says which.
+    pub async fn tried(&self, revision: u64) -> bool {
+        let mut progress = self.progress.clone();
+        match progress.wait_for(|p| p.tried >= revision).await {
+            Ok(progress) => progress.saved >= revision,
+            // The thread that writes is gone.
+            Err(_) => false,
+        }
     }
 }
 
@@ -276,13 +294,14 @@ fn complainer() -> io::Result<mpsc::SyncSender<String>> {
     Ok(complain)
 }
 
-fn write_all(
-    folder: &Path,
-    (newest, came): &(Mutex<Option<Snapshot>>, Condvar),
+fn write_all<T>(
+    (folder, name): (&Path, &str),
+    encode: fn(&T) -> Cow<'_, [u8]>,
+    (newest, came): &(Mutex<Option<Snapshot<T>>>, Condvar),
     tell: &watch::Sender<Progress>,
     complain: &mpsc::SyncSender<String>,
 ) {
-    let mut failed: Option<Snapshot> = None;
+    let mut failed: Option<Snapshot<T>> = None;
     loop {
         let guard = newest.lock().unwrap_or_else(PoisonError::into_inner);
         let mut guard = match failed {
@@ -297,9 +316,9 @@ fn write_all(
             continue;
         };
         drop(guard);
-        let written = swap(folder, NAME, &snapshot.bytes);
+        let written = swap(folder, name, &encode(&snapshot.what));
         if let Err(e) = &written {
-            let why = cannot_save(&folder.join(NAME), e);
+            let why = cannot_save(&folder.join(name), e);
             let again = "Until then, the changes are only in this server, which keeps trying.";
             // Full: nobody reads the ones before.
             let _ = complain.try_send(format!("{why} {again}"));

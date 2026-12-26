@@ -7,10 +7,11 @@ use std::cmp::Reverse;
 use kea_client::look::Setting;
 use kea_client::theme::Colours;
 use kea_client::{
-    Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
+    Notification, Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId,
+    Text,
 };
 use kea_nvim::command::{CommandLine, Kind, List, Source};
-use kea_nvim::talk::Answer;
+use kea_nvim::talk::{self, Answer};
 use rune::text::measure;
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
@@ -29,10 +30,11 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
-use crate::notices::Notice;
+use crate::notices;
 use crate::page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
+use crate::sidebar::Waiting;
 use crate::terminal::Shows;
 use crate::theme::Theme;
 use crate::window::Window;
@@ -111,8 +113,8 @@ pub enum Choice {
     Theme(String, Box<Colours>),
     /// Gives the setting with this name this font.
     Font(&'static str, String),
-    /// Goes to the pane that said the note with this number, and does what that offers, or else opens its card.
-    Notice(On<PaneId>, u64),
+    /// Goes to the pane of the notification with this number, and does its action with this one, or else opens its card.
+    Notice(On<u64>, Option<u64>),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -320,7 +322,7 @@ impl Lines {
                 Lists::Everything => {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
-                Lists::Notices if self.all.is_empty() => "No editor said anything yet.",
+                Lists::Notices if self.all.is_empty() => "Nobody said anything yet.",
                 Lists::Hidden(_) | Lists::Notices => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
@@ -421,29 +423,45 @@ impl Panel {
         Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
     }
 
-    /// `all`: the newest first, each with its pane as it is now. `time`: in seconds since 1970.
-    pub fn notices<'a>(all: impl Iterator<Item = (&'a Notice, &'a Pane)>, time: u64) -> Panel {
-        let line = |(notice, pane): (&Notice, &Pane)| {
-            let (note, title) = (&notice.note, agent::title(pane, None));
-            // Short, since the name of the pane and the offer need the room.
-            let ago = match footer::minutes(notice.came, time).0 {
-                0 => format!("{title}, now"),
-                min @ 1..60 => format!("{title}, {min} min"),
-                min => format!("{title}, {} h", min / 60),
+    /// `all`: the newest first, each with who says it. `asks`: the questions that wait, each with its pane. `time`: in
+    /// seconds since 1970.
+    pub fn notices<'a>(
+        all: impl Iterator<Item = (On<&'a Notification>, String)>,
+        asks: impl Iterator<Item = (Waiting, String)>,
+        time: u64,
+    ) -> Panel {
+        let asks = asks.map(|(to, who)| Line {
+            sign: Some(Sign::Note(talk::Level::Warning)),
+            status: None,
+            place: who.clone(),
+            finds: format!("a question waits {who}"),
+            name: "A question waits for you".to_owned(),
+            does: match to {
+                Waiting::Shown(tab, pane) => Choice::Show(tab, Some(pane)),
+                Waiting::Hidden(pane) => Choice::BringBack(pane),
+            },
+        });
+        let line = |(On { machine, id: one }, who): (On<&Notification>, String)| {
+            // Short, since the name and the action need the room.
+            let ago = match footer::minutes(one.since, time).0 {
+                0 => format!("{who}, now"),
+                min @ 1..60 => format!("{who}, {min} min"),
+                min => format!("{who}, {} h", min / 60),
             };
+            let action = one.actions.first().filter(|_| notices::is_open(one));
             Line {
-                sign: Some(Sign::Note(note.level)),
+                sign: Some(Sign::Note(notices::level(one.level))),
                 status: None,
-                place: match note.offer {
-                    Some(offer) => format!("{}, {ago}", offer.says()),
+                place: match action {
+                    Some(action) => format!("{}, {ago}", action.label),
                     None => ago,
                 },
-                finds: format!("{} {} {title}", note.says.title, note.says.text),
-                name: note.says.title.clone(),
-                does: Choice::Notice(notice.pane, note.number),
+                finds: format!("{} {} {who}", one.title, one.text.as_deref().unwrap_or("")),
+                name: one.title.clone(),
+                does: Choice::Notice(machine.on(one.id), action.map(|_| 1)),
             }
         };
-        let (lists, all) = (Lists::Notices, all.map(line).collect());
+        let (lists, all) = (Lists::Notices, asks.chain(all.map(line)).collect());
         Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
     }
 
@@ -1134,6 +1152,7 @@ mod tests {
                 status(2, "done"),
             ],
             questions: Vec::new(),
+            notifications: Vec::new(),
         }
     }
 

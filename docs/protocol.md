@@ -661,17 +661,20 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.hints`** shows what the language servers say in the middle of the code (inlay hints), or takes it away, for all editors of the Neovim of `pane`. `to` is `on` or `off`. Without it, it is the other one. It gives `hints`: true when they show now. A new Neovim starts without them.
 
-**`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` of `pane` as `text`. Without `pane`, it gives the last notes of all editors, each as `pane 3, warning: …`, with `[offers: Show it]` at the end when the person can do something about it.
+**`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`. The errors and warnings of all editors are [notifications](#notifications).
+
+**`editor.bring`** shows the text `buffer`, a number of its Neovim, in the editor `pane`, such as one that is not saved and in no pane. It is refused with `command` when the text is not there any more.
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
 
-**`editor.colours`** offers the person at the editor `pane` the finer colours for the language of its file, in a note, and does not wait for the answer. When there is nothing to offer, it is refused with `command`, and the text says why, such as a tool that is missing.
+**`editor.colours`** offers the person at the editor `pane` the finer colours for the language of its file, in a note, and does not wait for the answer. When there is nothing to offer, it is refused with `command`, and the text says why, such as a tool that is missing. `get` gets them at once, when the person took the offer: from a program in a pane it is refused. `buffer` is another text of the Neovim than the one of the pane.
 
 **`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again. When Neovim said an error until then, such as one in its setup, the answer is the error `setup` with its text, and the editors run on.
 
 - **All or nothing.** It is refused, and nothing ends, when one of them has text that is not saved (`unsaved`, and the message names the files), waits for a key or an answer, is not in Normal mode, or runs a program in a terminal of its own. A buffer whose file is gone from the disk counts as not saved. No argument goes around that.
 - **Neovim looks once more itself,** in the same step in which it ends. One that began to end and hangs is killed after 10 seconds. So is one at once that never showed a file, because its setup hangs: it has nothing to lose.
 - **The Neovim keeps its ID** as a `program`, and its panes their numbers. A stream of an editor pane ends with the reason `restarting`: attach again, and the answer comes when there is a picture.
+- **`ask`** is for the person: in `pane`, Neovim asks whether to save the text of all editors, and then all of them restart. It does not wait for the answer.
 - **Two at the same time** are one restart for each Neovim.
 - **What somebody types while it ends** waits in the server, and goes to the next one. Keys that the old one has and did not run yet refuse the restart.
 - **When its worker goes away and the Neovim still runs,** no second one starts beside it. The panes are `lost`, and a command says how to save the text.
@@ -809,7 +812,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, and `tasks`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, and `notifications`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -989,9 +992,6 @@ The output has the questions that a program asks its terminal, such as the place
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
 | `["answer", number, choice]` | The answer to the question with this number: the place of a choice from 0, or nil for none of them (Esc). Another question gets nothing. |
 | `["messages"]` | Shows the last messages as a list |
-| `["colours", buffer]` | The person said yes to the finer colours for the language of this buffer, as a note offered them. 0 is the buffer that they are in |
-| `["restart"]` | Restarts all editors. With text that is not saved, the person gets a question first |
-| `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["hover", row, column]` | The mouse rests on this cell of the pane, which opens the card of the word there. `["hover"]`: it left the word and its card |
 | `["faults", row]` | Puts the cursor on the worst fault of the line in this row, and opens the card with all that is wrong there |
 | `["fix", card, number]` | Does what this card offers, and only to the text that it was made for. A card that is gone does nothing |
@@ -1159,6 +1159,21 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 [Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
+### Notifications
+
+Something for the person that needs no answer, from anybody: one list on the server, which stays over a restart.
+
+- **`notify.send`** (short: `notify`) takes `title`, and optional `text`, `level` (`info`, `warning`, `error`), `key`, and `action`: at most three, each with a `label` and a `command`, the words after `kea`. It gives the number.
+- **`details`** in `notify.send` is long, raw output, 16 KiB at most. A notification then has `has_details`, and **`notify.show`** gives them: they are not in the state or in an event.
+- **The server finds the sender itself**, as for [messages](#messages-between-agents). `from` has `who`: `kea`, `pane`, `plugin`, or `unknown`. A client always shows it.
+- **`state`** is `new`, `seen`, `done` (with `action`, from 1), or `dismissed`. The next one with the same `key` from the same sender takes the place of the old one: it keeps the number and is `new` again. With the same words, `times` goes up.
+- **An action is a command of the server, and only the person starts it.** No shell reads it.
+- **`notify.dismiss`** takes one back, and **`notify.mark`** is for a window: it says that the person saw some, or did an action.
+- **`notify.list`** has the last 20, or as many as `last` says, and all [questions](#questions) that wait, with `question` in place of `id`.
+- **The editors are in it too:** each error and warning, and what offers the person something. `from` is `kea` with the pane, and `key` is the program and the number of the note in `kea_notes`, such as `7/1766762400001`. An offer has one key for each kind instead, such as `7/show/5` for buffer 5, `7/colours/5`, and `7/restart`, so the same offer again takes the place of the old one. When an offer has no sense any more, or its Neovim ends, the entry stays without `actions`.
+- Characters that hide are replaced. A title has at most 100 characters and a text 1000, and a longer one is cut with `…`. The list has at most 100, and 20 of one sender. Of those, the oldest that is over goes first, and one with an action goes last.
+- They are in `notifications.json`, beside `state.json`. A change counts before it is on the disk. When the disk does not take it within 2 seconds, the command says so, and has done it.
+
 ### Plugins
 
 [Plugins](plugins.md) says how to use them. A command of a plugin is in `commands.list` like the others, as `<plugin>.<command>`.
@@ -1182,9 +1197,10 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
 | `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
 | `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
+| `notifications` | [The notifications](#notifications), all of them. Left out when they are as before. |
 | `tasks` | [The tasks](#tasks), all of them, as in the state, also when there is none. Left out when they are as before, because they are many and change seldom. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and `tasks` when it is there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.

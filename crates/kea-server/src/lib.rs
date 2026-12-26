@@ -30,6 +30,7 @@ mod login;
 mod mark;
 mod messages;
 mod model;
+mod notify;
 mod nvim;
 mod person;
 mod pick;

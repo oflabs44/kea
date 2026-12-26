@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::{Input, OfPage};
-use kea_nvim::talk::{Answer, Question};
+use kea_nvim::talk::{Answer, Level, Note, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
@@ -34,6 +34,7 @@ use crate::colours;
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
+use crate::notify;
 use crate::nvim::{self, Closes, Nvim, Quit, Rows, Trouble, Viewed};
 use crate::person;
 use crate::pick::preview::{self, Code};
@@ -258,8 +259,6 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
-    /// Get the finer colours for the language of this buffer. Only a window sends it.
-    Colours(u64),
     /// The mouse rests on this cell, or left the word and its card.
     Hover(Option<(u16, u16)>),
     /// What the window says of a page, for this function of `page.lua`.
@@ -361,7 +360,6 @@ impl Typed {
             | Typed::Answer { .. }
             | Typed::Messages
             | Typed::Show(_)
-            | Typed::Colours(_)
             | Typed::Faults(_)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
@@ -381,7 +379,6 @@ impl Typed {
             Typed::Answer { .. } => true,
             Typed::Messages
             | Typed::Show(_)
-            | Typed::Colours(_)
             | Typed::Hover(_)
             | Typed::Page(..)
             | Typed::Faults(_)
@@ -734,6 +731,7 @@ impl Editor {
                     _ = self.talk(nvim.clone()) => {}
                     () = nvim.watch_waits() => {}
                     () = nvim.give_notes() => {}
+                    () = self.notifies(&nvim) => {}
                     () = self.close_for_person(&nvim, quits) => {}
                 }
                 nvim.give_up();
@@ -1207,9 +1205,17 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
-    /// Asks the person whether they want the finer colours for the file of the pane. Else it says why not.
-    pub async fn ask_colours(&self, pane: PaneId) -> Result<(), Refusal> {
-        let why = self.asks_only("colours_ask", vec![pane.0.into()]).await?;
+    /// Asks the person whether they want the finer colours for the file of the pane, or gets them. Else it says why not.
+    /// `buffer`: for another file than that.
+    pub async fn ask_colours(
+        &self,
+        pane: PaneId,
+        buffer: Option<u64>,
+        gets: bool,
+    ) -> Result<(), Refusal> {
+        let buffer = buffer.map_or(Value::Nil, Value::from);
+        let args = vec![pane.0.into(), buffer, gets.into()];
+        let why = self.asks_only("colours_ask", args).await?;
         text(&why).map_or(Ok(()), |why| refuse(Reason::Command, why))
     }
 
@@ -1220,28 +1226,32 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
-    /// Its last notes, each with its pane and its offer in the first line, and the rest of it below. One that is not connected now has none.
-    pub fn said(&self) -> Vec<String> {
-        let Some(nvim) = self.connected() else {
-            return Vec::new();
-        };
-        nvim.screen(|screen| {
-            let notes = screen.last_notes().map(|(pane, note)| {
-                let pane = pane.map_or("no pane".to_owned(), |pane| format!("pane {pane}"));
-                let offer = note
-                    .offer
-                    .map(|offer| format!(" [offers: {}]", offer.says()));
-                let (level, offer) = (note.level.name(), offer.unwrap_or_default());
-                let whole = note.says.whole();
-                let (title, rest) = whole.split_once('\n').unwrap_or((&whole, ""));
-                let rest = rest.lines().map(|row| format!("\n  {row}"));
-                format!(
-                    "{pane}, {level}: {title}{offer}{}",
-                    rest.collect::<String>()
-                )
+    /// Takes the notes of this Neovim that stay into the list of the server. It never ends.
+    async fn notifies(&self, nvim: &Nvim) {
+        let mut before: Vec<(Note, PaneId)> = Vec::new();
+        loop {
+            nvim.said_more().await;
+            let own = self.panes();
+            let now: Vec<_> = nvim.screen(|screen| {
+                let notes = screen.last_notes().filter(|(_, note)| {
+                    note.offer.is_some() || matches!(note.level, Level::Warning | Level::Error)
+                });
+                let first = own.first().map(|(pane, _)| *pane);
+                let notes = notes
+                    .filter_map(|(pane, note)| Some((note.clone(), pane.map(PaneId).or(first)?)));
+                notes.collect()
             });
-            notes.collect()
-        })
+            // Most of what it says is no note.
+            if !now
+                .iter()
+                .map(|(note, _)| note)
+                .eq(before.iter().map(|(note, _)| note))
+            {
+                self.core
+                    .learn(|model| notify::hear(model, self.program, &before, &now));
+                before = now;
+            }
+        }
     }
 
     /// The list of `:messages`.
@@ -1933,17 +1943,11 @@ impl Editor {
                 let args = vec![(nth as u64).into(), text.into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
             }
-            Typed::Colours(buffer) => {
-                nvim.tell(
-                    "nvim_exec_lua",
-                    nvim::lua("colours_get", vec![buffer.into()]),
-                );
-            }
             Typed::Show(buffer) => {
-                nvim.tell(
-                    "nvim_exec_lua",
-                    nvim::lua("show_buffer", vec![buffer.into()]),
-                );
+                let shown = nvim.lua("show_buffer", vec![buffer.into()]).await;
+                if shown.or_else(refused)?.as_bool() != Some(true) {
+                    return refuse(Reason::Command, "this text is not there any more");
+                }
             }
             Typed::Restart => {
                 feed.keys("<C-\\><C-n><C-\\><C-n>");
@@ -2129,9 +2133,6 @@ impl Shows {
             Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
             Some(Input::Page(what, args)) => Typed::Page(what, args),
             Some(Input::Messages) => Typed::Messages,
-            Some(Input::Show(buffer)) => Typed::Show(buffer),
-            Some(Input::Colours(buffer)) => Typed::Colours(buffer),
-            Some(Input::Restart) => Typed::Restart,
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {

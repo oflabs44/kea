@@ -322,6 +322,7 @@ fn changed(revision: u64) -> Changed {
         statuses: Vec::new(),
         seen: None,
         questions: Vec::new(),
+        notifications: None,
         tasks: None,
     }
 }

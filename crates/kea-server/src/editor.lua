@@ -2321,6 +2321,7 @@ end
 function M.show_buffer(buf)
   if api.nvim_buf_is_valid(buf) then
     plainly(vim.cmd.buffer, buf)
+    return true
   end
 end
 function M.messages()

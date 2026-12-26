@@ -841,6 +841,7 @@ mod tests {
             projects: vec![shop, project(2, "bar", vec![tab(20, &[5])])],
             statuses: vec![status(1, json!({ "state": "working" }))],
             questions: Vec::new(),
+            notifications: Vec::new(),
         };
         let on = |at: usize, pane| At(at).on(PaneId(pane));
         let shown = |at: usize, tab, pane| Waiting::Shown(At(at).on(TabId(tab)), on(at, pane));
@@ -885,6 +886,7 @@ mod tests {
             projects: vec![project(1, "shop", vec![tab(10, &[1, 2, 3])])],
             statuses: vec![blocked(1), blocked(2)],
             questions: vec![asks(7, 2), asks(8, 1), asks(9, 1)],
+            notifications: Vec::new(),
         };
         let machines = [machine("mac", work)];
         let on = |pane| HERE.on(PaneId(pane));

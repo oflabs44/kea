@@ -6,8 +6,8 @@ use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsFd;
 
 use kea_client::{
-    Changed, Connection, Content, Error, Layout, Pane, PaneId, PaneStatus, Position, Project, Seen,
-    StateCopy, TabId, Task, Text, Worker, WorkerState,
+    Changed, Connection, Content, Error, Layout, Notification, NotificationState, Pane, PaneId,
+    PaneStatus, Position, Project, Seen, StateCopy, TabId, Task, Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -112,6 +112,7 @@ impl Follower {
         let workers = copy.workers().to_vec();
         let statuses = copy.statuses().to_vec();
         let seen = copy.seen().cloned();
+        let notifications = copy.notifications().to_vec();
         let tasks = copy.tasks().to_vec();
         copy.apply(changed)?;
         let mut text = match is_first {
@@ -125,6 +126,7 @@ impl Follower {
         if copy.seen() != seen.as_ref() {
             text += &new_seen(revision, copy.seen());
         }
+        text += &notified(revision, &notifications, copy.notifications());
         // Those that were there before are no news, as for the projects.
         if !is_first {
             text += &new_tasks(revision, &tasks, copy.tasks());
@@ -243,6 +245,24 @@ fn new_seen(revision: u64, now: Option<&Seen>) -> String {
         "{revision}  pane {} is seen: {file}{cursor}, {selected}\n",
         seen.pane.0
     )
+}
+
+/// A line for each notification that is new, or that the person did something with.
+fn notified(revision: u64, before: &[Notification], now: &[Notification]) -> String {
+    let changed = now.iter().filter(|one| !before.contains(one));
+    let line = |one: &Notification| {
+        let what = match one.state {
+            NotificationState::New => format!("new, {}", clean(&one.title)),
+            NotificationState::Seen => "seen".to_owned(),
+            NotificationState::Dismissed => "dismissed".to_owned(),
+            NotificationState::Done { action } => {
+                let action = one.actions.get(action.saturating_sub(1) as usize);
+                format!("done, {}", action.map_or("", |action| &action.label))
+            }
+        };
+        format!("{revision}  notification {}: {what}\n", one.id)
+    };
+    changed.map(line).collect()
 }
 
 /// A line for each task that is different, such as `task 28: done, Prices with tax`.
