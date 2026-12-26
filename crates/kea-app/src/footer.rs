@@ -77,12 +77,17 @@ pub fn folder(
         Reports::Nothing => started.to_owned(),
         Reports::Elsewhere => return None,
     };
-    let inside = home.and_then(|home| Path::new(&folder).strip_prefix(home).ok());
-    Some(match inside {
+    Some(in_home(&folder, home))
+}
+
+/// A folder in short.
+pub fn in_home(folder: &str, home: Option<&Path>) -> String {
+    let inside = home.and_then(|home| Path::new(folder).strip_prefix(home).ok());
+    match inside {
         Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
         Some(inside) => format!("~/{}", inside.display()),
-        None => folder,
-    })
+        None => folder.to_owned(),
+    }
 }
 
 /// What a report says about the folder.

@@ -44,6 +44,8 @@ use crate::streams::Stream;
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
 const SERVERS: &str = include_str!("servers.lua");
+/// The look of the list of a folder.
+const FILES: &str = include_str!("files.lua");
 /// Whether the window is light.
 const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
@@ -759,8 +761,10 @@ impl Editor {
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
         nvim.send("nvim_exec_lua", code).await?;
-        let code = vec![SERVERS.into(), Value::Array(vec![])];
-        nvim.send("nvim_exec_lua", code).await?;
+        for code in [SERVERS, FILES] {
+            let code = vec![code.into(), Value::Array(vec![])];
+            nvim.send("nvim_exec_lua", code).await?;
+        }
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);

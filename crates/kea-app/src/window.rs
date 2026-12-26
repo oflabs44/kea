@@ -998,6 +998,11 @@ impl Window {
         agent.map(|agent| &agent.reported)
     }
 
+    /// Nobody knows that of another machine.
+    fn home_of(&self, machine: At) -> Option<&Path> {
+        self.home.as_deref().filter(|_| machine == HERE)
+    }
+
     /// Of the active pane.
     fn footer(&self) -> El {
         let focus = self.focus();
@@ -1008,10 +1013,13 @@ impl Window {
         let machine = &self.machines[at.0];
         let terminal = self.running.iter().find(|t| Some(t.id) == focus);
         let folder = pane.and_then(|(pane, _)| {
+            let home = self.home_of(at);
+            // The folder that one looks into, and not the one where its Neovim works.
+            if let Some(folder) = agent::folder(&pane.content, home) {
+                return Some(folder);
+            }
             let started = std::ffi::OsString::from(pane.folder.clone());
             let reported = terminal.map_or("", Running::folder);
-            // Nobody knows that of another machine.
-            let home = self.home.as_deref().filter(|_| at == HERE);
             footer::folder(reported, &started.to_string_lossy(), &machine.hosts, home)
         });
         let cursor = terminal.and_then(Running::says);
@@ -3061,7 +3069,9 @@ impl Window {
             false => &pane.content,
         };
         let runs = agent::runs(content, agent);
-        let title = self.name_of(id, pane).unwrap_or_else(|| runs.clone());
+        let title = (self.name_of(id, pane))
+            .or_else(|| agent::folder(content, self.home_of(id.machine)))
+            .unwrap_or_else(|| runs.clone());
         let close = cross(format!("Close {title}"), is_active, theme);
         let close = close.on_press(move |s: &mut Window, tx: &mut Tx| {
             s.cross(id, tx);

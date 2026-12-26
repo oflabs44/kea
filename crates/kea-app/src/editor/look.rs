@@ -12,6 +12,7 @@ use kea_nvim::{Value, field};
 use kea_term::{Rgb, Underline};
 
 use super::gutter::{Part, Sign};
+use crate::files::File;
 use crate::theme::Theme;
 
 /// How the line with the cursor looks.
@@ -40,6 +41,8 @@ pub enum Role {
     /// Such as brackets, commas, and operators.
     Punctuation,
     Heading,
+    /// The name of one, in a list of files.
+    Folder,
     Link,
     LineNumber,
     /// The number of the line with the cursor.
@@ -114,6 +117,8 @@ pub struct Look {
     /// `None`: it is the text.
     pub part: Option<Part>,
     pub sign: Option<Sign>,
+    /// The name of this file begins here, and its sign goes into the room before it (`files.lua`).
+    pub file: Option<File>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +205,9 @@ impl Look {
             bold: look.bold.or(Some(has("bold"))),
             italic: look.italic.or(Some(has("italic"))),
             is_veil: field(attributes, "blend").and_then(Value::as_u64) > Some(0),
+            file: (field(attributes, "url").and_then(Value::as_str))
+                .and_then(|url| url.strip_prefix("kea-file:"))
+                .map(File::at),
             ..look
         }
     }
@@ -369,6 +377,7 @@ impl Role {
             Role::Constant => text(code.constant),
             Role::Punctuation => text(mix(theme.ink, theme.quiet, 0.5)),
             Role::Heading => strong(code.function),
+            Role::Folder => strong(theme.ink),
             Role::Link => text(code.function),
             Role::LineNumber | Role::Faint => text(quieter),
             Role::Beyond => Look {
@@ -482,6 +491,7 @@ fn known(name: &str) -> Option<Role> {
         "@markup" => Role::Markup,
         "Operator" | "Delimiter" | "@operator" | "@punctuation" | "@constructor.lua"
         | "@tag.delimiter" => Role::Punctuation,
+        "OilDir" => Role::Folder,
         "Title" | "FloatTitle" | "@markup.heading" => Role::Heading,
         "Underlined" | "@markup.link" | "@string.special.url" => Role::Link,
         "LineNr" | "LineNrAbove" | "LineNrBelow" | "FoldColumn" | "CursorLineFold" => {

@@ -30,11 +30,12 @@ use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
     Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
-    text,
+    icon, text,
 };
 use tokio::sync::oneshot;
 
 use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
+use crate::files::File;
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::machine::On;
@@ -70,6 +71,8 @@ const FADE: usize = 12;
 
 /// The room at the sides of a float that brings no border. Its first and last row meet its lines, as in a list of Kea.
 const PAD: f32 = 8.0;
+/// So many cells before the name of a file are for its sign, as `files.lua` leaves them free.
+const FILE: usize = 3;
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
 
@@ -296,6 +299,8 @@ struct Row {
     gutter: Vec<gutter::Drawn>,
     /// The column after the first line of a closed fold, and how many lines it has.
     fold: Option<(usize, u64)>,
+    /// The column where the name of a file begins, and the file.
+    file: Option<(usize, File)>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
@@ -1464,6 +1469,16 @@ impl Sheet {
             })
         });
         let folds: Vec<El> = folds.collect();
+        let files = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let (col, file) = row.file?;
+            let size = 16.0_f32.min(h);
+            let place = el().absolute(
+                (x + (col as f32 - 1.0) * w - size).round(),
+                (y + f32::from(at) * h + (h - size) / 2.0).round(),
+            );
+            Some(place.size(size, size).child(icon(file.icon(), size)))
+        });
+        let files: Vec<El> = files.collect();
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (rows.iter_mut().zip(0..)).map(|(row, at)| {
             let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
@@ -1499,6 +1514,7 @@ impl Sheet {
         all.push(cells.absolute(x, y));
         all.extend(composed);
         all.extend(folds);
+        all.extend(files);
         all
     }
 }
@@ -1632,10 +1648,17 @@ impl Row {
         });
         let text = from.iter().rposition(|cell| !cell.text.trim().is_empty());
         let fold = line.fold.map(|lines| (text.map_or(0, |at| at + 1), lines));
+        // Not where the name goes out of view at the left, and the room with it.
+        let file = from.iter().enumerate().find_map(|(at, cell)| {
+            let room = from.get(at.checked_sub(FILE)?..at)?;
+            let is_free = room.iter().all(|cell| cell.text == " ");
+            Some((at, look(cell).file.filter(|_| is_free)?))
+        });
         Row {
             cells: cells.collect(),
             from: from.to_vec(),
             fold,
+            file,
             line,
             gutter: gutter.drawn,
             band,

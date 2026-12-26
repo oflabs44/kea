@@ -86,7 +86,8 @@ local function name_of(win)
   local is_file = vim.list_contains({ '', 'acwrite', 'help' }, vim.bo[buf].buftype)
   local name = is_file and api.nvim_buf_get_name(buf) or ''
   local given = vim.w[win].kea_file
-  return given and given.buf == buf and given.name == name and given.file or name
+  -- The list of a folder is this folder.
+  return given and given.buf == buf and given.name == name and given.file or (name:gsub('^oil://', ''))
 end
 
 -- Places in the text that stay right when somebody else changes it meanwhile: where `pause` left each pane.
@@ -326,7 +327,7 @@ local own_names = vim.split(
     .. '@tag @tag.builtin @tag.delimiter @markup @markup.quote @markup.raw @markup.link '
     .. 'DiagnosticSignError DiagnosticSignWarn DiagnosticSignInfo DiagnosticSignHint '
     .. 'LspReferenceText LspReferenceRead LspReferenceWrite LspReferenceTarget LspSignatureActiveParameter '
-    .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive',
+    .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive OilDir',
   ' '
 )
 local function keep_names()
@@ -343,6 +344,7 @@ local function keep_names()
 end
 -- A colour scheme begins with `:hi clear`, which brings the links back.
 api.nvim_create_autocmd('ColorScheme', { group = group, callback = keep_names })
+M.keep_names = keep_names
 
 function M.has_unsaved()
   return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
