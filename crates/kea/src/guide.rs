@@ -218,7 +218,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 16] = [
+const EXAMPLES: [Example; 17] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -241,10 +241,8 @@ const EXAMPLES: [Example; 16] = [
         "pane send 7 'echo hello' --enter",
     ),
     plain("Press keys in it", "pane press 7 ctrl+c"),
-    plain(
-        "Read its screen, with 200 rows from before it",
-        "capture 7 --lines 200",
-    ),
+    plain("Read its screen", "capture 7"),
+    plain("Read also 200 rows from before it", "capture 7 --lines 200"),
     plain(
         "Wait until its program ends. It ends with the same exit code, or 124 when the time is over",
         "wait 7 --timeout 5m",
@@ -362,7 +360,8 @@ check, or ask again with '--timeout 60s'.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use
   it only when you are asked to. A pane number is then one of that machine.
 {setup}
-All commands. '--help' after one explains it, and '--json' gives its result as JSON:
+All commands. '{KEA} <command> --help' explains one, and '--json' after a command
+gives its result as JSON:
 "
     );
     let names: Vec<_> = (commands.iter())
@@ -370,7 +369,7 @@ All commands. '--help' after one explains it, and '--json' gives its result as J
         .collect();
     let mut line = String::new();
     for name in names {
-        if line.len() + name.len() > 78 {
+        if line.len() + name.len() > 76 {
             text += &format!(" {line}\n");
             line.clear();
         }
@@ -435,6 +434,6 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 88, "{guide}");
+        assert!(guide.lines().count() < 96, "{guide}");
     }
 }
