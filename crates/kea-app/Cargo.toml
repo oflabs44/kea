@@ -19,7 +19,8 @@ kea-nvim.workspace = true
 kea-term.workspace = true
 libc.workspace = true
 base64.workspace = true
-rune.workspace = true
+# `tooling`: without it, a release build cannot make the picture of a view.
+rune = { workspace = true, features = ["tooling"] }
 rune-markdown.workspace = true
 rune-psychoscript = { workspace = true, features = ["serde"] }
 serde.workspace = true
