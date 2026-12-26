@@ -395,10 +395,10 @@ fn at_line(text: &str) -> Option<(&str, u32, &str)> {
     Some((file, n.parse().ok()?, rest))
 }
 
-/// The words of an error, and after them the file and the line where it was. Neovim says those first, with the whole
-/// path, and a list of calls at the end.
-fn fault(text: &str) -> String {
-    let (text, calls) = text.split_once("\nstack traceback:").unwrap_or((text, ""));
+/// What went wrong, and as its text the file and the line where it was. Neovim says those first, with the whole path,
+/// and a list of calls at the end. The details have all of that.
+fn fault(raw: &str) -> Says {
+    let (text, calls) = raw.split_once("\nstack traceback:").unwrap_or((raw, ""));
     let mut lines = text.trim().lines();
     let mut place = None;
     let mut says = Vec::new();
@@ -434,19 +434,22 @@ fn fault(text: &str) -> String {
         });
         place = own.or(place);
     }
+    let mut says = Says::of(&says.join("\n"));
     if let Some((file, at)) = place {
         let file = file.rsplit('/').next().unwrap_or(file);
         let place = match at {
             Some(at) => format!("{file}, line {at}"),
             None => file.to_owned(),
         };
-        match says.first_mut() {
-            // The place is on the row that a note always shows.
-            Some(first) => *first = format!("{first} ({place})"),
-            None => says.push(place),
+        match says.title.is_empty() {
+            true => says.title = place,
+            false => says.text = place,
         }
     }
-    says.join("\n")
+    if raw.trim().contains('\n') {
+        says.details = cut(raw.trim());
+    }
+    says
 }
 
 impl Talk {
@@ -544,12 +547,7 @@ impl Talk {
                 self.note(Level::Info, says, id.clone());
             }
             Shows::Note(Level::Error) => {
-                let mut says = Says::of(&fault(&text));
-                // Also what the title leaves out, such as the list of calls.
-                if text.trim().contains('\n') {
-                    says.details = cut(text.trim());
-                }
-                self.note(Level::Error, says, id.clone());
+                self.note(Level::Error, fault(&text), id.clone());
             }
             Shows::Note(level) => self.note(level, Says::of(plain(&text)), id.clone()),
             Shows::Output => {
@@ -1128,15 +1126,24 @@ mod tests {
         );
         assert_eq!(plain("E5108: Lua: [string \":lua\"]:1: boom"), "boom");
         assert_eq!(plain("Error: no such host"), "Error: no such host");
+        let fault = |raw: &str| {
+            let says = super::fault(raw);
+            // All that is not in the title is in the details.
+            assert_eq!(says.details, if raw.contains('\n') { raw } else { "" });
+            format!("{} | {}", says.title, says.text)
+        };
         let lua = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
-        assert_eq!(fault(lua), "boom (init.lua, line 2)");
+        assert_eq!(fault(lua), "boom | init.lua, line 2");
         let inside = "Error in /a/init.lua:\nE5113: Lua chunk: [string \"vim/keymap\"]:67: modes: expected string\nstack traceback:\n\t[C]: in function 'error'\n\t[string \"vim/keymap\"]:67: in function 'set'\n\t/a/init.lua:3: in main chunk";
-        assert_eq!(fault(inside), "modes: expected string (init.lua, line 3)");
+        assert_eq!(fault(inside), "modes: expected string | init.lua, line 3");
         let called = "Error executing Lua callback: ...a/shop.lua:42: boom\nstack traceback:\n\t...a/shop.lua:42";
-        assert_eq!(fault(called), "boom (shop.lua, line 42)");
+        assert_eq!(fault(called), "boom | shop.lua, line 42");
         let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
-        assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
-        assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");
+        assert_eq!(fault(vim), "Undefined variable: nosuch | init.vim, line 1");
+        assert_eq!(
+            fault("E37: No write: a/b.c:1: x"),
+            "No write: a/b.c:1: x | "
+        );
     }
 
     #[test]
@@ -1170,22 +1177,6 @@ mod tests {
             own("lazy", "", "a\nb\nc")
         );
         assert_eq!(parts(Says::titled("", "a", "")).0, "");
-    }
-
-    #[test]
-    fn an_error_has_the_list_of_its_calls_as_details() {
-        let mut talk = Talk::default();
-        let raw = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
-        let piece = Piece {
-            text: raw.to_owned(),
-            group: 0,
-        };
-        talk.said("emsg", vec![piece], false, &Value::Nil, false, Level::Error);
-        let says = &talk.notes[0].note.says;
-        assert_eq!(
-            (&says.title[..], &says.details[..]),
-            ("boom (init.lua, line 2)", raw)
-        );
     }
 
     #[test]

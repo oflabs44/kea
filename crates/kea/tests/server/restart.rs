@@ -220,7 +220,7 @@ fn a_loop_in_the_setup_is_an_error_with_its_line() {
                 fs::write(&init, "vim.o.number = false\nvim.keymap.set(1)\n").unwrap();
                 let (_, reason, why) = editors.home.fails(&["editor", "restart"]);
                 assert_eq!(reason, "setup");
-                assert!(why.contains("(init.lua, line 2)"), "{why}");
+                assert!(why.contains("init.lua, line 2"), "{why}");
                 assert_eq!(rows(&editors.capture(&pane))[0].trim(), "other");
                 fs::write(&init, "vim.o.number = false\n").unwrap();
                 editors.home.call(&["editor", "restart"]);

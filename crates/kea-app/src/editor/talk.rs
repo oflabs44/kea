@@ -266,7 +266,7 @@ const ABOVE: f32 = 12.0;
 const SIGN: f32 = 16.0;
 const GAP: f32 = 10.0;
 /// Between the title and the text.
-const UNDER_TITLE: f32 = 4.0;
+const UNDER_TITLE: f32 = 6.0;
 /// The most room for the name of the one who says it.
 const WHO: f32 = 130.0;
 /// The row of the buttons, and around the words of one.
@@ -478,12 +478,14 @@ impl Said {
         let most = (height - TITLE) * share - EDGE;
         let (mut cards, wide, tall) = loop {
             let inside = widest - 2.0 * LINE;
+            // Several have one width and one left line, or the code shows in pieces between them.
+            let is_only = notes.len() == 1 && more == 0;
             let cards = notes.iter().map(|note| match self.card(note) {
-                Card::Small => small(id, note, inside, theme),
+                Card::Small => small(id, note, inside, is_only, theme),
                 Card::Folded => full(id, who, note, None, inside, theme),
                 Card::Open => full(id, who, note, Some(most), inside, theme),
             });
-            let rest = (more > 0).then(|| rest(more, theme));
+            let rest = (more > 0).then(|| rest(more, inside, theme));
             let cards = rest.into_iter().chain(cards);
             let cards =
                 cards.map(|(card, wide, tall)| (card, wide + 2.0 * LINE, tall + 2.0 * LINE));
@@ -572,21 +574,26 @@ fn times(note: &Note) -> Option<String> {
     (note.times > 1).then(|| format!("{}\u{d7}", note.times))
 }
 
-/// A few words, such as "3 lines yanked". A click takes them away.
-fn small(id: Option<On<PaneId>>, note: &Note, widest: f32, theme: &Theme) -> Drawn {
+/// A few words, such as "3 lines yanked". A click takes them away. `is_only`: no other card is there, and it is as wide
+/// as its words.
+fn small(id: Option<On<PaneId>>, note: &Note, widest: f32, is_only: bool, theme: &Theme) -> Drawn {
     let font = theme.font;
     let sign = (note.level > Level::Info)
         .then(|| sign(note.level, theme))
         .flatten();
+    let has_place = sign.is_some() || !is_only;
     let times = times(note);
     let beside = times
         .as_ref()
         .map_or(0.0, |says| GAP + advance(says, font).ceil())
-        + sign.as_ref().map_or(0.0, |_| SIGN + GAP)
+        + if has_place { SIGN + GAP } else { 0.0 }
         + 2.0 * SIDE;
     // One point more, since a text that just fits can lose its end.
     let natural = advance(&note.says.title, font).ceil() + 1.0;
-    let wide = (natural + beside).min(widest);
+    let wide = match is_only {
+        true => (natural + beside).min(widest),
+        false => widest,
+    };
     let (says, tall) = words(&note.says.title, font, theme.ink, wide - beside, MOST_LINES);
     let around = LINE_HEIGHT - font.line_height;
     let number = note.number;
@@ -599,22 +606,22 @@ fn small(id: Option<On<PaneId>>, note: &Note, widest: f32, theme: &Theme) -> Dra
         .gap(GAP)
         .items_start()
         .on_press(move |s: &mut Window, _: &mut Tx| s.close_note(id, number))
-        .children(sign.map(|sign| el().size(SIGN, font.line_height).center().child(sign)))
+        .children(has_place.then(|| el().size(SIGN, font.line_height).center().children(sign)))
         .child(says)
         .children(times.map(|says| quiet(says, theme)));
     (card, wide, tall + around)
 }
 
 /// The way to those that have no card.
-fn rest(more: usize, theme: &Theme) -> Drawn {
+fn rest(more: usize, wide: f32, theme: &Theme) -> Drawn {
     let says = format!("{more} more");
-    let wide = advance(&says, theme.font).ceil() + 1.0 + 2.0 * SIDE;
     let card = row()
         .key("notes-more")
         .role("button")
         .label("Open the list of the notifications")
         .cursor(Cursor::Pointer)
-        .center()
+        .pl(SIDE + SIGN + GAP)
+        .items_center()
         .hover_fill(rgb(theme.selected))
         .on_press(|s: &mut Window, tx: &mut Tx| {
             s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
@@ -639,8 +646,10 @@ fn full(
         MOST_LINES
     };
     // ---- The head ----
-    let title = theme.medium.lh(theme.medium.line_height + 2.0);
-    let height = title.line_height;
+    // All rows of a card are 20 high, with the font of 13.
+    let row_height = (theme.font.size * 1.54).round();
+    let title = theme.medium.lh(row_height);
+    let height = row_height;
     let from = match times(note) {
         Some(times) => format!("{times}  {who}"),
         None => who.to_owned(),
@@ -675,7 +684,7 @@ fn full(
     let mut top = col().px(SIDE).pt(ABOVE).child(head);
     let mut tall = ABOVE + head_tall + ABOVE;
     if !says.text.is_empty() {
-        let font = theme.font.lh((theme.font.size * 1.6).round());
+        let font = theme.font.lh(row_height);
         let room = inside - (SIGN + GAP);
         let (body, body_tall) = words(&says.text, font, theme.quiet, room, lines);
         top = top.child(selects(body).ml(SIGN + GAP).mt(UNDER_TITLE));
@@ -718,16 +727,19 @@ fn full(
     {
         // A tab has no width here. One before a long path would only leave an empty row.
         let raw = says.details.replace("\n\t", "\n").replace('\t', "    ");
-        let (raw, raw_tall) = words(&raw, theme.mono, theme.ink, inside, usize::MAX);
+        let font = theme.mono.lh(row_height.max(theme.mono.size * 1.4).round());
+        let room = inside - (SIGN + GAP);
+        let (raw, raw_tall) = words(&raw, font, theme.ink, room, usize::MAX);
         let natural = raw_tall + 2.0 * GAP;
         let room = natural.min(most - tall - LINE - foot);
-        let room = room.max(3.0 * theme.mono.line_height).floor();
+        let room = room.max(3.0 * font.line_height).floor();
         let key = format!("details-{number}");
-        let raw = col()
-            .key(key.clone())
-            .w_full()
-            .h(room)
-            .child(col().px(SIDE).py(GAP).child(raw.selectable(true)));
+        let raw = col().key(key.clone()).w_full().h(room).child(
+            col()
+                .pl(SIDE + SIGN + GAP)
+                .py(GAP)
+                .child(raw.selectable(true)),
+        );
         let raw = match room < natural {
             true => raw
                 .scroll(ScrollSpec::default())
