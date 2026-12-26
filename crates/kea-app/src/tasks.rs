@@ -1,6 +1,7 @@
 //! The tasks of all projects and machines as a tab of this window alone: what needs the person comes first. The rows
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
+use kea_client::theme::Rgb;
 use kea_client::{ProjectId, Task, TaskState, WaitsFor};
 use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
 use serde_json::{Map, json};
@@ -31,6 +32,10 @@ pub static SIGN: Icon = Icon::svg(
 
 const LIST_KEY: &str = "tasks-list";
 const ROW: f32 = 48.0;
+/// The name of a group, with the line below it.
+const HEAD: f32 = layout::ROW + LINE;
+/// Where the words of a row begin, below the name of its group.
+const WORDS: f32 = EDGE + LOOKS + STEP;
 /// Of one that nobody does yet: only its title.
 const LOW_ROW: f32 = layout::ROW;
 /// The names of what one knows about a task.
@@ -179,6 +184,31 @@ impl Tasks {
         spots
     }
 
+    /// Where each spot is in the list.
+    fn stops(&self, groups: &[(Group, &'static str, Vec<Item>)]) -> Vec<Stop> {
+        let mut stops = Vec::new();
+        let mut y = 0.0;
+        for (group, _, own) in groups {
+            let top = y;
+            y += HEAD;
+            stops.extend((*group == Group::Done).then_some(Stop {
+                at: Spot::Done,
+                rests: top,
+                end: y,
+            }));
+            let shown = self.shown(*group, own);
+            let last = shown.len();
+            for (nth, (id, task)) in shown.into_iter().enumerate() {
+                let rests = if nth == 0 { top } else { y - HEAD };
+                y += height(task);
+                y += if nth + 1 == last { LINE } else { 0.0 };
+                let at = Spot::Task(id);
+                stops.push(Stop { at, rests, end: y });
+            }
+        }
+        stops
+    }
+
     fn choose(&mut self, at: Spot, does: Does) {
         (self.at, self.does) = (Some(at), does);
     }
@@ -203,6 +233,14 @@ fn key_of(at: Spot) -> String {
 /// What scrolls. Another task begins at its top.
 fn text_key(id: On<u64>) -> String {
     format!("task-text-{}-{}", id.machine.0, id.id)
+}
+
+/// A spot in the list. All in points from its top.
+struct Stop {
+    at: Spot,
+    /// So far the list is scrolled when this one is the first below the name of its group.
+    rests: f32,
+    end: f32,
 }
 
 impl Window {
@@ -343,13 +381,15 @@ impl Window {
     }
 
     /// `does`: what the key does in a card.
-    pub fn tasks_hear(&mut self, does: Option<InList>, tx: &mut Tx) {
+    pub fn tasks_hear(&mut self, did: &Did, does: Option<InList>, tx: &mut Tx) {
         let (is_held, is_narrow) = (tx.key_repeat(), self.is_narrow());
         let line = f64::from(self.theme.font.line_height);
-        // The two answers are beside each other, so each step goes to the other one.
+        // The two answers are beside each other, so each step and each arrow goes to the other one.
+        let is_aside =
+            matches!(did, Did::Key(key) if matches!(&key.to_string()[..], "left" | "right"));
         if let Some(page) = &mut self.tasks
             && let Does::Asks { is_yes } = &mut page.does
-            && does.is_some_and(|does| does == InList::Into || does.steps().is_some())
+            && (is_aside || does.is_some_and(|does| does == InList::Into || does.steps().is_some()))
         {
             *is_yes = !*is_yes;
             return;
@@ -387,12 +427,16 @@ impl Window {
             let nth = step(page.nth, by, spots.len().saturating_sub(1));
             if let Some(at) = spots.get(nth) {
                 page.choose(*at, Does::Chooses);
-                match nth {
-                    // With the name of its group.
-                    0 => tx.scroll_by_f64(LIST_KEY, None, Some(-1e5)),
-                    _ => tx.scroll_into_view(key_of(*at)),
-                }
                 self.take_tasks();
+                tx.read_scroll_offset(LIST_KEY, |s: &mut Window, place, tx| {
+                    if let Some(place) = place {
+                        let [_, at] = place.offset;
+                        let [_, room] = place.viewport;
+                        if let Some(to) = s.tasks_scroll(at, room) {
+                            tx.scroll_to_y(LIST_KEY, to);
+                        }
+                    }
+                });
             }
             return;
         }
@@ -410,6 +454,18 @@ impl Window {
             (_, Does::Chooses) if is_narrow => page.does = Does::Reads,
             _ => self.go_to_task(tx),
         }
+    }
+
+    /// Where the list goes to show the chosen spot, when it does not. There, a whole row is below the name of its group,
+    /// so no name and no line stands a few points under another one.
+    fn tasks_scroll(&self, at: f32, room: f32) -> Option<f32> {
+        let page = self.tasks.as_ref()?;
+        let stops = page.stops(&groups(&self.machines, self.only(page)));
+        let chosen = stops.iter().find(|stop| Some(stop.at) == page.at)?;
+        if at > chosen.rests {
+            return Some(chosen.rests);
+        }
+        (chosen.end > at + room).then(|| rest(&stops, chosen.end - room))
     }
 
     fn fold_done(&mut self) {
@@ -495,7 +551,8 @@ impl Window {
             .children(self.whose(page))
             .child(close);
         let groups = groups(&self.machines, self.only(page));
-        let body = row().w_full().h(at.h - TITLE);
+        let room = at.h - TITLE;
+        let body = row().w_full().h(room);
         let body = if groups.is_empty() {
             let says = match page.of {
                 Of::All => {
@@ -506,12 +563,12 @@ impl Window {
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             body.center().px(EDGE).child(says)
         } else if is_narrow && page.does == Does::Chooses {
-            body.child(self.list(page, &groups, at.w))
+            body.child(self.list(page, &groups, (at.w, room)))
         } else if is_narrow {
             body.children(self.chosen_view(page, at.w))
         } else {
             let list = (at.w * 0.4).clamp(LIST.0, LIST.1).floor();
-            body.child(self.list(page, &groups, list))
+            body.child(self.list(page, &groups, (list, room)))
                 .child(el().w(LINE).h_full().fill(rgb(theme.line)))
                 .children(self.chosen_view(page, at.w - list - LINE))
         };
@@ -554,43 +611,24 @@ impl Window {
         )
     }
 
-    fn list(&self, page: &Tasks, groups: &[(Group, &'static str, Vec<Item>)], width: f32) -> El {
+    fn list(
+        &self,
+        page: &Tasks,
+        groups: &[(Group, &'static str, Vec<Item>)],
+        (width, room): (f32, f32),
+    ) -> El {
         let is_mixed = self.only(page).is_none();
         let theme = &self.theme;
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams: Vec<_> = (self.machines.iter())
             .map(|machine| machine.server.last().map(|work| Teams::new(work)))
             .collect();
-        let mut rows = Vec::new();
+        let mut parts = Vec::new();
+        let line = || el().w_full().h(LINE).fill(rgb(theme.line));
         for (group, name, own) in groups {
-            let is_done = *group == Group::Done;
-            let head = row().w_full().px(EDGE).gap(STEP).items_center();
-            // The first one has the space below the line of the header inside, for its ground.
-            let above = if rows.is_empty() { ABOVE } else { 0.0 };
-            let head = head.h(layout::ROW + above).pt(above);
-            let head = head.mt(if rows.is_empty() { 0.0 } else { STEP });
-            let sign = match group {
-                Group::NeedsYou => Some(dot(theme)),
-                // In the margin, before the word as in the sidebar.
-                Group::Done => Some(
-                    chevron(page.shows_done, theme)
-                        .absolute((EDGE - LOOKS) / 2.0, above + (layout::ROW - LOOKS) / 2.0),
-                ),
-                Group::Working | Group::Waits | Group::Next => None,
-            };
-            let head = head
-                .child(quiet((*name).to_owned()))
-                .children(sign)
-                .child(spacer())
-                .child(quiet(own.len().to_string()));
-            rows.push(match is_done {
-                true => ground(head, page.at == Some(Spot::Done), theme)
-                    .key(key_of(Spot::Done))
-                    .label(format!("{name}, {}", own.len()))
-                    .expanded(page.shows_done)
-                    .on_press(|s: &mut Window| s.fold_done()),
-                false => head,
-            });
+            let head = self.head(page, *group, name, own.len());
+            let head = col().w_full().child(head).child(line());
+            let mut rows = vec![head.sticky_top(0.0)];
             for (id, task) in page.shown(*group, own) {
                 let at = Spot::Task(id);
                 let who = who(teams[id.machine.0].as_ref(), task);
@@ -610,8 +648,13 @@ impl Window {
                     let wanted = wanted.map(|wanted| wanted.min_w(0.0).truncate());
                     row().w_full().gap(8.0).child(quiet(who)).children(wanted)
                 });
-                let height = if who.is_some() { ROW } else { LOW_ROW };
-                let line = col().w_full().h(height).px(EDGE).justify_center();
+                // Below the name of its group, as each level of the sidebar.
+                let line = col()
+                    .w_full()
+                    .h(height(task))
+                    .pl(WORDS)
+                    .pr(EDGE)
+                    .justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
                     ground(line, page.at == Some(at), theme)
@@ -634,10 +677,55 @@ impl Window {
                         .children(second),
                 );
             }
+            // It is the line above the next name too. When the name of this group goes out at the top, its own line lies
+            // on this one, so there are never two beside each other. A folded group has only that of its name.
+            let end = (rows.len() > 1).then(line);
+            parts.push(col().w_full().children(rows).children(end));
         }
+        // So that its end is such a place too.
+        let stops = page.stops(groups);
+        let least = stops.last().map_or(0.0, |last| last.end - room);
+        let end = (least > 0.0).then(|| el().h(rest(&stops, least) - least));
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
-        let list = list.w(width).h_full().children(rows);
+        let list = list.w(width).h_full().children(parts).children(end);
         list.scroll(ScrollSpec::default())
+    }
+
+    /// The name of a group, with its sign before it and its number after it. Rows go under it, so it has a ground.
+    fn head(&self, page: &Tasks, group: Group, name: &str, count: usize) -> El {
+        let theme = &self.theme;
+        let is_done = group == Group::Done;
+        let (font, color) = match is_done {
+            true => (theme.font, theme.quiet),
+            false => (theme.medium, theme.ink),
+        };
+        let sign = match group {
+            Group::NeedsYou => dot(theme.needs_you),
+            Group::Working => dot(theme.ink),
+            Group::Waits => dot(theme.quiet),
+            // Nobody has it yet.
+            Group::Next => el()
+                .size(DOT, DOT)
+                .radius(DOT / 2.0)
+                .border(1.5, rgb(theme.quiet)),
+            Group::Done => chevron(page.shows_done, theme),
+        };
+        let number = text(count.to_string()).font(theme.font);
+        let head = row().w_full().h(layout::ROW).px(EDGE).gap(STEP);
+        let head = head
+            .items_center()
+            .child(el().size(LOOKS, LOOKS).center().child(sign))
+            .child(text(name.to_owned()).font(font).color(rgb(color)))
+            .child(number.color(rgb(theme.quiet)));
+        let head = head.fill(rgb(theme.surface));
+        if !is_done {
+            return head;
+        }
+        ground(head, page.at == Some(Spot::Done), theme)
+            .key(key_of(Spot::Done))
+            .label(format!("{name}, {count}"))
+            .expanded(page.shows_done)
+            .on_press(|s: &mut Window| s.fold_done())
     }
 
     /// With the machine, when there are several.
@@ -712,7 +800,7 @@ impl Window {
             .child(number);
         let head = col()
             .w(width - 2.0 * EDGE)
-            // Level with the first rows of the list and the sidebar. Larger letters stand a point lower in their line, and
+            // Level with the first row of the sidebar. Larger letters stand a point lower in their line, and
             // here the bottoms of the letters count.
             .pt(ABOVE + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
             .pb(16.0)
@@ -863,9 +951,22 @@ fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
     })
 }
 
-fn dot(theme: &Theme) -> El {
+fn height(task: &Task) -> f32 {
+    match who(None, task) {
+        Some(_) => ROW,
+        None => LOW_ROW,
+    }
+}
+
+/// The first place from there on where the list can rest with a whole row at its top.
+fn rest(stops: &[Stop], least: f32) -> f32 {
+    let mut all = stops.iter().map(|stop| stop.rests);
+    all.find(|rests| *rests >= least).unwrap_or(least)
+}
+
+fn dot(color: Rgb) -> El {
     let dot = el().size(DOT, DOT).radius(DOT / 2.0);
-    dot.fill(rgb(theme.needs_you))
+    dot.fill(rgb(color))
 }
 
 /// A row that one can choose.

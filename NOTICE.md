@@ -139,11 +139,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 # Logos of agents
 
-**Pi** has its own logo, in the app (`crates/kea-app/logos/pi-logo-monochrome-on-dark.svg`) and in the design. It is a mark of Earendil. The file is from Pi's [press kit](https://pi.dev/press-kit), unchanged. Its `BRAND-GUIDELINES.md` (read on 24 December 2026) says:
+**Pi** has its own logo, in the app (`crates/kea-app/logos/pi-logo-on-dark.svg`) and in the design. It is a mark of Earendil. The file is from Pi's [press kit](https://pi.dev/press-kit), unchanged. Its `BRAND-GUIDELINES.md` (read on 26 December 2026) says:
 
 - One may use the name and the unmodified supplied logos "to accurately identify or discuss Pi", and not suggest that Earendil sponsors or endorses Kea.
 - No other colour, effect, crop, or proportion. So Kea puts no dot and no light on it, and never dims it.
-- The file for a dark or a light background, to match it. Kea has only the one for a dark background, so in a light theme Pi has the sign of any agent. The one-colour files are for "a layout where all logos are monochrome", as the signs of Kea are.
+- The file for a dark or a light background, to match it. The two coloured ones are the same, so Kea has one of them for all themes. The one-colour files are for "a layout where all logos are monochrome". The design still has such a one.
 - A quarter of its width stays free on each side.
 
 **Claude's** logo is not used. The [guidelines](https://www.anthropic.com/legal/trademark-guidelines) of Anthropic (read on 24 December 2026) allow it only in materials that they approved before. So Claude has Kea's own sign, as all other agents do.

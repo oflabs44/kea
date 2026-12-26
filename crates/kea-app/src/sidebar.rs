@@ -578,7 +578,7 @@ impl Sidebar<'_> {
             (size.to_bits(), family),
             &theme.colours,
             self.has_top,
-            self.fits(),
+            self.spare().to_bits(),
             // Not the time in it: a band that moves goes on by itself.
             std::mem::discriminant(&self.shimmer),
         );
@@ -600,19 +600,25 @@ impl Sidebar<'_> {
                 top.children(first.map(|first| first.machine(theme).h(TITLE - LINE)))
             }
         };
-        let sections = self.sections.iter().filter(|section| {
-            // Else there would be a line under nothing.
-            self.has_own_row(section) || !section.rows.is_empty()
-        });
-        let sections = sections.map(|section| {
+        let spare = self.spare();
+        // A few points between the last line and the pages would look like a mistake. So the pages take them.
+        let is_full = (0.0..END).contains(&spare);
+        let last = self.shown().last().map(|last| last.at);
+        let sections = self.shown().map(|section| {
+            // The line of the pages is there already.
+            let end = if is_full && last == Some(section.at) {
+                0.0
+            } else {
+                LINE
+            };
             let machine = self.has_own_row(section);
             let machine = machine.then(|| section.machine(theme).h(ROW));
             let is_first = machine.is_none();
             col()
                 .w_full()
                 .pt(if is_first { 0.0 } else { ABOVE })
-                .pb(LINE)
-                .border_sides([0.0, 0.0, LINE, 0.0], line)
+                .pb(end)
+                .border_sides([0.0, 0.0, end, 0.0], line)
                 .children(machine)
                 .child(
                     col()
@@ -622,18 +628,21 @@ impl Sidebar<'_> {
                 )
         });
         let rest = col().w_full().grow(1.0).min_h(0.0).key("projects");
+        let rest = rest.children(sections);
         // With an area that scrolls, Rune draws the whole window again for each key.
-        let rest = match self.fits() {
+        let rest = match spare >= 0.0 {
             true => rest,
-            false => rest.scroll(ScrollSpec::default()),
+            false => rest.child(el().h(END)).scroll(ScrollSpec::default()),
         };
-        let rest = rest.children(sections).child(el().h(END));
+        let more = if is_full { spare + LINE } else { 0.0 };
+        let mut heights = [ROW + (more / 2.0).ceil(), ROW + (more / 2.0).floor()].into_iter();
         let pages = PAGES.map(|page| {
             let needs_you = match page {
                 Which::Tasks => self.needs_you,
                 Which::Settings => 0,
             };
-            page_row(page, self.page == Some(page), needs_you, theme)
+            let row = page_row(page, self.page == Some(page), needs_you, theme);
+            row.h(heights.next().unwrap_or(ROW))
         });
         // They do not scroll with the projects.
         let pages = col()
@@ -657,9 +666,15 @@ impl Sidebar<'_> {
         self.has_top || section.at != HERE
     }
 
-    /// Whether all rows have a place in the window.
-    fn fits(&self) -> bool {
-        let sections = self.sections.iter().map(|section| {
+    /// Without the empty ones: else there would be a line under nothing.
+    fn shown(&self) -> impl Iterator<Item = &Section<'_>> {
+        let is_shown = |section: &&Section| self.has_own_row(section) || !section.rows.is_empty();
+        self.sections.iter().filter(is_shown)
+    }
+
+    /// What all rows leave of the height. Below 0, they scroll.
+    fn spare(&self) -> f32 {
+        let sections = self.shown().map(|section| {
             let machine = match self.has_own_row(section) {
                 true => ROW,
                 false => 0.0,
@@ -671,7 +686,7 @@ impl Sidebar<'_> {
             ABOVE + machine + rows.sum::<f32>() + LINE
         });
         let pages = LINE + PAGES.len() as f32 * ROW;
-        TITLE + sections.sum::<f32>() + pages <= self.height
+        self.height - (TITLE + sections.sum::<f32>() + pages)
     }
 }
 
