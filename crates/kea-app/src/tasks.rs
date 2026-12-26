@@ -1,6 +1,7 @@
 //! The tasks of all projects and machines as a tab of this window alone: what needs the person comes first. The rows
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
+use kea_client::theme::Rgb;
 use kea_client::{ProjectId, Task, TaskState, WaitsFor};
 use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
 use serde_json::{Map, json};
@@ -31,6 +32,10 @@ pub static SIGN: Icon = Icon::svg(
 
 const LIST_KEY: &str = "tasks-list";
 const ROW: f32 = 48.0;
+/// Of the name of a group, with the room below the line above it.
+const HEAD: f32 = layout::ROW + ABOVE;
+/// Where the words of a row begin, below the name of its group.
+const WORDS: f32 = EDGE + LOOKS + STEP;
 /// Of one that nobody does yet: only its title.
 const LOW_ROW: f32 = layout::ROW;
 /// The names of what one knows about a task.
@@ -561,36 +566,15 @@ impl Window {
         let teams: Vec<_> = (self.machines.iter())
             .map(|machine| machine.server.last().map(|work| Teams::new(work)))
             .collect();
-        let mut rows = Vec::new();
+        let mut parts = Vec::new();
         for (group, name, own) in groups {
-            let is_done = *group == Group::Done;
-            let head = row().w_full().px(EDGE).gap(STEP).items_center();
-            // The first one has the space below the line of the header inside, for its ground.
-            let above = if rows.is_empty() { ABOVE } else { 0.0 };
-            let head = head.h(layout::ROW + above).pt(above);
-            let head = head.mt(if rows.is_empty() { 0.0 } else { STEP });
-            let sign = match group {
-                Group::NeedsYou => Some(dot(theme)),
-                // In the margin, before the word as in the sidebar.
-                Group::Done => Some(
-                    chevron(page.shows_done, theme)
-                        .absolute((EDGE - LOOKS) / 2.0, above + (layout::ROW - LOOKS) / 2.0),
-                ),
-                Group::Working | Group::Waits | Group::Next => None,
-            };
-            let head = head
-                .child(quiet((*name).to_owned()))
-                .children(sign)
-                .child(spacer())
-                .child(quiet(own.len().to_string()));
-            rows.push(match is_done {
-                true => ground(head, page.at == Some(Spot::Done), theme)
-                    .key(key_of(Spot::Done))
-                    .label(format!("{name}, {}", own.len()))
-                    .expanded(page.shows_done)
-                    .on_press(|s: &mut Window| s.fold_done()),
-                false => head,
-            });
+            let line = (!parts.is_empty()).then(|| el().w_full().h(LINE).fill(rgb(theme.line)));
+            // The name stays while its rows go under it, and only then it has a line below.
+            // It lies on the line of the next group when that one comes up, so the two are never beside each other.
+            let under = el().absolute(0.0, HEAD).size(width, LINE);
+            let under = under.fill(rgb(theme.line)).stuck_reveal(STEP);
+            let head = self.head(page, *group, name, own.len()).child(under);
+            let mut rows = vec![head.sticky_top(0.0)];
             for (id, task) in page.shown(*group, own) {
                 let at = Spot::Task(id);
                 let who = who(teams[id.machine.0].as_ref(), task);
@@ -611,7 +595,8 @@ impl Window {
                     row().w_full().gap(8.0).child(quiet(who)).children(wanted)
                 });
                 let height = if who.is_some() { ROW } else { LOW_ROW };
-                let line = col().w_full().h(height).px(EDGE).justify_center();
+                // Below the name of its group, as each level of the sidebar.
+                let line = col().w_full().h(height).pl(WORDS).pr(EDGE).justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
                     ground(line, page.at == Some(at), theme)
@@ -634,10 +619,52 @@ impl Window {
                         .children(second),
                 );
             }
+            parts.push(col().w_full().children(line).children(rows));
         }
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
-        let list = list.w(width).h_full().children(rows);
+        let list = list.w(width).h_full().children(parts);
         list.scroll(ScrollSpec::default())
+    }
+
+    /// The name of a group, with its sign before it and its number after it.
+    fn head(&self, page: &Tasks, group: Group, name: &str, count: usize) -> El {
+        let theme = &self.theme;
+        let is_done = group == Group::Done;
+        let (font, color) = match is_done {
+            true => (theme.font, theme.quiet),
+            false => (theme.medium, theme.ink),
+        };
+        let sign = match group {
+            Group::NeedsYou => dot(theme.needs_you),
+            Group::Working => dot(theme.ink),
+            Group::Waits => dot(theme.quiet),
+            // Nobody has it yet.
+            Group::Next => el()
+                .size(DOT, DOT)
+                .radius(DOT / 2.0)
+                .border(1.5, rgb(theme.quiet)),
+            Group::Done => chevron(page.shows_done, theme),
+        };
+        let number = text(count.to_string()).font(theme.font);
+        let head = row().w_full().h(HEAD).pt(ABOVE).px(EDGE).gap(STEP);
+        let head = head
+            .items_center()
+            .child(el().size(LOOKS, LOOKS).center().child(sign))
+            .child(text(name.to_owned()).font(font).color(rgb(color)))
+            .child(number.color(rgb(theme.quiet)));
+        // Rows go under it, so it has a ground.
+        if !is_done {
+            return head.fill(rgb(theme.surface));
+        }
+        let head = ground(head, page.at == Some(Spot::Done), theme)
+            .key(key_of(Spot::Done))
+            .label(format!("{name}, {count}"))
+            .expanded(page.shows_done)
+            .on_press(|s: &mut Window| s.fold_done());
+        match page.at == Some(Spot::Done) {
+            true => head,
+            false => head.fill(rgb(theme.surface)),
+        }
     }
 
     /// With the machine, when there are several.
@@ -863,9 +890,9 @@ fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
     })
 }
 
-fn dot(theme: &Theme) -> El {
+fn dot(color: Rgb) -> El {
     let dot = el().size(DOT, DOT).radius(DOT / 2.0);
-    dot.fill(rgb(theme.needs_you))
+    dot.fill(rgb(color))
 }
 
 /// A row that one can choose.
