@@ -158,6 +158,9 @@ pub enum Sender {
         /// The one that it is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pane: Option<PaneId>,
+        /// The task that it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u64>,
     },
     Pane {
         pane: PaneId,

@@ -91,7 +91,7 @@ pub fn is_open(one: &Notification) -> bool {
 /// The pane that it is from.
 pub fn pane(at: At, one: &Notification) -> Option<On<PaneId>> {
     match one.from {
-        Sender::Kea { pane } => pane.map(|pane| at.on(pane)),
+        Sender::Kea { pane, .. } => pane.map(|pane| at.on(pane)),
         Sender::Pane { pane, .. } => Some(at.on(pane)),
         Sender::Plugin { .. } | Sender::Unknown => None,
     }
@@ -108,6 +108,6 @@ pub fn new<'a>(
         one.state == NotificationState::New && (again || old.is_some_and(|old| !is_open(old)))
     };
     // Its editor shows it. One about a task has no pane.
-    let of_editor = |one: &&Notification| matches!(one.from, Sender::Kea { pane: Some(_) });
+    let of_editor = |one: &&Notification| matches!(one.from, Sender::Kea { pane: Some(_), .. });
     now.iter().filter(move |one| !of_editor(one) && is_new(one))
 }

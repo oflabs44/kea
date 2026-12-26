@@ -1,11 +1,11 @@
-//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
-//! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
+//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or that
+//! its agent failed. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::cmp::Reverse;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{FooterWord, Level, ProgramStatus, ProjectId, Reported};
+use kea_client::{FooterWord, Level, ProjectId};
 use rune::text::advance;
 use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 
@@ -75,21 +75,15 @@ pub fn said(all: &[FooterWord], project: Option<ProjectId>) -> Vec<&FooterWord> 
 }
 
 /// A part of the right end.
+const FAILED: &str = "Failed";
+
 #[derive(Debug, PartialEq)]
 pub enum Says {
     Words(String),
+    /// The agent. Its dot in the sidebar and its pane say the rest.
+    Failed,
     /// The mode of an editor, and the word for it. It has the colour of the mode.
     Mode(Mode, &'static str),
-}
-
-/// How the work of an agent ended. That it works or waits, one sees in its pane.
-pub fn ended(agent: &Reported) -> Option<&'static str> {
-    match agent.status {
-        // Else, in a tab with several panes, nobody sees which one it was.
-        ProgramStatus::Done => Some("Done"),
-        ProgramStatus::Error => Some("Failed"),
-        ProgramStatus::Working | ProgramStatus::Blocked { .. } | ProgramStatus::Idle => None,
-    }
 }
 
 /// The same, as short as it can be.
@@ -268,6 +262,7 @@ pub fn view(
     let right: f32 = (says.iter())
         .map(|says| match says {
             Says::Words(words) => wide(words, numbers) + NEAR,
+            Says::Failed => wide(FAILED, numbers) + NEAR,
             Says::Mode(_, word) => wide(word, theme.medium) + NEAR,
         })
         .sum();
@@ -300,6 +295,7 @@ pub fn view(
     let words: Vec<El> = words.collect();
     let says = says.into_iter().map(|says| match says {
         Says::Words(words) => text(words).font(numbers).color(ink),
+        Says::Failed => (text(FAILED).font(numbers)).color(rgb(Mark::Error.color(theme))),
         Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
     });
     row()
