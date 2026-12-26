@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use kea_client::{
-    HiddenPane, Layout, PaneId, PaneStatus, ProgramStatus, ProjectId, QuestionId, Tab, TabId,
+    HiddenPane, Layout, PaneId, PaneStatus, ProgramStatus, ProjectId, Question, QuestionId, Tab,
+    TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -306,18 +307,16 @@ pub fn most<'a, 'b>(
 pub enum Waiting {
     Shown(On<TabId>, On<PaneId>),
     Hidden(On<PaneId>),
-    /// A program outside of Kea asks.
-    Nowhere,
 }
 
 /// The next one after this pane, in the order of the sidebar, also in what is folded. After the last one
-/// comes the first. With its question, if it asks one. `left`: the person saw this question and
-/// went away from it, so all others come before it.
+/// comes the first. With its question, if it asks one. `left`: the person went away from this
+/// one, so it is not the next one.
 pub fn next_waiting(
     machines: &[Machine],
     after: Option<On<PaneId>>,
     left: Option<On<QuestionId>>,
-) -> Option<(Waiting, Option<On<QuestionId>>)> {
+) -> Option<(Waiting, Option<On<Question>>)> {
     let mut all = Vec::new();
     let works: Vec<_> = works(machines).collect();
     let projects = works
@@ -343,27 +342,21 @@ pub fn next_waiting(
             agent.pane == pane.id && matches!(agent.reported.status, ProgramStatus::Blocked { .. })
         })
     };
-    let asks = |pane: Option<On<PaneId>>| question(machines, pane);
-    let own = after.and_then(|pane| asks(Some(pane)));
+    let own = after.and_then(|pane| question(machines, pane));
+    let own = own.map(|asked| asked.machine.on(asked.id.id));
     if own.is_some() && own != left {
         // Where the person is already.
         all.rotate_right(1);
     }
-    let waiting = all.into_iter().filter(|(pane, _)| waits(*pane));
-    let mut next: Vec<_> = waiting.map(|(pane, to)| (to, asks(Some(pane)))).collect();
-    next.extend(asks(None).map(|question| (Waiting::Nowhere, Some(question))));
-    let is_other = |(_, asks): &&(Waiting, Option<_>)| asks.is_none() || *asks != left;
-    next.iter().find(is_other).or(next.first()).copied()
+    let (pane, to) = all.into_iter().find(|(pane, _)| waits(*pane))?;
+    Some((to, question(machines, pane)))
 }
 
-/// The question that this pane asks first. `None`: one that no pane asks.
-pub fn question(machines: &[Machine], pane: Option<On<PaneId>>) -> Option<On<QuestionId>> {
-    let mut questions = works(machines).flat_map(|(at, _, work)| {
-        let questions = work.questions.iter();
-        questions.map(move |asked| (asked.pane.map(|pane| at.on(pane)), at.on(asked.id)))
-    });
-    let found = questions.find(|(of, _)| *of == pane);
-    found.map(|(_, question)| question)
+/// The question that this pane asks first.
+pub fn question(machines: &[Machine], pane: On<PaneId>) -> Option<On<Question>> {
+    let work = machines[pane.machine.0].server.now()?;
+    let asked = work.questions.iter().find(|asked| asked.pane == pane.id)?;
+    Some(pane.machine.on(*asked))
 }
 
 /// The name that the machine has in its network, without the network.
@@ -709,7 +702,6 @@ fn chevron(is_open: bool, theme: &Theme) -> El {
 mod tests {
     use super::*;
     use crate::window::tests::{hidden, machine, project, tab};
-    use kea_client::Question;
     use serde_json::json;
 
     fn status(pane: u64, status: serde_json::Value) -> PaneStatus {
@@ -828,22 +820,17 @@ mod tests {
     }
 
     #[test]
-    fn a_question_opens_where_the_person_is_and_one_that_they_left_comes_last() {
-        let asks = |id: u64, pane: Option<u64>| Question {
+    fn a_question_opens_where_the_person_is_and_not_the_one_that_they_left() {
+        let asks = |id: u64, pane: u64| Question {
             id: QuestionId(id),
-            pane: pane.map(PaneId),
+            pane: PaneId(pane),
             typed: false,
         };
         let blocked = |pane| status(pane, json!({ "state": "blocked", "kind": "question" }));
         let work = Work {
             projects: vec![project(1, "shop", vec![tab(10, &[1, 2, 3])])],
             statuses: vec![blocked(1), blocked(2)],
-            questions: vec![
-                asks(7, Some(2)),
-                asks(8, Some(1)),
-                asks(9, Some(1)),
-                asks(6, None),
-            ],
+            questions: vec![asks(7, 2), asks(8, 1), asks(9, 1)],
         };
         let machines = [machine("mac", work)];
         let on = |pane| HERE.on(PaneId(pane));
@@ -852,16 +839,15 @@ mod tests {
             let (to, asks) = super::next_waiting(&machines, Some(on(after)), left).unwrap();
             let pane = match to {
                 Waiting::Shown(_, pane) => pane.id.0,
-                Waiting::Hidden(_) | Waiting::Nowhere => 0,
+                Waiting::Hidden(pane) => pane.id.0,
             };
-            (pane, asks.unwrap().id.0)
+            (pane, asks.unwrap().id.id.0)
         };
-        // The first question of its own pane, then that of another one, and of a script at last.
+        // The first question of its own pane, then that of another one.
         assert_eq!(next(1, None), (1, 8));
         assert_eq!(next(1, left(8)), (2, 7));
         assert_eq!(next(2, left(7)), (1, 8));
         assert_eq!(next(3, None), (1, 8));
-        assert_eq!(question(&machines, None), left(6));
     }
 
     fn lost(machine: &Machine) -> Server {

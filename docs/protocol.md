@@ -824,7 +824,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
-- **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, optional, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
+- **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -901,7 +901,12 @@ The answer has `rows`, how many came; `output`, which writes them into an empty 
 
 **The client that used the pane last**, among those that gave a size. To use it is to attach, to type, or to change the size. A client that only looks never gives it. When the one that gave it goes, the one before it does. When the last one goes, the pane keeps its size. `pane.set-size` holds until a client uses the pane. All others get `stream.size`, and must draw a terminal that is not as large as theirs.
 
-#### Questions
+#| Field of `colours` | What |
+| --- | --- |
+| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
+| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
+
+### Questions
 
 The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. [`kea attach`](#what-passes-in-kea-attach) does so.
 
@@ -1062,11 +1067,11 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 A program puts rows into the picker of the window and gets the choice: `git branch | kea pick show --title "Which one?"`. [Decision 11](decisions/11-the-picker.md#rows-from-any-program) says why it is so.
 
-- **`pick.show`** asks and waits. `rows` is a text with one row on each line. When it begins with `{`, each line is JSON with the fields of a row below. A wrong line is refused by its number, and then nothing is asked. At most 100,000 rows in 3 MiB, and 32 questions at once.
+- **`pick.show`** asks for a program in a `pane`, and waits. `rows` is a text with one row on each line. When it begins with `{`, each line is JSON with the fields of a row below. A wrong line is refused by its number, and then nothing is asked. At most 100,000 rows in 3 MiB, and 32 questions at once.
 - **The answer** has `answer` (`row`, `words`, or `no`), `row` (its number, from 1), and `value`: that of the row, or the words.
 - **`pick.wait`** gives the answer to a question, also when it is there already. The server keeps the last 32 answers.
 - **`pick.question`** gives `title`, `own_words`, `previews` (some row has something to show), `recommended`, `total`, and some rows. **`pick.answer`** takes `question` and one of `row`, `words`, and `no`. A window uses both. **`pick.cancel`** takes a question back.
-- **A question ends** with its answer, with its pane, and with the server. One without a pane, or with `typed`, also ends with its command. `typed` counts only with a `pane`.
+- **A question ends** with its answer, with its pane, and with the server. With `typed`, it also ends with its command.
 - **A pane whose question waits** has the status `blocked` with the kind `question`, whatever its program says.
 - For the place beside the list, `pick.preview` gives the file of a row, and `pick.question` with `first` the text that came with it.
 
@@ -1078,14 +1083,8 @@ A program puts rows into the picker of the window and gets the choice: `git bran
 | `recommended` | It is chosen at the start |
 | `file`, `line` | Shown beside the list. In `pick.show`, a relative file starts at `base` |
 | `preview` | A text in the place of a file |
-| `icon` | The name of a file or folder that has the icon, such as `a.rs` or `src/` |
 
 In `pick.rows`, such a row has its number as `row`, and neither `value` nor `preview`.
-
-| Field of `colours` | What |
-| --- | --- |
-| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
-| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
 
 ### Events
 

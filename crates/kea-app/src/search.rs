@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::link::{Line, Wake, clean};
 use crate::machine::On;
-use crate::panel::{Answered, Choice, Edit, Reply, step};
+use crate::panel::{Choice, Edit, Reply, step};
 
 pub use view::has_preview;
 
@@ -411,7 +411,7 @@ impl Search {
             Some(words) => Reply::Words(words),
             None => Reply::Row(self.picked()?.row?),
         };
-        Some(Choice::Answer(Answered { question, reply }))
+        Some(Choice::Answer(question, reply))
     }
 
     fn chosen(&self, now: f64) -> Option<&PickRow> {
@@ -467,13 +467,8 @@ impl Search {
 
     /// Whether the rows have something to show beside the list.
     fn previews(&self) -> bool {
-        match self.question() {
-            Some(_) => self
-                .heading
-                .as_ref()
-                .is_some_and(|heading| heading.previews),
-            None => true,
-        }
+        let heading = self.heading.as_ref();
+        self.question().is_none() || heading.is_some_and(|heading| heading.previews)
     }
 
     fn wants_preview(&self, has_preview: bool) {

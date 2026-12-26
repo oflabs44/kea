@@ -950,17 +950,15 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
                 serde_json::from_value(value.clone()).ok().map(agents)
             }
-            (Kind::List(kind), Some(value)) if **kind == Kind::PickRow => {
+            (Kind::List(kind), Some(value))
+                if **kind == Kind::PickRow && command.name != "pick.question" =>
+            {
                 // The rows are the whole result, for another program. A notice says what is missing.
-                match serde_json::from_value(value.clone()) {
-                    // Its title and the rest come after them.
-                    Ok(rows) if command.name == "pick.question" => Some(asked(rows)),
-                    Ok(rows) => {
-                        *text += &picked(rows);
-                        return;
-                    }
-                    Err(_) => None,
+                if let Ok(rows) = serde_json::from_value(value.clone()) {
+                    *text += &picked(rows);
+                    return;
                 }
+                None
             }
             _ => None,
         };
@@ -1309,21 +1307,6 @@ fn picked(rows: Vec<PickRow>) -> String {
             }
             _ => format!("{file}\n"),
         }
-    };
-    rows.into_iter().map(line).collect()
-}
-
-/// The rows of a question, with their numbers.
-fn asked(rows: Vec<PickRow>) -> String {
-    let line = |row: PickRow| {
-        let detail = row
-            .detail
-            .map_or(String::new(), |detail| format!("  ({})", clean(&detail)));
-        format!(
-            "{}: {}{detail}\n",
-            row.row.unwrap_or_default(),
-            clean(&row.text)
-        )
     };
     rows.into_iter().map(line).collect()
 }

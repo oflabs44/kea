@@ -223,7 +223,7 @@ profile = "dev"
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
-| `git branch \| kea pick show --title "Which one?"` | A question to the person: rows in, their choice out. Any program or agent can ask. In the window: the leader and `a` |
+| `git branch \| kea pick show --title "Which one?"` | A question to the person: rows in, their choice out. Any program or agent in a pane can ask. In the window: the leader and `a` |
 | `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |

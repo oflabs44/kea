@@ -92,7 +92,7 @@ pub enum Choice {
     Open(On<PaneId>, char),
     Edit(Edit),
     /// To the program that asked.
-    Answer(Answered),
+    Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
     Folders(At),
     /// Looks into this folder: the panel stays, with this in its field.
@@ -115,12 +115,6 @@ pub struct Edit {
     pub column: Option<u64>,
     /// In a new pane, also when the tab has an editor.
     pub is_split: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Answered {
-    pub question: On<QuestionId>,
-    pub reply: Reply,
 }
 
 #[derive(Debug, Clone, PartialEq)]

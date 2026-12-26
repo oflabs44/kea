@@ -509,9 +509,6 @@ pub struct PickRow {
     /// Its place among them, from 1. The answer names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<u64>,
-    /// The name of a file or a folder that has the wanted icon, such as `a.rs` or `src/`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
     /// The one that the program would take.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,

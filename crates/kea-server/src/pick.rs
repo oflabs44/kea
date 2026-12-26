@@ -260,10 +260,7 @@ fn search(desk: &Desk, wanted: &Wanted) {
                     show.lines(turn, PickState::Runs, &list.files, lines);
                 })
                 .map(Found::Lines),
-                (None, _) => {
-                    let own = names::Own::of(&query.text);
-                    names::search(&list.files, &query.text, own, &stop).map(Found::Names)
-                }
+                (None, _) => names::search(&list.files, &query.text, &stop).map(Found::Names),
             };
             // Without it, a newer query waits already.
             if let Some(made) = made {
@@ -307,7 +304,7 @@ fn search_rows(desk: &Desk, wanted: &Wanted, rows: &[PickRow]) {
         let same = last.take().filter(|(before, _)| *before == turn);
         let found = match same {
             Some((_, found)) => Some(found),
-            None => names::search(rows, &query.text, None, &stop),
+            None => names::search(rows, &query.text, &stop),
         };
         if let Some(found) = found {
             let mut marks = names::Marks::of(&query.text);
@@ -466,8 +463,7 @@ fn size(row: &PickRow) -> usize {
         // Numbers.
         Some(Text::Bytes(file)) => file.len() * 4,
     };
-    let detail = [&row.detail, &row.icon].map(|text| text.as_ref().map_or(0, String::len));
-    let detail: usize = detail.iter().sum();
+    let detail = row.detail.as_ref().map_or(0, String::len);
     150 + file + (row.text.len() + detail) * 2 + row.marks.len() * 12
 }
 

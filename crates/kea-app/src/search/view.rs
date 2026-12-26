@@ -13,7 +13,7 @@ use super::{At, Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::files::{File, sign};
 use crate::layout::LINE;
-use crate::panel::{ABOVE, Answered, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
+use crate::panel::{ABOVE, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -267,7 +267,7 @@ impl Search {
             (None, None) => return None,
         };
         let question = self.question()?;
-        let opens = Choice::Answer(Answered { question, reply });
+        let opens = Choice::Answer(question, reply);
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let recommended = row.is_some_and(|row| row.recommended);
         let recommended = recommended.then(|| quiet("recommended".to_owned()).nowrap());
@@ -275,13 +275,9 @@ impl Search {
         let label = [Some(says.clone()), detail.clone()].into_iter().flatten();
         let label = label.chain(recommended.is_some().then(|| "recommended".to_owned()));
         // The words of all rows stand below each other.
-        let icon_of = |row: &PickRow| match (&row.icon, &row.file) {
-            (Some(name), _) => Some(sign(name)),
-            (None, Some(file)) => Some(sign(&written(file))),
-            (None, None) => None,
-        };
-        let has_icons = self.rows.iter().any(|row| icon_of(row).is_some());
-        let shown = row.and_then(icon_of).map(|shown| icon(shown, 16.0));
+        let has_icons = self.rows.iter().any(|row| row.file.is_some());
+        let file = row.and_then(|row| row.file.as_ref());
+        let shown = file.map(|file| icon(sign(&written(file)), 16.0));
         let whole = self::row()
             .key(format!("found-{at}"))
             .role("option")

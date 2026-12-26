@@ -31,9 +31,8 @@ pub struct QuestionId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
     pub id: QuestionId,
-    /// The one that asks. `None`: a program outside of Kea.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane: Option<PaneId>,
+    /// The one that asks.
+    pub pane: PaneId,
     /// The person typed the command that asks, so a window can show it at once when this pane has the keys there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub typed: bool,

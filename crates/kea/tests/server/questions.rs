@@ -22,13 +22,13 @@ fn asked() -> (Home, Server, Client, [String; 2]) {
     (home, server, window, [first, second])
 }
 
-/// `kea pick show` with these rows, which goes on.
+/// `kea pick show` with these rows in this pane, which goes on.
 struct Asks(std::process::Child);
 
 impl Asks {
-    fn new(home: &Home, rows: &str, args: &[&str]) -> Asks {
+    fn new(home: &Home, pane: &str, rows: &str, args: &[&str]) -> Asks {
         let mut kea: Command = home.command(env!("CARGO_BIN_EXE_kea"));
-        kea.args(["pick", "show"]).args(args);
+        kea.args(["pick", "show", "--pane", pane]).args(args);
         kea.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = kea.stderr(Stdio::piped()).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -67,12 +67,15 @@ fn answer(home: &Home, question: &Question, args: &[&str]) {
 
 #[test]
 fn a_choice_a_no_and_no_answer_end_in_their_own_ways() {
-    let (home, _server, mut window, _) = asked();
+    let (home, _server, mut window, [first, _]) = asked();
     // The value is as it was given, also when nobody could show it.
     let rows = "{\"text\": \"first\"}\n\n{\"text\": \"sec\\u001bond\", \"value\": \"a\\tb\", \"recommended\": true}\n";
-    let asks = Asks::new(&home, rows, &["--title", "Which\none?"]);
+    let asks = Asks::new(&home, &first, rows, &["--title", "Which\none?"]);
     let question = waiting(&mut window, 1)[0];
-    assert_eq!((question.pane, question.typed), (None, false));
+    assert_eq!(
+        (question.pane.0.to_string(), question.typed),
+        (first.clone(), false)
+    );
     let shown = home.call(&["pick", "question", &question.id.0.to_string()]);
     assert_eq!(shown["title"], "Which\none?");
     assert_eq!(
@@ -83,12 +86,12 @@ fn a_choice_a_no_and_no_answer_end_in_their_own_ways() {
     answer(&home, &question, &["--row", "2"]);
     assert_eq!(asks.ends(), (0, "a\tb\n".into(), String::new()));
 
-    let asks = Asks::new(&home, "a\nb\n", &["--own-words"]);
+    let asks = Asks::new(&home, &first, "a\nb\n", &["--own-words"]);
     let question = waiting(&mut window, 1)[0];
     answer(&home, &question, &["--words", "neither"]);
     assert_eq!(asks.ends(), (0, "neither\n".into(), String::new()));
 
-    let asks = Asks::new(&home, "a\nb\n", &["--json"]);
+    let asks = Asks::new(&home, &first, "a\nb\n", &["--json"]);
     let question = waiting(&mut window, 1)[0];
     let id = question.id.0.to_string();
     // It takes only its rows, and a wrong answer does not end it.
@@ -101,14 +104,18 @@ fn a_choice_a_no_and_no_answer_end_in_their_own_ways() {
     let out: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, out), (4, json!({ "answer": "no" })));
 
-    let asks = Asks::new(&home, "a\n", &["--timeout", "0.1"]);
+    let asks = Asks::new(&home, &first, "a\n", &["--timeout", "0.1"]);
     let (code, out, error) = asks.ends();
     assert_eq!((code, &*out), (124, ""), "{error}");
-    // Nothing else could ask for its answer, so it is gone.
-    waiting(&mut window, 0);
+    // Who asks in no pane is refused.
+    let (code, _, error) = home.fails(&["pick", "show"]);
+    assert_eq!(code, 2, "{error}");
     drop(window);
     eventually("no window is open", || {
-        Asks::new(&home, "a\n", &["--timeout", "0.1"]).ends().0 == 3
+        Asks::new(&home, &first, "a\n", &["--timeout", "0.1"])
+            .ends()
+            .0
+            == 3
     });
 }
 
@@ -116,7 +123,7 @@ fn a_choice_a_no_and_no_answer_end_in_their_own_ways() {
 fn a_question_outlives_its_command_and_ends_with_its_pane() {
     let (home, _server, mut window, [first, second]) = asked();
     let late = |pane: &str, rows: &str| {
-        let asks = Asks::new(&home, rows, &["--pane", pane, "--timeout", "0.1"]);
+        let asks = Asks::new(&home, pane, rows, &["--timeout", "0.1"]);
         let (code, _, error) = asks.ends();
         assert_eq!(code, 124, "{error}");
         error
@@ -160,28 +167,25 @@ fn a_question_outlives_its_command_and_ends_with_its_pane() {
 #[test]
 fn a_question_that_nobody_can_fetch_goes_with_its_command() {
     let (home, _server, mut window, [first, _]) = asked();
-    for args in [&["--typed"][..], &["--pane", &first, "--typed"]] {
-        let mut asks = Asks::new(&home, "a\n", args);
-        // It opens by itself only over its own pane.
-        assert_eq!(waiting(&mut window, 1)[0].typed, args.len() > 1);
-        asks.0.kill().unwrap();
-        asks.0.wait().unwrap();
-        waiting(&mut window, 0);
-    }
+    let mut asks = Asks::new(&home, &first, "a\n", &["--typed"]);
+    assert!(waiting(&mut window, 1)[0].typed);
+    asks.0.kill().unwrap();
+    asks.0.wait().unwrap();
+    waiting(&mut window, 0);
 }
 
 #[test]
 fn a_number_is_never_of_two_questions() {
     let (home, server, mut window, [first, _]) = asked();
-    let ask = ["--pane", &first, "--timeout", "0.1"];
-    Asks::new(&home, "a\n", &ask).ends();
+    let late = ["--timeout", "0.1"];
+    Asks::new(&home, &first, "a\n", &late).ends();
     let before = waiting(&mut window, 1)[0].id;
+    // The programs go on, and only the server is new.
     server.kill();
     let server = home.serve();
     let mut window = server.client();
     assert!(window.state().questions.is_empty());
-    Asks::new(&home, "a\n", &["--timeout", "0.1"]).ends();
-    let mut asks = Asks::new(&home, "a\n", &[]);
+    let mut asks = Asks::new(&home, &first, "a\n", &[]);
     assert!(waiting(&mut window, 1)[0].id > before);
     asks.0.kill().unwrap();
     asks.0.wait().unwrap();
@@ -189,7 +193,7 @@ fn a_number_is_never_of_two_questions() {
 
 #[test]
 fn a_wrong_row_is_named_by_its_line_and_nothing_is_asked() {
-    let (home, _server, mut window, _) = asked();
+    let (home, _server, mut window, [first, _]) = asked();
     let big = "x".repeat((3 << 20) + 1);
     let many = "x\n".repeat(100_001);
     for (rows, says) in [
@@ -202,7 +206,7 @@ fn a_wrong_row_is_named_by_its_line_and_nothing_is_asked() {
         (&big, "3 MiB"),
         (&many, "100000 rows"),
     ] {
-        let (code, _, error) = Asks::new(&home, rows, &[]).ends();
+        let (code, _, error) = Asks::new(&home, &first, rows, &[]).ends();
         assert_eq!(code, 1, "{error}");
         assert!(error.contains(says), "{error}");
     }
@@ -230,7 +234,7 @@ fn rows(window: &mut Client, number: u64, text: &str) -> Picked {
 /// The window has the rows in the order of the program, and finds them as it finds files.
 #[test]
 fn a_window_searches_in_the_rows_and_shows_what_they_have() {
-    let (home, _server, mut window, _) = asked();
+    let (home, _server, mut window, [first, _]) = asked();
     let text = home.path.join("notes");
     std::fs::write(&text, "one\ntwo\n").unwrap();
     let given = [
@@ -239,7 +243,7 @@ fn a_window_searches_in_the_rows_and_shows_what_they_have() {
         json!({ "text": "bee" }),
     ];
     let given: Vec<_> = given.iter().map(Value::to_string).collect();
-    let asks = Asks::new(&home, &given.join("\n"), &[]);
+    let asks = Asks::new(&home, &first, &given.join("\n"), &[]);
     let id = waiting(&mut window, 1)[0].id;
     let open = |source| Ask::OpenPick {
         source,

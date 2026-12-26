@@ -49,15 +49,7 @@ pub struct Asked {
 enum Is {
     Waiting(Arc<Asks>),
     /// The program can fetch it later, because its command can have ended before.
-    Answered(Reply),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Reply {
-    /// Its number, and its value.
-    Row(u64, String),
-    Words(String),
-    No,
+    Answered(Answered),
 }
 
 impl Model {
@@ -74,9 +66,7 @@ impl Model {
         let mut statuses = self.statuses.clone();
         // The first question of a pane is the last one here.
         for asked in self.waiting().collect::<Vec<_>>().into_iter().rev() {
-            let Some(pane) = asked.question.pane else {
-                continue;
-            };
+            let pane = asked.question.pane;
             let at = statuses.iter().position(|status| status.pane == pane);
             let reported = Reported {
                 status: Status::Blocked {
@@ -96,7 +86,7 @@ impl Model {
     /// A question goes with the program that asked.
     pub fn forget_questions(&mut self) {
         let mut questions = std::mem::take(&mut self.questions);
-        questions.retain(|asked| asked.question.pane.is_none_or(|pane| self.runs(pane)));
+        questions.retain(|asked| self.runs(asked.question.pane));
         self.questions = questions;
     }
 
@@ -112,11 +102,11 @@ impl Model {
         }
     }
 
-    fn reply(&self, id: QuestionId) -> Option<Result<Reply, Refusal>> {
-        match self.asked(id).map(|asked| &asked.is) {
-            Ok(Is::Waiting(_)) => None,
-            Ok(Is::Answered(reply)) => Some(Ok(reply.clone())),
-            Err(refusal) => Some(Err(refusal)),
+    /// `None`: it waits.
+    fn answered(&self, id: QuestionId) -> Result<Option<Answered>, Refusal> {
+        match &self.asked(id)?.is {
+            Is::Waiting(_) => Ok(None),
+            Is::Answered(answered) => Ok(Some(answered.clone())),
         }
     }
 
@@ -162,7 +152,6 @@ fn rows(text: &str, base: Option<&Text>) -> Result<Vec<PickRow>, Refusal> {
         row.marks = Vec::new();
         row.text = short(&row.text);
         row.detail = row.detail.as_deref().map(short);
-        row.icon = row.icon.as_deref().map(short);
         row.preview = row.preview.as_deref().map(preview::text);
         if let Some(file) = row.file.take() {
             let base = base.map_or_else(OsString::new, |base| base.clone().into());
@@ -185,15 +174,8 @@ fn short(text: &str) -> String {
     harmless(&text.chars().take(LONGEST_ROW).collect::<String>())
 }
 
-/// What becomes of a question when nobody waits for its answer any more.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stays {
-    /// The command of an agent ends after some minutes, and the person answers later.
-    WithPane,
-    WithCommand,
-}
-
-/// Ends a question with its command.
+/// Ends a question that a person typed with its command. That of an agent ends after some minutes, and the person
+/// answers later.
 struct Held(Arc<Core>, QuestionId);
 
 impl Drop for Held {
@@ -222,16 +204,12 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
             "no window of Kea is open, so nobody would see it",
         );
     }
-    // Without a pane, nobody could say that it has the keys.
-    let typed = args.typed == Some(true) && args.pane.is_some();
+    let typed = args.typed == Some(true);
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    let (id, stays) = core.act(|draft| {
+    let id = core.act(|draft| {
         let model = &mut draft.model;
-        let pane = args.pane.as_ref().map(|pane| model.resolve(pane));
-        let pane = pane.transpose()?;
-        if let Some(pane) = pane
-            && !model.runs(pane)
-        {
+        let pane = model.resolve(&args.pane)?;
+        if !model.runs(pane) {
             return refuse(Reason::NoSuchPane, "no program runs in this pane");
         }
         if model.waiting().count() >= MOST {
@@ -243,37 +221,34 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
             since: since.map_or(0, |since| since.as_secs()),
             is: Is::Waiting(Arc::new(asks)),
         });
-        let stays = match pane {
-            Some(_) if !typed => Stays::WithPane,
-            _ => Stays::WithCommand,
-        };
-        Ok((id, stays))
+        Ok(id)
     })?;
-    let _held = (stays == Stays::WithCommand).then(|| Held(core.clone(), id));
-    answer_to(&core, id, stays, args.timeout).await
+    let _held = typed.then(|| Held(core.clone(), id));
+    answer_to(&core, id, typed, args.timeout).await
 }
 
 async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Answered>, Refusal> {
     let id = match (args.question, args.pane) {
         (Some(id), _) => QuestionId(id),
         (None, Some(pane)) => core.look(|model| {
-            let pane = Some(model.resolve(&pane)?);
+            let pane = model.resolve(&pane)?;
             let mut asked = model.questions.iter().rev();
             let last = asked.find(|asked| asked.question.pane == pane);
             last.map(|asked| asked.question.id).ok_or_else(gone)
         })?,
         (None, None) => return refuse(Reason::InvalidParams, "`question` is missing"),
     };
-    answer_to(&core, id, Stays::WithPane, args.timeout).await
+    answer_to(&core, id, false, args.timeout).await
 }
 
+/// `typed`: the question ends with this command.
 async fn answer_to(
     core: &Core,
     id: QuestionId,
-    stays: Stays,
+    typed: bool,
     limit: Option<Time>,
 ) -> Result<Answer<Answered>, Refusal> {
-    let answered = core.until(|model| model.reply(id).is_some());
+    let answered = core.until(|model| !matches!(model.answered(id), Ok(None)));
     let is_late = match limit {
         Some(Time(limit)) => timeout(limit, answered).await.is_err(),
         None => {
@@ -282,9 +257,9 @@ async fn answer_to(
         }
     };
     if is_late {
-        let why = match stays {
-            Stays::WithCommand => "nobody answered in this time".to_owned(),
-            Stays::WithPane => format!(
+        let why = match typed {
+            true => "nobody answered in this time".to_owned(),
+            false => format!(
                 "nobody answered yet, and the question stays. 'kea pick wait {0}' waits for the answer again, and \
                  'kea pick cancel {0}' takes the question back",
                 id.0
@@ -292,39 +267,33 @@ async fn answer_to(
         };
         return refuse(Reason::TimeLimit, why);
     }
-    let reply = core
-        .look(|model| model.reply(id))
-        .unwrap_or_else(|| Err(gone()))?;
-    let (answer, row, value) = match reply {
-        Reply::Row(row, value) => (Said::Row, Some(row), Some(value)),
-        Reply::Words(words) => (Said::Words, None, Some(words)),
-        Reply::No => (Said::No, None, None),
-    };
-    Ok(Answered { answer, row, value }.into())
+    let answered = core.look(|model| model.answered(id))?;
+    Ok(answered.ok_or_else(gone)?.into())
 }
 
 fn answer(draft: &mut Draft, args: Give) -> Result<Nothing, Refusal> {
     let id = QuestionId(args.question);
     let asks = draft.model.asks(id)?;
     let wrong = |why| refuse(Reason::InvalidParams, why);
-    let reply = match (args.row, args.words, args.no == Some(true)) {
+    let (answer, value) = match (args.row, args.words, args.no == Some(true)) {
         (Some(row), None, false) => {
             let at = usize::try_from(row).ok().and_then(|row| row.checked_sub(1));
             let Some(found) = at.and_then(|at| asks.rows.get(at)) else {
                 return wrong("the question has no such `row`");
             };
-            Reply::Row(row, found.value.clone().unwrap_or_default())
+            (Said::Row, found.value.clone())
         }
         (None, Some(_), false) if !asks.own_words => {
             return wrong("this question takes only one of its rows");
         }
-        (None, Some(words), false) => Reply::Words(words),
-        (None, None, true) => Reply::No,
+        (None, Some(words), false) => (Said::Words, Some(words)),
+        (None, None, true) => (Said::No, None),
         _ => return wrong("give one of `row`, `words`, and `no`"),
     };
     let questions = &mut draft.model.questions;
     if let Some(asked) = questions.iter_mut().find(|asked| asked.question.id == id) {
-        asked.is = Is::Answered(reply);
+        let row = args.row;
+        asked.is = Is::Answered(Answered { answer, row, value });
     }
     let mut answered = questions
         .iter()
@@ -373,7 +342,7 @@ fn question(draft: &mut Draft, args: Look) -> Result<Shown, Refusal> {
 }
 
 /// What the person said.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said {
     Row,
     Words,
@@ -390,14 +359,14 @@ fields! {
     struct Show {
         /// The question above the rows, in one line or more
         title: Option<String>,
-        /// The rows, one on each line. Without it, the command line reads them from its standard input. When the first one begins with `{`, each line is JSON: `text`, and optional `detail` (quiet, at the right), `value` (printed in place of `text`), `recommended` (true: chosen at the start), `file` and `line` or a text as `preview` (shown beside the list), and `icon` (the name of a file that has it, such as `a.rs`). Such as `{"text": "main", "detail": "2 days old", "recommended": true}`
+        /// The rows, one on each line. Without it, the command line reads them from its standard input. When the first one begins with `{`, each line is JSON: `text`, and optional `detail` (quiet, at the right), `value` (printed in place of `text`), `recommended` (true: chosen at the start), and `file` and `line` or a text as `preview` (shown beside the list). Such as `{"text": "main", "detail": "2 days old", "recommended": true}`
         rows: Option<String>,
         /// The person can also answer in their own words. `--json` says whether they did
         own_words: Option<bool>,
         /// How long to wait at most, such as 90s or 5m. Without it, there is no limit
         timeout: Option<Time>,
-        /// The pane that asks. Without it, in a pane of Kea: that pane
-        pane: Option<PaneRef>,
+        /// The pane that asks
+        pane: PaneRef,
         /// Where a relative `file` starts. The command line gives its own folder
         base: Option<Text>,
         /// The person typed this command, so it opens at once when the pane has the keys, and ends with the command. The command line finds this out itself
@@ -413,6 +382,7 @@ fields! {
         pane: Option<PaneRef>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct Answered {
         /// `no`: the person does not want to answer
         answer: Said,
@@ -450,8 +420,8 @@ fields! {
     struct Shown {
         /// What stands above the rows
         title: String,
-        /// The pane that asks. Not there for a program outside of Kea
-        pane: Option<PaneId>,
+        /// The pane that asks
+        pane: PaneId,
         /// It takes an answer in own words too
         own_words: bool,
         /// Some row has a file or a text to show beside the list

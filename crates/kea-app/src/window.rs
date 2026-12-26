@@ -46,7 +46,7 @@ use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{self, Answered, Choice, Edit, Home, Lists, Panel, Reply};
+use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
@@ -1386,7 +1386,7 @@ impl Window {
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // It waits for nothing, so it is done above.
-                Choice::Theme(..) | Choice::Answer(_) => {}
+                Choice::Theme(..) | Choice::Answer(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
@@ -1725,9 +1725,8 @@ impl Window {
         let Some(On { machine, id: asked }) = self.opens.take() else {
             return false;
         };
-        let pane = asked.pane.map(|pane| machine.on(pane));
         let is_free = matches!(self.hears, Hears::Leader(_)) && self.is_in_front;
-        if !is_free || (pane.is_some() && pane != self.focus()) {
+        if !is_free || self.focus() != Some(machine.on(asked.pane)) {
             return false;
         }
         let there = &self.machines[machine.0];
@@ -1750,8 +1749,7 @@ impl Window {
         self.close_panel();
         // One that is gone needs no answer.
         if let Some(question) = question.filter(|question| self.waits_for(*question)) {
-            let reply = Reply::No;
-            self.reply(Answered { question, reply });
+            self.reply(question, Reply::No);
         }
     }
 
@@ -1760,10 +1758,10 @@ impl Window {
         work.is_some_and(|work| work.questions.iter().any(|asked| asked.id == question.id))
     }
 
-    fn reply(&mut self, answer: Answered) {
+    fn reply(&mut self, question: On<QuestionId>, reply: Reply) {
         self.left = None;
-        let On { machine, id } = answer.question;
-        let (name, reply) = match answer.reply {
+        let On { machine, id } = question;
+        let (name, reply) = match reply {
             Reply::Row(row) => ("row", json!(row)),
             Reply::Words(words) => ("words", json!(words)),
             Reply::No => ("no", json!(true)),
@@ -1773,12 +1771,9 @@ impl Window {
         drop(self.call("pick.answer", machine, self.focus(), Map::from_iter(args)));
     }
 
-    /// A question that waits for the person in the active pane, or of no pane. One that shows is no news.
+    /// A question that waits for the person in the active pane. One that shows is no news.
     fn says_question(&self) -> Option<String> {
-        let own = self
-            .focus()
-            .and_then(|pane| sidebar::question(&self.machines, Some(pane)));
-        own.or_else(|| sidebar::question(&self.machines, None))?;
+        sidebar::question(&self.machines, self.focus()?)?;
         if self
             .searches()
             .is_some_and(|search| search.question().is_some())
@@ -2007,11 +2002,11 @@ impl Window {
             }
             // It closes when the project is there.
             Choice::Project(..) => {}
-            Choice::Answer(answer) => {
+            Choice::Answer(question, reply) => {
                 // Without a connection the words would be lost, and the panel says why nothing happens.
-                if self.waits_for(answer.question) {
+                if self.waits_for(*question) {
                     self.close_panel();
-                    self.reply(answer.clone());
+                    self.reply(*question, reply.clone());
                 }
                 return;
             }
@@ -2300,13 +2295,8 @@ impl Window {
                 match to {
                     Waiting::Shown(tab, pane) => self.go(tab, Some(pane), tx),
                     Waiting::Hidden(pane) => self.bring_back(pane, tx),
-                    Waiting::Nowhere => {}
                 }
-                self.opens = asks.and_then(|asks| {
-                    let work = self.machines[asks.machine.0].server.now()?;
-                    let asked = work.questions.iter().find(|asked| asked.id == asks.id)?;
-                    Some(asks.machine.on(*asked))
-                });
+                self.opens = asks;
                 self.open_question(tx);
             }
             // The server knows what is selected and which agent is meant.
@@ -2961,14 +2951,7 @@ impl Window {
     /// What stands at the bottom of a pane.
     fn notice<'a>(&'a self, running: Option<&'a Running>, is_active: bool) -> Option<Cow<'a, str>> {
         let waits = self.order.says().filter(|_| is_active).map(Cow::from);
-        let waits = waits.or_else(|| running.and_then(|running| running.notice(is_active)));
-        // The footer says it, when there is one.
-        let has_footer = self.footer_height() > 0.0;
-        waits.or_else(|| {
-            self.says_question()
-                .filter(|_| is_active && !has_footer)
-                .map(Cow::from)
-        })
+        waits.or_else(|| running.and_then(|running| running.notice(is_active)))
     }
 
     /// What a pane needs to draw itself. `shows`: that of the window.
@@ -5271,17 +5254,17 @@ pub mod tests {
     }
 
     /// A window with the panes 1 and 2, where 2 has the keys, and these questions.
-    fn with_questions(fake: &mut Fake, questions: &[(u64, Option<u64>, bool)]) {
+    fn with_questions(fake: &mut Fake, questions: &[(u64, u64, bool)]) {
         let mut projects = shop(&[], &[]);
         projects[0].tabs[0].focus = Some(PaneId(2));
         let blocked = |pane: u64| {
             let status = json!({ "pane": pane, "state": "blocked", "kind": "question" });
             serde_json::from_value(status).unwrap()
         };
-        let panes = questions.iter().filter_map(|(_, pane, _)| *pane);
+        let panes = questions.iter().map(|(_, pane, _)| *pane);
         let questions = questions.iter().map(|(id, pane, typed)| Question {
             id: QuestionId(*id),
-            pane: pane.map(PaneId),
+            pane: PaneId(*pane),
             typed: *typed,
         });
         fake.server.send_replace(Server::Known(Arc::new(Work {
@@ -5303,7 +5286,7 @@ pub mod tests {
         let mut fake = Fake::empty();
         with_questions(&mut fake, &[]);
         // An agent asks in the pane that has the keys, and somebody typed a command in another one.
-        with_questions(&mut fake, &[(5, Some(2), false), (6, Some(1), true)]);
+        with_questions(&mut fake, &[(5, 2, false), (6, 1, true)]);
         assert_eq!(asked(&fake), None);
         // One that waited does not come up when the focus comes to its pane.
         fake.window.update(|s, _| s.choose(HERE.on(PaneId(1))));
@@ -5312,21 +5295,21 @@ pub mod tests {
         with_questions(&mut fake, &[]);
         fake.window.update(|s, _| s.choose(HERE.on(PaneId(2))));
         fake.window.state.is_in_front = false;
-        with_questions(&mut fake, &[(7, Some(2), true)]);
+        with_questions(&mut fake, &[(7, 2, true)]);
         assert_eq!(asked(&fake), None);
         fake.window.state.is_in_front = true;
         with_questions(&mut fake, &[]);
-        with_questions(&mut fake, &[(8, Some(2), true)]);
+        with_questions(&mut fake, &[(8, 2, true)]);
         assert_eq!(asked(&fake), Some(8));
         // The next one waits behind it.
-        with_questions(&mut fake, &[(8, Some(2), true), (9, Some(2), true)]);
+        with_questions(&mut fake, &[(8, 2, true), (9, 2, true)]);
         assert_eq!(asked(&fake), Some(8));
     }
 
     #[test]
     fn escape_says_no_and_a_click_beside_a_question_lets_it_wait() {
         let mut fake = Fake::empty();
-        with_questions(&mut fake, &[(5, Some(2), false), (6, Some(1), false)]);
+        with_questions(&mut fake, &[(5, 2, false), (6, 1, false)]);
         fake.called();
         fake.presses("^a");
         assert_eq!(asked(&fake), Some(5));
