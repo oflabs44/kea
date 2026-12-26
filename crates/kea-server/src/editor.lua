@@ -25,6 +25,10 @@ kept.copied = kept.copied or {}
 kept.paused = kept.paused or {}
 local M = {}
 _G.kea_editor = M
+-- Not in the middle of a setup that waits, such as for a download.
+if vim.v.vim_did_enter == 1 and _G.kea_setup_ran then
+  _G.kea_setup_ran()
+end
 
 -- Runs `f`, and raises its error as the message alone. From Kea v1 (`src/editor.lua`).
 local function plainly(f, ...)
@@ -370,6 +374,20 @@ local function go_to_place(line, column)
   vim.cmd('normal! zvzz')
 end
 
+-- `:edit`, where an error in an autocommand of the setup, or in Neovim's own memory of other files, is said and the
+-- file opens all the same, as when somebody types it. Without `emsg_silent`, the first one would stop it in the middle.
+local function edit(file)
+  vim.v.errmsg = ''
+  plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { silent = false, emsg_silent = true } })
+  local why = vim.v.errmsg
+  if api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
+    error(why, 0)
+  end
+  if why ~= '' then
+    api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+  end
+end
+
 -- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
 -- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
 function M.open(pane, file, line, own_folder, column)
@@ -401,7 +419,7 @@ function M.open(pane, file, line, own_folder, column)
     if buf and is_unsaved(buf) then
       api.nvim_win_set_buf(0, buf)
     else
-      plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+      edit(file)
       vim.w[win].kea_swap = vim.w[win].kea_swap or other_swap()
     end
     buf = api.nvim_get_current_buf()
@@ -1684,8 +1702,8 @@ function M.restarts()
       error('a program still runs in a terminal of this editor', 0)
     end
   end
-  -- The rest of what somebody types would do something else in the next one.
-  if vim.fn.mode(1) ~= 'n' then
+  -- The rest of what somebody types would do something else in the next one. Keys can wait here while a command runs.
+  if vim.fn.mode(1) ~= 'n' or vim.fn.getchar(1) ~= 0 then
     error('somebody is in the middle of typing or of a selection in this editor', 0)
   end
   local texts = {}

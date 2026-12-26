@@ -26,7 +26,7 @@ use kea_protocol::state::{
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
 use tokio::net::UnixStream;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -530,6 +530,8 @@ pub struct Editor {
     hidden: Arc<Mutex<(u16, u16)>>,
     /// Until its panes are open: where the one before it was.
     places: Arc<Mutex<Places>>,
+    /// Whoever has it gives Neovim input, or lets it end. So no input goes to one that ends.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Where a Neovim was when it left, for the next one.
@@ -542,11 +544,33 @@ pub struct Places {
 }
 
 /// What a Neovim leaves for the one that starts in its place.
-#[derive(Default)]
 pub struct Left {
     sizes: BTreeMap<PaneId, (u16, u16)>,
-    hidden: Option<(u16, u16)>,
+    hidden: (u16, u16),
     places: Places,
+    /// What somebody types meanwhile is in it.
+    queue: Arc<Queue>,
+}
+
+impl Default for Left {
+    fn default() -> Left {
+        let queue = Queue {
+            waiting: Mutex::new(Waiting::Open(VecDeque::new())),
+            more: Notify::new(),
+        };
+        Left {
+            sizes: BTreeMap::new(),
+            hidden: HIDDEN,
+            places: Places::default(),
+            queue: Arc::new(queue),
+        }
+    }
+}
+
+impl Left {
+    pub fn takes_no_more(&self) {
+        *lock(&self.queue.waiting) = Waiting::Over;
+    }
 }
 
 /// Whether a Neovim can restart.
@@ -566,26 +590,22 @@ pub struct Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);
-        *lock(&self.editor.queue.waiting) = Waiting::Over;
         // Whoever waits for it looks again, and finds what became of it.
         self.editor.stage.send_replace(Stage::Connecting);
     }
 }
 
 pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left) -> Kept {
-    let queue = Queue {
-        waiting: Mutex::new(Waiting::Open(VecDeque::new())),
-        more: Notify::new(),
-    };
     let editor = Editor {
         core,
         worker,
         program,
         stage: Arc::new(watch::Sender::new(Stage::Connecting)),
-        queue: Arc::new(queue),
+        queue: left.queue,
         sizes: Arc::new(Mutex::new(left.sizes)),
-        hidden: Arc::new(Mutex::new(left.hidden.unwrap_or(HIDDEN))),
+        hidden: Arc::new(Mutex::new(left.hidden)),
         places: Arc::new(Mutex::new(left.places)),
+        turn: Arc::default(),
     };
     let tasks = [
         tokio::spawn(editor.clone().stay_connected()),
@@ -1160,11 +1180,12 @@ impl Editor {
                 }
                 let left = Left {
                     sizes: sizes(self).clone(),
-                    hidden: Some(*lock(&self.hidden)),
+                    hidden: *lock(&self.hidden),
                     places: Places {
                         views,
                         current: current.as_u64().map(PaneId),
                     },
+                    queue: self.queue.clone(),
                 };
                 Ok(Restarts::Can(at, left))
             }
@@ -1188,18 +1209,32 @@ impl Editor {
     }
 
     /// Lets it end by itself. It looks once more, and nothing comes between that and its end. After an error it stays. One
-    /// that has begun to end and hangs is for the caller to kill: nothing is lost with it.
-    pub async fn leave(&self) -> Result<(), Refusal> {
+    /// that has begun to end and hangs is for the caller to kill: nothing is lost with it. While the caller keeps what
+    /// this gives, input waits for the next one.
+    pub async fn leave(&self) -> Result<OwnedMutexGuard<()>, Refusal> {
+        let turn = self.turn.clone().lock_owned().await;
         let nvim = self.free().await?;
         match nvim
             .ask_now("nvim_exec_lua", nvim::lua("end_for_next", vec![]))
             .await
         {
-            Err(Trouble::Gone) => Ok(()),
-            Err(Trouble::Waits | Trouble::Silent) if nvim.is_leaving() => Ok(()),
+            Err(Trouble::Gone | Trouble::Waits | Trouble::Silent) if nvim.is_leaving() => Ok(turn),
             Err(trouble) => refused(trouble),
             Ok(_) => makes_no_sense(),
         }
+    }
+
+    /// It stays after all. What it said meanwhile did not count.
+    pub fn stays(&self) {
+        let stage = self.stage.borrow().clone();
+        if let Stage::Ready(nvim) = stage {
+            self.learn(&nvim);
+        }
+    }
+
+    /// No Neovim takes its input any more.
+    pub fn takes_no_more(&self) {
+        *lock(&self.queue.waiting) = Waiting::Over;
     }
 
     /// It has never shown a file, such as when its setup hangs. So it ends without a word.
@@ -1307,6 +1342,11 @@ impl Editor {
         let mut last = None;
         loop {
             let typing = self.next(last.as_ref()).await;
+            let Ok(turn) = self.turn.try_lock() else {
+                self.queue.put_back(typing);
+                drop(self.turn.lock().await);
+                continue;
+            };
             let typist = typing.typist().cloned();
             let needs_focus = typing.needs_focus();
             let Typing {
@@ -1320,9 +1360,11 @@ impl Editor {
                 typed => {
                     self.changes_hands(typist.as_ref()).await;
                     let from = last.as_ref().map(|last| last.pane);
+                    // One who typed it to the Neovim before this one saw no question of this one.
                     let sees_questions = typist.as_ref().is_some_and(|typist| {
-                        self.connected()
-                            .is_some_and(|nvim| nvim.draws_questions(typist))
+                        self.connected().is_some_and(|nvim| {
+                            nvim.draws_questions(typist) || !nvim.has_client(typist)
+                        })
                     });
                     self.type_one(&mut feed, pane, typed, from, sees_questions)
                         .await
@@ -1340,6 +1382,7 @@ impl Editor {
                 }
                 Reply::Nobody => {}
             }
+            drop(turn);
             if let Some(nvim) = self.connected() {
                 nvim.look_again();
             }
@@ -1867,7 +1910,6 @@ async fn resize_screen(nvim: &Nvim, (cols, rows): (u16, u16)) -> Result<(), Trou
     nvim.send_soon("nvim_ui_try_resize", size).await.map(drop)
 }
 
-/// The window that a pane shows, as `editor.lua` tells it.
 /// Buffers with text that is not saved, each with its file.
 fn texts_of(said: &Value) -> Option<Vec<(u64, String)>> {
     let texts = said.as_array()?.iter().map(|one| {
@@ -1879,6 +1921,7 @@ fn texts_of(said: &Value) -> Option<Vec<(u64, String)>> {
     texts.collect()
 }
 
+/// The window that a pane shows, as `editor.lua` tells it.
 struct Shown {
     pane: PaneId,
     window: u64,

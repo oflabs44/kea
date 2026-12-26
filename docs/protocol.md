@@ -650,6 +650,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 - **Neovim looks once more itself,** in the same step in which it ends. One that began to end and hangs is killed after 10 seconds. So is one at once that never showed a file, because its setup hangs: it has nothing to lose.
 - **The Neovim keeps its ID** as a `program`, and its panes their numbers. A stream of an editor pane ends with the reason `restarting`: attach again, and the answer comes when there is a picture.
 - **Two at the same time** are one restart for each Neovim.
+- **What somebody types while it ends** waits in the server, and goes to the next one. Keys that the old one has and did not run yet refuse the restart.
+- **When its worker goes away and the Neovim still runs,** no second one starts beside it. The panes are `lost`, and a command says how to save the text.
 - **A server that dies in the middle** leaves the state on the disk, and the next one goes on. The panes then come back at their lines, but not at the same scroll position.
 
 **`editor.read`** gives the lines `first` to `last` of a pane, or of a `file` that some Neovim has loaded, also without a pane: `text`, `file`, `unsaved`, `first`, `last`, `lines`, and `cut`. A file that no editor has is refused with `no_editor`: all of it is on the disk.
