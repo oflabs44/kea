@@ -29,7 +29,10 @@ fn with_node(home: Home) -> Home {
     let private = Command::new("chmod").arg("700").arg(&state).status();
     assert!(private.unwrap().success());
     let own = kea_server::node_of(&state).unwrap();
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    let around = own.parent().unwrap();
+    fs::create_dir_all(around).unwrap();
+    let private = Command::new("chmod").arg("700").arg(around).status();
+    assert!(private.unwrap().success());
     symlink(node().join("bin/node"), own).unwrap();
     home
 }
@@ -691,6 +694,22 @@ fn a_plugin_waits_for_node_and_says_so_and_the_rest_goes_on() {
     let home = with_node(home);
     home.call(&["plugin", "load", "tool"]);
     assert_eq!(home.call(&["tool", "run"])["text"], "x");
+
+    // Another user could have put a Node there.
+    let around = home.path.join("state/kea_node");
+    let refused = || {
+        let why = home.fails(&["plugin", "load", "tool"]).2;
+        assert!(why.contains("only you can open"), "{why}");
+    };
+    let elsewhere = home.path.join("elsewhere");
+    fs::rename(&around, &elsewhere).unwrap();
+    symlink(&elsewhere, &around).unwrap();
+    refused();
+    fs::remove_file(&around).unwrap();
+    fs::rename(&elsewhere, &around).unwrap();
+    let open = Command::new("chmod").arg("777").arg(around).status();
+    assert!(open.unwrap().success());
+    refused();
 }
 
 #[test]

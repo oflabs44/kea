@@ -4,9 +4,8 @@
 //! `curl` and `tar` of the system do the work. The checksum is Kea's own, so nothing depends on what they are.
 
 use std::env::consts::{ARCH, OS};
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
@@ -91,7 +90,7 @@ impl Pin<'_> {
     }
 }
 
-/// Puts the program at `node`, which is [`Pin::path`]. It blocks for as long as the network needs.
+/// Puts the program at `node`, which is [`Pin::path`], in a folder that is there. It blocks for as long as the network needs.
 pub fn get(pin: &Pin, node: &Path, env: &Environment) -> Result<(), String> {
     let around = node.parent().expect("`Pin::path` made it");
     let got = in_turn(pin, node, around, env);
@@ -110,7 +109,6 @@ fn in_turn(pin: &Pin, node: &Path, around: &Path, env: &Environment) -> Result<(
     };
     let new = around.join("new");
     let begin = || {
-        (DirBuilder::new().recursive(true).mode(0o700)).create(around)?;
         // The system gives it back also when this server is killed.
         let alone = File::create(around.join("lock"))?;
         alone.lock()?;
@@ -269,6 +267,7 @@ mod tests {
             let made = folder.join("node-v3.10.0-test/bin");
             fs::create_dir_all(&made).unwrap();
             fs::create_dir_all(folder.join("bin")).unwrap();
+            fs::create_dir(folder.join(FOLDER)).unwrap();
             fs::write(made.join("node"), "the real one").unwrap();
             fs::set_permissions(made.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
             let mut tar = Command::new("tar");

@@ -620,6 +620,10 @@ async fn in_time<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, 
 async fn node(core: &Arc<Core>) -> Result<PathBuf, String> {
     let pin = Pin::here()?;
     let path = pin.path(&core.starter.folder);
+    // Also when Node is there: nobody else may have put it there.
+    let around = path.parent().expect("`Pin::path` made it").to_owned();
+    let private = aside(move || crate::private_folder(&around)).await;
+    private.map_err(|e| format!("cannot use the folder of Node: {e}"))?;
     let real = |path: &Path| {
         let path = path.to_owned();
         aside(move || fs::canonicalize(path))
