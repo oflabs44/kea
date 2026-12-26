@@ -2,6 +2,7 @@
 //! focus.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -38,6 +39,7 @@ use crate::editor::card::Heard;
 use crate::editor::command;
 use crate::editor::markdown;
 use crate::editor::stream::{self, Asks};
+use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
@@ -71,8 +73,6 @@ const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
 const NEEDS_PANE: &str = "This command needs a pane, and no pane has the keys.";
-/// How long the status bar says what no pane can say.
-const SAYS: f64 = 8.0;
 /// Above and below what stands at the bottom of a pane.
 const NOTICE: f32 = 9.0;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
@@ -125,8 +125,8 @@ pub struct Window {
     pub page: Option<Page>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
-    /// The same while no pane has the keys, for the status bar, and since when it stands there.
-    said: Option<(String, f64)>,
+    /// The same while no pane has the keys, in a box like the notes of a pane.
+    said: RefCell<Said>,
     pub hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
     pub sought: String,
@@ -473,15 +473,11 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.complain(&clean(&why), now);
         is_new = true;
     }
-    if let Some((_, since)) = s.said {
-        match since + SAYS {
-            until if now < until => tx.wake_at_key(SAID, until),
-            _ => {
-                s.said = None;
-                s.resize();
-                is_new = true;
-            }
-        }
+    let has_hints = s.has_hints();
+    let (closed, until) = s.said.get_mut().look(has_hints, now);
+    is_new |= closed;
+    if let Some(until) = until {
+        tx.wake_at_key(SAID, until);
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
         s.colours.take(colours);
@@ -539,7 +535,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     let ending = s.ending();
     for terminal in &mut s.running {
         is_new |= terminal.take(&s.theme, now);
-        let (changed, next) = terminal.wait(ending.contains(&terminal.id), now);
+        let (changed, next) = terminal.wait(ending.contains(&terminal.id), has_hints, now);
         is_new |= changed;
         if let Some(next) = next {
             tx.wake_at(next);
@@ -739,6 +735,9 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Name(_) | Hears::Comment(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
+    let mut said = s.said.borrow_mut();
+    let said = said.view(None, (w, area.h), None, theme);
+    let said = said.filter(|_| !s.has_hints());
     let window = el()
         .w_full()
         .h_full()
@@ -781,6 +780,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         return window
             .child(at(area).child(page))
             .children(handle)
+            .children(said)
             .children(over);
     }
     let Some(layout) = s.layout() else {
@@ -788,13 +788,17 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let several = s.machines.len() > 1;
             let name = several.then(|| &s.machines[machine.0].name[..]);
             let start = choice::start(machine, name, over.is_none(), (area.w, area.h), theme);
-            return window.child(at(area).child(start)).children(over);
+            return window
+                .child(at(area).child(start))
+                .children(said)
+                .children(over);
         }
         let says = s
             .says()
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
             .child(at(area).px(24.0).center().children(says))
+            .children(said)
             .children(over);
     };
     let places = s.zoomed(place(&layout, area), area);
@@ -833,6 +837,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(grabs)
         .child(at(area).clip_x().clip_y().children(floats))
         .children(cards)
+        .children(said)
         .children(over)
 }
 
@@ -949,7 +954,7 @@ impl Window {
             paths,
             page: None,
             failed: mpsc::channel(),
-            said: None,
+            said: RefCell::default(),
             machines,
             others,
             theme: Theme::new(&settings.now, colours.now.clone()),
@@ -1125,11 +1130,8 @@ impl Window {
         }
     }
 
-    /// What went wrong just now and no pane can say, or what is wrong with a file of the person.
+    /// What is wrong with a file of the person.
     fn trouble(&self) -> Option<String> {
-        if let Some((says, _)) = &self.said {
-            return Some(says.clone());
-        }
         let settings = || {
             let wrong = self.settings.trouble("settings");
             let has_more = wrong.is_some() || self.settings.now.has_machines();
@@ -1703,7 +1705,7 @@ impl Window {
         }
     }
 
-    /// Says in the active pane what went wrong, or in the status bar when none can.
+    /// Says in the active pane what went wrong, or in the corner of the window when none can.
     pub fn complain(&mut self, why: &str, now: f64) {
         if self.asks()
             && let Some(empty) = &mut self.empty
@@ -1712,8 +1714,7 @@ impl Window {
         } else if let Some(terminal) = self.focused() {
             terminal.trouble()(why.to_owned());
         } else {
-            self.said = Some((why.to_owned(), now));
-            self.resize();
+            self.said.get_mut().tell(why.to_owned(), now);
         }
     }
 
@@ -2285,6 +2286,11 @@ impl Window {
         cards
     }
 
+    /// Whether the key hints show. They have the corner of the notes, which give way meanwhile.
+    fn has_hints(&self) -> bool {
+        matches!(self.hears, Hears::Leader(Leader::Waits(_))) || !self.editor_hints().is_empty()
+    }
+
     /// What can follow a half-typed command in the pane that has the keys.
     fn editor_hints(&self) -> Vec<Hint> {
         let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
@@ -2373,10 +2379,21 @@ impl Window {
         }
     }
 
-    pub fn hover_notes(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
+    /// `pane`: the one with the notes, or `None` for those of the window.
+    pub fn hover_notes(&mut self, pane: Option<On<PaneId>>, is_there: bool, tx: &mut Tx) {
         let now = tx.clock();
-        if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.hover_notes(is_there, now);
+        match pane.map(|pane| self.what(pane)) {
+            Some(Some(What::Editor(editor))) => editor.hover_notes(is_there, now),
+            Some(_) => {}
+            None => self.said.get_mut().hover(is_there, now),
+        }
+    }
+
+    /// Those of a pane open as a list, and the window has no more than its box shows.
+    pub fn press_notes(&mut self, pane: Option<On<PaneId>>, tx: &mut Tx) {
+        match pane {
+            Some(pane) => self.show_messages(pane, tx),
+            None => self.said.get_mut().close(),
         }
     }
 
@@ -2635,11 +2652,16 @@ impl Window {
                     drop(self.call(name, pane.machine, focus, args));
                 }
             }
-            Action::Colours => {
-                if let Some(pane) = focus {
+            // To choose it is the yes. Without an editor here, the pane says why not.
+            Action::Colours => match focus.map(|pane| (pane, self.what(pane))) {
+                Some((pane, Some(What::Editor(_)))) => {
+                    self.take_offer(pane, Offer::Colours(0), tx);
+                }
+                Some((pane, _)) => {
                     drop(self.call("editor.colours", pane.machine, focus, about(pane.id)));
                 }
-            }
+                None => {}
+            },
             Action::Copy => self.copy(tx),
             Action::Messages => {
                 if let Some(pane) = focus {
@@ -3325,7 +3347,7 @@ impl Window {
             Some(_) => theme.font.line_height + 2.0 * NOTICE + layout::LINE,
             None => 0.0,
         };
-        let notes = terminal.and_then(|running| {
+        let notes = terminal.filter(|_| !self.has_hints()).and_then(|running| {
             let What::Editor(editor) = &running.what else {
                 return None;
             };
@@ -5044,7 +5066,7 @@ pub mod tests {
     }
 
     #[test]
-    fn without_a_pane_the_status_bar_says_for_a_while_why_a_command_failed() {
+    fn without_a_pane_the_window_says_for_a_while_why_a_command_failed() {
         let mut fake = Fake::empty();
         fake.has(vec![project(1, "shop", Vec::new())]);
         let file =
@@ -5054,14 +5076,16 @@ pub mod tests {
         fake.window.state.machines[0].link.commands = commands;
         fake.frame();
         for (key, says) in [("^r", NEEDS_PANE), ("^c", "No such program")] {
-            assert_eq!(fake.window.state.trouble(), None);
+            assert_eq!(fake.window.state.said.borrow().first(), None);
             fake.presses(key);
             fake.refuses();
             assert_eq!(fake.window.state.focus(), None);
-            assert_eq!(fake.window.state.trouble().as_deref(), Some(says));
-            fake.waits_for(SAYS + 0.1);
+            assert_eq!(fake.window.state.said.borrow().first(), Some(says));
+            // The status bar is for what is wrong with a file.
+            assert_eq!(fake.window.state.trouble(), None);
+            fake.waits_for(10.1);
+            assert_eq!(fake.window.state.said.borrow().first(), None);
         }
-        assert_eq!(fake.window.state.trouble(), None);
     }
 
     #[test]

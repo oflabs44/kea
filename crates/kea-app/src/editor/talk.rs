@@ -1,13 +1,15 @@
-//! What Neovim says and asks, as Kea draws it: notes in a strip at the bottom of the pane, and one form for every question. The form
-//! has the lines of the panel (`panel.rs`), so that all of them look the same.
+//! What Neovim says and asks, as Kea draws it: notes in a box in the bottom right corner of the pane, and one form for every
+//! question. The form has the lines of the panel (`panel.rs`), so that all of them look the same. The window has such a box
+//! too, for what no pane can say.
 
 use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question};
 use rune::text::measure;
 use rune::{Cursor, El, Tx, col, el, row, text};
 
+use super::card::EDGE;
 use super::gutter;
 use super::look::{Look, Mark};
-use crate::draw::{floating, rgb};
+use crate::draw::{AROUND, floating, rgb};
 use crate::layout::{LINE, TITLE};
 use crate::machine::On;
 use crate::order::Did;
@@ -188,7 +190,7 @@ impl Asked {
     }
 }
 
-/// How long the strip stays after its last note, in seconds.
+/// How long the box stays after its last note, in seconds.
 fn stays(level: Level) -> f64 {
     match level {
         Level::Progress => 0.0,
@@ -200,10 +202,10 @@ fn stays(level: Level) -> f64 {
 /// So long after the mouse left it, or after what covered it went.
 const AFTER: f64 = 2.0;
 
-/// The notes of a pane are one strip, so that nothing moves when one of them gets old. `Closed` becomes `Open` with a new
-/// note, `Open` becomes `Held` under the mouse, and its time closes it.
+/// The notes of a pane are rows of one box, so that nothing moves when one of them gets old. `Closed` becomes `Open` with
+/// a new note, `Open` becomes `Held` under the mouse, and its time closes it.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum Strip {
+enum Stay {
     #[default]
     Closed,
     /// It has the notes from this number on.
@@ -216,7 +218,7 @@ enum Strip {
     },
 }
 
-/// Where in the pane the strip stands. It goes to the other end only when it would cover the line with the cursor.
+/// Where at the right of the pane the box stands. It goes to the other end only when it would cover the line with the cursor.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum End {
     #[default]
@@ -227,7 +229,7 @@ enum End {
 #[derive(Default)]
 pub struct Said {
     notes: Notes,
-    strip: Strip,
+    stay: Stay,
     end: End,
 }
 
@@ -236,8 +238,10 @@ const MOST_LINES: usize = 3;
 /// The place of a sign. With the room after it, the words begin under the name in the title.
 const SIGN: f32 = 20.0;
 const GAP: f32 = 8.0;
-/// Words with less room than this have the rest of their note below them, and not at the right.
-const NARROW: f32 = 160.0;
+/// Above what stands below the words.
+const ABOVE: f32 = 6.0;
+/// The box is as wide as its words, up to this.
+const WIDE: f32 = 420.0;
 
 impl Said {
     pub fn take(&mut self, notes: Notes, now: f64) {
@@ -246,15 +250,15 @@ impl Said {
         if let Some(from) = new.first().map(|note| note.number) {
             let last = new.iter().map(|note| now + stays(note.level));
             let last = last.fold(0.0, f64::max);
-            self.strip = match self.strip {
-                Strip::Closed => {
+            self.stay = match self.stay {
+                Stay::Closed => {
                     self.end = End::Bottom;
-                    Strip::Open {
+                    Stay::Open {
                         first: from,
                         until: last,
                     }
                 }
-                Strip::Open { first, until } => Strip::Open {
+                Stay::Open { first, until } => Stay::Open {
                     first,
                     until: until.max(last),
                 },
@@ -263,9 +267,23 @@ impl Said {
         }
         // The list of messages is open now, and has them all.
         if notes.0.iter().all(|note| note.level == Level::Progress) {
-            self.strip = Strip::Closed;
+            self.stay = Stay::Closed;
         }
         self.notes = notes;
+    }
+
+    /// What the window says when no pane can. It takes the place of the one before.
+    pub fn tell(&mut self, text: String, now: f64) {
+        let number = self.notes.0.last().map_or(1, |note| note.number + 1);
+        self.close();
+        let note = Note {
+            number,
+            level: Level::Error,
+            text,
+            times: 1,
+            offer: None,
+        };
+        self.take(Notes(vec![note]), now);
     }
 
     /// What a language server does now.
@@ -277,38 +295,38 @@ impl Said {
 
     /// Whether it closed, and when it does. `is_covered`: something else is open in the pane, and one does not see it.
     pub fn look(&mut self, is_covered: bool, now: f64) -> (bool, Option<f64>) {
-        let Strip::Open { first, until } = self.strip else {
+        let Stay::Open { first, until } = self.stay else {
             return (false, None);
         };
         if is_covered {
             let until = until.max(now + AFTER);
-            self.strip = Strip::Open { first, until };
+            self.stay = Stay::Open { first, until };
             return (false, None);
         }
         if now >= until {
-            self.strip = Strip::Closed;
+            self.stay = Stay::Closed;
             return (true, None);
         }
         (false, Some(until))
     }
 
     pub fn close(&mut self) {
-        self.strip = Strip::Closed;
+        self.stay = Stay::Closed;
     }
 
     pub fn hover(&mut self, is_there: bool, now: f64) {
-        self.strip = match self.strip {
-            Strip::Open { first, .. } if is_there => Strip::Held { first },
-            Strip::Held { first } if !is_there => Strip::Open {
+        self.stay = match self.stay {
+            Stay::Open { first, .. } if is_there => Stay::Held { first },
+            Stay::Held { first } if !is_there => Stay::Open {
                 first,
                 until: now + AFTER,
             },
-            strip => strip,
+            stay => stay,
         };
     }
 
     fn shown(&self) -> Option<(Vec<&Note>, u64)> {
-        let (Strip::Open { first, .. } | Strip::Held { first }) = self.strip else {
+        let (Stay::Open { first, .. } | Stay::Held { first }) = self.stay else {
             return None;
         };
         let notes = self.notes.0.iter().filter(|note| note.number >= first);
@@ -318,56 +336,74 @@ impl Said {
         Some((notes, missed))
     }
 
-    /// In a pane of this width, whose title and text have this height together. `line`: the top and the bottom of the
-    /// line with the cursor.
+    #[cfg(test)]
+    pub fn first(&self) -> Option<&str> {
+        self.shown().map(|(notes, _)| &notes[0].text[..])
+    }
+
+    /// In a pane whose title and text have this size together, or in the window when there is no `id`. `line`: the top
+    /// and the bottom of the line with the cursor.
     pub fn view(
         &mut self,
-        id: On<PaneId>,
+        id: Option<On<PaneId>>,
         (width, height): (f32, f32),
         line: Option<(f32, f32)>,
         theme: &Theme,
     ) -> Option<El> {
         let (mut notes, mut missed) = self.shown()?;
         let has_signs = notes.iter().any(|note| sign(note.level, theme).is_some());
+        let around = 2.0 * (LINE + PAD) + if has_signs { SIGN + GAP } else { 0.0 };
+        let widest = WIDE.min(width - 2.0 * EDGE).floor();
         // With half of the text at most, one end is always free for the line with the cursor.
-        let most = (height - TITLE) / 2.0;
-        let (rows, tall) = loop {
+        let most = (height - TITLE) / 2.0 - EDGE;
+        let (rows, wide, tall) = loop {
             let last = notes.len() - 1;
-            let rows = notes.iter().enumerate().map(|(at, note)| {
+            let besides = notes.iter().enumerate().map(|(at, note)| {
                 let missed = if at == last { missed } else { 0 };
-                one(id, note, missed, has_signs, (width, most - LINE), theme)
+                beside(id, note, missed, theme)
+            });
+            let besides: Vec<_> = besides.collect();
+            let natural = notes.iter().zip(&besides).map(|(note, (_, beside))| {
+                // One point more, since a text that just fits can lose its end.
+                measure(&note.text, &[], theme.font, None).0.ceil() + 1.0 + beside
+            });
+            let wide = (natural.fold(0.0, f32::max) + around).min(widest);
+            let rows = notes.iter().zip(besides).map(|(note, beside)| {
+                let room = (wide - around, most - 2.0 * LINE);
+                one(note, beside, has_signs, room, theme)
             });
             let (rows, heights): (Vec<_>, Vec<_>) = rows.unzip();
-            let tall = LINE + heights.iter().sum::<f32>();
+            let tall = 2.0 * LINE + heights.iter().sum::<f32>();
             if last == 0 || tall <= most {
-                break (rows, tall);
+                break (rows, wide, tall);
             }
             notes.remove(0);
             missed += 1;
         };
-        let (top, bottom) = (TITLE, (height - tall).max(TITLE));
+        let top = TITLE + EDGE;
+        let bottom = (height - EDGE - tall).max(top);
         let covers = |y: f32| line.is_some_and(|(from, to)| y < to && from < y + tall);
         self.end = match self.end {
             End::Bottom if covers(bottom) && !covers(top) => End::Top,
             End::Top if covers(top) && !covers(bottom) => End::Bottom,
             end => end,
         };
-        // The line is between the strip and the text.
-        let (y, lines) = match self.end {
-            End::Bottom => (bottom, [LINE, 0.0, 0.0, 0.0]),
-            End::Top => (top, [0.0, 0.0, LINE, 0.0]),
+        let y = match self.end {
+            End::Bottom => bottom,
+            End::Top => top,
         };
-        let strip = col()
+        let card = col()
             .key("notes")
-            .absolute(0.0, y.round())
-            .size(width, tall)
-            .pt(lines[0])
+            .absolute((width - EDGE - wide).round(), y.round())
+            .size(wide, tall)
+            .pt(LINE)
+            .px(LINE)
             .focusable(false)
             .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
                 s.hover_notes(id, is_there, tx);
             })
-            .on_press(move |s: &mut Window, tx: &mut Tx| s.show_messages(id, tx));
-        Some(floating(strip.children(rows), lines, theme))
+            .on_press(move |s: &mut Window, tx: &mut Tx| s.press_notes(id, tx));
+        Some(floating(card.children(rows), AROUND, theme))
     }
 }
 
@@ -382,17 +418,9 @@ fn sign(level: Level, theme: &Theme) -> Option<El> {
     Some(gutter::sign(mark, color))
 }
 
-/// A row of the strip, and its height: the sign, the words, and at the right how often it came, how many more there
-/// are, and what one can do. `has_signs`: some row has one, and the words of all begin at the same place.
-fn one(
-    id: On<PaneId>,
-    note: &Note,
-    missed: u64,
-    has_signs: bool,
-    (width, most): (f32, f32),
-    theme: &Theme,
-) -> (El, f32) {
-    let line_height = theme.font.line_height;
+/// What stands at the right of a note, or below it: how often it came, how many more there are, and what one can do. And
+/// how wide that is.
+fn beside(id: Option<On<PaneId>>, note: &Note, missed: u64, theme: &Theme) -> (Vec<El>, f32) {
     let mut more = Vec::new();
     let mut beside = 0.0;
     let mut add = |says: &str, font, color| {
@@ -409,7 +437,7 @@ fn one(
     if missed > 0 {
         more.push(add(&format!("and {missed} more"), theme.font, theme.quiet));
     }
-    if let Some(offer) = note.offer {
+    if let (Some(offer), Some(id)) = (note.offer, id) {
         let (says, key) = match offer {
             Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
             Offer::Colours(buffer) => ("Get them", format!("colours-{buffer}")),
@@ -421,10 +449,24 @@ fn one(
             .cursor(Cursor::Pointer);
         more.push(action.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx)));
     }
-    let room = width - 2.0 * PAD - if has_signs { SIGN + GAP } else { 0.0 };
-    let is_below = beside > 0.0 && room - beside < NARROW;
+    (more, beside)
+}
+
+/// A row of the box, and its height: the sign, the words, and what is beside them. `has_signs`: some row has one, and
+/// the words of all begin at the same place. `room`: for the words and what is beside them.
+fn one(
+    note: &Note,
+    (more, beside): (Vec<El>, f32),
+    has_signs: bool,
+    (room, most): (f32, f32),
+    theme: &Theme,
+) -> (El, f32) {
+    let line_height = theme.font.line_height;
+    // Words that need several lines get all of the width.
+    let (natural, _) = measure(&note.text, &[], theme.font, None);
+    let is_below = beside > 0.0 && natural + beside > room;
     let (room, below) = match is_below {
-        true => (room, line_height),
+        true => (room, ABOVE + line_height),
         false => (room - beside, 0.0),
     };
     // One line is as high as a row of a list.
@@ -438,7 +480,7 @@ fn one(
     let more = row().gap(GAP).children(more);
     let says = col().grow(1.0).min_w(0.0).flex_basis(0.0).child(says);
     let (says, more) = match is_below {
-        true => (says.child(more), None),
+        true => (says.child(more.pt(ABOVE)), None),
         false => (says, (beside > 0.0).then_some(more)),
     };
     let sign = has_signs.then(|| {

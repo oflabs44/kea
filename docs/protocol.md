@@ -663,7 +663,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
 
-**`editor.colours`** asks the person at the editor `pane` whether Kea may get the finer colours for the language of its file, and does not wait for the answer. When there is nothing to ask, it is refused with `command`, and the text says why, such as a tool that is missing.
+**`editor.colours`** offers the person at the editor `pane` the finer colours for the language of its file, in a note, and does not wait for the answer. When there is nothing to offer, it is refused with `command`, and the text says why, such as a tool that is missing.
 
 **`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again. When Neovim said an error until then, such as one in its setup, the answer is the error `setup` with its text, and the editors run on.
 
@@ -985,7 +985,7 @@ The output has the questions that a program asks its terminal, such as the place
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
 | `["answer", number, choice]` | The answer to the question with this number: the place of a choice from 0, or nil for none of them (Esc). Another question gets nothing. |
 | `["messages"]` | Shows the last messages as a list |
-| `["colours", buffer]` | The person said yes to the finer colours for the language of this buffer, as a note offered them |
+| `["colours", buffer]` | The person said yes to the finer colours for the language of this buffer, as a note offered them. 0 is the buffer that they are in |
 | `["restart"]` | Restarts all editors. With text that is not saved, the person gets a question first |
 | `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["hover", row, column]` | The mouse rests on this cell of the pane, which opens the card of the word there. `["hover"]`: it left the word and its card |

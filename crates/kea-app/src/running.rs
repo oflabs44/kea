@@ -84,7 +84,7 @@ impl Running {
     }
 
     /// Whether what it says beside its picture changed, and when that changes next.
-    pub fn wait(&mut self, is_ending: bool, now: f64) -> (bool, Option<f64>) {
+    pub fn wait(&mut self, is_ending: bool, has_hints: bool, now: f64) -> (bool, Option<f64>) {
         let waits = match (&self.contact, &self.what) {
             _ if is_ending => Waits::End,
             (Contact::Connecting, _) => Waits::Screen,
@@ -99,7 +99,7 @@ impl Running {
         let was_slow = std::mem::replace(&mut self.is_slow, is_slow);
         let next = (waits != Waits::Nothing && !is_slow).then_some(due);
         let (changed, other) = match &mut self.what {
-            What::Editor(editor) => editor.look(now),
+            What::Editor(editor) => editor.look(has_hints, now),
             What::Terminal(terminal) => {
                 let step = terminal.look(now);
                 (step.changed, step.next)

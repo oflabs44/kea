@@ -388,7 +388,8 @@ impl Editor {
     }
 
     /// Whether the footer or the text changed, and when that is next.
-    pub fn look(&mut self, now: f64) -> (bool, Option<f64>) {
+    /// `has_hints`: the key hints show, and the notes give way.
+    pub fn look(&mut self, has_hints: bool, now: f64) -> (bool, Option<f64>) {
         let Step {
             changed: landed,
             next: moves,
@@ -401,7 +402,7 @@ impl Editor {
         let keys = &drawn.foot.keys;
         let (changed, next) = self.half.look(keys, !drawn.hints.is_empty(), now);
         let covers = drawn.command.as_ref().is_some_and(command::is_in_panel);
-        let is_covered = covers || self.asked.is_some();
+        let is_covered = covers || has_hints || self.asked.is_some();
         let (closed, closes) = self.said.get_mut().look(is_covered, now);
         // The last match of `:s///c` has its answer, and nothing more came.
         let ends = self.asked.as_ref().and_then(Asked::until);
@@ -843,7 +844,7 @@ impl Editor {
         let here = Rect::default();
         let line = drawn.row.map(|row| Self::band(here, row, shows.cell.1));
         let mut said = self.said.borrow_mut();
-        said.view(id, (w, h - below), line, shows.theme)
+        said.view(Some(id), (w, h - below), line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
