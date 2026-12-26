@@ -32,8 +32,6 @@ pub static SIGN: Icon = Icon::svg(
 
 const LIST_KEY: &str = "tasks-list";
 const ROW: f32 = 48.0;
-/// Of the name of a group, with the room below the line above it.
-const HEAD: f32 = layout::ROW + ABOVE;
 /// Where the words of a row begin, below the name of its group.
 const WORDS: f32 = EDGE + LOOKS + STEP;
 /// Of one that nobody does yet: only its title.
@@ -569,13 +567,10 @@ impl Window {
             .map(|machine| machine.server.last().map(|work| Teams::new(work)))
             .collect();
         let mut parts = Vec::new();
+        let line = || el().w_full().h(LINE).fill(rgb(theme.line));
         for (group, name, own) in groups {
-            let line = (!parts.is_empty()).then(|| el().w_full().h(LINE).fill(rgb(theme.line)));
-            // The name stays while its rows go under it, and only then it has a line below.
-            // It lies on the line of the next group when that one comes up, so the two are never beside each other.
-            let under = el().absolute(0.0, HEAD).size(width, LINE);
-            let under = under.fill(rgb(theme.line)).stuck_reveal(STEP);
-            let head = self.head(page, *group, name, own.len()).child(under);
+            let head = self.head(page, *group, name, own.len());
+            let head = col().w_full().child(head).child(line());
             let mut rows = vec![head.sticky_top(0.0)];
             for (id, task) in page.shown(*group, own) {
                 let at = Spot::Task(id);
@@ -621,14 +616,17 @@ impl Window {
                         .children(second),
                 );
             }
-            parts.push(col().w_full().children(line).children(rows));
+            // It is the line above the next name too. When the name of this group goes out at the top, its own line lies
+            // on this one, so there are never two beside each other. A folded group has only that of its name.
+            let end = (rows.len() > 1).then(line);
+            parts.push(col().w_full().children(rows).children(end));
         }
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
         let list = list.w(width).h_full().children(parts);
         list.scroll(ScrollSpec::default())
     }
 
-    /// The name of a group, with its sign before it and its number after it.
+    /// The name of a group, with its sign before it and its number after it. Rows go under it, so it has a ground.
     fn head(&self, page: &Tasks, group: Group, name: &str, count: usize) -> El {
         let theme = &self.theme;
         let is_done = group == Group::Done;
@@ -648,25 +646,21 @@ impl Window {
             Group::Done => chevron(page.shows_done, theme),
         };
         let number = text(count.to_string()).font(theme.font);
-        let head = row().w_full().h(HEAD).pt(ABOVE).px(EDGE).gap(STEP);
+        let head = row().w_full().h(layout::ROW).px(EDGE).gap(STEP);
         let head = head
             .items_center()
             .child(el().size(LOOKS, LOOKS).center().child(sign))
             .child(text(name.to_owned()).font(font).color(rgb(color)))
             .child(number.color(rgb(theme.quiet)));
-        // Rows go under it, so it has a ground.
+        let head = head.fill(rgb(theme.surface));
         if !is_done {
-            return head.fill(rgb(theme.surface));
+            return head;
         }
-        let head = ground(head, page.at == Some(Spot::Done), theme)
+        ground(head, page.at == Some(Spot::Done), theme)
             .key(key_of(Spot::Done))
             .label(format!("{name}, {count}"))
             .expanded(page.shows_done)
-            .on_press(|s: &mut Window| s.fold_done());
-        match page.at == Some(Spot::Done) {
-            true => head,
-            false => head.fill(rgb(theme.surface)),
-        }
+            .on_press(|s: &mut Window| s.fold_done())
     }
 
     /// With the machine, when there are several.
@@ -741,7 +735,7 @@ impl Window {
             .child(number);
         let head = col()
             .w(width - 2.0 * EDGE)
-            // Level with the first rows of the list and the sidebar. Larger letters stand a point lower in their line, and
+            // Level with the first row of the sidebar. Larger letters stand a point lower in their line, and
             // here the bottoms of the letters count.
             .pt(ABOVE + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
             .pb(16.0)

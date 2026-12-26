@@ -4482,20 +4482,19 @@ pub mod tests {
             .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Tasks)), tx));
         fake.frame();
         let all = fake.window.elements();
-        // The first one from there with these words: its left and its right end, and its middle.
+        // The first one from there with these words: its left and its right end.
         let place = |says: &str, from: f32| {
             let is_it =
                 |one: &&rune::ElementInfo| one.text.as_deref() == Some(says) && one.rect[0] >= from;
-            let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
-            (x, x + w, y + h / 2.0)
+            let [x, _, w, _] = all.iter().find(is_it).unwrap().rect;
+            (x, x + w)
         };
         let words_begin = layout::EDGE + layout::SIGN + STEP;
         assert_eq!(place("shop", 0.0).0, words_begin);
         assert_eq!(place("Tasks", SIDE).0, SIDE + words_begin);
-        assert_eq!(place("Next", SIDE).0, SIDE + EDGE);
+        assert_eq!(place("Next", SIDE).0, SIDE + words_begin);
+        assert_eq!(place("t", SIDE).0, SIDE + words_begin);
         assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - EDGE);
-        // The first lines of the columns are level.
-        assert_eq!(place("shop", 0.0).2, place("Next", SIDE).2);
     }
 
     /// Its top and its bottom.
