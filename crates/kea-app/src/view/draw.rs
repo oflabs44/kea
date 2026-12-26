@@ -102,7 +102,7 @@ impl Drawing<'_> {
                     .role("option")
                     .label(cells.join(" "))
                     .children(self.cells(children))
-                    .on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx));
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
                 match press {
                     Some(_) => line.cursor(Cursor::Pointer),
                     None => line,
@@ -174,7 +174,7 @@ impl Drawing<'_> {
                 };
                 button(&said(children), rank, is, self.theme)
                     .key(key_of(pane, nth, id.as_deref()))
-                    .on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx))
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx))
             }
             Part::Field {
                 id,
@@ -214,7 +214,7 @@ impl Drawing<'_> {
         };
         frame
             .cursor(Cursor::Text)
-            .on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx))
+            .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx))
             .child(field)
     }
 
@@ -286,7 +286,7 @@ impl Drawing<'_> {
             if self.at == Some(nth) {
                 e = e.outline(CHOSEN, -CHOSEN, rgb(self.theme.active));
             }
-            e = e.on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx));
+            e = e.on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
         }
         for &(event, at) in &own.events {
             let does = move |s: &mut Window, arg: Value, may: bool, tx: &mut Tx| {

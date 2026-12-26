@@ -379,10 +379,14 @@ export const render = () => <row pad={16} gap="edge" align="start">
   <box grow={1} fill="done/15"><row hover="selected" onPress={() => call("second")}><text>Go</text></row></box>
   <col><List><Item key="a" onPress={() => call("third")}><Text>Ada</Text></Item></List></col>
   <rich size={13}>See {{ text: "the page", href: "https://a.test/x", bold: true }}</rich>
+  <rich items={["and ", { text: "more", color: "failed" }]} />
 </row>;"##;
         let mut view = Engine::start(code).unwrap();
         let parts = view.draw("null", &Texts::new()).unwrap();
-        assert_eq!(words(&parts), "42\nopen pulls\n[Go]\nAda\nSee the page");
+        assert_eq!(
+            words(&parts),
+            "42\nopen pulls\n[Go]\nAda\nSee the page\nand more"
+        );
         let presses = parts::spots(&parts)
             .iter()
             .map(|spot| match spot.does {

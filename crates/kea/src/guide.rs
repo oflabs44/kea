@@ -200,7 +200,8 @@ ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are 
                      fills its w and h, and the line keeps its width. No text in it: use <text>
   <picture src="logo.png" fit="cover">   a PNG or JPEG in the folder of the plugin, at most 2 MB and 4
                      million pixels. Or fit="contain". Nothing comes from the network
-  <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours
+  <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours. The
+                     function gets nothing: onEnter={() => call("add", { who: field("who") })}
 
 COLORS: ink, quiet, surface, floats, selected, line, active, done, warning, failed, needs_you, blue,
   yellow. "done/20" is 20 % of one. Take these names: they are right in dark and in light. "#rrggbb" and

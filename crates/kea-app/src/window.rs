@@ -4561,6 +4561,32 @@ pub mod tests {
         shows.next_back().map(|(_, args)| args)
     }
 
+    /// The press ends the writing, and the box that it takes is still the same one.
+    #[test]
+    fn a_drag_in_a_view_begins_also_while_somebody_writes() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r##"import { Field } from "@kea/view";
+let went = 0;
+export const render = () => <><box fill="#ff0000" w={300} h={200} onDrag={(drag) => { went = drag.dx; }}><text>{went}</text></box>
+<Field name="find" /></>;"##;
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        let area = fake.window.state.area().unwrap().0;
+        let from = (area.x + 50.0, area.y + 100.0);
+        let to = (from.0 + 60.0, from.1);
+        // The first one shows where the keys are.
+        fake.gets(rune::Key::Enter, false);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+        fake.gets(rune::Key::Enter, false);
+        fake.writes("a");
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.mouse(from, to);
+        assert!(!matches!(fake.window.state.hears, Hears::Field(..)));
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "60\nfind: [a]");
+    }
+
     /// What somebody writes in a view is not a key of the view, and it stays over a load.
     #[test]
     fn a_field_in_a_view_has_the_keys_until_escape() {
@@ -4572,6 +4598,7 @@ export const render = () => <><Field name="find" onEnter={() => { call("add", { 
         let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
         fake.did(gives(7));
         fake.frame();
+        fake.presses("k");
         fake.gets(rune::Key::Enter, false);
         // The key that opened it is still down.
         fake.gets(rune::Key::Enter, true);
@@ -4628,6 +4655,7 @@ export const render = (state) => <>
         fake.frame();
         assert_eq!(told_words(&mut fake).unwrap()["words"], "one  [Open]");
         let enter = rune::Key::Enter;
+        fake.presses("k");
         fake.gets(enter.clone(), false);
         let opened = "one  [Open]\nPull 4\nPull 5";
         assert_eq!(told_words(&mut fake).unwrap()["words"], opened);

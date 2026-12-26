@@ -11,7 +11,7 @@ use crate::draw::rgb;
 use crate::editor::look::Mark;
 use crate::editor::markdown::is_link;
 use crate::layout::{EDGE, ROW, STEP};
-use crate::theme::Theme;
+use crate::theme::{Theme, row_of};
 use crate::view::parts::{Event, Kind, Own, said};
 use crate::view::picture::{Picture, Pictures};
 
@@ -257,9 +257,7 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
         };
     }
     if is_text {
-        if let Some(line) = all.line {
-            font = font.lh(line);
-        }
+        font = font.lh(all.line.unwrap_or_else(|| row_of(font.size)));
         if all.tracking != 0.0 {
             font = font.tracking(all.tracking);
         }

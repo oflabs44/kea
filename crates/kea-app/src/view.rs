@@ -7,6 +7,8 @@ mod look;
 mod parts;
 mod picture;
 
+use std::cell::Cell;
+
 use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, memo, text};
@@ -48,6 +50,9 @@ pub struct View {
     shows: Shows,
     /// The spot that the keys are on, and its own key.
     at: (usize, Option<String>),
+    mark: Mark,
+    /// Goes up with each draw while somebody writes.
+    writes: Cell<u64>,
     /// What presses called.
     calls: Vec<Answer>,
     /// What a press did not do.
@@ -59,6 +64,14 @@ pub struct View {
     pictures: Pictures,
     /// What the server knows of it.
     told: Map<String, Value>,
+}
+
+/// Whether one sees the spot that the keys are on. The first key only shows it, so that Enter does nothing unseen, and
+/// a click hides it, so that it is no part of a free design.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Hidden,
+    Shown,
 }
 
 /// What the window asks the server about a view. `Never` and `Knows` become `Waits`, and that becomes `Knows`, or
@@ -107,6 +120,8 @@ impl View {
             state: (0, "null".to_owned()),
             shows: Shows::Nothing,
             at: (0, None),
+            mark: Mark::Hidden,
+            writes: Cell::new(0),
             calls: Vec::new(),
             failed: None,
             fields: BTreeMap::new(),
@@ -402,10 +417,15 @@ impl View {
                 ..
             } => drawn,
         };
-        let at = is_active.then_some(self.at.0);
+        let at = (is_active && self.mark == Mark::Shown).then_some(self.at.0);
         let font = (theme.font.size.to_bits(), theme.font.family);
-        let version = (drawn.number, at, font, &theme.colours);
         let typing = typing.and_then(|name| Some((name, self.fields.get(name)?)));
+        // The caret moves also when no letter changes, so then it is always a new one.
+        let writes = typing.map(|_| {
+            self.writes.set(self.writes.get() + 1);
+            self.writes.get()
+        });
+        let version = (drawn.number, at, font, &theme.colours, writes);
         let rows = || {
             let mut drawing = Drawing {
                 pane: self.id,
@@ -417,11 +437,8 @@ impl View {
             };
             col().w_full().children(drawing.all(&drawn.parts))
         };
-        let rows = match typing {
-            // The caret moves also when no letter changes.
-            Some(_) => rows(),
-            None => memo(format!("{}-rows", key(self.id)), version, rows),
-        };
+        // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
+        let rows = memo(format!("{}-rows", key(self.id)), version, rows);
         body.child(rows).scroll(ScrollSpec::default())
     }
 }
@@ -538,6 +555,14 @@ impl Window {
             return;
         };
         let last = spots(view.parts()).len().checked_sub(1);
+        let shows = matches!(
+            does,
+            Some(InList::Take | InList::TakeBeside | InList::Next | InList::Previous)
+        );
+        if shows && last.is_some() && view.mark == Mark::Hidden {
+            view.mark = Mark::Shown;
+            return tx.scroll_into_view(key_of(pane, view.at.0, view.at.1.as_deref()));
+        }
         let lines = match (does, last) {
             (None | Some(InList::Close), _) => return,
             (Some(InList::Take | InList::TakeBeside), _) => {
@@ -555,6 +580,7 @@ impl Window {
                 let Some(by) = does.steps() else { return };
                 let nth = step(view.at.0, by, last);
                 view.choose(nth);
+                view.mark = Mark::Shown;
                 // What is above the first one has no other way to come back.
                 let to = key_of(pane, nth, view.at.1.as_deref());
                 return match nth {
@@ -570,8 +596,16 @@ impl Window {
         tx.scroll_by_f64(key(pane), None, Some(lines * line));
     }
 
+    /// The mouse did it.
+    pub fn click_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+        if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
+            view.mark = Mark::Hidden;
+        }
+        self.press_view(pane, nth, tx);
+    }
+
     /// `nth`: the spot.
-    pub fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+    fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
         let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
             return;
         };

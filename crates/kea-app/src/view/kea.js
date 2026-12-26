@@ -45,6 +45,7 @@ const isRich = (child) => typeof child === "object" && typeof child.text === "st
 const jsx = (tag, given, ...rest) => {
 	const { children: own = [], ...props } = given ?? {};
 	const children = flat(rest.length > 0 ? rest : [own]);
+	if (tag === "rich") flat([props.items], children);
 	if (typeof tag === "function") return tag({ ...props, children });
 	// <>…</>
 	if (tag === null) return children;

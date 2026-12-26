@@ -66,6 +66,14 @@ pub fn look(colours: &Colours) -> Look {
     }
 }
 
+/// As in the design: a text of 13 has rows of 18.
+const ROWS: f64 = 18.0 / 13.0;
+
+/// The rows of a text of the UI in this size.
+pub fn row_of(size: f32) -> f32 {
+    row(f64::from(size), ROWS)
+}
+
 /// Every row begins on a whole point, so that lines stay sharp.
 fn row(size: f64, line_height: f64) -> f32 {
     (size * line_height).floor() as f32
@@ -76,9 +84,8 @@ impl Theme {
         let family = Family::intern(&settings.ui_font.family);
         let ui = |more, weight| {
             let size = settings.ui_font.size + more;
-            // As in the design: 13 has rows of 18.
             let style = TextStyle::new(size as f32, weight).family(family);
-            style.lh(row(size, 18.0 / 13.0))
+            style.lh(row(size, ROWS))
         };
         let font = ui(0.0, 400.0);
         // The ligatures of the font that comes with the app are as wide as their characters, so each stays in its
