@@ -93,7 +93,9 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     });
     let mine = asks(&home, lead, "mine", "task list --mine")();
     assert_eq!(mine["tasks"][0]["state"], "done");
-    assert_eq!(state(&home, task)["report"], report);
+    let done = state(&home, task);
+    assert_eq!(done["report"], report);
+    assert_eq!(done["pane"], worker, "who did it");
     eventually("a window hears of it", || {
         let tasks = window.changed().tasks;
         tasks.is_some_and(|tasks| serde_json::to_value(&tasks[0]).unwrap()["state"] == "done")

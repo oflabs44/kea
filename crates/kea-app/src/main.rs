@@ -31,6 +31,7 @@ mod search;
 mod select;
 mod shortcuts;
 mod sidebar;
+mod team;
 mod terminal;
 mod theme;
 #[cfg(feature = "timing")]

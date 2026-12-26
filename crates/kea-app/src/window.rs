@@ -59,6 +59,7 @@ use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
+use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 
@@ -707,7 +708,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
+            sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
             page: (s.page.is_some()).then_some(matches!(s.shown, Shown::Settings(_))),
             has_top: buttons.height > 0.0,
             height: area.h,
@@ -2826,8 +2827,10 @@ impl Window {
             }
             Action::Fold => {
                 if let Some((project, _)) = self.project() {
+                    let team = self.work_and_focus();
+                    let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
                     let project = project.machine.on(project.id.id);
-                    self.folded.turn(project);
+                    self.folded.turn_here(project, team);
                 }
             }
             Action::Settings => self.open_page(tx),
@@ -2855,31 +2858,37 @@ impl Window {
         found.or_else(|| works.find_map(|(at, _, work)| Some((at.on(work.projects.first()?), 0))))
     }
 
-    /// Goes to a tab of the same project. After the last one comes the first.
+    /// Of the machine that shows.
+    fn work_and_focus(&self) -> Option<(&Work, Option<PaneId>)> {
+        let focus = self.focus().map(|pane| pane.id);
+        Some((self.server().last()?, focus))
+    }
+
+    /// Goes to the next row of the same project in the sidebar: a tab, or an agent below its orchestrator. After the
+    /// last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
         // The page is beside the tab from before.
         if matches!(self.shown, Shown::Settings(_)) {
             return self.leave_page(tx);
         }
-        let next = self.project().and_then(|(project, at)| {
-            let count = project.id.tabs.len() as isize;
-            let next = (at as isize + by).checked_rem_euclid(count)?;
-            let tab = project.id.tabs.get(next as usize)?;
-            Some(project.machine.on(tab.id))
+        let next = self.project().and_then(|(project, _)| {
+            let (work, focus) = self.work_and_focus()?;
+            let (tab, pane) = team::step(work, project.id, focus, by)?;
+            let on = project.machine;
+            Some((on.on(tab), pane.map(|pane| on.on(pane))))
         });
-        if let Some(tab) = next {
-            self.go(tab, None, tx);
+        if let Some((tab, pane)) = next {
+            self.go(tab, pane, tx);
         }
     }
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
     pub fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         let work = self.machines[tab.machine.0].server.last();
+        let before = self.shown;
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
-            let before = self.shown;
             self.show(Shown::Tab(tab), tx.clock());
             self.keep_zoom();
-            self.reveal(before, tx);
         }
         let is_there = |pane: &On<PaneId>| {
             let layout = self.tab().map(|tab| &tab.layout);
@@ -2888,6 +2897,7 @@ impl Window {
         if let Some(pane) = pane.filter(is_there) {
             self.choose(pane);
         }
+        self.reveal(before, tx);
         self.keep_empty(tx.clock());
         if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
             self.went(tx.clock());
@@ -2924,7 +2934,7 @@ impl Window {
         if let Shown::Tab(tab) = self.shown
             && self.shown != before
         {
-            tx.scroll_into_view(sidebar::tab_key(tab));
+            tx.scroll_into_view(sidebar::key(&self.machines, tab, self.focus()));
         }
     }
 
@@ -3765,7 +3775,7 @@ pub mod tests {
             let work = Work {
                 projects,
                 statuses,
-                questions: Vec::new(),
+                ..Work::default()
             };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
@@ -4303,6 +4313,36 @@ pub mod tests {
         press(&mut fake, 97.0);
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn a_click_on_an_agent_or_its_orchestrator_gives_the_keys_to_that_one_of_the_split() {
+        let mut fake = Fake::empty();
+        let mut projects = vec![project(1, "shop", vec![tab(10, &[1, 2])])];
+        projects[0].tabs[0].focus = Some(PaneId(2));
+        let task = json!({ "id": 1, "project": 1, "title": "Prices", "from": 1, "since": 0, "state": "working", "pane": 2 });
+        let work = Work {
+            projects,
+            tasks: vec![serde_json::from_value(task).unwrap()],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        // The rows: the tab from 72, and the agent from 102.
+        for (y, pane) in [(87.0, 1), (117.0, 2)] {
+            fake.mouse((-100.0, y), (-100.0, y));
+            assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(pane))));
+        }
+        // The arrow before the sign only folds.
+        fake.called();
+        fake.mouse((-218.0, 87.0), (-218.0, 87.0));
+        assert_eq!(fake.called(), []);
+        fake.mouse((-100.0, 117.0), (-100.0, 117.0));
+        assert_eq!(
+            fake.window.state.focus(),
+            Some(HERE.on(PaneId(2))),
+            "no row is there"
+        );
     }
 
     #[test]
@@ -5406,8 +5446,7 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
         fake.other_is(Server::Known(Arc::new(Work {
             projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
-            statuses: Vec::new(),
-            questions: Vec::new(),
+            ..Work::default()
         })));
         let there = On {
             machine: At(1),
@@ -5516,7 +5555,7 @@ pub mod tests {
         Server::Known(Arc::new(Work {
             projects,
             statuses,
-            questions: Vec::new(),
+            ..Work::default()
         }))
     }
 
@@ -6110,6 +6149,7 @@ pub mod tests {
             projects,
             statuses: panes.map(blocked).collect(),
             questions: questions.collect(),
+            ..Work::default()
         })));
         fake.frame();
     }

@@ -1133,7 +1133,7 @@ mod tests {
                 status(3, "working"),
                 status(2, "done"),
             ],
-            questions: Vec::new(),
+            ..Work::default()
         }
     }
 
