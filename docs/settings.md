@@ -8,17 +8,6 @@ They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), 
 
 **To open them in an editor,** choose "Open the settings file" or "Open the keys file" in the command panel, or give `settings.open` and `keys.open` a key. A file that is not there yet is a new one, and nothing is written before you save. Both are files of the machine where the window is. So when the window shows a pane of another machine, it first goes to the first tab of this one, and without any tab here it opens the folder of the settings as a project.
 
-**A `keys.toml` from before 26 December 2026** has no row "Open a file" for an empty pane, and Kea never changes that file. Add these lines at its end, with another letter if `o` is taken in your list:
-
-```toml
-[[new_pane]]
-key = "o"
-name = "Open a file"
-action = "pick.files"
-```
-
-An older Kea refuses a file with this entry, so first update each window that reads the file.
-
 From the command line, for you and for agents:
 
 ```sh
@@ -87,3 +76,16 @@ show = true
 # Not with Ctrl, Alt, or Shift held: there, one notch stays one.
 sensitivity = 1
 ```
+
+## The row "Open a file" in an older keys file
+
+A `keys.toml` from before 26 December 2026 has no row "Open a file" for an empty pane, and Kea never changes that file. Add these lines at its end, with another letter if `o` is taken in your list:
+
+```toml
+[[new_pane]]
+key = "o"
+name = "Open a file"
+action = "pick.files"
+```
+
+An older Kea refuses a file with this entry, so first update each window that reads the file.
