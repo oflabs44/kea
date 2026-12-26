@@ -4,17 +4,14 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_protocol::client::Kind;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Task, TaskState, WaitsFor, Wanted};
-use serde_json::Value;
 
 use crate::core::Core;
 use crate::messages::{Caller, LONGEST, Saved, change};
 use crate::model::{Model, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
-use crate::registry::{Answer, Argument, Registry, fields};
-use crate::sys;
+use crate::registry::{Answer, Registry, fields};
 
 /// Of all projects. With the longest titles, they still fit in one message with the largest state.
 const MOST_OPEN: usize = 300;
@@ -24,14 +21,6 @@ const LONGEST_TITLE: usize = 100;
 /// So many of those that are done are in the list.
 const DONE_IN_LIST: usize = 10;
 
-/// The pane that does it, or did when its program ended.
-fn doer(task: &Task) -> Option<PaneId> {
-    match task.state {
-        TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
-        TaskState::Next | TaskState::Done { .. } => None,
-    }
-}
-
 fn is_done(task: &Task) -> bool {
     matches!(task.state, TaskState::Done { .. })
 }
@@ -40,7 +29,9 @@ fn is_done(task: &Task) -> bool {
 pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
     tasks.retain(|task| model.projects.iter().any(|own| own.id == task.project));
     for task in tasks {
-        task.no_agent = doer(task).is_some_and(|pane| model.program_in(pane).is_none());
+        task.no_agent = task
+            .pane()
+            .is_some_and(|pane| model.program_in(pane).is_none());
     }
 }
 
@@ -52,7 +43,7 @@ pub fn without_texts(tasks: &[Task]) -> Vec<Task> {
         match &mut task.state {
             TaskState::Done { report } => *report = None,
             TaskState::Waits { on, .. } => match on {
-                WaitsFor::Person(what) | WaitsFor::Outside { what, .. } => what.about = None,
+                WaitsFor::Person(what) | WaitsFor::Outside(what) => what.about = None,
                 WaitsFor::Task { .. } => {}
             },
             TaskState::Next | TaskState::Working { .. } => {}
@@ -108,60 +99,6 @@ pub fn add(all: &mut Registry) {
     );
 }
 
-/// What a task waits for, as one word.
-enum For {
-    Task(u64),
-    Person,
-    Outside,
-}
-
-impl Argument for For {
-    const WRONG: &str = "is not 'person', 'outside', or the number of a task";
-
-    fn kind() -> Kind {
-        Kind::Text
-    }
-
-    fn read(value: Value) -> Option<For> {
-        match value.as_str() {
-            Some("person") => Some(For::Person),
-            Some("outside") => Some(For::Outside),
-            Some(number) => number.parse().ok().map(For::Task),
-            None => value.as_u64().map(For::Task),
-        }
-    }
-
-    fn write(self) -> Value {
-        match self {
-            For::Task(id) => id.into(),
-            For::Person => "person".into(),
-            For::Outside => "outside".into(),
-        }
-    }
-}
-
-/// A moment that comes, in seconds since 1970.
-struct Moment(u64);
-
-impl Argument for Moment {
-    const WRONG: &str = "is not a time that comes, such as '2026-12-28 09:00', on the clock of the server's machine";
-
-    fn kind() -> Kind {
-        Kind::Text
-    }
-
-    fn read(value: Value) -> Option<Moment> {
-        let numbers = value.as_str()?.split(|c: char| !c.is_ascii_digit());
-        let numbers: Option<Vec<i32>> = numbers.map(|number| number.parse().ok()).collect();
-        let at = sys::from_local_time(numbers?.try_into().ok()?)?;
-        (at > now()).then_some(Moment(at))
-    }
-
-    fn write(self) -> Value {
-        self.0.into()
-    }
-}
-
 fields! {
     struct New {
         /// In a few words: one line, 100 characters at most
@@ -203,13 +140,11 @@ fields! {
         /// The number of the task
         task: u64,
         /// 'person', when they must do something, such as a merge. 'outside', for all else that nobody here does. Or the number of another task. A question to the agent that gave the task is no reason to wait: 'kea send' it
-        r#for: For,
+        r#for: String,
         /// What must happen, in a few words. Needed for 'person' and 'outside'
         title: Option<String>,
         /// More about it. '-' reads it from the standard input
         about: Option<String>,
-        /// Only for 'outside': when to look again, such as '2026-12-28 09:00'
-        until: Option<Moment>,
     }
 
     struct Done {
@@ -230,6 +165,18 @@ fn now() -> u64 {
 /// `None`: the person at the window, or a program in no pane.
 fn caller(chain: &[u32], model: &Model) -> Option<PaneId> {
     chain.iter().find_map(|id| model.pane_of_process(*id))
+}
+
+/// [`change`], with who calls.
+async fn change_by<R: Send + 'static>(
+    core: &Arc<Core>,
+    by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
+) -> Result<R, Refusal> {
+    let chain = Caller::chain();
+    change(core, move |saved, model| {
+        by(saved, model, caller(&chain, model))
+    })
+    .await
 }
 
 fn title(title: String) -> Result<String, Refusal> {
@@ -269,22 +216,19 @@ fn own(saved: &mut Saved, id: u64, caller: Option<PaneId>) -> Result<&mut Task, 
     if is_done(task) {
         return is_over(id);
     }
-    if caller.is_none() || caller == task.from || caller == doer(task) {
+    if caller.is_none() || caller == task.from || caller == task.pane() {
         return Ok(task);
     }
-    let gave = task.from.map_or("the person".to_owned(), |PaneId(pane)| {
-        format!("pane {pane}")
-    });
-    let why = match doer(task) {
+    let gave = task
+        .from
+        .map_or("the person".to_owned(), |pane| format!("pane {}", pane.0));
+    let how = match task.pane() {
         Some(PaneId(pane)) if !task.no_agent => {
-            format!(
-                "task {id} is not yours: {gave} gave it, and pane {pane} does it. Tell them: kea send"
-            )
+            format!("and pane {pane} does it. Tell them: kea send")
         }
-        _ => {
-            format!("task {id} is not yours: {gave} gave it. To do it yourself: kea task take {id}")
-        }
+        _ => format!("and nobody does it now. To do it yourself: kea task take {id}"),
     };
+    let why = format!("task {id} is not yours: {gave} gave it, {how}");
     refuse(Reason::NotYourTask, why)
 }
 
@@ -335,9 +279,8 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
 }
 
 async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
-    let (title, about, chain) = (title(args.title)?, text(args.about)?, Caller::chain());
-    let task = change(&core, move |saved, model| {
-        let from = caller(&chain, model);
+    let (title, about) = (title(args.title)?, text(args.about)?);
+    let task = change_by(&core, move |saved, model, from| {
         let project = match (&args.project, from) {
             (Some(project), _) => model.position(project)?,
             (None, Some(pane)) => model.project_with(pane)?,
@@ -384,7 +327,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
                     "this runs in no pane of Kea, so no task is its own",
                 );
             };
-            tasks.retain(|task| [task.from, doer(task)].contains(&Some(own)));
+            tasks.retain(|task| [task.from, task.pane()].contains(&Some(own)));
         }
         Ok(tasks)
     })?;
@@ -404,33 +347,29 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         }
         let pane = caller(&chain, model);
         let mut own: Vec<_> = (saved.tasks.into_iter())
-            .filter(|task| pane.is_some() && doer(task) == pane)
+            .filter(|task| pane.is_some() && task.pane() == pane)
             .collect();
-        match own.len() {
-            1 => Ok(own.remove(0)),
-            0 => refuse(
-                Reason::InvalidParams,
-                "your pane does no task. To see all: kea task list",
-            ),
-            _ => {
-                let all: Vec<_> = own.iter().map(|task| task.id.to_string()).collect();
-                let why = format!(
-                    "your pane does more than one task, so say which: {}",
-                    all.join(", ")
-                );
-                refuse(Reason::InvalidParams, why)
-            }
+        if own.len() == 1 {
+            return Ok(own.remove(0));
         }
+        let all: Vec<_> = own.iter().map(|task| task.id.to_string()).collect();
+        let why = match all.is_empty() {
+            true => "your pane does no task. To see all: kea task list".to_owned(),
+            false => format!(
+                "your pane does more than one task, so say which: {}",
+                all.join(", ")
+            ),
+        };
+        refuse(Reason::InvalidParams, why)
     })?;
     Ok(Shown { task }.into())
 }
 
 /// The new pane of `kea split --task` does it.
 pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal> {
-    let chain = Caller::chain();
-    change(core, move |saved, model| {
+    change_by(core, move |saved, _, caller| {
         let at = at(saved, id)?;
-        go(&mut saved.tasks[at], Way::Take(pane), caller(&chain, model))
+        go(&mut saved.tasks[at], Way::Take(pane), caller)
     })
     .await
 }
@@ -447,24 +386,22 @@ async fn take(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal>
 
 async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
     let about = text(args.about)?;
-    let on = match (args.r#for, args.title, about, args.until) {
-        (For::Task(task), None, None, None) => WaitsFor::Task { task },
-        (For::Person, Some(name), about, None) => {
-            let title = title(name)?;
-            WaitsFor::Person(Wanted { title, about })
-        }
-        (For::Outside, Some(name), about, until) => {
-            let title = title(name)?;
-            let (what, until) = (Wanted { title, about }, until.map(|Moment(at)| at));
-            WaitsFor::Outside { what, until }
+    let what = args.title.map(title).transpose()?;
+    let on = match (&*args.r#for, what) {
+        ("person", Some(title)) => WaitsFor::Person(Wanted { title, about }),
+        ("outside", Some(title)) => WaitsFor::Outside(Wanted { title, about }),
+        (number, None)
+            if about.is_none()
+                && let Ok(task) = number.parse() =>
+        {
+            WaitsFor::Task { task }
         }
         _ => {
-            let why = "'person' and 'outside' need a 'title', another task has none, and only 'outside' has 'until'";
+            let why = "'for' is 'person' or 'outside', each with a 'title', or only the number of another task";
             return refuse(Reason::InvalidParams, why);
         }
     };
-    let chain = Caller::chain();
-    change(&core, move |saved, model| {
+    change_by(&core, move |saved, _, caller| {
         if let WaitsFor::Task { task } = on {
             let other = &saved.tasks[at(saved, task)?];
             if task == args.task || is_done(other) {
@@ -474,7 +411,6 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
                 return refuse(Reason::InvalidParams, why);
             }
         }
-        let caller = caller(&chain, model);
         go(own(saved, args.task, caller)?, Way::Wait(on), caller)
     })
     .await?;
@@ -482,18 +418,16 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
 }
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
-    let (report, chain) = (text(args.report)?, Caller::chain());
-    change(&core, move |saved, model| {
-        let caller = caller(&chain, model);
+    let report = text(args.report)?;
+    change_by(&core, move |saved, _, caller| {
         go(own(saved, args.task, caller)?, Way::End { report }, caller)?;
-        while saved.tasks.iter().filter(|task| is_done(task)).count() > MOST_DONE {
-            let done = saved
-                .tasks
-                .iter()
-                .enumerate()
-                .filter(|(_, task)| is_done(task));
-            let oldest = done.min_by_key(|(_, task)| task.since);
-            saved.tasks.remove(oldest.expect("there are some").0);
+        let mut ends: Vec<_> = saved.tasks.iter().filter(|task| is_done(task)).collect();
+        ends.sort_by_key(|task| task.since);
+        if let [oldest, ..] = ends[..]
+            && ends.len() > MOST_DONE
+        {
+            let oldest = oldest.id;
+            saved.tasks.retain(|task| task.id != oldest);
         }
         Ok(())
     })
@@ -502,10 +436,9 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
 }
 
 async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
-    let chain = Caller::chain();
-    change(&core, move |saved, model| {
+    change_by(&core, move |saved, _, caller| {
         let id = args.task;
-        own(saved, id, caller(&chain, model))?;
+        own(saved, id, caller)?;
         saved.tasks.retain(|task| task.id != id);
         Ok(())
     })

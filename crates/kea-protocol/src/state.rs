@@ -127,6 +127,16 @@ pub struct Task {
     pub about: Option<String>,
 }
 
+impl Task {
+    /// The pane that does it, or did when its program ended.
+    pub fn pane(&self) -> Option<PaneId> {
+        match self.state {
+            TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
+            TaskState::Next | TaskState::Done { .. } => None,
+        }
+    }
+}
+
 /// ```text
 /// Next -> Working <-> Waits
 ///            |----------|---> Done
@@ -160,13 +170,7 @@ pub enum WaitsFor {
     /// The person must do something.
     Person(Wanted),
     /// Something that neither the person nor a task here does.
-    Outside {
-        #[serde(flatten)]
-        what: Wanted,
-        /// In seconds since 1970.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<u64>,
-    },
+    Outside(Wanted),
 }
 
 /// What must happen before a task can go on.

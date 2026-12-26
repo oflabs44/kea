@@ -22,7 +22,7 @@ kea task list --mine                              # those that my pane gave or d
 
 `cancel` takes a task away that is not done. Each other way is refused, and the refusal names the command that helps.
 
-- **Nothing wakes an agent yet,** also not the time of `--until`, or the end of a task that another one waits for. So a worker says it with `kea send`.
+- **Nothing wakes an agent yet,** also not the end of a task that another one waits for. So a worker says it with `kea send`.
 - **When the pane or its program ends,** also by a restart of the machine, the task stays and says "no agent". Then any pane can take it. While that program runs, only its own pane can give the task away.
 - **After a new start of the server,** all is as before.
 - **`kea project remove`** takes the tasks of the project away too.

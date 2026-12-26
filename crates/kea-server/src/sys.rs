@@ -40,25 +40,6 @@ pub fn user() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// The year, month, day, hour, and minute on the clock of this machine, in seconds since 1970. `None`: no clock ever
-/// shows that.
-pub fn from_local_time([year, month, day, hour, minute]: [i32; 5]) -> Option<u64> {
-    // SAFETY: It has only numbers and a pointer, and all of them can be zero.
-    let mut time: libc::tm = unsafe { std::mem::zeroed() };
-    time.tm_year = year.checked_sub(1900)?;
-    time.tm_mon = month.checked_sub(1)?;
-    (time.tm_mday, time.tm_hour, time.tm_min) = (day, hour, minute);
-    // The system finds out if it is summer time.
-    time.tm_isdst = -1;
-    // SAFETY: Changes only `time`, which lives until the call is done.
-    let seconds = unsafe { libc::mktime(&mut time) };
-    // It takes the 31st of February for a day in March.
-    let is_same = (time.tm_mon + 1, time.tm_mday, time.tm_hour, time.tm_min);
-    u64::try_from(seconds)
-        .ok()
-        .filter(|_| is_same == (month, day, hour, minute))
-}
-
 /// The clock of the worker's protocol, as `now` in the worker has it.
 pub fn now() -> Time {
     #[cfg(target_os = "linux")]

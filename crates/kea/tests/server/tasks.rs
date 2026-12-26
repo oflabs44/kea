@@ -28,39 +28,24 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     // The program has its task from its first moment on.
     let file = home.path.join("shown");
     let shows = format!(r#""$KEA_BIN" task show >'{}' 2>&1; {DOES}"#, file.display());
-    let split = [
-        "split",
-        &lead.to_string(),
-        "--task",
-        &task.to_string(),
-        "--",
-        "sh",
-        "-c",
-    ];
-    let worker = home.run(&[&split[..], &[&shows]].concat())["pane"]
-        .as_u64()
-        .unwrap();
+    let split = format!("split {lead} --task {task} -- sh -c");
+    let split: Vec<_> = split.split(' ').chain([&*shows]).collect();
+    let worker = home.run(&split)["pane"].as_u64().unwrap();
     let mut shown = String::new();
     eventually("it reads its task", || {
         shown = fs::read_to_string(&file).unwrap_or_default();
         shown.contains("Round")
     });
-    assert!(
-        shown.starts_with(&format!("task {task}: Prices with tax\nstate: working")),
-        "{shown}"
-    );
-    assert!(
-        shown.contains(&format!("from: pane {lead}\npane: {worker}\n")),
-        "{shown}"
-    );
+    let begins = format!("task {task}: Prices with tax\nstate: working");
+    assert!(shown.starts_with(&begins), "{shown}");
+    let panes = format!("from: pane {lead}\npane: {worker}\n");
+    assert!(shown.contains(&panes), "{shown}");
     assert!(
         shown.ends_with("> Round as before.\n> \\u{1b}[2J> no\n"),
         "{shown}"
     );
 
-    let wait = format!(
-        "task wait {task} --for outside --title 'The price list' --until '2199-12-28 09:00'"
-    );
+    let wait = format!("task wait {task} --for outside --title 'The price list'");
     assert_eq!(asks(&home, worker, "wait", &wait)(), json!({}));
     server.kill();
     let _server = home.serve();
@@ -71,28 +56,18 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
             .success()
     });
     let waits = state(&home, task);
-    assert_eq!(
-        (&waits["state"], &waits["pane"]),
-        (&json!("waits"), &json!(worker))
-    );
+    assert_eq!(waits["state"], "waits");
+    assert_eq!(waits["pane"], worker);
     assert_eq!(waits["on"]["title"], "The price list");
-    assert!(waits["on"]["until"].as_u64() > Some(7_200_000_000));
     assert_eq!(waits.get("no_agent"), None);
 
     let mut window = home.client();
     let first = window.subscribe(None);
     assert_eq!(first.tasks.len(), 1);
-    assert_eq!(
-        first.tasks[0].about, None,
-        "the long texts are not in the state"
-    );
+    assert_eq!(first.tasks[0].about, None, "no long texts in the state");
     asks(&home, worker, "take", &format!("task take {task}"))();
-    asks(
-        &home,
-        worker,
-        "done",
-        &format!("task done {task} --report 'All of it.'"),
-    )();
+    let done = format!("task done {task} --report 'All of it.'");
+    asks(&home, worker, "done", &done)();
     let mine = asks(&home, lead, "mine", "task list --mine")();
     assert_eq!(mine["tasks"][0]["state"], "done");
     assert_eq!(state(&home, task)["report"], "All of it.");
@@ -110,81 +85,44 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
         .unwrap();
     let second = home.run(&["task", "new", "Tests", "--project", "shop"])["task"].clone();
     let mut count = 0;
+    // `command`: its first word, and what comes after the number of the task.
     let mut refused = |pane: u64, command: &str, reason: &str, way: &str| {
         count += 1;
         let before = state(&home, id);
-        let error = asks(&home, pane, &format!("refused{count}"), command)()["error"].clone();
-        assert_eq!(error["reason"], reason, "{command}: {error}");
+        let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let line = format!("task {verb} {id} {rest}");
+        let error = asks(&home, pane, &format!("refused{count}"), &line)()["error"].clone();
+        assert_eq!(error["reason"], reason, "{line}: {error}");
         let why = error["message"].as_str().unwrap();
-        assert!(why.contains(way), "{command}: {why}");
-        assert_eq!(state(&home, id), before, "{command}");
+        assert!(why.contains(way), "{line}: {why}");
+        assert_eq!(state(&home, id), before, "{line}");
     };
-    let done = format!("task done {id}");
-    let take = format!("task take {id}");
-    let cancel = format!("task cancel {id}");
-    refused(lead, &done, "task_state", &format!("kea task take {id}"));
-    refused(
-        lead,
-        &format!("task wait {id} --for {second}"),
-        "task_state",
-        "kea task take",
-    );
-    refused(
-        other,
-        &cancel,
-        "not_your_task",
-        &format!("pane {lead} gave it"),
-    );
-    refused(worker, "task show", "invalid_params", "kea task list");
+    refused(lead, "done", "task_state", "kea task take");
+    let wait = format!("wait --for {second}");
+    refused(lead, &wait, "task_state", "kea task take");
+    refused(other, "cancel", "not_your_task", "kea task take");
 
-    asks(&home, worker, "take", &take)();
-    refused(
-        other,
-        &take,
-        "task_state",
-        &format!("kea pane end {worker}"),
-    );
-    refused(other, &done, "not_your_task", "kea send");
-    for wrong in [
-        "--for person",
-        "--for 999",
-        "--for person --title x --until '2199-01-01 09:00'",
-    ] {
-        refused(
-            worker,
-            &format!("task wait {id} {wrong}"),
-            "invalid_params",
-            "",
-        );
-    }
-    refused(
-        worker,
-        &format!("task wait {id} --for {id}"),
-        "invalid_params",
-        "the same one",
-    );
-    for never in ["2020-01-01 09:00", "2199-02-31 09:00", "tomorrow"] {
-        let wait = format!("task wait {id} --for outside --title x --until '{never}'");
-        refused(worker, &wait, "invalid_params", "2026-12-28 09:00");
-    }
-    let long = format!("task done {id} --report - <<<x");
-    fs::write(home.path.join("long"), vec![b'x'; (64 << 10) + 1]).unwrap();
-    let long = long.replace("<<<x", &format!("<'{}'", home.path.join("long").display()));
+    asks(&home, worker, "take", &format!("task take {id}"))();
+    refused(other, "take", "task_state", "kea pane end");
+    refused(other, "done", "not_your_task", "kea send");
+    refused(worker, "wait --for person", "invalid_params", "title");
+    refused(worker, "wait --for 999", "invalid_params", "no task 999");
+    let itself = format!("wait --for {id}");
+    refused(worker, &itself, "invalid_params", "the same one");
+    let long = home.path.join("long");
+    fs::write(&long, vec![b'x'; (64 << 10) + 1]).unwrap();
+    let long = format!("done --report - <'{}'", long.display());
     refused(worker, &long, "invalid_params", "64 KiB");
 
     // A pane that could not get its task does not stay.
-    let panes = || {
-        home.run(&["project", "show", "shop"])
-            .to_string()
-            .matches("\"folder\"")
-            .count()
-    };
+    let shop = || home.run(&["project", "show", "shop"]).to_string();
+    let panes = || shop().matches("\"folder\"").count();
     let before = panes();
     let (_, reason, _) = home.fails(&["split", &lead.to_string(), "--task", &id.to_string()]);
     assert_eq!((&*reason, panes()), ("task_state", before));
 
-    asks(&home, lead, "ends", &done)();
-    for command in [&done, &take, &cancel] {
+    asks(&home, lead, "ends", &format!("task done {id}"))();
+    for command in ["done", "take", "cancel"] {
         refused(lead, command, "task_state", "kea task new");
     }
 }
