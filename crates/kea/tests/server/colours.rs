@@ -164,8 +164,9 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         });
         editors.serve(env!("CARGO_BIN_EXE_kea"));
         eventually("it says so", || {
-            let said = editors.home.call(&["editor", "messages", &pane]);
-            said.to_string().contains("Rust did not come")
+            // Neovim can be busy with its start.
+            let said = editors.home.kea(&["editor", "messages", &pane]);
+            String::from_utf8_lossy(&said.stdout).contains("Rust did not come")
         });
 
         program(&home, "tree-sitter", "#!/bin/sh\necho tree-sitter 0.25.9\n");
