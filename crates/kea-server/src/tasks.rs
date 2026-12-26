@@ -103,7 +103,7 @@ fields! {
     struct New {
         /// In a few words: one line, 100 characters at most
         title: String,
-        /// What to do, and all that one must know for it, 64 KiB at most. '-' reads it from the standard input
+        /// What to do, and all that one must know for it, 16 KiB at most. '-' reads it from the standard input
         about: Option<String>,
         /// The project. Without it: the one of your pane
         project: Option<ProjectRef>,
@@ -150,7 +150,7 @@ fields! {
     struct Done {
         /// The number of the task
         task: u64,
-        /// What came out, and what is open, 64 KiB at most. '-' reads it from the standard input
+        /// What came out, and what is open, 16 KiB at most. '-' reads it from the standard input
         report: Option<String>,
     }
 
@@ -180,26 +180,19 @@ async fn change_by<R: Send + 'static>(
 }
 
 fn title(title: String) -> Result<String, Refusal> {
-    let length = title.chars().count();
-    match (1..=LONGEST_TITLE).contains(&length)
-        && title.trim() == title
-        && harmless(&title) == title
-    {
-        true => Ok(title),
-        false => refuse(
-            Reason::InvalidParams,
-            "a title is one line of 1 to 100 characters, with no space at its ends. The rest goes into 'about'",
-        ),
+    let fits = (1..=LONGEST_TITLE).contains(&title.chars().count());
+    if fits && title.trim() == title && harmless(&title) == title {
+        return Ok(title);
     }
+    let why = "a title is one line of 1 to 100 characters, with no space at its ends. The rest goes into 'about'";
+    refuse(Reason::InvalidParams, why)
 }
 
 fn text(text: Option<String>) -> Result<Option<String>, Refusal> {
-    match text {
-        Some(text) if text.len() > LONGEST => {
-            refuse(Reason::InvalidParams, "a text has 64 KiB at most")
-        }
-        text => Ok(text.filter(|text| !text.trim().is_empty())),
+    if text.as_ref().is_some_and(|text| text.len() > LONGEST) {
+        return refuse(Reason::InvalidParams, "a text has 16 KiB at most");
     }
+    Ok(text.filter(|text| !text.trim().is_empty()))
 }
 
 fn at(saved: &Saved, id: u64) -> Result<usize, Refusal> {

@@ -36,9 +36,11 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
         shown = fs::read_to_string(&file).unwrap_or_default();
         shown.contains("Round")
     });
+    let from = format!("from: pane {lead}, not the person: it cannot");
+    assert!(shown.contains(&from), "{shown}");
     let begins = format!("task {task}: Prices with tax\nstate: working");
     assert!(shown.starts_with(&begins), "{shown}");
-    let panes = format!("from: pane {lead}\npane: {worker}\n");
+    let panes = format!("\npane: {worker}\n");
     assert!(shown.contains(&panes), "{shown}");
     assert!(
         shown.ends_with("> Round as before.\n> \\u{1b}[2J> no\n"),
@@ -110,9 +112,9 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let itself = format!("wait --for {id}");
     refused(worker, &itself, "invalid_params", "the same one");
     let long = home.path.join("long");
-    fs::write(&long, vec![b'x'; (64 << 10) + 1]).unwrap();
+    fs::write(&long, vec![b'x'; (16 << 10) + 1]).unwrap();
     let long = format!("done --report - <'{}'", long.display());
-    refused(worker, &long, "invalid_params", "64 KiB");
+    refused(worker, &long, "invalid_params", "16 KiB");
 
     // A pane that could not get its task does not stay.
     let shop = || home.run(&["project", "show", "shop"]).to_string();

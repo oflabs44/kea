@@ -93,16 +93,8 @@ pub enum MessageState {
     Waiting,
     /// The agent has it in its conversation.
     Taken,
-    NotDelivered {
-        why: NotDelivered,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NotDelivered {
     /// The program of the pane ended, or somebody closed the pane.
-    PaneEnded,
+    NotDelivered,
 }
 
 /// A piece of work in a project. In the state it has no long texts: `task.show` gives them.
