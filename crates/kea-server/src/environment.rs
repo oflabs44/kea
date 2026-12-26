@@ -173,8 +173,8 @@ pub fn for_editor(base: &Environment, starter: &Starter) -> Environment {
     with(&for_program(base, starter), own)
 }
 
-/// What every program gets, in a terminal and as an editor.
-fn for_program(base: &Environment, starter: &Starter) -> Environment {
+/// What every program gets, in a terminal, as an editor, and for a plugin.
+pub fn for_program(base: &Environment, starter: &Starter) -> Environment {
     let ours = [
         ("TERM", TERM.to_owned()),
         ("COLORTERM", "truecolor".to_owned()),

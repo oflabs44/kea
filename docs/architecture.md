@@ -245,7 +245,7 @@ profile = "dev"
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
-| `kea plugin new hello`, `add`, `load`, `list`, `remove` | Makes a plugin, runs it again after a change, and says what is wrong with it: [Plugins](plugins.md) |
+| `kea plugin new hello`, `add`, `load`, `list`, `remove`, `off`, `on` | Makes a plugin, runs it again after a change, turns it off in a project, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
@@ -350,7 +350,7 @@ The core stays small because everything else is a plugin. You describe what you 
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart and no person.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
-**Built so far:** commands, with nothing in reach outside the plugin ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
+**Built so far:** commands, and the list of what a plugin needs: command lines and the network ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
