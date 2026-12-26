@@ -25,10 +25,12 @@ function M.install(languages)
   vim.fn.mkdir(folder .. '/parser', 'p')
   vim.fn.mkdir(folder .. '/queries/rust', 'p')
   vim.fn.writefile({ '(comment) @comment' }, folder .. '/queries/rust/highlights.scm')
-  vim.fn.writefile({ 'const void *tree_sitter_c(void);', 'const void *tree_sitter_rust(void) { return tree_sitter_c(); }' },
-    folder .. '/rust.c')
+  -- The one of C under another name. It is loaded and not linked, because on macOS nothing links against it.
   local c = vim.api.nvim_get_runtime_file('parser/c.so', false)[1]
-  local built = vim.system({ 'cc', '-shared', '-fPIC', folder .. '/rust.c', c, '-Wl,-rpath,' .. vim.fs.dirname(c),
+  vim.fn.writefile({ '#include <dlfcn.h>', 'const void *tree_sitter_rust(void) {',
+    ('  void *c = dlopen("%s", RTLD_NOW);'):format(c),
+    '  return ((const void *(*)(void))dlsym(c, "tree_sitter_c"))();', '}' }, folder .. '/rust.c')
+  local built = vim.system({ 'cc', '-shared', '-fPIC', folder .. '/rust.c',
     '-o', folder .. '/parser/rust.so' }, { text = true }):wait()
   assert(built.code == 0, built.stderr)
   return { wait = function() return true end }

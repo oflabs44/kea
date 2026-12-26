@@ -434,7 +434,8 @@ fn the_cursor_in_a_list_of_files_is_where_it_was() {
         editors.press(&list, &["4", "0", "j"]);
         assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
         editors.home.call(&["editor", "restart", &first]);
-        eventually("the list again", is_there);
-        assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
+        eventually("the list again, and the cursor", || {
+            is_there() && editors.lua(&list, "vim.fn.line('.')") == "41"
+        });
     });
 }
