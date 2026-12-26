@@ -23,7 +23,7 @@ use crate::pane::{Contact, Half, INPUT_DROPPED, SIZES, Stop, unsure};
 const PASTE: Duration = Duration::from_secs(2);
 
 /// What the window draws itself.
-const DRAWS: [Draws; 3] = [Draws::CommandLine, Draws::Messages, Draws::Menu];
+const DRAWS: [Draws; 2] = [Draws::CommandLine, Draws::Messages];
 
 /// Another pane of the same Neovim can have it: there is one for a project.
 const BUSY: &str = "Some of the input did not reach Neovim: it is busy, or in the middle of a command in another pane.";

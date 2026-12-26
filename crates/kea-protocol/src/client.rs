@@ -73,8 +73,6 @@ pub enum Draws {
     CommandLine,
     /// What Neovim says, and each question.
     Messages,
-    /// The menu of a completion.
-    Menu,
     /// From a newer client.
     #[serde(other)]
     Unknown,

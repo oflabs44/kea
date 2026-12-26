@@ -389,7 +389,6 @@ impl Nvim {
             draws: Draws {
                 command_line: draws.contains(&client::Draws::CommandLine),
                 messages: draws.contains(&client::Draws::Messages),
-                menu: draws.contains(&client::Draws::Menu),
             },
             has: Has::Nothing,
             clipboard: Gives::Asked,
@@ -439,7 +438,6 @@ impl Nvim {
                 Draws {
                     command_line: true,
                     messages: true,
-                    menu: false,
                 },
             )
             .picture(&drawn.screen, pane),

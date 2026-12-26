@@ -4,7 +4,7 @@
 //! see `NOTICE.md`).
 
 use std::cell::Cell;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use kea_client::PaneId;
 use kea_nvim::card::Card;
@@ -144,6 +144,8 @@ impl Shown {
             parts: menu.about.clone(),
         });
         let (top, turned, width, is_below) = match same {
+            // With another letter, the best ones are at the top again.
+            Some(one) if one.menu.typed != menu.typed => (0, 0.0, one.width, one.is_below),
             Some(one) => (one.top, one.turned, one.width, one.is_below),
             None => (0, 0.0, Cell::new(NARROW), Cell::new(None)),
         };
@@ -158,6 +160,10 @@ impl Shown {
         let count = shown.most();
         let chosen = shown.menu.chosen.filter(|_| is_other);
         shown.top = follow(top, chosen, count, shown.menu.all);
+        // From the last row one step leads to none, and then other rows are here.
+        if !shown.tops().contains(&shown.top) {
+            shown.top = shown.menu.before;
+        }
         shown
     }
 
@@ -169,14 +175,20 @@ impl Shown {
         }
     }
 
+    /// Each place of the first row for which all others are here.
+    fn tops(&self) -> RangeInclusive<usize> {
+        let first = self.menu.before;
+        first..=first + self.menu.rows.len() - self.most()
+    }
+
     /// `rows`: how far the wheel turned.
     pub fn turn(&mut self, rows: f32) {
         self.turned += rows;
         let whole = self.turned.trunc();
         self.turned -= whole;
-        let last = self.menu.before + self.menu.rows.len() - self.most();
+        let (first, last) = self.tops().into_inner();
         let top = self.top.saturating_add_signed(whole as isize);
-        self.top = top.clamp(self.menu.before, last);
+        self.top = top.clamp(first, last);
     }
 
     /// `word`: the place of the row that one types in, from the begin of the word on.
@@ -317,5 +329,57 @@ fn from(offer: &Offer) -> &str {
     match offer.from.is_empty() && sign(offer).is_none() {
         true => &offer.kind,
         false => &offer.from,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_marks_what_one_typed_in_one_piece_or_letter_by_letter() {
+        assert_eq!(matched("for", "onFormdata"), [2..5]);
+        assert_eq!(matched("fp", "formatPrice"), [0..1, 6..7]);
+        assert_eq!(matched("ü", "aÜb"), [1..3]);
+        assert_eq!(matched("", "a"), [0..0]);
+    }
+
+    /// 100 rows, of which 10 show.
+    fn shown(chosen: Option<usize>, typed: &str, before: Option<Shown>) -> Shown {
+        let from = chosen.unwrap_or(0).saturating_sub(25).min(50);
+        let offer = |at: usize| Offer {
+            text: at.to_string(),
+            kind: String::new(),
+            from: String::new(),
+            is_old: false,
+        };
+        let menu = Menu {
+            row: 1,
+            col: 1,
+            all: 100,
+            before: from,
+            chosen,
+            rows: (from..from + 50).map(offer).collect(),
+            typed: typed.to_owned(),
+            most: 10,
+            about: Vec::new(),
+        };
+        Shown::new(menu, before)
+    }
+
+    #[test]
+    fn the_list_follows_the_chosen_row_and_begins_again_with_a_letter() {
+        let mut list = shown(Some(3), "a", None);
+        assert_eq!(list.top, 0);
+        list = shown(Some(12), "a", Some(list));
+        assert_eq!(list.top, 3);
+        list = shown(Some(99), "a", Some(list));
+        assert_eq!(list.top, 90);
+        list = shown(None, "a", Some(list));
+        assert_eq!(list.top, 0);
+        list.turn(4.5);
+        list = shown(None, "a", Some(list));
+        assert_eq!(list.top, 4);
+        assert_eq!(shown(None, "ab", Some(list)).top, 0);
     }
 }

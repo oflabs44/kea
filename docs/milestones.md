@@ -96,7 +96,7 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 | | The picker, first part: one window of Kea's to pick anything, with files (the last opened first) and a choice (`vim.ui.select`, `vim.ui.input`). A source only gives rows and says what Enter does; listing and matching run in the server; agents get the same sources by a command | Replace |
 | 4c (built, waits for the merge) | One card at a word, for `K`, a mouse that rests, and the diagnostics: what is wrong, what fixes it, and what the language servers say | Keep, Kea draws |
 | 4d (built, waits for the merge) | The arguments of a function while one types them, in the same card, above the line | Keep, Kea draws |
-| 4e | Completion menu and its documentation | Keep, Kea draws |
+| 4e (built, waits for the merge) | Completion menu at the word, below the line, with its documentation beside it | Keep, Kea draws |
 | | (Built: the search behind it, for files and for text in all files, with `kea pick`. The window too: the panel finds files and text, with the file beside the list. Its colours, and the other sources, come later.) The picker, second part: text in all files, symbols, diagnostics, quickfix and location list, changed files of Git | Replace |
 | | Kea's own file tree. Until then, the starting setup file has lines for `oil.nvim` that you can switch on | New |
 | 4f | Key hints with your own mappings | Keep, Kea draws |

@@ -1,11 +1,9 @@
 //! The menu of a completion as data (`ext_popupmenu`, `:help ui-popupmenu`). The server keeps an [`Offers`] from Neovim's
-//! events, and a client that draws the menu gets the rows around the chosen one, and reads a [`Menu`] from them. Every
-//! other client gets a float with rows.
+//! events, and a client gets the rows around the chosen one, and reads a [`Menu`] from them.
 
 use rmpv::Value;
 
 use crate::card::{Part, index, list, text};
-use crate::screen::event;
 
 /// The event that a client gets: the parts of a [`Menu`], or nothing when none is open.
 pub(crate) const MENU: &str = "kea_menu";
@@ -18,8 +16,6 @@ const MOST: usize = 50;
 const LONGEST: usize = 200;
 /// At the end of the kind of what one should not use any more. Neovim has no place for it, so `setup.lua` puts it there.
 const OLD: char = '\u{336}';
-/// The float has this number, which Neovim never gets to.
-const FLOAT: u64 = (1 << 40) + 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
@@ -99,23 +95,15 @@ impl Offers {
         (!self.rows.is_empty()).then_some(self.place)
     }
 
-    /// The rows around the chosen one, and how many come before them.
-    fn around(&self, most: usize) -> (usize, &[Value]) {
-        let last = self.rows.len().saturating_sub(most);
-        let before = self.chosen.unwrap_or(0).saturating_sub(most / 2).min(last);
-        (
-            before,
-            &self.rows[before..(before + most).min(self.rows.len())],
-        )
-    }
-
     pub(crate) fn args(&self) -> Vec<Value> {
-        let (before, rows) = self.around(MOST);
+        let last = self.rows.len().saturating_sub(MOST);
+        let before = self.chosen.unwrap_or(0).saturating_sub(MOST / 2).min(last);
+        let rows = self.rows.iter().skip(before).take(MOST);
         let short = |row: &Value, at| {
             let whole = text(list(Some(row)).get(at)).unwrap_or_default();
             whole.chars().take(LONGEST).collect::<String>()
         };
-        let rows = rows.iter().map(|row| {
+        let rows = rows.map(|row| {
             let kind = short(row, 1);
             let is_old = kind.ends_with(OLD);
             let kind = kind.trim_end_matches(OLD);
@@ -138,73 +126,6 @@ impl Offers {
         args.extend(self.about.iter().cloned());
         args
     }
-
-    /// The same as a float with rows. `height`: of the grid that it stands on. `look`: the highlights of a row, and of
-    /// the chosen one.
-    pub(crate) fn float(&self, height: usize, look: [u64; 2]) -> Vec<Value> {
-        let most = index(self.about.first()).filter(|most| *most > 0);
-        let (before, _) = self.around(most.unwrap_or(10));
-        let Some(menu) = Menu::read(&self.args()) else {
-            return Vec::new();
-        };
-        let rows = menu.rows.iter().skip(before - menu.before);
-        let rows: Vec<_> = rows.take(most.unwrap_or(10)).collect();
-        let width = |of: fn(&Offer) -> &String| {
-            let widths = rows.iter().map(|row| of(row).chars().count());
-            widths.max().unwrap_or(0)
-        };
-        let [text, kind] = [width(|row| &row.text), width(|row| &row.kind)];
-        let lines = rows.iter().map(|row| {
-            let line = format!(" {:text$} {:kind$} {}", row.text, row.kind, row.from);
-            line.trim_end().to_owned() + " "
-        });
-        let lines: Vec<_> = lines.collect();
-        let cols = lines.iter().map(|line| line.chars().count()).max();
-        let id = Value::from(FLOAT);
-        let size = [cols.unwrap_or(0), lines.len()].map(|size| Value::from(size as u64));
-        let mut events = vec![event(
-            "grid_resize",
-            [vec![id.clone()], size.to_vec()].concat(),
-        )];
-        for (at, line) in lines.iter().enumerate() {
-            let look = look[usize::from(menu.chosen == Some(before + at))];
-            let line = format!("{line:0$}", cols.unwrap_or(0));
-            let cells = line
-                .chars()
-                .map(|c| Value::Array(vec![c.to_string().into(), look.into()]));
-            let cells = Value::Array(cells.collect());
-            let args = vec![
-                id.clone(),
-                (at as u64).into(),
-                0.into(),
-                cells,
-                false.into(),
-            ];
-            events.push(event("grid_line", args));
-        }
-        let is_below = menu.row + 1 + lines.len() <= height || menu.row < lines.len();
-        let (anchor, row) = if is_below {
-            ("NW", menu.row + 1)
-        } else {
-            ("SW", menu.row)
-        };
-        let col = menu.col.saturating_sub(1);
-        let place = [id, 0.into(), anchor.into(), self.place[2].into()];
-        let at = [
-            (row as f64).into(),
-            (col as f64).into(),
-            true.into(),
-            100.into(),
-            0.into(),
-        ];
-        events.push(event("win_float_pos", [&place[..], &at].concat()));
-        events
-    }
-}
-
-/// For a client that had the [`Offers::float`].
-pub(crate) fn float_ends() -> Value {
-    event("grid_destroy", vec![FLOAT.into()])
 }
 
 impl Menu {

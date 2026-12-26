@@ -387,16 +387,6 @@ impl Screen {
         &self.offers
     }
 
-    /// The menu for a client that does not draw it, and for one on a float.
-    pub(crate) fn menu_float(&self) -> Vec<Value> {
-        let grid = self
-            .offers
-            .place()
-            .and_then(|[_, _, id]| self.grids.get(&id));
-        let look = ["Pmenu", "PmenuSel"].map(|name| self.group(name).unwrap_or(0));
-        grid.map_or(Vec::new(), |grid| self.offers.float(grid.cells.len(), look))
-    }
-
     pub(crate) fn card_args(&self) -> &[Value] {
         &self.card
     }

@@ -10,7 +10,7 @@ use rmpv::Value;
 
 use crate::card::CARD;
 use crate::command::{CommandLine, Kind};
-use crate::menu::{self, MENU};
+use crate::menu::MENU;
 use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Rows, Screen, WHOLE, event};
 use crate::talk::{Foot, Notes, Question};
@@ -39,8 +39,6 @@ pub struct Draws {
     pub command_line: bool,
     /// Notes, questions, and what the footer has of Neovim.
     pub messages: bool,
-    /// The menu of a completion. Else it is a float.
-    pub menu: bool,
 }
 
 /// What a client has beside the grids. Only the pane with the keys of its Neovim shows it, but for the notes.
@@ -52,8 +50,6 @@ struct Has {
     foot: Foot,
     card: Vec<Value>,
     menu: Vec<Value>,
-    /// The events that make it.
-    menu_float: Vec<Value>,
     rows: Rows,
 }
 
@@ -66,13 +62,6 @@ impl Has {
         }
         if !pane.is_current {
             return has;
-        }
-        match screen.offers().place() {
-            Some([_, _, grid]) if draws.menu && pane.grid == Some(grid) => {
-                has.menu = screen.offers().args();
-            }
-            Some(_) => has.menu_float = screen.menu_float(),
-            None => {}
         }
         let line = screen.command_line();
         let asks = |line: &CommandLine| matches!(line.kind, Kind::Question { .. });
@@ -89,6 +78,13 @@ impl Has {
             has.question = question.and_then(|_| screen.question());
             has.foot = screen.foot().clone();
             has.card = screen.card_args().to_vec();
+            let offers = screen.offers();
+            if offers
+                .place()
+                .is_some_and(|[_, _, grid]| pane.grid == Some(grid))
+            {
+                has.menu = offers.args();
+            }
         } else {
             has.rows = screen.rows_of_messages(question.or(other));
         }
@@ -115,12 +111,6 @@ impl Has {
         }
         if self.menu != before.menu {
             events.push(event(MENU, self.menu.clone()));
-        }
-        if self.menu_float != before.menu_float {
-            match self.menu_float.is_empty() {
-                true => events.push(menu::float_ends()),
-                false => events.extend(self.menu_float.iter().cloned()),
-            }
         }
         if self.rows != before.rows || draws && !self.rows.is_empty() {
             events.extend(screen.rows_events(&self.rows));
@@ -344,7 +334,6 @@ mod tests {
                 Draws {
                     command_line: true,
                     messages: true,
-                    menu: true,
                 },
             ),
             Follower::default(),

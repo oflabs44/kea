@@ -38,10 +38,9 @@ vim.o.undofile = true
 vim.o.ignorecase = true
 vim.o.smartcase = true
 
--- The menu opens as one types: with what the language server knows (`o`), or else with words of open files.
+-- The menu opens as one types: with what the language server knows (`o`), and then with words of open files.
 vim.o.autocomplete = true
-local words = 'o,.,w,b'
-vim.o.complete = words
+vim.o.complete = 'o,.,w,b'
 -- Without `popup`: Kea shows what is known about the chosen row.
 vim.o.completeopt = 'menuone,noselect,fuzzy'
 vim.o.pumheight = 10
@@ -62,18 +61,28 @@ vim.api.nvim_create_autocmd('LspAttach', {
       convert = function(item)
         local is_old = item.deprecated or vim.list_contains(item.tags or {}, 1)
         local kind = vim.lsp.protocol.CompletionItemKind[item.kind] or ''
-        -- Neovim does not tell a window what is struck through, so a sign at the end does (`menu.rs`). The text about it
-        -- can be long, and all rows go to Kea with each letter. Kea asks for it when somebody chooses the row.
-        return { kind = kind .. (is_old and '\u{336}' or ''), info = '' }
+        -- Neovim puts a part of the type behind the name, and does not tell a window what is struck through, so a sign at
+        -- the end does (`menu.rs`). The text about it can be long, and all rows go to Kea with each letter. Kea asks for
+        -- it when somebody chooses the row.
+        local more = item.labelDetails or {}
+        local from = vim.trim((more.detail or '') .. ' ' .. (more.description or ''))
+        return {
+          abbr = item.label,
+          kind = kind .. (is_old and '\u{336}' or ''),
+          menu = from ~= '' and from or item.detail or '',
+          info = '',
+        }
       end,
-      -- As Neovim does, but rows of the same rank are by name, and not in another order each time.
+      -- As Neovim does, but the words of files come last, and there Neovim leaves out those that the server has too. Rows
+      -- of the same rank are by name, and not in another order each time.
       cmp = function(a, b)
         local function rank(row)
-          local item = type(row.user_data) == 'table' and vim.tbl_get(row.user_data, 'nvim', 'lsp', 'completion_item') or {}
-          return { -(row._fuzzy_score or 0), item.sortText or item.label or row.word, item.label or row.word }
+          local item = type(row.user_data) == 'table' and vim.tbl_get(row.user_data, 'nvim', 'lsp', 'completion_item')
+          local name = item and (item.sortText or item.label) or row.word
+          return { item and 0 or 1, -(row._fuzzy_score or 0), name, item and item.label or row.word }
         end
         local one, other = rank(a), rank(b)
-        for at = 1, 3 do
+        for at = 1, 4 do
           if one[at] ~= other[at] then
             return one[at] < other[at]
           end
@@ -82,10 +91,6 @@ vim.api.nvim_create_autocmd('LspAttach', {
       end,
     })
     provider.triggerCharacters = signs
-    -- The words would come first, and each name that the server knows too would be there twice.
-    if vim.bo[event.buf].complete == words then
-      vim.bo[event.buf].complete = 'o'
-    end
   end,
 })
 
