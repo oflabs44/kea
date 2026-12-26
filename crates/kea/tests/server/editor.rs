@@ -454,7 +454,7 @@ fn a_window_that_neovim_opens_covers_its_pane() {
             let captured = editors.capture(pane);
             rows(&captured).iter().any(|row| row.contains(text))
         };
-        type_all(":cexpr 'covers' | copen");
+        type_all(":new | setlocal buftype=nofile | call setline(1, 'covers')");
         eventually("the list is in the pane", || has(&b, "covers"));
         assert_eq!(size(&editors.capture(&b)), (Some(300), Some(90)));
         assert!(has(&a, "line 1"));

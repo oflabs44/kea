@@ -494,6 +494,7 @@ impl Task {
                 paste,
                 register,
             } => self.wish(stream, Wish::Paste { paste, register }),
+            Event::WantsList { stream } => self.wish(stream, Wish::List),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(tab))),
             Event::Over {
                 stream,

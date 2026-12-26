@@ -1455,6 +1455,8 @@ impl Window {
             action @ (Action::Find
             | Action::Files
             | Action::Text
+            | Action::Pick(_)
+            | Action::List
             | Action::Hidden
             | Action::Theme
             | Action::OpenFolder),
@@ -1843,7 +1845,7 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
         let text = match source {
             PickSource::Text => self.sought.clone(),
-            PickSource::Files | PickSource::Question(_) | PickSource::Unknown => String::new(),
+            _ => String::new(),
         };
         let name = (&project.id.name[..], elsewhere);
         let id = project.machine.on(Some(project.id.id));
@@ -2087,6 +2089,7 @@ impl Window {
             edit.column
                 .map(|column| ("column".to_owned(), json!(column))),
         );
+        args.extend(edit.row.map(|row| ("row".to_owned(), json!(row))));
         let answer = self.call("pane.edit", pane.machine, Some(pane), args);
         self.wait(To::NewPane, pane.machine, answer, tx);
     }
@@ -2101,6 +2104,7 @@ impl Window {
             file: file.into_os_string().into(),
             line,
             column: None,
+            row: None,
             is_split: false,
         };
         if self.at().is_some_and(|tab| tab.machine == HERE) {
@@ -2499,6 +2503,12 @@ impl Window {
             Action::Find => self.find(Lists::Everything),
             Action::Files => self.search(PickSource::Files, tx),
             Action::Text => self.search(PickSource::Text, tx),
+            Action::Pick(source) => self.search(source, tx),
+            Action::List => {
+                if let Some(pane) = self.focus() {
+                    self.search(PickSource::List(pane.id), tx);
+                }
+            }
             Action::Hidden => {
                 if let Some((project, _)) = self.project() {
                     self.find(Lists::Hidden(project.machine.on(project.id.id)));
@@ -2791,6 +2801,13 @@ impl Window {
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
                 }
+                // Who went on meanwhile types somewhere else.
+                Asks::List if self.is_in_front && self.focus() == Some(pane) => {
+                    if matches!(self.hears, Hears::Leader(_)) {
+                        self.search(PickSource::List(pane.id), tx);
+                    }
+                }
+                Asks::List => {}
                 // It hears that the answer went, and pastes nothing.
                 Asks::Paste(..) if !self.pastes(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
@@ -4151,7 +4168,7 @@ pub mod tests {
         fake.shows(3, nested());
         fake.refuses();
         // Not known, and then the leader for the program itself.
-        fake.presses("^qc^^");
+        fake.presses("^uc^^");
         assert_eq!(fake.called(), []);
         let typed: Vec<_> = fake
             .heard()
@@ -5790,6 +5807,7 @@ pub mod tests {
             file: Text::Utf8(file.to_owned()),
             line: None,
             column: None,
+            row: None,
             is_split: false,
         })
     }

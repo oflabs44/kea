@@ -11,7 +11,10 @@ use kea_term::Rgb;
 use super::colours::Painted;
 use super::{At, Far, Preview, Search, Slow};
 use crate::draw::rgb;
+use crate::editor::gutter;
+use crate::editor::look::{Look, Mark};
 use crate::files::{File, sign};
+use crate::kinds;
 use crate::layout::LINE;
 use crate::panel::{ABOVE, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
 use crate::theme::Theme;
@@ -69,10 +72,9 @@ impl Search {
             let is_over = matches!(self.far, Far::Failed(_));
             return if is_over { "" } else { "Esc says no" }.to_owned();
         }
-        let is_unasked = self
-            .of
-            .as_ref()
-            .is_none_or(|text| self.source == PickSource::Text && text.trim().is_empty());
+        let is_unasked = self.of.as_ref().is_none_or(|text| {
+            matches!(self.source, PickSource::Text | PickSource::Symbols) && text.trim().is_empty()
+        });
         if is_unasked || matches!(self.far, Far::Failed(_)) {
             return String::new();
         }
@@ -110,10 +112,19 @@ impl Search {
                         Some(machine) => format!("{machine} does not answer yet."),
                         None => "Kea does not answer yet.".to_owned(),
                     },
-                    Slow::No | Slow::Disk => {
-                        let of = whose.map_or(String::new(), |machine| format!(" of {machine}"));
-                        format!("The disk{of} does not answer yet. The files come when it does.")
-                    }
+                    Slow::No | Slow::Disk => match self.source {
+                        PickSource::Changed => "Git does not answer yet.".to_owned(),
+                        PickSource::List(_) => "The editor does not answer yet.".to_owned(),
+                        PickSource::Symbols | PickSource::Outline | PickSource::Diagnostics => {
+                            "The language servers do not answer yet.".to_owned()
+                        }
+                        _ => {
+                            let of = whose.map_or(String::new(), |own| format!(" of {own}"));
+                            format!(
+                                "The disk{of} does not answer yet. The files come when it does."
+                            )
+                        }
+                    },
                 }
             }
             Far::Waits | Far::Runs => return None,
@@ -131,9 +142,21 @@ impl Search {
                 }
                 "No answer has these letters.".to_owned()
             }
+            Far::Done | Far::Cut if self.note.is_some() => return self.note.clone(),
             Far::Done | Far::Cut if is_empty => {
                 let has_text = self.of.as_ref().is_some_and(|text| !text.trim().is_empty());
                 match (self.source, has_text) {
+                    (PickSource::Symbols | PickSource::Outline, true) => "No symbol has this name.",
+                    (PickSource::Symbols, false) => "Type a few letters of the name.",
+                    (PickSource::Outline, false) => "This file has no symbols.",
+                    (PickSource::Diagnostics, true) => "No error or warning has these letters.",
+                    (PickSource::Diagnostics, false) => {
+                        "No errors and no warnings in the open files."
+                    }
+                    (PickSource::Changed, true) => "No changed file has this name.",
+                    (PickSource::Changed, false) => "Nothing changed since the last commit.",
+                    (PickSource::List(_), true) => "Nothing in the list has these letters.",
+                    (PickSource::List(_), false) => "The list is empty.",
                     (PickSource::Text, true) => "No file has this text.",
                     (PickSource::Text, false) => "Type a word that the line has.",
                     (_, true) => "No file has this name.",
@@ -237,8 +260,14 @@ impl Search {
                             return search.answer(at, is_chosen, s.theme());
                         }
                         let row = search.row(at)?;
-                        let opens = Choice::Edit(search.edit(row, false)?);
-                        Some(line(row, opens, at, is_chosen, width, s.theme()))
+                        let opens = search.edit(row, false).map(Choice::Edit);
+                        let is_here = search.source == PickSource::Outline;
+                        let line = line(row, opens, at, is_chosen, is_here, width, s.theme());
+                        // With letters, the best match is first, so what has it can be elsewhere.
+                        let is_in_order =
+                            search.of.as_ref().is_none_or(|text| text.trim().is_empty());
+                        let is_inside = is_here && is_in_order && row.within.is_some();
+                        Some(line.pl(if is_inside { PAD + SIGN } else { PAD }))
                     });
                     // It comes in a moment.
                     found.unwrap_or_else(|| el().w_full().h(LINE_HEIGHT))
@@ -302,12 +331,21 @@ impl Search {
             // The chosen line does not cover the one between the list and this.
             .pl(LINE)
             .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
+        if self.picked().is_some_and(|row| self.at_of(row).is_none()) {
+            let why = match self.source {
+                PickSource::Changed => "This file is deleted.",
+                _ => "This line names no file.",
+            };
+            let why = text(why).font(theme.font).color(rgb(theme.quiet));
+            return card.child(el().px(PAD).pt(8.0).child(why));
+        }
         let Some((at, preview)) = &self.preview else {
             return card;
         };
         // The rows are of the text from before for a moment, and so is the preview.
         let is_it = |row: &&PickRow| self.at_of(row).as_ref() == Some(at);
-        let row = self.rows.iter().chain(self.picked()).find(is_it);
+        // The chosen one first: two errors can be in one line.
+        let row = self.picked().into_iter().chain(&self.rows).find(is_it);
         let path = row.map(|row| match (self.question(), &row.file) {
             (Some(_), Some(file)) => written(file),
             (Some(_), None) => row.text.clone(),
@@ -324,6 +362,18 @@ impl Search {
             .px(PAD)
             .items_center()
             .child(head);
+        // The row has the name of the file already, but often not the end of a message.
+        let message = row.filter(|_| self.source == PickSource::Diagnostics);
+        let (head, tall) = match message {
+            Some(row) => {
+                let lines = wrapped(&row.text, width - 2.0 * PAD - LINE, theme);
+                let tall = lines.len() as f32 * theme.font.line_height + 2.0 * GAP;
+                let line = |line| text(line).font(theme.font).color(rgb(theme.ink)).truncate();
+                let lines = col().children(lines.into_iter().map(line));
+                (lines.h(tall).px(PAD).py(GAP), tall)
+            }
+            None => (head, LINE_HEIGHT),
+        };
         let (first, rows) = match preview {
             Preview::Lines { first, rows } => (*first, rows),
             Preview::Nothing(why) => {
@@ -332,7 +382,7 @@ impl Search {
             }
         };
         let font = theme.mono;
-        let fits = ((height - LINE_HEIGHT) / font.line_height).floor().max(1.0) as usize;
+        let fits = ((height - tall) / font.line_height).floor().max(1.0) as usize;
         let chosen = at
             .line()
             .and_then(|line| usize::try_from(line.checked_sub(first)?).ok());
@@ -390,11 +440,23 @@ impl Search {
     }
 }
 
-/// `width`: of the whole row.
-fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, theme: &Theme) -> El {
+/// `is_here`: all rows are of one file. `width`: of the whole row.
+fn line(
+    row: &PickRow,
+    opens: Option<Choice>,
+    at: usize,
+    is_chosen: bool,
+    is_here: bool,
+    width: f32,
+    theme: &Theme,
+) -> El {
     let name = row.detail.as_ref().unwrap_or(&row.text);
-    let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
+    // A line of a list can be only a text.
+    let is_file = row.file.is_some() || row.kind.as_deref() == Some("deleted");
+    let split = name.rsplit_once('/').filter(|_| is_file);
+    let (folder, name) = split.unwrap_or(("", name));
     let place = match row.line {
+        Some(line) if is_here => line.to_string(),
         Some(line) => format!("{name}:{line}"),
         None => folder.to_owned(),
     };
@@ -402,27 +464,52 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
         .key(format!("found-{at}"))
         .role("option")
         .label(format!(
-            "{}, {place}",
-            if row.line.is_some() { &row.text } else { name }
+            "{}, {place}{}",
+            if row.line.is_some() { &row.text } else { name },
+            row.kind
+                .as_ref()
+                .map_or(String::new(), |kind| format!(", {kind}"))
         ))
-        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(opens.clone(), tx));
-    let whole = one_of(whole, is_chosen, theme).child(
-        el().size(SIGN, SIGN)
-            .center()
-            .child(icon(File::of(name).icon(), 16.0)),
-    );
+        .on_press(move |s: &mut Window, tx: &mut Tx| {
+            if let Some(opens) = &opens {
+                s.pick(opens.clone(), tx);
+            }
+        });
+    let mark = row.kind.as_deref().and_then(|kind| mark(kind, theme));
+    // A language server writes the kind of a symbol so.
+    let symbol = (row.kind.as_deref()).filter(|kind| kind.starts_with(char::is_uppercase));
+    let shown = match (mark, symbol) {
+        (Some((mark, color)), _) => gutter::sign(mark, color),
+        (None, Some(kind)) => {
+            icon(kinds::sign(kind).unwrap_or(&kinds::FIELD), 14.0).color(rgb(theme.quiet))
+        }
+        (None, None) => icon(File::of(name).icon(), 16.0),
+    };
+    let whole = one_of(whole, is_chosen, theme).child(el().size(SIGN, SIGN).center().child(shown));
     let room = width - 2.0 * PAD - SIGN - GAP;
     let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet)).nowrap();
     if row.line.is_some() {
         let place = from_end(&place, room * 0.4, theme.font);
         let room = room - GAP - advance(&place, theme.font).ceil();
-        let (says, marks) = around(row, (room / advance("0", theme.mono)) as usize);
+        // A message is a sentence, and all others are code.
+        let font = if mark.is_some() {
+            theme.font
+        } else {
+            theme.mono
+        };
+        let (says, marks) = around(row, (room / advance("0", font)) as usize);
         let marks = spans(&says, &marks, theme.active);
-        let says = rich(says, marks).font(theme.mono).color(rgb(theme.ink));
+        let says = rich(says, marks).font(font).color(rgb(theme.ink));
         return whole
             .child(says.grow(1.0).min_w(0.0).truncate())
             .child(quiet(place));
     }
+    let letter = row.kind.as_deref().and_then(|kind| letter(kind, theme));
+    let letter = letter.map(|(letter, color)| text(letter).font(theme.mono).color(rgb(color)));
+    let room = room
+        - letter
+            .as_ref()
+            .map_or(0.0, |_| GAP + advance("M", theme.mono).ceil());
     // The marks count from the start of the folder.
     let before = row.text.chars().count() - name.chars().count();
     let marks = row
@@ -450,6 +537,51 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
     whole
         .child(shown.color(rgb(theme.ink)).max_w(room).truncate())
         .child(folder.nowrap())
+        .child(el().grow(1.0).min_w(0.0))
+        .children(letter)
+}
+
+/// How bad it is, as beside a line in the editor.
+fn mark(kind: &str, theme: &Theme) -> Option<(Mark, Rgb)> {
+    let (mark, group) = match kind {
+        "error" => (Mark::Error, "DiagnosticError"),
+        "warning" => (Mark::Warning, "DiagnosticWarn"),
+        "info" => (Mark::Information, "DiagnosticInfo"),
+        "hint" => (Mark::Hint, "DiagnosticHint"),
+        _ => return None,
+    };
+    let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
+    Some((mark, color))
+}
+
+/// A message in lines that fit, at most eight.
+fn wrapped(message: &str, width: f32, theme: &Theme) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in message.split_whitespace() {
+        let last = lines.last_mut().unwrap();
+        let longer = format!("{last} {word}");
+        if last.is_empty() {
+            word.clone_into(last);
+        } else if lines.len() == 8 || advance(&longer, theme.font) <= width {
+            *lines.last_mut().unwrap() = longer;
+        } else {
+            lines.push(word.to_owned());
+        }
+    }
+    lines
+}
+
+/// What Git says of a file, in the colour of a changed line in the editor.
+fn letter(kind: &str, theme: &Theme) -> Option<(&'static str, Rgb)> {
+    let (letter, group) = match kind {
+        "new" => ("A", "Added"),
+        "changed" => ("M", "Changed"),
+        "deleted" => ("D", "Removed"),
+        "conflict" => ("U", "DiagnosticError"),
+        _ => return None,
+    };
+    let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
+    Some((letter, color))
 }
 
 /// The letters that matched, in this colour. `marks`: in characters.

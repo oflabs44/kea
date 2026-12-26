@@ -94,12 +94,13 @@ It is the folder `pick` in `kea-server`, and no new crate, because only the serv
 - **The open files come first.** The server knows the files in the editor panes, and in which pane somebody typed last. It does not know files that were closed, so those have no place of their own.
 - **Memory goes back to the system** when a picker closes. Each search has new threads, and glibc keeps what a thread had.
 
-**A source, as data:** there are two, `files` and `text`, in the enum `Source`. The first has all rows at the start, and each query picks some. For the second, each query is a new search. A row is the same for both: a text, its marks, and a place to open. The trial's table for the next sources still holds:
+**A source, as data:** `files` and `text` in the enum `Source`, a question, and since 26 December 2026 those of the table below in `What` (`pick/given.rs`). The first has all rows at the start, and each query picks some. For the second, each query is a new search. A row is the same for both: a text, its marks, and a place to open. The trial's table for the next sources still holds:
 
 | Source | Rows | Enter |
 | --- | --- | --- |
 | a choice from Neovim | All at the start, from Neovim | Back to Neovim |
-| symbols, diagnostics, quickfix, location list | All at the start, from Neovim | Open |
+| diagnostics, symbols of a file, quickfix, location list | All at the start, from Neovim | Open |
+| symbols of the project | Anew for each query, from Neovim | Open |
 | changed files | All at the start, from Git | Open |
 | commands | All at the start, from the registry | The row's own command |
 | projects, tabs, panes | All at the start, from the server's state | `focus` |

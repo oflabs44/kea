@@ -790,6 +790,12 @@ impl Shared {
                 let _ = self.quits.send(Quit::Restart(saves.collect()));
             }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
+            Message::Notice { name, .. } if name == "kea_list" => {
+                if let Some(client) = self.person() {
+                    let stream = client.id;
+                    client.say(Event::WantsList { stream });
+                }
+            }
             Message::Request { id, name, args } if name == "kea_paste" => {
                 self.wants_paste(id, register(args.first()));
             }

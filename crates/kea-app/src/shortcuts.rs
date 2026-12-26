@@ -471,6 +471,7 @@ fn write(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::follow::Kept;
+    use kea_client::PickSource;
 
     #[test]
     fn the_starting_file_is_never_written_over_a_file_of_the_person() {
@@ -508,6 +509,11 @@ mod tests {
             ("f", Action::Find),
             ("e", Action::Files),
             ("t", Action::Text),
+            ("y", Action::Pick(PickSource::Symbols)),
+            ("i", Action::Pick(PickSource::Outline)),
+            ("d", Action::Pick(PickSource::Diagnostics)),
+            ("g", Action::Pick(PickSource::Changed)),
+            ("q", Action::List),
             ("b", Action::Sidebar),
             ("o", Action::Fold),
         ] {

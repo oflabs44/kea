@@ -238,7 +238,7 @@ mod tests {
             // Ctrl is still down, or Caps Lock is on.
             (command('x'), CTRL, Then::Does(Call::Act(Action::Close))),
             (text("X"), Mods::NONE, Then::Does(Call::Act(Action::Close))),
-            (text("q"), Mods::NONE, Then::Nothing),
+            (text("u"), Mods::NONE, Then::Nothing),
             (rune::Key::Escape, Mods::NONE, Then::Nothing),
             (rune::Key::CapsLock, Mods::NONE, Then::Nothing),
             // The keys for paste and copy do nothing here.

@@ -469,8 +469,8 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             assert_eq!(seen(), id(&short));
             editors.home.call(&["pane", "end", &help]);
 
-            // A list is no file.
-            second.command("cexpr 'one' | copen").await;
+            // A window for something else is no file.
+            second.command("new | setlocal buftype=nofile").await;
             second.does(&[]).await;
             eventually("the other one is seen", || seen() == id(&long));
             let list = show(&editors, &short);

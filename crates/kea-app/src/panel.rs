@@ -119,6 +119,8 @@ pub struct Edit {
     pub file: Text,
     pub line: Option<u64>,
     pub column: Option<u64>,
+    /// Of the list of Neovim, which goes there too.
+    pub row: Option<u64>,
     /// In a new pane, also when the tab has an editor.
     pub is_split: bool,
 }

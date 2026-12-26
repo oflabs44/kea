@@ -1332,6 +1332,18 @@ impl Model {
         self.seen_where(|editor| project(editor) == Some(own))
     }
 
+    /// The place of the project that has this pane.
+    pub fn project_with(&self, pane: PaneId) -> Result<usize, Refusal> {
+        Ok(self.find(pane)?.0.project())
+    }
+
+    /// The same in the project at this place.
+    pub fn seen_in(&self, project: usize) -> Result<Seen, Refusal> {
+        let is_there = |pane| self.project_with(pane).ok() == Some(project);
+        let seen = self.seen_where(is_there);
+        seen.ok_or_else(|| Refusal::new(Reason::NoEditor, "this project has no editor with a file"))
+    }
+
     fn seen_where(&self, counts: impl Fn(PaneId) -> bool) -> Option<Seen> {
         let can_see = |pane| counts(pane) && self.is_shown(pane).is_ok() && self.runs_editor(pane);
         let seen = self.person.sees(can_see)?;

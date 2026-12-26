@@ -10,7 +10,7 @@ use kea_nvim::Value;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     AskedServer, CheckedBy, CheckedFile, Diagnosis, Diagnostic, Disk, Doubt, FoundPlace, Places,
-    Reply, Severity, Symbol, Truth,
+    Reply, Severity, Symbol, Truth, WorkerId,
 };
 use kea_protocol::text::Text;
 use tokio::task::JoinSet;
@@ -18,8 +18,9 @@ use tokio::time::{Instant, sleep};
 
 use crate::commands::{names_of, not_open};
 use crate::core::Core;
-use crate::editor::{self, Editor, makes_no_sense, spot, text};
+use crate::editor::{self, Editor, file, makes_no_sense, spot, text};
 use crate::model::{PaneRef, Refusal, refuse};
+use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 
 /// How long an agent waits when it does not say it.
@@ -30,6 +31,8 @@ const LOOK: (Duration, Duration) = (Duration::from_millis(20), Duration::from_mi
 const ROWS: u64 = 100;
 /// So many of the longest have room in one message.
 const MOST_ROWS: u64 = 1000;
+/// Of a picker, which can look for letters in them.
+const MOST_PICKED: u64 = 5000;
 
 pub fn add(all: &mut Registry) {
     all.add_wait(
@@ -110,17 +113,24 @@ struct Question {
 
 impl Question {
     fn new(timeout: Option<Time>, limit: Option<u64>) -> Result<Question, Refusal> {
-        static LAST: AtomicU64 = AtomicU64::new(0);
         let rows = limit.unwrap_or(ROWS);
         if !(1..=MOST_ROWS).contains(&rows) {
             let why = format!("`limit` is a number from 1 to {MOST_ROWS}");
             return refuse(Reason::InvalidParams, why);
         }
-        Ok(Question {
-            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
-            until: Instant::now() + timeout.map_or(WAIT, |Time(time)| time),
+        Ok(Question::with(
+            timeout.map_or(WAIT, |Time(time)| time),
             rows,
-        })
+        ))
+    }
+
+    fn with(wait: Duration, rows: u64) -> Question {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Question {
+            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
+            until: Instant::now() + wait,
+            rows,
+        }
     }
 
     /// Asks one Neovim again and again until nothing can change any more, or the time is over. `None`: it does not
@@ -132,6 +142,7 @@ impl Question {
         args: Vec<Value>,
     ) -> Result<Option<Vec<Value>>, Refusal> {
         let mut pause = LOOK.0;
+        let mut waits = Waits(Some((editor, self.number)));
         loop {
             let is_last = Instant::now() >= self.until;
             let args = [
@@ -140,10 +151,14 @@ impl Question {
                 vec![self.rows.into(), is_last.into()],
             ];
             match editor.asks_only(function, args.concat()).await {
-                Ok(Value::Nil) => return Ok(None),
+                Ok(Value::Nil) => {
+                    waits.0 = None;
+                    return Ok(None);
+                }
                 Ok(Value::Array(said)) => {
                     let can_change = said.first().and_then(Value::as_bool) == Some(true);
                     if !can_change || is_last {
+                        waits.0 = None;
                         return Ok(Some(said));
                     }
                 }
@@ -158,6 +173,17 @@ impl Question {
     }
 }
 
+/// Tells Neovim when nobody waits for an answer any more.
+struct Waits<'a>(Option<(&'a Editor, u64)>);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        if let Some((editor, question)) = self.0 {
+            editor.tells("forget", vec![question.into()]);
+        }
+    }
+}
+
 fn paths(names: &[Text]) -> Value {
     Value::Array(names.iter().cloned().map(editor::path).collect())
 }
@@ -165,15 +191,88 @@ fn paths(names: &[Text]) -> Value {
 // ---- Diagnostics ----
 
 async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagnosed>, Refusal> {
-    let question = Arc::new(Question::new(args.timeout, args.limit)?);
+    let question = Question::new(args.timeout, args.limit)?;
+    let worker = core.look(|model| {
+        let pane = model.resolve(&args.pane)?;
+        Ok::<_, Refusal>(model.look(pane)?.1.cloned())
+    });
+    // A file can be of any project.
+    let worker = if args.file.is_some() { None } else { worker? };
+    diagnose(&core, worker, args.file, question).await
+}
+
+/// For a picker: what is known now, or once nothing can change any more. The second one says for the person what is not
+/// known.
+pub async fn known(
+    core: &Core,
+    worker: Option<WorkerId>,
+    is_now: bool,
+) -> Result<(Diagnosis, Option<String>), Refusal> {
+    let wait = if is_now { Duration::ZERO } else { WAIT };
+    let question = Question::with(wait, MOST_PICKED);
+    let diagnosis = diagnose(core, worker, None, question)
+        .await?
+        .result
+        .diagnosis;
+    let is_open = |file: &&CheckedFile| file.truth != doubt(Doubt::NotOpen);
+    let open = diagnosis.files.iter().filter(is_open);
+    let (sure, unsure): (Vec<_>, Vec<_>) =
+        open.partition(|file| matches!(file.truth, Truth::Fresh | Truth::Settled));
+    let other = sure.iter().find(|file| file.disk != Disk::Same);
+    let says = match (&sure[..], &unsure[..]) {
+        // Of that one nobody knows even the files.
+        _ if diagnosis.truth == doubt(Doubt::Busy) => {
+            Some("An editor does not answer, so its errors can be missing.".to_owned())
+        }
+        ([], []) => Some(
+            "No editor has a file of this project open, so nobody looked for errors.".to_owned(),
+        ),
+        (_, []) => other.map(|file| {
+            let is = match file.disk {
+                Disk::Gone => "gone from the disk",
+                Disk::Same | Disk::Newer => "newer on the disk",
+            };
+            format!(
+                "{} is {is}, and this is for the text in the editor.",
+                name_of(file)
+            )
+        }),
+        (_, [first, rest @ ..]) => {
+            let name = name_of(first);
+            let more = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" and {} more", rest.len())
+            };
+            let why = match first.truth {
+                Truth::NotKnown { why } => why,
+                Truth::Fresh | Truth::Settled => Doubt::Busy,
+            };
+            let why = match why {
+                Doubt::NoServer => "no language server runs for it",
+                Doubt::Starting => "its language server still starts",
+                Doubt::Working | Doubt::Busy => "its language server is still busy",
+                Doubt::Failed | Doubt::Ended => "its language server failed",
+                _ => "its language server said nothing",
+            };
+            Some(format!("Not known for {name}{more}: {why}."))
+        }
+    };
+    Ok((diagnosis, says))
+}
+
+/// `worker`: whose editors to ask, when `named` is no file.
+async fn diagnose(
+    core: &Core,
+    worker: Option<WorkerId>,
+    named: Option<Text>,
+    question: Question,
+) -> Result<Answer<Diagnosed>, Refusal> {
+    let question = Arc::new(question);
     let mut editors = core.editors();
-    let names = match &args.file {
+    let names = match &named {
         Some(file) => paths(&names_of(file.clone()).await),
         None => {
-            let worker = core.look(|model| {
-                let pane = model.resolve(&args.pane)?;
-                Ok::<_, Refusal>(model.look(pane)?.1.cloned())
-            })?;
             editors.retain(|editor| worker.as_ref().is_some_and(|worker| editor.is_of(worker)));
             Value::Nil
         }
@@ -199,7 +298,7 @@ async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagno
         }
     }
     let is_open = |file: &CheckedFile| !matches!(file.truth, Truth::NotKnown { why } if why == Doubt::NotOpen);
-    if let Some(file) = args.file {
+    if let Some(file) = named {
         // Another Neovim can have it open.
         if files.iter().any(is_open) {
             files.retain(is_open);
@@ -287,6 +386,12 @@ fn path_of(file: &Text) -> PathBuf {
     std::ffi::OsString::from(file.clone()).into()
 }
 
+/// To show, without its folder.
+fn name_of(file: &CheckedFile) -> String {
+    let name = path_of(&file.file);
+    harmless(&name.file_name().unwrap_or_default().to_string_lossy())
+}
+
 fn doubt(why: Doubt) -> Truth {
     Truth::NotKnown { why }
 }
@@ -328,14 +433,6 @@ fn truth(word: &str) -> Option<Truth> {
 fn all<T>(value: &Value, read: impl Fn(&[Value]) -> Option<T>) -> Option<Vec<T>> {
     let rows = value.as_array()?.iter();
     rows.map(|row| read(row.as_array()?)).collect()
-}
-
-fn file(value: &Value) -> Option<Text> {
-    use std::os::unix::ffi::OsStringExt;
-    match value {
-        Value::String(name) => Some(std::ffi::OsString::from_vec(name.as_bytes().to_vec()).into()),
-        _ => None,
-    }
 }
 
 fn disk(value: &Value) -> Option<Disk> {
@@ -417,6 +514,67 @@ async fn at_place(core: Arc<Core>, kind: &str, args: AtPlace) -> Result<Answer<F
 async fn symbols(core: Arc<Core>, args: OfFile) -> Result<Answer<Found>, Refusal> {
     let question = Question::new(args.timeout, args.limit)?;
     places(core, question, "symbols", args.file, (1, 1)).await
+}
+
+/// For a picker: the symbols of the file, in its order, or those with nearly this name in the files of the project.
+/// Says also for the person what is not known.
+pub async fn symbols_for(
+    core: &Core,
+    worker: Option<WorkerId>,
+    of: Of,
+) -> Result<(Places, Option<String>), Refusal> {
+    let (kind, names) = match of {
+        Of::File(file) => ("symbols", paths(&names_of(file).await)),
+        Of::Project(name) => ("named", name.into()),
+    };
+    let question = Arc::new(Question::with(WAIT, MOST_PICKED));
+    let mut asked = JoinSet::new();
+    for editor in core.editors() {
+        if worker.as_ref().is_some_and(|worker| editor.is_of(worker)) {
+            let args = vec![kind.into(), names.clone(), 1.into(), 1.into()];
+            let question = question.clone();
+            asked.spawn(async move { question.ask(&editor, "places", args).await });
+        }
+    }
+    let mut all: Option<Places> = None;
+    while let Some(answer) = asked.join_next().await {
+        // `None`: another Neovim has the file.
+        let Some(said) = answer.unwrap_or(Ok(None))? else {
+            continue;
+        };
+        let Some((places, _)) = found(&said) else {
+            return makes_no_sense();
+        };
+        match &mut all {
+            None => all = Some(places),
+            Some(all) => {
+                all.list.extend(places.list);
+                all.servers.extend(places.servers);
+                all.cut |= places.cut;
+            }
+        }
+    }
+    let Some(places) = all else {
+        return refuse(
+            Reason::NoEditor,
+            "no editor of this project has a file open, so nobody knows its symbols",
+        );
+    };
+    let has = |reply| places.servers.iter().any(|server| server.reply == reply);
+    let late = |server: &&AskedServer| !matches!(server.reply, Reply::Answered | Reply::Cannot);
+    let says = match places.servers.iter().find(late) {
+        Some(late) => why_not(late.reply)
+            .map(|why| format!("{} {why}, so more can be missing.", harmless(&late.name))),
+        None if has(Reply::Answered) => None,
+        None => Some("No language server here knows symbols.".to_owned()),
+    };
+    Ok((places, says))
+}
+
+/// Whose symbols.
+pub enum Of {
+    File(Text),
+    Project(String),
 }
 
 async fn places(
@@ -501,6 +659,7 @@ fn why_not(reply: Reply) -> Option<&'static str> {
         Reply::Answered => None,
         Reply::Cannot => Some("cannot do this"),
         Reply::Starting => Some("still starts"),
+        Reply::Working => Some("is still at work"),
         Reply::Silent => Some("did not answer in time"),
         Reply::Failed => Some("gave an error"),
         Reply::Ended => Some("has ended"),
@@ -518,6 +677,7 @@ fn found(said: &[Value]) -> Option<(Places, Disk)> {
             "answered" => Reply::Answered,
             "cannot" => Reply::Cannot,
             "starting" => Reply::Starting,
+            "working" => Reply::Working,
             "silent" => Reply::Silent,
             "failed" => Reply::Failed,
             "ended" => Reply::Ended,

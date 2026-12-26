@@ -39,3 +39,5 @@
 2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":1,"state":"runs","total":2,"rows":[{"text":"src/session/list.ts","marks":[[4,8],[12,16]],"file":"/home/me/shop/src/session/list.ts"},{"text":"caf�","marks":[],"file":[47,99,97,102,233]}],"missing":["/gone"]}}
 2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":2,"state":"done","total":1,"rows":[{"text":"let a = b;","marks":[[4,5]],"detail":"src/main.rs","file":"/home/me/shop/src/main.rs","line":20,"column":9}]}}
 2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":3,"state":"done","total":1,"rows":[{"text":"main","marks":[],"detail":"2 days old","row":4,"recommended":true}]}}
+2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":4,"state":"done","total":1,"rows":[{"text":"not used","marks":[],"detail":"a.rs","file":"/home/me/shop/a.rs","line":2,"column":1,"kind":"warning"}],"says":"Not known for b.rs: no language server runs for it."}}
+2 {"jsonrpc":"2.0","method":"editor.list","params":{"stream":3}}

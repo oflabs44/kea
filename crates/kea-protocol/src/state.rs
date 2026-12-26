@@ -571,6 +571,8 @@ pub enum Reply {
     /// It has no such ability.
     Cannot,
     Starting,
+    /// It answered, and still reads the project, so it can know more later.
+    Working,
     /// It did not answer in the time.
     Silent,
     Failed,

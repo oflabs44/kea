@@ -2,6 +2,7 @@
 //! names. Those that the server has too have its names (`kea commands`).
 
 use kea_client::Direction::{self, Down, Left, Right, Up};
+use kea_client::PickSource;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
@@ -27,6 +28,10 @@ pub enum Action {
     Files,
     /// Opens the panel with the lines in them that have a text.
     Text,
+    /// The same with the rows of another source.
+    Pick(PickSource),
+    /// The same with the quickfix or location list of the editor.
+    List,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
     /// Goes to the next agent that waits for the person.
@@ -114,6 +119,27 @@ pub const COMMANDS: &[Command] = &[
     command("panel.open", "Find anything", Action::Find),
     command("pick.files", "Find a file", Action::Files),
     command("pick.text", "Find text in all files", Action::Text),
+    command(
+        "pick.symbols",
+        "Find a symbol in the project",
+        Action::Pick(PickSource::Symbols),
+    ),
+    command(
+        "pick.outline",
+        "Symbols of this file",
+        Action::Pick(PickSource::Outline),
+    ),
+    command(
+        "pick.diagnostics",
+        "Errors and warnings",
+        Action::Pick(PickSource::Diagnostics),
+    ),
+    command(
+        "pick.changed",
+        "Changed files",
+        Action::Pick(PickSource::Changed),
+    ),
+    command("pick.list", "The quickfix or location list", Action::List),
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),

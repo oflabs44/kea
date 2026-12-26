@@ -38,6 +38,7 @@ use crate::model::{
     Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
 };
 use crate::nvim::Nvim;
+use crate::pick::given::{Given, What};
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
@@ -183,6 +184,33 @@ pub fn all() -> Registry {
         "Find the lines with a text in the files of a project, in the order of `pick files`. Small letters \
          also find large ones",
         pick_text,
+    );
+    all.add_wait(
+        "pick.diagnostics",
+        "Show the errors and warnings of a project, the worst first, for the files that its editors have open. It waits \
+         for the language servers. `says` is there when they did not look at all of these files",
+        pick_diagnostics,
+    );
+    all.add_wait(
+        "pick.symbols",
+        "Find functions, types, and the like of a project by a few letters of their names, with the language servers of \
+         its editors",
+        pick_symbols,
+    );
+    all.add_wait(
+        "pick.outline",
+        "Show the functions, types, and the like of the file that the person sees, in its order",
+        pick_outline,
+    );
+    all.add_wait(
+        "pick.changed",
+        "Show the files of a project that differ from the last commit of Git",
+        pick_changed,
+    );
+    all.add_wait(
+        "pick.list",
+        "Show the quickfix list of an editor, or its location list when it showed that one last",
+        pick_list,
     );
     all.add_wait(
         "pick.folders",
@@ -536,6 +564,8 @@ fields! {
         direction: Option<Direction>,
         /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim. A person can be typing there, so an agent does this only when they want it
         reuse: Option<bool>,
+        /// The row of `pick list` that this is. The list goes there, so `:cnext` goes on after it
+        row: Option<u64>,
     }
 
     struct PaneClose {
@@ -801,6 +831,28 @@ fields! {
         limit: Option<u64>,
     }
 
+    struct NamedIn {
+        /// A few letters of the name
+        query: String,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
+    struct KnownIn {
+        /// Only those with these letters
+        query: Option<String>,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
     struct PickedRows {
         /// The best first. `file`: the whole path. `text`: its name from the folder on, or the line without its indent, cut to 300 characters around the first match. `marks`: which characters of `text` matched, each from and to before, from 0. For a line also `line` and `column`, from 1, and `detail`: the name of the file
         rows: Vec<PickRow>,
@@ -808,6 +860,8 @@ fields! {
         total: u64,
         /// It stopped at a limit: 10 seconds, 500,000 files, or 5,000 lines. So there can be more
         cut: bool,
+        /// What is not known. When this is there, an empty list does not mean that all is well
+        says: Option<String>,
     }
 }
 
@@ -1394,6 +1448,7 @@ async fn editor_setup(core: Arc<Core>, args: EditorSetup) -> Result<Answer<NewPa
         column: None,
         direction: None,
         reuse: Some(true),
+        row: None,
         name: None,
     };
     pane_edit(core, opens).await
@@ -1458,6 +1513,69 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
         return refuse(Reason::InvalidParams, "`query` is empty");
     }
     pick(&core, pick::Source::Text, args).await
+}
+
+async fn pick_diagnostics(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Diagnostics)).await
+}
+
+async fn pick_symbols(core: Arc<Core>, args: NamedIn) -> Result<Answer<PickedRows>, Refusal> {
+    if args.query.trim().is_empty() {
+        return refuse(Reason::InvalidParams, "`query` is empty");
+    }
+    let args = KnownIn {
+        query: Some(args.query),
+        project: args.project,
+        pane: args.pane,
+        limit: args.limit,
+    };
+    known(&core, args, |_, _| Ok(What::Symbols)).await
+}
+
+async fn pick_outline(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, What::outline).await
+}
+
+async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Changed)).await
+}
+
+async fn pick_list(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    let named = core.look(|model| {
+        let pane = args.pane.as_ref().and_then(|pane| model.resolve(pane).ok());
+        pane.filter(|pane| model.runs_editor(*pane))
+    });
+    let list = |model: &Model, project| {
+        let seen = || model.seen_in(project).map(|seen| seen.pane);
+        Ok(What::List(named.map_or_else(seen, Ok)?))
+    };
+    known(&core, args, list).await
+}
+
+/// The rows that Neovim or Git has.
+async fn known(
+    core: &Arc<Core>,
+    args: KnownIn,
+    what: impl FnOnce(&Model, usize) -> Result<What, Refusal>,
+) -> Result<Answer<PickedRows>, Refusal> {
+    let (project, what) = core.look(|model| {
+        let project = match (&args.project, &args.pane) {
+            (Some(project), None) => model.position(project)?,
+            (None, Some(pane)) => model.project_with(model.resolve(pane)?)?,
+            _ => return refuse(Reason::InvalidParams, "give one of `project` and `pane`"),
+        };
+        Ok((model.projects[project].id, what(model, project)?))
+    })?;
+    let given = Given::new(core.clone(), what, project)?;
+    let args = PickIn {
+        query: args.query.unwrap_or_default(),
+        project: Some(ProjectRef::Id(project)),
+        folder: None,
+        pane: None,
+        all: None,
+        limit: args.limit,
+    };
+    pick(core, pick::Source::Given(Arc::new(given)), args).await
 }
 
 async fn pick_folders(core: Arc<Core>, args: FoldersIn) -> Result<Answer<FoundFolders>, Refusal> {
@@ -1581,7 +1699,7 @@ async fn pick(
         names.join(", ")
     };
     let missing = names(&picked.missing);
-    if picked.missing.len() == count {
+    if count > 0 && picked.missing.len() == count {
         let why = format!("not there, or nobody may read it: {missing}");
         return refuse(Reason::Folder, why);
     }
@@ -1596,6 +1714,7 @@ async fn pick(
             "not searched, because it is not there or nobody may read it: {missing}"
         ));
     }
+    notices.extend(picked.says.clone());
     let shown = picked.rows.len() as u64;
     if cut {
         notices.push("the search stopped at a limit, so there can be more".to_owned());
@@ -1606,6 +1725,7 @@ async fn pick(
         rows: picked.rows,
         total: picked.total,
         cut,
+        says: picked.says,
     };
     Ok(Answer { result, notices })
 }
@@ -1792,7 +1912,10 @@ pub async fn not_open(file: &Text) -> Refusal {
     Refusal::new(Reason::NoEditor, why)
 }
 
-async fn the_editor_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, editor::Editor), Refusal> {
+pub async fn the_editor_of(
+    core: &Core,
+    pane: &PaneRef,
+) -> Result<(PaneId, editor::Editor), Refusal> {
     let editor = editor_of(core, pane).await?;
     editor.ok_or_else(|| Refusal::new(Reason::NoEditor, "the pane has no editor"))
 }
@@ -2343,6 +2466,18 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
 /// Opens a file in the Neovim of its folder, which starts when there is none. As for a terminal, the
 /// pane is on disk first, and there is none when the file does not open.
 async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusal> {
+    let row = args.row;
+    let from = core.look(|model| model.resolve(&args.pane))?;
+    let answer = edit(core.clone(), args).await?;
+    if let Some(row) = row {
+        let (from, editor) = the_editor_of(&core, &PaneRef::Id(from)).await?;
+        let args = [from.0, row, answer.result.pane.0].map(Into::into);
+        editor.asks_only("at_row", args.to_vec()).await?;
+    }
+    Ok(answer)
+}
+
+async fn edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusal> {
     let file = PathBuf::from(OsString::from(args.file.clone()));
     if !file.is_absolute() {
         return refuse(Reason::InvalidParams, "`file` must be a whole path");

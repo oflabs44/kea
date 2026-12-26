@@ -13,6 +13,7 @@ mod follow;
 mod footer;
 mod glide;
 mod keys;
+mod kinds;
 mod layout;
 mod leader;
 mod link;
