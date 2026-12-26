@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::words::{Caller, Found, Parsed, arguments, find, is_help, option_name, usage};
+use kea_client::words::{
+    Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
+};
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
     EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneName,
@@ -802,11 +804,22 @@ fn read<'a>(
     };
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
         // The system limits the length of an argument, on Linux to 128 KiB.
-        if ["pane.send", "message.send"].contains(&&*command.name)
+        if ["pane.send", "message.send", "notify.send"].contains(&&*command.name)
             && let Parsed::Args(args) = &mut parsed
             && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
         {
             *text = json!(piped("text", 1 << 20)?);
+        }
+        if command.name == "notify.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(Value::Array(actions)) = args.get_mut("action")
+        {
+            for action in actions {
+                let mut words = serde_json::from_value::<Vec<String>>(action["command"].take())
+                    .unwrap_or_default();
+                check_later(commands, &mut words, &caller(is_far))?;
+                action["command"] = json!(words);
+            }
         }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed

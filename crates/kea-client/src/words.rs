@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::{Command, Field, Kind, PaneId, PaneName, Text, with_worker};
+use crate::{Action, Command, Field, Kind, PaneId, PaneName, Text, with_worker};
 
 /// Who calls, and what the words mean there.
 pub struct Caller {
@@ -40,6 +40,44 @@ pub fn split(text: &str) -> Result<Vec<String>, String> {
         Some(open) => Err(format!("the end of the text after {open} is missing")),
         None => Ok(words.into_iter().chain(word).collect()),
     }
+}
+
+/// `label = command`, as somebody types what the person can do about a notification.
+fn action(text: &str) -> Result<Action, String> {
+    let (label, command) = text.split_once('=').unwrap_or_default();
+    let (label, command) = (label.trim().to_owned(), split(command)?);
+    if label.is_empty() || command.is_empty() {
+        return Err("is not such as 'Show it = edit /srv/cart.rs --line 20'".to_owned());
+    }
+    Ok(Action { label, command })
+}
+
+/// Checks the words of a command that somebody else runs later, in another folder: so its paths become whole ones.
+pub fn check_later(
+    commands: &[Command],
+    words: &mut [String],
+    caller: &Caller,
+) -> Result<(), String> {
+    let typed: Vec<_> = words.iter().map(OsString::from).collect();
+    let Found::Command(command, rest) = find(commands, &typed)? else {
+        return Err("a help is no action".to_owned());
+    };
+    let Parsed::Args(args) = arguments(command, rest, caller)? else {
+        return Err("a help is no action".to_owned());
+    };
+    let fields = command.args.iter().filter(|field| field.kind == Kind::Path);
+    let paths: Vec<_> = fields
+        .filter_map(|field| args.get(&field.name)?.as_str())
+        .collect();
+    for word in words {
+        let whole = absolute(Path::new(word)).ok();
+        if let Some(whole) = whole.and_then(|whole| whole.to_str().map(str::to_owned))
+            && paths.contains(&&*whole)
+        {
+            *word = whole;
+        }
+    }
+    Ok(())
 }
 
 pub enum Found<'a, 'w> {
@@ -297,12 +335,17 @@ fn set(
     word: &OsString,
     caller: &Caller,
 ) -> Result<(), String> {
-    if field.kind == Kind::Environment {
-        let pair = variable(word).map_err(|why| format!("'{}' {why}", field.name))?;
+    let several = match &field.kind {
+        Kind::Environment => Some(variable(word).map(|pair| json!(pair))),
+        Kind::List(kind) if **kind == Kind::Action => {
+            Some(action(&word.to_string_lossy()).map(|action| json!(action)))
+        }
+        _ => None,
+    };
+    if let Some(one) = several {
+        let one = one.map_err(|why| format!("'{}' {why}", field.name))?;
         let all = args.entry(&field.name).or_insert_with(|| json!([]));
-        all.as_array_mut()
-            .expect("only this fills it")
-            .push(json!(pair));
+        all.as_array_mut().expect("only this fills it").push(one);
         return Ok(());
     }
     let joined = (caller.folder.as_ref())
@@ -353,6 +396,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         | Kind::WholeAgent
         | Kind::Comment
         | Kind::Message
+        | Kind::Notification
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -427,12 +471,15 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::WholeAgent => "agent".to_owned(),
         Kind::Comment => "comment".to_owned(),
         Kind::Message => "message".to_owned(),
+        Kind::Notification => "notification".to_owned(),
+        Kind::Action => "label = command".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
         Kind::Process => "process".to_owned(),
         Kind::Keys => "keys".to_owned(),
         Kind::Exit => "exit".to_owned(),
+        Kind::List(kind) if **kind == Kind::Action => kind_name(kind),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
     }

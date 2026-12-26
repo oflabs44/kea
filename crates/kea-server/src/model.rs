@@ -22,6 +22,7 @@ use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState}
 use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
+use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
@@ -184,6 +185,8 @@ pub struct Model {
     pub before: BTreeMap<TabId, PaneId>,
     /// Those that wait for the person, and the last ones that they answered.
     pub questions: Vec<questions::Asked>,
+    /// For the person. They have a file of their own.
+    pub notifications: Arc<Notifications>,
 }
 
 impl Model {
@@ -2376,6 +2379,7 @@ mod tests {
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),
+            notifications: Arc::default(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2409,6 +2413,7 @@ mod tests {
                 person: Person::default(),
                 before: BTreeMap::new(),
                 questions: Vec::new(),
+                notifications: Arc::default(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs {

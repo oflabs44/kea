@@ -809,7 +809,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, and `questions`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, and `notifications`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -1154,6 +1154,19 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
 - They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken`, says so in its log, and starts without the messages.
 
+### Notifications
+
+Something for the person that needs no answer, from anybody: one list on the server, which stays over a restart.
+
+- **`notify.send`** (short: `notify`) takes `title`, and optional `text`, `level` (`info`, `warning`, `error`), `key`, and `action`: at most three, each with a `label` and a `command`, the words after `kea`. It gives the number.
+- **The server finds the sender itself**, as for [messages](#messages-between-agents). `from` has `who`: `kea`, `pane`, `plugin`, or `unknown`. A client always shows it.
+- **`state`** is `new`, `seen`, `done` (with `action`, from 1), or `dismissed`. The next one with the same `key` from the same sender takes the place of the old one: it keeps the number and is `new` again. With the same words, `times` goes up.
+- **An action is a command of the server, and only the person starts it.** No shell reads it. When it is not from Kea itself, a client shows the whole command, because it runs with the rights of the person.
+- **`notify.dismiss`** is for the sender and the person, and **`notify.mark`** only for a window: it says that the person saw some, or did an action.
+- **`notify.list`** has them all, and the [questions](#questions) that wait, with `question` in place of `id`.
+- Characters that hide are replaced. A title has at most 100 characters and a text 1000, and a longer one is cut with `…`. The list has at most 100, and 20 of one sender. Its own oldest goes first.
+- They are in `notifications.json`, beside `state.json`. A change counts before it is on the disk. When the disk does not take it within 2 seconds, the command says so, and has done it.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -1167,8 +1180,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
 | `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
 | `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
+| `notifications` | [The notifications](#notifications), all of them. Left out when they are as before. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, take `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.

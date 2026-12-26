@@ -24,6 +24,7 @@ mod looks;
 mod menu;
 mod messages;
 mod names;
+mod notify;
 mod own;
 mod page;
 mod pick;

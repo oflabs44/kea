@@ -1,7 +1,7 @@
 //! The state of a server as a client keeps it.
 
 use kea_protocol::client::Changed;
-use kea_protocol::state::{PaneStatus, Position, Project, Question, Seen, Worker};
+use kea_protocol::state::{Notification, PaneStatus, Position, Project, Question, Seen, Worker};
 
 use crate::Error;
 
@@ -16,6 +16,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         statuses,
         seen,
         questions,
+        notifications,
     } = after;
     for old in before.changed {
         if projects.contains(&old.id) && changed.iter().all(|new| new.id != old.id) {
@@ -30,6 +31,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         statuses,
         seen,
         questions,
+        notifications: notifications.or(before.notifications),
     }
 }
 
@@ -43,6 +45,7 @@ pub struct StateCopy {
     statuses: Vec<PaneStatus>,
     seen: Option<Seen>,
     questions: Vec<Question>,
+    notifications: Vec<Notification>,
 }
 
 impl StateCopy {
@@ -73,6 +76,11 @@ impl StateCopy {
         &self.questions
     }
 
+    /// The oldest first.
+    pub fn notifications(&self) -> &[Notification] {
+        &self.notifications
+    }
+
     /// An error leaves the copy as it was. Then only everything again helps.
     pub fn apply(&mut self, changed: Changed) -> Result<(), Error> {
         let Changed {
@@ -83,6 +91,7 @@ impl StateCopy {
             statuses,
             seen,
             questions,
+            notifications,
         } = changed;
         // The new ones come first, so they win.
         let find = |id| changed.iter().chain(&self.projects).find(|p| p.id == id);
@@ -97,6 +106,9 @@ impl StateCopy {
         self.statuses = statuses;
         self.seen = seen.map(|seen| *seen);
         self.questions = questions;
+        if let Some(notifications) = notifications {
+            self.notifications = notifications;
+        }
         Ok(())
     }
 }

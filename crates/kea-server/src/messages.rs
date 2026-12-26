@@ -57,8 +57,9 @@ pub struct Caller {
 
 impl Caller {
     /// The process, its parent, and so on. A number that the system gave away again ends it: a parent is never younger
-    /// than its child, and the caller not younger than its connection.
-    fn chain() -> Vec<u32> {
+    /// than its child, and the caller not younger than its connection. The leader of its session is the last one: it
+    /// tells the pane of a command in the background whose shell has ended.
+    pub fn chain() -> Vec<u32> {
         let Ok(Some(Caller { process, came })) = CALLER.try_with(|caller| *caller) else {
             return Vec::new();
         };
@@ -69,6 +70,7 @@ impl Caller {
             chain.push(next);
             (next, latest) = (found.parent, found.started);
         }
+        chain.extend(chain.first().and_then(|first| sys::session_of(*first)));
         chain
     }
 }
