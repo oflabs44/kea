@@ -1082,6 +1082,18 @@ async fn type_into(
     pane: &PaneRef,
     typed: engine::Typed,
 ) -> Result<Answer<Nothing>, Refusal> {
+    let ((worker, program), bytes) = encoded(core, pane, typed).await?;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.send(program, bytes).await?;
+    Ok(Nothing {}.into())
+}
+
+/// What goes to the program of a pane when somebody types this.
+pub async fn encoded(
+    core: &Core,
+    pane: &PaneRef,
+    typed: engine::Typed,
+) -> Result<(engine::Terminal, Vec<u8>), Refusal> {
     let encoded = async {
         let terminal = until_connected(core, pane).await?;
         let encoded = core.engine.encode(terminal.clone(), typed).await;
@@ -1093,10 +1105,7 @@ async fn type_into(
         let why = "the server does not have all output of this terminal yet";
         return refuse(Reason::NoAnswer, why);
     };
-    let ((worker, program), bytes) = encoded?;
-    let link = core.link(&worker).ok_or(Trouble::Gone)?;
-    link.send(program, bytes).await?;
-    Ok(Nothing {}.into())
+    encoded
 }
 
 async fn pane_wait(core: Arc<Core>, args: PaneWait) -> Result<Answer<HowItEnded>, Refusal> {
@@ -1786,18 +1795,23 @@ async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEd
     })
 }
 
+/// The agent that somebody names, or else the one that the person means.
+pub fn agent_meant(core: &Core, pane: Option<PaneRef>) -> Result<PaneId, Refusal> {
+    match pane {
+        Some(pane) => core.look(|model| model.resolve(&pane)),
+        None => core.look(Model::agent_meant).ok_or_else(|| {
+            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
+            Refusal::new(Reason::NoSuchPane, why)
+        }),
+    }
+}
+
 /// The same for every agent: a paste. It is the whole path, because nobody knows in which folder the agent is.
 async fn editor_mention(
     core: Arc<Core>,
     args: EditorMention,
 ) -> Result<Answer<Mentioned>, Refusal> {
-    let agent = match args.pane {
-        Some(pane) => core.look(|model| model.resolve(&pane))?,
-        None => core.look(Model::agent_meant).ok_or_else(|| {
-            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
-            Refusal::new(Reason::NoSuchPane, why)
-        })?,
-    };
+    let agent = agent_meant(&core, args.pane)?;
     let Some(editor) = editor_meant(&core, None, Some(PaneRef::Id(agent)))? else {
         return refuse(Reason::NoEditor, NONE_SEEN);
     };
@@ -2057,7 +2071,7 @@ async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::C
 }
 
 /// Waits until the worker of a pane told what it has, and gives the terminal of the pane.
-pub async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
     let (worker, _) = core.look(|model| terminal(model, pane))?;
     let connects = |worker: &Worker| worker.state == WorkerState::Connecting;
     let found = |model: &Model| {

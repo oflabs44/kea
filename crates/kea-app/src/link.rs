@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kea_client::{
     Command, Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Question,
-    Refused, Role, StateCopy, Status, TabId,
+    Refused, Role, Seen, StateCopy, Status, TabId,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -75,6 +75,8 @@ pub struct Work {
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
     pub questions: Vec<Question>,
+    /// The editor that the person saw last.
+    pub seen: Option<Seen>,
 }
 
 impl Server {
@@ -408,6 +410,7 @@ impl Follower {
                     self.says(Server::Known(Arc::new(Work {
                         projects: self.copy.projects().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
+                        seen: self.copy.seen().cloned(),
                         questions: self.copy.questions().to_vec(),
                     })));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));

@@ -972,7 +972,7 @@ impl Window {
     }
 
     /// Of the machine whose tab the window shows.
-    fn server(&self) -> &Server {
+    pub fn server(&self) -> &Server {
         &self.machines[self.shown.machine().0].server
     }
 

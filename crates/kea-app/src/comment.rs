@@ -29,6 +29,8 @@ pub type Place = (At, Text, u64);
 /// The card. Enter and an empty text close it for good, and all else keeps a draft.
 pub struct Writing {
     pub pane: On<PaneId>,
+    /// What it says in an empty field.
+    about: String,
     place: Place,
     /// The one that it changes.
     edits: Option<CommentId>,
@@ -56,8 +58,8 @@ impl Writing {
         let height = height.clamp(line, MOST as f32 * line) + 2.0 * ABOVE;
         let (first, last) = (own.y + TITLE, own.y + own.h - BESIDE - height);
         let y = match () {
-            () if bottom + BESIDE <= last => bottom + BESIDE,
-            () if top - BESIDE - height >= first => top - BESIDE - height,
+            () if bottom <= last => bottom,
+            () if top - height >= first => top - height,
             () => last.max(first),
         };
         let field = text_input(&self.typed, font)
@@ -68,7 +70,7 @@ impl Writing {
             .caret_color(rgb(theme.ink))
             .caret_blink(false)
             .selection_color(rgb(theme.selected))
-            .placeholder("Write a comment", rgb(theme.quiet))
+            .placeholder(&self.about, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
                 Hears::Comment(writing) => Some(&mut writing.typed),
@@ -172,8 +174,16 @@ impl Window {
             return;
         };
         let file = file.clone();
+        let seen = self.server().last().and_then(|work| work.seen.as_ref());
+        let selected =
+            seen.and_then(|seen| seen.selection.filter(|_| selects && seen.pane == pane.id));
+        let about = match selected.map(|s| s.start.line.abs_diff(s.end.line) + 1) {
+            None => format!("Comment on line {line}"),
+            Some(1) => "Comment on the selected words".to_owned(),
+            Some(lines) => format!("Comment on {lines} lines"),
+        };
         let is_here = |one: &&kea_client::Comment| {
-            one.state == CommentState::Open
+            one.state != CommentState::Sent
                 && one.file == file
                 && (one.first..=one.last).contains(&line)
         };
@@ -192,6 +202,7 @@ impl Window {
         self.composed.clear();
         self.hear(Hears::Comment(Box::new(Writing {
             pane,
+            about,
             place,
             edits: old.map(|old| old.id),
             before,

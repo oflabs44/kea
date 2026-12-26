@@ -10,14 +10,14 @@ use std::sync::Arc;
 use kea_nvim::Value;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, Status, WorkerId,
+    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, SelectedText, Status, WorkerId,
 };
-use kea_protocol::text::Text;
 
 use crate::commands;
 use crate::core::Core;
 use crate::editor::{Which, path, text};
 use crate::engine::Typed;
+use crate::link::Trouble;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::changed;
 use crate::registry::{Answer, Registry, fields};
@@ -40,10 +40,7 @@ impl Model {
     pub fn comments(&self, project: ProjectId) -> Vec<Comment> {
         let project = self.projects.iter().find(|one| one.id == project);
         let all = project.into_iter().flat_map(|project| &project.comments);
-        let mut all: Vec<_> = all
-            .filter(|c| c.state != CommentState::Sent)
-            .cloned()
-            .collect();
+        let mut all: Vec<_> = all.filter(|one| waits(one)).cloned().collect();
         all.sort_by_key(|c| (OsString::from(c.file.clone()), c.first, c.id));
         all
     }
@@ -55,48 +52,47 @@ impl Model {
         own.flat_map(|project| self.comments(project.id)).collect()
     }
 
-    /// What `say` of `comments.lua` gave.
+    /// What `say` of `comments.lua` gave: where the lines are now.
     pub fn comments_moved(&mut self, worker: &WorkerId, said: &[Value]) {
-        let read = |one: &Value| {
-            let [id, first, last, quote, gone] = one.as_array()?.as_slice() else {
-                return None;
-            };
-            let state = match gone.as_bool()? {
-                true => CommentState::LinesGone,
-                false => CommentState::Open,
-            };
-            let quote = shortened(text(quote)?);
-            Some((
-                CommentId(id.as_u64()?),
-                first.as_u64()?,
-                last.as_u64()?,
-                quote,
-                state,
-            ))
-        };
-        let said: Vec<_> = (said.first().and_then(Value::as_array).into_iter().flatten())
-            .filter_map(read)
-            .collect();
-        let own = self.projects.iter_mut();
-        for project in own.filter(|project| project.worker.as_ref() == Some(worker)) {
-            for (id, first, last, quote, state) in &said {
-                let is_it = |c: &Comment| c.id == *id && c.state != CommentState::Sent;
-                let Some(at) = project.comments.iter().position(is_it) else {
-                    continue;
-                };
-                let now = Comment {
-                    first: *first,
-                    last: *last,
-                    quote: quote.clone(),
-                    state: *state,
-                    ..project.comments[at].clone()
-                };
-                if project.comments[at] != now {
-                    Arc::make_mut(project).comments[at] = now;
+        let said = said.first().and_then(Value::as_array).into_iter().flatten();
+        for (id, now) in said.filter_map(moved) {
+            for project in &mut self.projects {
+                let is_it = |one: &Comment| one.id == id && waits(one);
+                if project.worker.as_ref() == Some(worker)
+                    && let Some(at) = project.comments.iter().position(is_it)
+                {
+                    let old = project.comments[at].clone();
+                    let now = now(old.clone());
+                    if now != old {
+                        Arc::make_mut(project).comments[at] = now;
+                    }
                 }
             }
         }
     }
+}
+
+fn waits(one: &Comment) -> bool {
+    one.state != CommentState::Sent
+}
+
+fn moved(said: &Value) -> Option<(CommentId, impl Fn(Comment) -> Comment)> {
+    let [id, first, last, quote, gone] = said.as_array()?.as_slice() else {
+        return None;
+    };
+    let (first, last, quote) = (first.as_u64()?, last.as_u64()?, shortened(text(quote)?));
+    let state = match gone.as_bool()? {
+        true => CommentState::LinesGone,
+        false => CommentState::Open,
+    };
+    let now = move |old| Comment {
+        first,
+        last,
+        quote: quote.clone(),
+        state,
+        ..old
+    };
+    Some((CommentId(id.as_u64()?), now))
 }
 
 fn shortened(mut quote: String) -> String {
@@ -107,13 +103,15 @@ fn shortened(mut quote: String) -> String {
 /// For `comments` of `comments.lua`.
 pub fn for_neovim(all: &[Comment]) -> Value {
     let one = |c: &Comment| {
+        let (quote, says) = (c.quote.as_str().into(), c.text.as_str().into());
+        let file = path(c.file.clone());
         Value::Array(vec![
             c.id.0.into(),
-            path(c.file.clone()),
+            file,
             c.first.into(),
-            c.quote.as_str().into(),
+            quote,
             c.last.into(),
-            c.text.as_str().into(),
+            says,
         ])
     };
     all.iter().map(one).collect()
@@ -123,15 +121,9 @@ fields! {
     struct Add {
         /// What you say about the lines
         text: String,
-        /// The file. Without it: the one that the person sees, at their selection or at the line of their cursor
-        file: Option<Text>,
-        /// The first line that it is about, from 1
-        first: Option<u64>,
-        /// The last one. Without it: only the first
-        last: Option<u64>,
-        /// The editor that the person sees, when you give no file
+        /// The editor. Without it: the one that the person sees
         pane: Option<PaneRef>,
-        /// A comment whose place this one takes, with its lines
+        /// A comment that gets this text, and keeps its lines
         replaces: Option<u64>,
         /// Your own pane: it is for its project
         from: Option<PaneRef>,
@@ -150,7 +142,7 @@ fields! {
     }
 
     struct Listed {
-        /// Those that wait to be sent, by file and line
+        /// By file and line
         comments: Vec<Comment>,
     }
 
@@ -172,18 +164,13 @@ fields! {
         /// The whole message
         text: String,
     }
-
-    struct Restored {
-        /// The IDs of the comments that wait again
-        comments: Vec<u64>,
-    }
 }
 
 pub fn add(all: &mut Registry) {
     all.add_work(
         "comment.add",
-        "Write a comment on lines of a file, for an agent. The person sees it below the lines, and sends all of them \
-         together",
+        "Write a comment for an agent on the selected lines of an editor, or on the line with the cursor. The person sees \
+         it below the lines, and sends all of them together",
         write,
     );
     all.add_work(
@@ -191,11 +178,7 @@ pub fn add(all: &mut Registry) {
         "Show the comments of a project that wait to be sent, with their files and lines as they are now",
         list,
     );
-    all.add_work(
-        "comment.remove",
-        "Remove comments, such as those that you dealt with",
-        remove,
-    );
+    all.add_work("comment.remove", "Remove comments", remove);
     all.add_work(
         "comment.message",
         "Print the message that an agent gets with all comments of the project. It sends nothing",
@@ -215,21 +198,39 @@ pub fn add(all: &mut Registry) {
 }
 
 /// The project that somebody means.
-fn project(
-    core: &Core,
-    given: Option<&ProjectRef>,
-    from: Option<PaneRef>,
-) -> Result<ProjectId, Refusal> {
+fn project(core: &Core, args: &InProject) -> Result<ProjectId, Refusal> {
     core.look(|model| {
-        let at = match (given, from) {
-            (Some(project), _) => model.position(project)?,
-            (None, Some(pane)) => model.project_with(model.resolve(&pane)?)?,
-            (None, None) => match model.seen() {
-                Some(seen) => model.project_with(seen.pane)?,
-                None => return refuse(Reason::InvalidParams, "say which project: '--project'"),
-            },
+        let at = match (&args.project, &args.from, model.seen()) {
+            (Some(project), ..) => model.position(project)?,
+            (None, Some(pane), _) => model.project_with(model.resolve(pane)?)?,
+            (None, None, Some(seen)) => model.project_with(seen.pane)?,
+            (None, None, None) => {
+                return refuse(Reason::InvalidParams, "say which project: '--project'");
+            }
         };
         Ok(model.projects[at].id)
+    })
+}
+
+/// Changes the comments of all projects that it is about.
+fn change<T>(
+    core: &Arc<Core>,
+    is_it: impl Fn(&Comment) -> bool,
+    does: impl Fn(&mut Vec<Comment>) -> Vec<T>,
+) -> Result<Vec<T>, Refusal> {
+    core.act(|draft| {
+        let all = draft.model.projects.iter_mut();
+        let own = all.filter(|project| project.comments.iter().any(&is_it));
+        let done: Vec<T> = own
+            .flat_map(|project| does(&mut Arc::make_mut(project).comments))
+            .collect();
+        match done.is_empty() {
+            true => refuse(
+                Reason::InvalidParams,
+                "there is no such comment. 'kea comment list' has them",
+            ),
+            false => Ok(done),
+        }
     })
 }
 
@@ -238,73 +239,49 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
     if says.trim().is_empty() || says.len() > LONGEST {
         return refuse(Reason::InvalidParams, "a comment has 1 to 10,000 bytes");
     }
-    if let Some(old) = args.replaces.map(CommentId) {
-        core.act(|draft| {
-            for project in &mut draft.model.projects {
-                if let Some(at) = project.comments.iter().position(|c| c.id == old) {
-                    Arc::make_mut(project).comments[at].text = says;
-                    return Ok(());
-                }
-            }
-            refuse(Reason::InvalidParams, NO_COMMENT)
+    if let Some(old) = args.replaces {
+        let is_it = |one: &Comment| one.id.0 == old && waits(one);
+        change(&core, is_it, |all| {
+            let mut own = all.iter_mut().filter(|one| is_it(one));
+            own.by_ref().map(|one| one.text.clone_from(&says)).collect()
         })?;
-        return Ok(Added { comment: old.0 }.into());
+        return Ok(Added { comment: old }.into());
     }
-    let (project, file, first, last, quote) = match args.file {
-        Some(file) => {
-            let project = project(&core, None, args.from)?;
-            let Some(first) = args.first.filter(|first| *first > 0) else {
-                return refuse(Reason::InvalidParams, "say which line: '--first 12'");
-            };
-            let last = args.last.unwrap_or(first).max(first);
-            let quote = lines(&core, &file, first, last).await?.0;
-            (project, file, first, last, quote)
+    let Some(pane) = commands::editor_meant(&core, args.pane, args.from)? else {
+        return refuse(Reason::NoEditor, "no editor with a file is open");
+    };
+    let (pane, editor) = commands::the_editor_of(&core, &pane).await?;
+    let view = editor.see(pane).await?;
+    let Holds::File { file } = view.holds else {
+        return refuse(
+            Reason::NoEditor,
+            "only the lines of a file can have a comment",
+        );
+    };
+    let (first, last, quote) = match view.selection {
+        Some(SelectedText { range, text, .. }) => {
+            editor.tells("end_selection", vec![]);
+            // Two corners of a block can be the other way round.
+            let (a, b) = (range.start.line, range.end.line);
+            (a.min(b), a.max(b), text)
         }
         None => {
-            let by_window = args.pane.is_some();
-            let Some(pane) = commands::editor_meant(&core, args.pane, args.from)? else {
-                return refuse(Reason::NoEditor, "no editor with a file is open");
-            };
-            let (pane, editor) = commands::the_editor_of(&core, &pane).await?;
-            let view = editor.see(pane).await?;
-            let Holds::File { file } = view.holds else {
-                return refuse(
-                    Reason::NoEditor,
-                    "only the lines of a file can have a comment",
-                );
-            };
-            let view_selects = view.selection.is_some();
-            let (first, last, quote) = match view.selection {
-                Some(selected) => {
-                    let (a, b) = (selected.range.start.line, selected.range.end.line);
-                    (a.min(b), a.max(b), selected.text)
-                }
-                None => {
-                    let line = view.cursor.line;
-                    let read = editor.read(Which::Pane(pane), line, Some(line)).await?;
-                    (line, line, read.map_or(String::new(), |read| read.text))
-                }
-            };
-            // The card is done with it.
-            if by_window && view_selects {
-                editor.tells("end_selection", vec![]);
-            }
-            let project = project(&core, None, Some(PaneRef::Id(pane)))?;
-            (project, file, first, last, quote)
+            let line = view.cursor.line;
+            let read = editor.read(Which::Pane(pane), line, Some(line)).await?;
+            (line, line, read.map_or(String::new(), |read| read.text))
         }
     };
     let quote = shortened(quote.trim_end_matches('\n').to_owned());
-    let id = core.act(|draft| {
-        let id = CommentId(draft.model.id());
-        let project = draft.model.project(&ProjectRef::Id(project))?;
+    let comment = core.act(|draft| {
+        let id = draft.model.id();
+        let project = draft.model.project_with(pane)?;
+        let project = Arc::make_mut(&mut draft.model.projects[project]);
         if project.comments.len() >= MOST {
-            return refuse(
-                Reason::NoRoom,
-                "a project can have 100 comments. Send or remove some",
-            );
+            let why = "a project can have 100 comments. Send or remove some";
+            return refuse(Reason::NoRoom, why);
         }
         project.comments.push(Comment {
-            id,
+            id: CommentId(id),
             file,
             first,
             last,
@@ -314,51 +291,19 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
         });
         Ok(id)
     })?;
-    Ok(Added { comment: id.0 }.into())
-}
-
-const NO_COMMENT: &str = "no comment has this ID. 'kea comment list' has them";
-
-/// Lines of a file as an editor has them, or else the disk, and whether they are not saved.
-async fn lines(core: &Core, file: &Text, first: u64, last: u64) -> Result<(String, bool), Refusal> {
-    match commands::read_file(core, file.clone(), first, Some(last)).await {
-        Ok((read, _)) if first <= read.lines => return Ok((read.text, read.unsaved)),
-        Ok(_) => return refuse(Reason::InvalidParams, "the file has no such line"),
-        Err(refusal) if refusal.reason != Reason::NoEditor => return Err(refusal),
-        Err(_) => {}
-    }
-    let from = PathBuf::from(OsString::from(file.clone()));
-    let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(from)).await;
-    let Ok(Ok(all)) = read else {
-        return refuse(Reason::InvalidParams, "Kea cannot read this file as text");
-    };
-    let (skip, count) = (first as usize - 1, (last - first) as usize + 1);
-    let found: Vec<_> = all.lines().skip(skip).take(count).collect();
-    match found.is_empty() {
-        true => refuse(Reason::InvalidParams, "the file has no such line"),
-        false => Ok((found.join("\n"), false)),
-    }
+    Ok(Added { comment }.into())
 }
 
 async fn list(core: Arc<Core>, args: InProject) -> Result<Answer<Listed>, Refusal> {
-    let project = project(&core, args.project.as_ref(), args.from)?;
+    let project = project(&core, &args)?;
     let comments = core.look(|model| model.comments(project));
     Ok(Listed { comments }.into())
 }
 
 async fn remove(core: Arc<Core>, args: Remove) -> Result<Answer<Listed>, Refusal> {
-    let comments = core.act(|draft| {
-        let mut gone = Vec::new();
-        for project in &mut draft.model.projects {
-            let is_it = |c: &Comment| args.comments.contains(&c.id.0);
-            if project.comments.iter().any(is_it) {
-                gone.extend(Arc::make_mut(project).comments.extract_if(.., |c| is_it(c)));
-            }
-        }
-        match gone.len() == args.comments.len() {
-            true => Ok(gone),
-            false => refuse(Reason::InvalidParams, NO_COMMENT),
-        }
+    let is_it = |one: &Comment| args.comments.contains(&one.id.0) && waits(one);
+    let comments = change(&core, is_it, |all| {
+        all.extract_if(.., |one| is_it(one)).collect()
     })?;
     Ok(Listed { comments }.into())
 }
@@ -367,25 +312,18 @@ async fn show(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal
     Ok(message(&core, args).await?.0.into())
 }
 
-/// The message for an agent, and which comments of which project it has.
-async fn message(
-    core: &Core,
-    args: Message,
-) -> Result<(Written, ProjectId, Vec<CommentId>), Refusal> {
-    let agent = match args.pane {
-        Some(pane) => core.look(|model| model.resolve(&pane))?,
-        None => core.look(Model::agent_meant).ok_or_else(|| {
-            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
-            Refusal::new(Reason::NoSuchPane, why)
-        })?,
+/// The message for an agent, and the comments in it.
+async fn message(core: &Core, args: Message) -> Result<(Written, Vec<Comment>), Refusal> {
+    let agent = commands::agent_meant(core, args.pane)?;
+    let from = args.from.or(Some(PaneRef::Id(agent)));
+    let own = InProject {
+        project: None,
+        from,
     };
-    let project = project(core, None, args.from.or(Some(PaneRef::Id(agent))))?;
+    let project = project(core, &own)?;
     let (comments, folder) = core.look(|model| {
-        let folder = model.look(agent)?.0.folder.clone();
-        Ok::<_, Refusal>((
-            model.comments(project),
-            PathBuf::from(OsString::from(folder)),
-        ))
+        let folder = OsString::from(model.look(agent)?.0.folder.clone());
+        Ok::<_, Refusal>((model.comments(project), PathBuf::from(folder)))
     })?;
     let Some(first) = comments.first() else {
         return refuse(Reason::InvalidParams, "the project has no comment to send");
@@ -410,19 +348,15 @@ async fn message(
         folder.display()
     )];
     for (nth, one) in comments.iter().enumerate() {
-        // The words of now, when somebody changed them since the editor said them last.
-        let unsaved = match one.state {
-            CommentState::Open => lines(core, &one.file, one.first, one.last)
-                .await
-                .is_ok_and(|(_, unsaved)| unsaved),
-            CommentState::LinesGone | CommentState::Sent => false,
-        };
+        // An editor has the text of now, and only what is saved is on the disk.
+        let (file, last) = (one.file.clone(), Some(one.last));
+        let read = commands::read_file(core, file, one.first, last).await;
+        let unsaved = read.is_ok_and(|(read, _)| read.unsaved);
         parts.push(written(nth + 1, one, unsaved, &folder));
     }
     parts.push(ASKS.to_owned());
-    let ids = comments.iter().map(|one| one.id).collect();
     let text = parts.join("\n\n");
-    Ok((Written { pane: agent, text }, project, ids))
+    Ok((Written { pane: agent, text }, comments))
 }
 
 /// One comment in the message. `unsaved`: the agent cannot read the lines on the disk.
@@ -453,61 +387,48 @@ fn written(number: usize, one: &Comment, unsaved: bool, folder: &Path) -> String
 }
 
 async fn send(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal> {
-    let (written, project, ids) = message(&core, args).await?;
-    let agent = written.pane;
-    let status = core.look(|model| {
-        let agents = model.agents().into_iter();
-        let mut own = agents.filter(|one| one.status.pane == agent);
-        own.next().map(|one| one.status.reported.status)
+    let (written, sent) = message(&core, args).await?;
+    let asks = core.look(|model| {
+        let mut agents = model.agents().into_iter();
+        let agent = agents.find(|one| one.status.pane == written.pane);
+        agent.is_some_and(|one| matches!(one.status.reported.status, Status::Blocked { .. }))
     });
-    if let Some(Status::Blocked { .. }) = status {
+    if asks {
         let why = "the agent asks something now. Answer it first. Your comments are still here";
         return refuse(Reason::NoAnswer, why);
     }
-    let (worker, program) = commands::until_connected(&core, &PaneRef::Id(agent)).await?;
     let typed = Typed::Text {
         text: written.text.clone(),
         enter: false,
     };
-    let bytes = core.engine.encode((worker.clone(), program), typed).await;
-    let bytes = bytes.or_else(|why| refuse(Reason::System, why))?;
+    let agent = PaneRef::Id(written.pane);
+    let ((worker, program), bytes) = commands::encoded(&core, &agent, typed).await?;
     // Else each line would be an Enter.
     if !bytes.starts_with(PASTE) {
         let why = "this program takes no paste now. Your comments are still here";
         return refuse(Reason::NoAnswer, why);
     }
-    let link = core.link(&worker).ok_or(crate::link::Trouble::Gone)?;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
     link.send(program, bytes).await?;
-    core.act(|draft| {
-        let project = draft.model.project(&ProjectRef::Id(project))?;
-        project
-            .comments
-            .retain(|one| one.state != CommentState::Sent);
-        for one in project
-            .comments
-            .iter_mut()
-            .filter(|one| ids.contains(&one.id))
-        {
-            one.state = CommentState::Sent;
-        }
-        Ok(())
+    let is_it = |one: &Comment| sent.iter().any(|sent| sent.id == one.id);
+    change(&core, is_it, |all| {
+        // Only the last message comes back.
+        all.retain(waits);
+        let own = all.iter_mut().filter(|one| is_it(one));
+        own.map(|one| one.state = CommentState::Sent).collect()
     })?;
     Ok(written.into())
 }
 
-async fn restore(core: Arc<Core>, args: InProject) -> Result<Answer<Restored>, Refusal> {
-    let project = project(&core, args.project.as_ref(), args.from)?;
-    let comments = core.act(|draft| {
+async fn restore(core: Arc<Core>, args: InProject) -> Result<Answer<Listed>, Refusal> {
+    let project = project(&core, &args)?;
+    core.act(|draft| {
         let project = draft.model.project(&ProjectRef::Id(project))?;
-        let sent = project
-            .comments
-            .iter_mut()
-            .filter(|one| one.state == CommentState::Sent);
-        let back = sent.map(|one| {
+        for one in project.comments.iter_mut().filter(|one| !waits(one)) {
             one.state = CommentState::Open;
-            one.id.0
-        });
-        Ok(back.collect())
+        }
+        Ok(())
     })?;
-    Ok(Restored { comments }.into())
+    let comments = core.look(|model| model.comments(project));
+    Ok(Listed { comments }.into())
 }
