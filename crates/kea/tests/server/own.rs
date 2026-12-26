@@ -247,6 +247,15 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
     fs::write(&mine, "terminal = {}\n").unwrap();
     refuses("terminal.line_height");
     assert_eq!(fs::read_to_string(&mine).unwrap(), "terminal = {}\n");
+    // One that nobody may write stays, also where its folder would take a new one.
+    let may_write = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(&mine, mode).unwrap();
+    };
+    may_write(0o400);
+    refuses("line_height");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "terminal = {}\n");
+    may_write(0o600);
     // A link to nothing stays.
     fs::remove_file(&mine).unwrap();
     refuses("line_height");

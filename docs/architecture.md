@@ -231,7 +231,7 @@ profile = "dev"
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
-| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
+| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea theme list`, `set kea-light`, `print`, `check foggy` | The colours of the window of this machine: a file for each theme |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |

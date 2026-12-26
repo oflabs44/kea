@@ -38,6 +38,8 @@ leader = "space"
 # Keys that work at once, without the leader. Programs do not get them any more. Such as:
 # "ctrl+shift+t" = "tab.new"
 [shortcuts]
+"cmd+," = "settings.show"
+"ctrl+," = "settings.show"
 
 # The keys in each list: the panel, the pickers, the folders, and a question of the editor. Enter takes a row, Esc
 # closes, and the arrow keys move, always. An action that has no line here keeps its key from this first file.

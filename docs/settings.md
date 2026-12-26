@@ -1,10 +1,17 @@
 # The settings of the window
 
-They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `dev` until Kea is ready for daily work. The file is yours: Kea never writes it by itself. Without it, everything has its default.
+They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `dev` until Kea is ready for daily work. The file is yours: Kea never writes it by itself, only when you change a setting. Without it, everything has its default.
 
 - **A change applies about a second after you save the file**, in the whole window.
 - **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
 - **The keys** are in `keys.toml`, beside it. The other machines (`[machines]`, see `kea machine --help`) and [the variables for every pane](agents.md#variables-for-every-pane) (`[env]`) are in this file too. A change of the machines counts when the window opens again. The server of the machine reads the variables from the same file.
+
+**The page** shows all settings of the window with a card that has each change at once: press Cmd+comma, or Ctrl+comma on Linux, or choose "Open the settings" in the command panel (`settings.show`). It is a tab of this window alone: no server and no other window has it.
+
+- **With the mouse:** click what you want. A held plus or minus goes on. "Reset to ..." is there when a value is not the default.
+- **With the keys:** Up and Down go to a row, Left and Right change it, and Enter opens a list or takes the next word. Escape closes the page. More keys for the rows are in `[list_keys]`.
+- **A step stops at the default,** also when that is between two steps. Any other number between two goes into the file by hand, or with `kea settings set`.
+- **It writes this file** as `kea settings set` does: your comments stay. A held button or key writes once, when it is up. While the file has something wrong in it, the page changes nothing, and a click on its first line opens the file at that line.
 
 **To open them in an editor,** choose "Open the settings file" or "Open the keys file" in the command panel, or give `settings.open` and `keys.open` a key. A file that is not there yet is a new one, and nothing is written before you save. Both are files of the machine where the window is. So when the window shows a pane of another machine, it first goes to the first tab of this one, and without any tab here it opens the folder of the settings as a project.
 
@@ -156,6 +163,7 @@ Only this file counts. No file of a project can give a key something to do.
 Kea never changes your file, so what is new works like this:
 
 - **No `[list_keys]`** (before 27 December 2026): the keys in the table above work.
+- **No key for the page with the settings** (before 27 December 2026): add `"cmd+," = "settings.show"` and `"ctrl+," = "settings.show"` under `[shortcuts]`.
 - **A new action of the window** has no key until you give it one. The command panel lists it.
 - **No row "Open a file"** for an empty pane (before 26 December 2026): add these lines at the end, with another letter if `o` is taken in your list:
 

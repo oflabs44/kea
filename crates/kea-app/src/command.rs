@@ -43,8 +43,10 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
-    /// Opens the settings file of the window in an editor.
+    /// Shows the page with the settings.
     Settings,
+    /// Opens the settings file of the window in an editor.
+    SettingsFile,
     /// Opens the keys file.
     Keys,
 }
@@ -115,7 +117,12 @@ pub const COMMANDS: &[Command] = &[
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
-    command("settings.open", "Open the settings file", Action::Settings),
+    command("settings.show", "Open the settings", Action::Settings),
+    command(
+        "settings.open",
+        "Open the settings file",
+        Action::SettingsFile,
+    ),
     command("keys.open", "Open the keys file", Action::Keys),
     // Nobody looks for these in the panel, so they come last.
     command(

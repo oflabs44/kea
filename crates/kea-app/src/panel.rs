@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 
+use kea_client::look::Setting;
 use kea_client::theme::Colours;
 use kea_client::{
     Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
@@ -27,6 +28,7 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
+use crate::page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
 use crate::terminal::Shows;
@@ -64,6 +66,8 @@ pub enum Lists {
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
     Themes,
+    /// The fonts of this machine.
+    Fonts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +105,8 @@ pub enum Choice {
     Project(At, String),
     /// Changes to the theme with this name. The window has its colours as long as it is the chosen line.
     Theme(String, Box<Colours>),
+    /// Gives the setting with this name this font.
+    Font(&'static str, String),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -308,6 +314,7 @@ impl Lines {
                 }
                 Lists::Hidden(_) => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
+                Lists::Fonts => "No font here has this name.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             let line = row().w_full().h(LINE_HEIGHT).px(PAD).items_center();
@@ -370,6 +377,38 @@ impl Panel {
         let at = themes.iter().position(|(name, _)| name == in_use);
         let all = themes.into_iter().map(line).collect();
         let (lists, at) = (Lists::Themes, at.unwrap_or(0));
+        Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// It starts at the one in use. For code, those with characters of one width come first.
+    pub fn fonts(setting: &Setting, in_use: &str) -> Panel {
+        let usual = page::usual(setting);
+        let is_for_code = setting.name == "font.family";
+        let mut fonts = page::fonts();
+        if is_for_code {
+            fonts.sort_by_key(|(_, is_mono)| !is_mono);
+        }
+        let line = |&(name, is_mono): &(&str, bool)| {
+            let says = [
+                (is_for_code && !is_mono, "not for code"),
+                (name == usual, "default"),
+                (name == in_use, "in use"),
+            ];
+            let says: Vec<_> = (says.into_iter())
+                .filter_map(|(is_so, says)| is_so.then_some(says))
+                .collect();
+            Line {
+                sign: None,
+                status: None,
+                place: says.join(", "),
+                finds: name.to_owned(),
+                name: name.to_owned(),
+                does: Choice::Font(setting.name, name.to_owned()),
+            }
+        };
+        let at = fonts.iter().position(|(name, _)| *name == in_use);
+        let all = fonts.iter().map(line).collect();
+        let (lists, at) = (Lists::Fonts, at.unwrap_or(0));
         Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
     }
 
@@ -547,6 +586,7 @@ impl Panel {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
+                Lists::Fonts => "Change the font".to_owned(),
             },
         }
     }
