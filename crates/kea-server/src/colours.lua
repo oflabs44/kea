@@ -97,37 +97,15 @@ local function missing()
   return not (version and vim.version.ge(version, '0.26.1')) and 'tree-sitter 0.26.1 or newer' or nil
 end
 
--- `between`: a line end in a question, so that the rest is quiet text below it.
-local function about(kind, between)
-  return ('Get the finer colours for %s?%sKea gets the parser from github.com, compiles it, and puts it into %s.'):format(
+local function about(kind)
+  return ('Get the finer colours for %s? Kea gets the parser from github.com, compiles it, and puts it into %s.'):format(
     kind[1],
-    between,
     vim.fn.fnamemodify(own, ':~')
   )
 end
 
--- The person said yes.
-function M.colours_get(buf)
-  local kind = api.nvim_buf_is_valid(buf) and KINDS[vim.bo[buf].filetype]
-  if kind and not is_there(kind) and not kept.colours[kind[1]] then
-    kept.colours[kind[1]] = true
-    M.works('colours ' .. kind[1], ('Getting the finer colours for %s\u{2026}'):format(kind[1]))
-    pcall(vim.rpcnotify, channel, 'kea_colours', unpack(kind))
-  end
-end
-
-function M.colours_done(name, why)
-  kept.colours[name] = nil
-  M.works('colours ' .. name, nil)
-  local says = why == vim.NIL and ('%s has finer colours now.'):format(name)
-    or ('The finer colours for %s did not come: %s'):format(name, why)
-  api.nvim_echo({ { says, why ~= vim.NIL and 'WarningMsg' or nil } }, true, {})
-end
-
--- Asks the person, or says why there is nothing to ask.
-function M.colours_ask(pane)
-  local win = assert(M.shown()[pane], 'the pane shows no file now')
-  local buf = api.nvim_win_get_buf(win)
+-- Why there is nothing to get for this buffer, or nil.
+local function why_not(buf)
   local kind = KINDS[vim.bo[buf].filetype]
   if is_theirs(buf) then
     return 'this file has finer colours already, or your setup has nvim-treesitter for them'
@@ -139,14 +117,55 @@ function M.colours_ask(pane)
     return ('a %s file of more than %d lines keeps the simple colours, or each key would wait'):format(kind[1], MOST_SVELTE)
   end
   local tool = missing()
-  if tool then
-    return ('the finer colours for %s need %s, which is not on the PATH of your login shell'):format(kind[1], tool)
+  return tool
+    and ('the finer colours for %s need %s, which is not on the PATH of your login shell'):format(kind[1], tool)
+end
+
+-- What Kea says of a language is one note, and the next one takes its place.
+local function say(name, says, is_wrong)
+  api.nvim_echo({ { says, is_wrong and 'WarningMsg' or nil } }, true, { id = 'kea_finer_' .. name })
+end
+local function offer(buf)
+  api.nvim_echo({ { about(KINDS[vim.bo[buf].filetype]) } }, true, { id = 'kea_colours_' .. buf })
+end
+
+-- The person said yes, to the offer or in the command panel. 0 is the buffer that they are in.
+function M.colours_get(buf)
+  if not api.nvim_buf_is_valid(buf) then
+    return
   end
-  vim.schedule(function()
-    if vim.fn.confirm(about(kind, '\n'), '&Get them\n&Not now', 1) == 1 then
-      M.colours_get(buf)
-    end
-  end)
+  buf = buf == 0 and api.nvim_get_current_buf() or buf
+  local why = why_not(buf)
+  if why then
+    return say('', why:gsub('^%l', string.upper) .. '.', true)
+  end
+  local kind = KINDS[vim.bo[buf].filetype]
+  kept.colours[kind[1]] = true
+  local says = ('Getting the finer colours for %s\u{2026}'):format(kind[1])
+  M.works('colours ' .. kind[1], says)
+  say(kind[1], says)
+  pcall(vim.rpcnotify, channel, 'kea_colours', unpack(kind))
+end
+
+function M.colours_done(name, why)
+  kept.colours[name] = nil
+  M.works('colours ' .. name, nil)
+  if why == vim.NIL then
+    say(name, ('%s has finer colours now.'):format(name))
+  else
+    say(name, ('The finer colours for %s did not come: %s'):format(name, why), true)
+  end
+end
+
+-- Offers them to the person, or says why there is nothing to offer.
+function M.colours_ask(pane)
+  local win = assert(M.shown()[pane], 'the pane shows no file now')
+  local buf = api.nvim_win_get_buf(win)
+  local why = why_not(buf)
+  if not why then
+    offer(buf)
+  end
+  return why
 end
 
 -- One note for each language on this machine, when the hands rest in such a file. The server asks for it when a person is
@@ -162,7 +181,7 @@ function M.colours_offer(buf)
   local mark = uv.fs_open(own .. '/offered/' .. kind[1], 'wx', 420)
   if mark then
     uv.fs_close(mark)
-    api.nvim_echo({ { about(kind, ' ') } }, true, { id = 'kea_colours_' .. buf })
+    offer(buf)
   end
 end
 api.nvim_create_autocmd('CursorHold', {

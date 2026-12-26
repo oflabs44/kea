@@ -99,19 +99,33 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             sees(&mut window, "the offer", |s| offered(s).is_some()).await;
             let buffer = offered(window.screen()).unwrap();
 
+            // An agent can only offer them.
+            editors.lua(&pane, "vim.api.nvim_echo({ { 'between' } }, true, {})");
+            sees(&mut window, "another note", says("between")).await;
             editors.home.call(&["editor", "colours", &pane]);
-            sees(&mut window, "the question", |s| s.question().is_some()).await;
-            editors.answer(&pane, "n");
-            sees(&mut window, "no question", |s| s.question().is_none()).await;
+            let is_last = |s: &Screen| s.notes().0.last().is_some_and(|note| note.offer.is_some());
+            sees(&mut window, "the offer again", is_last).await;
+            assert!(window.screen().question().is_none());
             assert!(!home.join("asked").exists(), "it asked the network");
 
-            let yes = Typed::Colours(buffer).encode();
             network("fails");
-            window.input.send_whole(yes.clone()).await;
+            window
+                .input
+                .send_whole(Typed::Colours(buffer).encode())
+                .await;
             sees(&mut window, "why", says("Rust did not come: curl: (6)")).await;
             network("works");
-            window.input.send_whole(yes).await;
+            // The row of the command panel, which knows no buffer.
+            let row = Typed::Colours(0).encode();
+            window.input.send_whole(row.clone()).await;
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
+            window.input.send_whole(row).await;
+            sees(
+                &mut window,
+                "why not",
+                says("This file has finer colours already"),
+            )
+            .await;
         });
         // The one of another folder too, and one that opens later. The indent is the one from before.
         fs::write(home.join("shop/later.rs"), FILE).unwrap();
@@ -131,12 +145,11 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         let home = editors.home.path.clone();
         fs::write(home.join("how"), "hangs").unwrap();
         let pane = editors.edit("shop/a.rs", &[]);
-        editors.home.call(&["editor", "colours", &pane]);
-        eventually("the question", || {
-            let shown = editors.home.call(&["editor", "show", &pane]);
-            !shown["editor"]["question"].is_null()
+        block_on(async {
+            let mut window = window(&open(&editors.home).await, &pane).await;
+            window.input.send_whole(Typed::Colours(0).encode()).await;
+            sees(&mut window, "the begin", says("Getting the finer")).await;
         });
-        editors.answer(&pane, "g");
         let mut asked = String::new();
         eventually("the download begins", || {
             asked = fs::read_to_string(home.join("asked")).unwrap_or_default();

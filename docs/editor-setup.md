@@ -78,7 +78,7 @@ Diagnostics and colours are as Neovim has them, but the worst diagnostic of a li
 
 Neovim brings a parser, the exact reader of a language, for a few languages only, such as Lua and Markdown. Kea can get one for Rust, Go, TypeScript, JavaScript, Svelte, HTML, CSS, PHP, Python, Bash, JSON, TOML, and YAML.
 
-- **Kea offers it once** for each language on a machine, in a note when your hands rest in such a file. "Get them" is the yes. Later, choose "Finer colours for this file" in the command panel, or `kea editor colours <pane>`. Both ask you first, and nothing is downloaded without your yes.
+- **Kea offers it once** for each language on a machine, in a note when your hands rest in such a file. "Get them" is the yes. Later, choose "Finer colours for this file" in the command panel, which is the yes too. `kea editor colours <pane>`, which an agent can use, only shows the offer again. Nothing is downloaded without your yes.
 - **When it is done, the open files change at once.** The preview of the picker has the new colours too. When it fails, a note says why, and you can try again. It ends after 15 minutes, or when Kea's server stops.
 - **It needs** `curl`, `tar`, a C compiler, and `tree-sitter` 0.26.1 or newer on the `PATH` of your login shell. Without one of them there is no offer, and the row in the panel says which one is missing.
 - **What comes, and from where:** one fixed commit of [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), and the source of the parser from its own project on github.com. That commit names one commit for each parser, so you get the same tomorrow. A language also brings those that can be inside it: Svelte brings HTML, CSS, TypeScript, and JavaScript. A parser is code that runs in the editor.

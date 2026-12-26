@@ -244,8 +244,8 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "editor.colours",
-        "Ask the person whether Kea may get the finer colours for the language of the file in an editor: a parser, from \
-         the network. Only they say yes. It does not wait for the answer. With a tool that is missing, it says which",
+        "Offer the person the finer colours for the language of the file in an editor: a parser, from \
+         the network. Only they can take it, and this does not wait for that. With a tool that is missing, it says which",
         editor_colours,
     );
     all.add_work(
