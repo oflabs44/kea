@@ -848,6 +848,16 @@ impl Shared {
                     client.say(Event::WantsList { stream });
                 }
             }
+            Message::Notice { name, args } if name == "kea_link" => {
+                if let (Some(client), Some(url)) =
+                    (self.person(), args.first().and_then(Value::as_str))
+                {
+                    client.say(Event::OpensLink {
+                        stream: client.id,
+                        url: url.to_owned(),
+                    });
+                }
+            }
             Message::Request { id, name, args } if name == "kea_paste" => {
                 self.wants_paste(id, register(args.first()));
             }

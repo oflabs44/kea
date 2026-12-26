@@ -1366,6 +1366,17 @@ if channel ~= 0 then
   -- The setup can have used another one already (`:help provider-reload`).
   vim.g.loaded_clipboard_provider = nil
   vim.cmd('runtime autoload/provider/clipboard.vim')
+
+  -- `gx`, and all else that opens a link: the browser of the person is on the machine where they sit.
+  local open = vim.ui.open
+  vim.ui.open = function(path, opts)
+    if type(path) ~= 'string' or not path:match('^[Hh][Tt][Tt][Pp][Ss]?://') or not is_typed() then
+      return open(path, opts)
+    end
+    pcall(vim.rpcnotify, channel, 'kea_link', path)
+    -- There is no program here to wait for.
+    return nil, nil
+  end
 end
 
 -- ---- The command line ----

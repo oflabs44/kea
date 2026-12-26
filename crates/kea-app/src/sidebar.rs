@@ -177,16 +177,12 @@ impl Folded {
         }
     }
 
-    /// With the key: first the agents around the shown pane, then the project, and then both are open again.
+    /// With the key: the agents around the shown pane, or else the project.
     pub fn turn_here(&mut self, project: On<ProjectId>, team: Option<TabId>) {
-        let team = team.map(|tab| project.machine.on(tab));
-        let is_folded = self.projects.contains(&project);
         match team {
-            Some(team) if is_folded => {
-                self.projects.remove(&project);
-                self.teams.remove(&team);
+            Some(tab) if !self.projects.contains(&project) => {
+                self.turn_team(project.machine.on(tab));
             }
-            Some(team) if self.teams.insert(team) => {}
             _ => self.turn(project),
         }
     }
@@ -1094,7 +1090,7 @@ mod tests {
             "- sh (for sh)",
         ];
         assert_eq!(said(&work, 1, &folded), open);
-        // The key folds the agents, then the project, and then opens both.
+        // The key folds the agents and opens them again. In a folded project, it opens that first.
         let shop = HERE.on(ProjectId(1));
         let team = team::of(&work, &work.projects[0], PaneId(4));
         assert_eq!(team, Some(TabId(10)));
@@ -1102,6 +1098,8 @@ mod tests {
         let shut = "- sh* Needs you (4 agents, 1 waits)";
         assert_eq!(said(&work, 4, &folded)[1..3], [shut, "- sh"]);
         folded.turn_here(shop, team);
+        assert_eq!(said(&work, 1, &folded), open);
+        folded.turn(shop);
         assert_eq!(said(&work, 4, &folded)[0], "> shop* Needs you");
         folded.turn_here(shop, team);
         assert_eq!(said(&work, 1, &folded), open);

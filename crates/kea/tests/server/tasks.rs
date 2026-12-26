@@ -164,8 +164,11 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let shop = || home.run(&["project", "show", "shop"]).to_string();
     let panes = || shop().matches("\"folder\"").count();
     let before = panes();
-    let (_, reason, _) = home.fails(&["split", &lead.to_string(), "--task", &id.to_string()]);
-    assert_eq!((&*reason, panes()), ("task_state", before));
+    let (lead, id) = (lead.to_string(), id.to_string());
+    for open in [&["split", &lead][..], &["tab", "new", "shop"]] {
+        let (_, reason, _) = home.fails(&[open, &["--task", &id]].concat());
+        assert_eq!((&*reason, panes()), ("task_state", before));
+    }
 }
 
 #[test]
