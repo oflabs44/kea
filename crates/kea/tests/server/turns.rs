@@ -419,6 +419,24 @@ fn a_copy_goes_to_the_client_that_typed_it() {
 }
 
 #[test]
+fn a_link_opens_where_the_person_sits() {
+    on_each(|folder| {
+        let editors = with_setup(folder, "");
+        let url = "https://example.com/a?b=1";
+        editors.file("links.txt", &format!("{url}\n"));
+        let pane = editors.edit("shop/links.txt", &[]);
+        block_on(async {
+            let mut other = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+            let mut typist = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
+            typist.press(&["g", "x"]).await;
+            let wish = timeout(Duration::from_secs(5), typist.clipboard.next()).await;
+            assert_eq!(wish.unwrap(), Some(Wish::Link(url.to_owned())));
+            other.asks_nothing(100).await;
+        });
+    });
+}
+
+#[test]
 fn a_client_that_gives_no_clipboard_holds_neovim_up_only_once() {
     on_each(|folder| {
         let editors = with_setup(folder, "");

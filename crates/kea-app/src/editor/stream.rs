@@ -55,6 +55,7 @@ pub enum Asks {
     Paste(Register, oneshot::Sender<String>),
     /// The list of Neovim goes into the picker.
     List,
+    Link(String),
 }
 
 impl Shown {
@@ -330,6 +331,7 @@ async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
         match wish {
             Wish::Copy { register, text } => ask(Asks::Copy(register, text)),
             Wish::List => ask(Asks::List),
+            Wish::Link(url) => ask(Asks::Link(url)),
             Wish::Paste { paste, register } => {
                 let (answer, text) = oneshot::channel();
                 ask(Asks::Paste(register, answer));

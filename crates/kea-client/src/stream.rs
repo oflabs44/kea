@@ -38,6 +38,8 @@ pub enum Wish {
     Paste { paste: u64, register: Register },
     /// Show its quickfix or location list, with [`crate::PickSource::List`].
     List,
+    /// Open this in the browser. Check it: it comes from a file.
+    Link(String),
 }
 
 pub struct Clipboard {

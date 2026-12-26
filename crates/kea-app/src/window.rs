@@ -2739,7 +2739,7 @@ impl Window {
         }
     }
 
-    /// A link in a text that a language server wrote.
+    /// A link in a text that a language server wrote, or in a file.
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if markdown::is_link(url) && tx.open_url(url).is_err() {
             self.complain("This link is not whole.", tx.clock());
@@ -3330,7 +3330,10 @@ impl Window {
                         self.search(PickSource::List(pane.id), tx);
                     }
                 }
-                Asks::List => {}
+                Asks::Link(url) if self.is_in_front && self.focus() == Some(pane) => {
+                    self.open_link(&url, tx);
+                }
+                Asks::List | Asks::Link(_) => {}
                 // It hears that the answer went, and pastes nothing.
                 Asks::Paste(..) if !self.pastes(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
