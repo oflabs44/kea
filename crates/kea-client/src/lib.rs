@@ -26,10 +26,10 @@ use std::time::Duration;
 
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
-    EditorRoom, Field, Highlight, Kind, MOST_COPIED, PaneName, PickRow, PickSource, PickState,
-    Picked, Register, Role,
+    EditorRoom, Field, Highlight, Kind, Look, MOST_COPIED, PaneName, PickRow, PickSource,
+    PickState, Picked, Register, Role,
 };
-use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
+use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
@@ -244,6 +244,12 @@ impl Connection {
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Called, Error> {
         self.ask(Ask::CallCommand { command, args }).await
+    }
+
+    /// Says how the window looks, for the programs that ask.
+    pub fn looks(&self, look: Look) {
+        // When the connection ended, the next one says it.
+        let _ = self.jobs.send(Job::Tell(Tell::Look(look)));
     }
 
     /// From now on, the [`Changes`] give each change after this position, and first one that says

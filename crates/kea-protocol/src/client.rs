@@ -285,6 +285,21 @@ pub struct Earlier {
     pub goes_on: bool,
 }
 
+/// A colour: red, green, and blue.
+pub type Rgb = [u8; 3];
+
+/// The look of a window, for the programs that ask their terminal for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub text: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    /// The 16 colours that programs name, in their order.
+    pub palette: [Rgb; 16],
+    /// Dark text on a light ground.
+    pub light: bool,
+}
+
 /// What a client says without an answer. One for a stream that is over means nothing: the two can
 /// meet on the way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +336,9 @@ pub enum Tell {
     /// The picker is closed, and its search ends.
     #[serde(rename = "pick.close")]
     ClosePick {},
+    /// The window looks like this, from now on. An older server skips it.
+    #[serde(rename = "window.look")]
+    Look(Look),
     /// The client is still there. From the first one on, the server says the same, and expects more.
     #[serde(rename = "connection.alive")]
     Alive {},

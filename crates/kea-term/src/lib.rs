@@ -143,6 +143,16 @@ struct Heard {
     /// What the library answered in the call before.
     answers: Vec<u8>,
     status: Option<Reported>,
+    /// Whether the window is light. `None`: nobody said it.
+    is_light: Option<bool>,
+}
+
+/// The look of the window, for a program that asks for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub colors: Colors,
+    pub cursor: Rgb,
+    pub is_light: bool,
 }
 
 // SAFETY: The library binds a terminal to no thread. It wants one call at a time, and this type is
@@ -235,9 +245,14 @@ impl Screen {
             *mut c_void,
             *const ffi::TerminalSemanticPrompt,
         ) = on_prompt;
+        let scheme: unsafe extern "C" fn(
+            ffi::Terminal,
+            *mut c_void,
+            *mut ffi::ColorScheme::Type,
+        ) -> bool = on_scheme;
         let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, IMAGES);
         let most_unfinished = MOST_UNFINISHED;
-        let options: [(ffi::TerminalOption::Type, *const c_void); 8] = [
+        let options: [(ffi::TerminalOption::Type, *const c_void); 9] = [
             (ffi::TerminalOption::USERDATA, screen.heard.cast()),
             (ffi::TerminalOption::WRITE_PTY, answer as *const c_void),
             (ffi::TerminalOption::PROGRAM_STATUS, status as *const c_void),
@@ -245,6 +260,7 @@ impl Screen {
                 ffi::TerminalOption::SEMANTIC_PROMPT,
                 prompt as *const c_void,
             ),
+            (ffi::TerminalOption::COLOR_SCHEME, scheme as *const c_void),
             (
                 ffi::TerminalOption::SCROLLBACK_MAX_LINES,
                 (&raw const most_lines).cast(),
@@ -276,6 +292,35 @@ impl Screen {
     pub fn write(&mut self, output: &[u8]) -> Vec<u8> {
         self.terminal.write(output);
         self.answers()
+    }
+
+    /// From now on, a program that asks hears of this look. The colours that it changed itself stay.
+    pub fn set_look(&mut self, look: &Look) -> Result<(), Error> {
+        self.set_colors(&look.colors)?;
+        let [r, g, b] = look.cursor;
+        let cursor = ffi::ColorRgb { r, g, b };
+        // SAFETY: The terminal is valid, and the library copies the colour.
+        check("ghostty_terminal_set", unsafe {
+            let option = ffi::TerminalOption::COLOR_CURSOR;
+            ffi::ghostty_terminal_set(self.terminal.0, option, (&raw const cursor).cast())
+        })?;
+        // SAFETY: It is valid until `Drop`, and no callback runs now.
+        unsafe { (*self.heard).is_light = Some(look.is_light) };
+        Ok(())
+    }
+
+    /// What a program must hear about the look that asked to be told of each change (mode 2031). The library answers
+    /// only questions.
+    pub fn look_news(&self) -> Result<&'static [u8], Error> {
+        // SAFETY: As in `set_look`.
+        let is_light = unsafe { (*self.heard).is_light };
+        Ok(match is_light {
+            Some(is_light) if self.mode(2031)? => match is_light {
+                true => b"\x1b[?997;2n",
+                false => b"\x1b[?997;1n",
+            },
+            _ => b"",
+        })
     }
 
     /// Forgets a sequence whose end will not come.
@@ -1210,6 +1255,24 @@ unsafe extern "C" fn on_answer(
     }
 }
 
+/// A program asked if the window is light or dark (`CSI ? 996 n`). `false`: no answer.
+unsafe extern "C" fn on_scheme(
+    _terminal: ffi::Terminal,
+    heard: *mut c_void,
+    scheme: *mut ffi::ColorScheme::Type,
+) -> bool {
+    // SAFETY: `scheme` is valid during the call, and `heard` as in `on_answer`.
+    let (heard, scheme) = unsafe { (&*heard.cast::<Heard>(), &mut *scheme) };
+    let Some(is_light) = heard.is_light else {
+        return false;
+    };
+    *scheme = match is_light {
+        true => ffi::ColorScheme::LIGHT,
+        false => ffi::ColorScheme::DARK,
+    };
+    true
+}
+
 /// The library calls it only for a report that follows the protocol, and at a full reset, as if the
 /// program had cleared its status.
 unsafe extern "C" fn on_status(
@@ -1553,6 +1616,44 @@ mod tests {
             let screen = after(&format!("\x1b]7501;state={state}\x1b\\{prompt}"));
             assert_eq!(screen.status().map(|said| said.status), left);
         }
+    }
+
+    #[test]
+    fn a_look_answers_and_leaves_the_colours_of_the_program() {
+        const ASKS: &[u8] =
+            b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;1;?\x1b\\\x1b[?996n";
+        let look = |n, is_light| Look {
+            colors: Colors::new([n; 3], [n + 1; 3], &[[n + 2; 3]; 16]),
+            cursor: [n + 3; 3],
+            is_light,
+        };
+        let said = |text, ground, red, cursor, scheme| {
+            let rgb = |n: u8| format!("rgb:{n:02x}{n:02x}/{n:02x}{n:02x}/{n:02x}{n:02x}\x1b\\");
+            let [text, ground, red, cursor] = [text, ground, red, cursor].map(rgb);
+            format!(
+                "\x1b]10;{text}\x1b]11;{ground}\x1b]12;{cursor}\x1b]4;1;{red}\x1b[?997;{scheme}n"
+            )
+        };
+        let answers = |screen: &mut Screen| String::from_utf8(screen.write(ASKS)).unwrap();
+        let mut screen = after("\x1b[?2031h\x1b[31mred");
+        assert_eq!(screen.write(b"\x1b]11;?\x1b\\\x1b[?996n"), b"");
+        assert_eq!(screen.look_news().unwrap(), b"");
+        let before = picture(&screen, Has::All).unwrap();
+        screen.set_look(&look(0x10, false)).unwrap();
+        // The rows and a picture have the numbers of colours.
+        assert_eq!(picture(&screen, Has::All).unwrap(), before);
+        assert_eq!(answers(&mut screen), said(0x10, 0x11, 0x12, 0x13, 1));
+        screen.write(b"\x1b]11;#777777\x1b\\\x1b]4;1;#888888\x1b\\");
+        screen.set_look(&look(0x20, true)).unwrap();
+        assert_eq!(screen.look_news().unwrap(), b"\x1b[?997;2n");
+        assert_eq!(answers(&mut screen), said(0x20, 0x77, 0x88, 0x23, 2));
+        // The same in a picture, of which the next server knows no look yet.
+        let mut next = again(&screen);
+        next.set_look(&look(0x30, false)).unwrap();
+        assert_eq!(answers(&mut next), said(0x30, 0x77, 0x88, 0x33, 1));
+        next.write(b"\x1b]111\x1b\\\x1b]104;1\x1b\\\x1b[?2031l");
+        assert_eq!(answers(&mut next), said(0x30, 0x31, 0x32, 0x33, 1));
+        assert_eq!(next.look_news().unwrap(), b"");
     }
 
     #[test]

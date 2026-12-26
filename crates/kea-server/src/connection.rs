@@ -6,12 +6,13 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
-    FromClient, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId, Tell,
-    encode_answer,
+    FromClient, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId,
+    Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
@@ -72,6 +73,8 @@ enum Stage {
 
 struct Connection {
     core: Arc<Core>,
+    /// Of this server only.
+    id: u64,
     reader: OwnedReadHalf,
     /// What came and is not read yet.
     buffer: Vec<u8>,
@@ -87,6 +90,8 @@ struct Connection {
     streams: Shows,
     /// The picker that is open. Its rows wake the connection as a stream does.
     pick: Option<Pick>,
+    /// As the client said it. A command line has none.
+    look: Option<Look>,
     alive: Alive,
 }
 
@@ -220,6 +225,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         },
         waits: JoinSet::new(),
         revisions: core.revisions(),
+        id: core.clients.fetch_add(1, Ordering::Relaxed),
         core,
         reader,
         buffer: Vec::new(),
@@ -230,6 +236,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         subscription: Subscription::None,
         streams: Shows::default(),
         pick: None,
+        look: None,
         alive: Alive::default(),
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
@@ -238,6 +245,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         let _ = connection.talk().await;
     }
     connection.detach_all();
+    connection.core.forgets_look(connection.id);
 }
 
 /// Tells a client that the server has no place for it.
@@ -483,6 +491,10 @@ impl Connection {
                 }
             }
             Tell::ClosePick {} => self.pick = None,
+            Tell::Look(look) => {
+                self.core.says_look(self.id, &look);
+                self.look = Some(look);
+            }
             Tell::Alive {} => self.alive.begin(),
             Tell::Unknown => {}
         }
@@ -496,6 +508,9 @@ impl Connection {
             return;
         }
         self.streams.typed = Some(stream.id);
+        if let Some(look) = &self.look {
+            self.core.types_with_look(self.id, look);
+        }
         let terminal = match &stream.source {
             Source::Terminal(terminal) => terminal,
             Source::Editor(shows) => return shows.types(&stream, &bytes),

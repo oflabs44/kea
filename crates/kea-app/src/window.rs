@@ -13,7 +13,7 @@ use kea_client::look::Setting;
 use kea_client::theme::{self, Colours};
 use kea_client::words::Caller;
 use kea_client::{
-    Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
+    Cells, Content, Direction, EditorRoom, Layout, Life, Look, PaneId, PickSource, Profile,
     ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId, Text,
     look::ReduceMotion,
 };
@@ -25,7 +25,7 @@ use rune::{
     col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::agent::{self, Files, Sign};
 use crate::call::{self, Call};
@@ -52,7 +52,7 @@ use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
-use crate::theme::{FONTS, Theme};
+use crate::theme::{FONTS, Theme, look};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -145,6 +145,8 @@ struct Changes {
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
+    /// To the server of each machine, for the programs there.
+    look: watch::Sender<Look>,
 }
 
 /// Where these files are, on the machine of the window.
@@ -326,23 +328,25 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         ((settings, colours), files)
     };
     let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
-    let changes = Changes {
-        profile: profile.clone(),
-        wake: wake.clone(),
-        keys,
-        settings,
-    };
     let paths = Paths {
         keys: profile.keys()?,
         settings: profile.settings()?,
     };
-    let settings = Kept::new(read, Settings::default);
     let colours = Kept::new(colours, Colours::of_kea);
+    let (tell_look, looks) = watch::channel(look(&colours.now));
+    let changes = Changes {
+        wake: wake.clone(),
+        profile: profile.clone(),
+        keys,
+        settings,
+        look: tell_look,
+    };
+    let settings = Kept::new(read, Settings::default);
     if machine.is_some() {
         // Else a file that is wrong would look like one without this machine.
         kea_client::Machine::all(&profile)?;
     }
-    let (machines, others) = machine::open(profile, &wake)?;
+    let (machines, others) = machine::open(profile, &looks, &wake)?;
     let at = match machine {
         None => HERE,
         Some(name) => {
@@ -428,6 +432,13 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.take_settings(settings);
         is_new = true;
     }
+    // Not what the person only looks at in the panel, or each program would draw itself again at each arrow.
+    let look = look(&s.colours.now);
+    (s.changes.look).send_if_modified(|before| {
+        let is_new = *before != look;
+        *before = look;
+        is_new
+    });
     if s.dress() {
         // All of the window at once. A fade would show parts of it in the look of before.
         tx.settle_keep_scroll();
@@ -3024,6 +3035,7 @@ pub mod tests {
                     wake: Arc::new(|| {}),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
+                    look: watch::channel(look(&Colours::of_kea())).0,
                 },
                 Paths {
                     keys: "/me/.config/kea-dev/keys.toml".into(),
@@ -3548,12 +3560,15 @@ pub mod tests {
             fake.frame();
             fake.window.state.theme.colours.clone()
         };
+        let mut told = fake.window.state.changes.look.subscribe();
         fake.window.update(|s, tx| s.act(Action::Theme, tx));
         assert!(shows(&mut fake) == own);
         fake.window.update(|s, tx| s.panel().unwrap().step(1, tx));
         assert!(shows(&mut fake).is_light());
         fake.window.state.close_panel();
         assert!(shows(&mut fake) == own);
+        // The programs hear only of the one that the person took.
+        assert!(!told.has_changed().unwrap());
 
         // One that was saved, and then a wrong one.
         let new = Colours {
@@ -3562,6 +3577,7 @@ pub mod tests {
         };
         fake.window.state.colours.take(Ok(new.clone()));
         assert!(shows(&mut fake) == new);
+        assert_eq!(*told.borrow_and_update(), look(&new));
         let wrong = Err("themes/a.toml, line 2".to_owned());
         fake.window.state.colours.take(wrong);
         assert!(shows(&mut fake) == new);

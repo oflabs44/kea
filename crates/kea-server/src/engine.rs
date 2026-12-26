@@ -28,7 +28,7 @@ use kea_protocol::client::EARLIER_BYTES;
 use kea_protocol::frame::MAX_FRAME;
 use kea_protocol::state::{Need, Reported, Status, WorkerId};
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
-use kea_term::{Earlier, Error, Has, Key, Mark, Screen, Shown, Wrapped};
+use kea_term::{Earlier, Error, Has, Key, Look, Mark, Screen, Shown, Wrapped};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use crate::commands::first_size;
@@ -186,6 +186,8 @@ enum Job {
 /// What the thread gets.
 enum Message {
     Job(Terminal, Job),
+    /// Of the window, for all terminals.
+    Look(Box<Look>),
     /// The memory of a picture that is written.
     Buffer(Vec<u8>),
 }
@@ -218,6 +220,11 @@ impl Engine {
     /// Gives back what [`Kept::bytes`] had, for the next picture.
     pub fn give_back(&self, picture: Vec<u8>) {
         let _ = self.0.send(Message::Buffer(picture));
+    }
+
+    /// What programs hear about the window from now on.
+    pub fn look(&self, look: Look) {
+        let _ = self.0.send(Message::Look(Box::new(look)));
     }
 
     /// Makes a screen, or goes on with the one that is there, after a new connection.
@@ -420,6 +427,8 @@ impl Buffer {
 struct Screens {
     guard: Guard,
     buffer: Buffer,
+    /// `None`: no window said it yet.
+    look: Option<Box<Look>>,
     states: BTreeMap<Terminal, State>,
     rows: BTreeMap<Terminal, Row>,
     /// Whose row has something, the next one first.
@@ -436,6 +445,7 @@ impl Screens {
                 here: None,
                 needed: Instant::now(),
             },
+            look: None,
             states: BTreeMap::new(),
             rows: BTreeMap::new(),
             turns: VecDeque::new(),
@@ -472,8 +482,23 @@ impl Screens {
     fn take(&mut self, message: Message) {
         match message {
             Message::Job(terminal, job) => self.put(terminal, job),
+            Message::Look(look) => self.wear(look),
             Message::Buffer(picture) => self.buffer.put(picture),
         }
+    }
+
+    fn wear(&mut self, look: Box<Look>) {
+        if self.look.as_ref() == Some(&look) {
+            return;
+        }
+        for (terminal, state) in &mut self.states {
+            // Without memory for it, the answers of before stay.
+            let set = |_: &_| state.screen.set_look(&look).is_ok();
+            if self.guard.with(terminal, set) {
+                state.tell_look(&self.guard, terminal);
+            }
+        }
+        self.look = Some(look);
     }
 
     fn give_pictures(&mut self) {
@@ -580,7 +605,10 @@ impl Screens {
     }
 
     fn make(&mut self, terminal: &Terminal, size: Size, takes: Takes, link: Link) {
-        let Ok(screen) = self.guard.with(terminal, |_| blank(size)) else {
+        let Ok(screen) = self
+            .guard
+            .with(terminal, |_| blank(size, self.look.as_deref()))
+        else {
             // There is no memory. Readers hear that there is no screen.
             return;
         };
@@ -648,7 +676,7 @@ impl Screens {
             News::State { .. } if state.takes_nothing() => state.kept = after,
             News::State { size, bytes, .. } => {
                 let made = self.guard.with(terminal, |calls| {
-                    let mut screen = blank(size)?;
+                    let mut screen = blank(size, self.look.as_deref())?;
                     for piece in bytes.chunks(PIECE) {
                         calls.next();
                         screen.write(piece);
@@ -695,8 +723,12 @@ impl Screens {
     }
 }
 
-fn blank(size: Size) -> Result<Screen, Error> {
-    Screen::new(size.cols.get(), size.rows.get())
+fn blank(size: Size, look: Option<&Look>) -> Result<Screen, Error> {
+    let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
+    if let Some(look) = look {
+        screen.set_look(look)?;
+    }
+    Ok(screen)
 }
 
 impl State {
@@ -829,6 +861,14 @@ impl State {
         });
     }
 
+    /// Not while it catches up: then it is not known yet if the program wants to hear it.
+    fn tell_look(&mut self, guard: &Guard, terminal: &Terminal) {
+        if let Phase::Live = self.phase {
+            let news = guard.with(terminal, |_| self.screen.look_news());
+            self.say(terminal, news.unwrap_or_default().to_vec(), sys::now());
+        }
+    }
+
     /// `time`: when the output came that the screen has now.
     fn look_at_status(&mut self, time: Option<Time>) {
         let said = (self.screen.status()).map(|said| (status_of(said.status), &said.app));
@@ -851,6 +891,8 @@ impl State {
         {
             self.leave_behind(guard, terminal, buffer);
             self.tell_status(terminal);
+            // It can be another one than before the connection.
+            self.tell_look(guard, terminal);
             for reader in readers {
                 self.show(guard, terminal, reader);
             }
