@@ -32,7 +32,7 @@ fn editors(folder: &Path) -> Editors {
     editors
 }
 
-async fn window(connection: &Connection, pane: &str) -> Window {
+pub async fn window(connection: &Connection, pane: &str) -> Window {
     let draws = vec![Draws::CommandLine, Draws::Messages];
     let own = Some(room((60, 12), (100, 30)));
     let mut window = Window::drawing(connection, pane, own, draws).await;
@@ -41,7 +41,7 @@ async fn window(connection: &Connection, pane: &str) -> Window {
     window
 }
 
-async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
+pub async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
     if !so(window.screen()) {
         let what = format!(
             "{what}, after {:?} and {:?}",
@@ -789,7 +789,7 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
                 .iter()
                 .find_map(|note| match note.offer? {
                     Offer::Show(buffer) => Some(buffer),
-                    Offer::Restart => None,
+                    Offer::Restart | Offer::Colours(_) => None,
                 });
             let shows = Typed::Show(hidden.unwrap());
             window.input.send_whole(shows.encode()).await;

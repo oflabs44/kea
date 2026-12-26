@@ -71,6 +71,8 @@ pub struct Core {
     pub windows: AtomicUsize,
     /// The places for open pickers.
     pub picks: Arc<Semaphore>,
+    /// Whoever gets parsers for the finer colours holds it.
+    pub colours: tokio::sync::Mutex<()>,
     /// Whether somebody was told what a logout does to the programs.
     pub told_lingering: AtomicBool,
     /// Each end of a program. A pane that somebody ends goes with it, so the state has no place for
@@ -163,6 +165,7 @@ impl Core {
             tabs: broadcast::Sender::new(16),
             is_light: watch::Sender::new(None),
             windows: AtomicUsize::new(0),
+            colours: tokio::sync::Mutex::new(()),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),

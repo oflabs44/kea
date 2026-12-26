@@ -11,6 +11,7 @@
 
 mod background;
 mod claude;
+mod colours;
 mod commands;
 mod comments;
 mod connection;

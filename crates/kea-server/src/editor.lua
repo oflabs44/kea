@@ -2741,7 +2741,7 @@ api.nvim_create_autocmd('SwapExists', {
   end,
 })
 
--- ---- What a language server does ----
+-- ---- What a language server does, or Kea ----
 --
 -- One line in plain words. What is done at once says nothing, and a line that changes all the time is told only now and
 -- then.
@@ -2756,6 +2756,14 @@ local function tell_work()
     pcall(vim.rpcnotify, channel, 'kea_progress', says or vim.NIL)
   end
 end
+-- `says`: nil when it is done.
+function M.works(key, says)
+  works[key] = says
+  if not work_waits then
+    work_waits = true
+    vim.defer_fn(tell_work, told_work and GOES_ON or BEGINS)
+  end
+end
 api.nvim_create_autocmd('LspProgress', {
   group = group,
   callback = function(event)
@@ -2763,16 +2771,12 @@ api.nvim_create_autocmd('LspProgress', {
     local value = params.value
     local key = event.data.client_id .. ':' .. tostring(params.token)
     if type(value) ~= 'table' or value.kind == 'end' then
-      works[key] = nil
+      M.works(key, nil)
     else
       local client = vim.lsp.get_client_by_id(event.data.client_id)
       local title = value.title or (works[key] or ''):match(': ([^\u{2026}]*)') or 'works'
       local percent = value.percentage and (' %d%%'):format(value.percentage) or ''
-      works[key] = ('%s: %s\u{2026}%s'):format(client and client.name or 'language server', title, percent)
-    end
-    if not work_waits then
-      work_waits = true
-      vim.defer_fn(tell_work, told_work and GOES_ON or BEGINS)
+      M.works(key, ('%s: %s\u{2026}%s'):format(client and client.name or 'language server', title, percent))
     end
   end,
 })

@@ -412,6 +412,7 @@ fn one(
     if let Some(offer) = note.offer {
         let (says, key) = match offer {
             Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
+            Offer::Colours(buffer) => ("Get them", format!("colours-{buffer}")),
             Offer::Restart => ("Restart the editor", "restart".to_owned()),
         };
         let action = add(says, theme.medium, theme.active)

@@ -99,9 +99,10 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 | 4e (built) | Completion menu at the word, below the line, with its documentation beside it | Keep, Kea draws |
 | | (Built: the search behind it, for files and for text in all files, with `kea pick`. The window too: the panel finds files and text, with the file beside the list. And its second part: symbols, diagnostics, the quickfix and the location list, and the changed files of Git.) | Replace |
 | (built) | The files of a folder: `oil.nvim`, which the starting setup file has as lines that you can switch on, with Kea's icons, colours, and questions. Kea's own file tree is set aside (Oladayo, 26 December 2026: "Let's pack aside file tree for now. Let's just use oil and make sure it is \"styled\"") | Keep, Kea draws |
+| (built) | Finer colours for a language that Neovim has no parser for: one quiet offer, and Kea gets them after a yes | New |
 | 4f (built) | Key hints with your own mappings | Keep, Kea draws |
 | 4g (built) | Comments on lines, for an agent: written beside the lines and on the page, sent together | Keep, new look |
-| 4h (built, waits for the merge) | In the text: the words of an error behind its line, inlay hints, the mark of a wrapped line. `listchars`, hidden text, and the text of plugins were right in the cells of Neovim | Keep, Kea draws |
+| 4h (built) | In the text: the words of an error behind its line, inlay hints, the mark of a wrapped line. `listchars`, hidden text, and the text of plugins were right in the cells of Neovim | Keep, Kea draws |
 
 Left out: the status line, the tab line, the command-line window (`q:` opens the command panel with its history), and a screen of its own for the message history.
 
