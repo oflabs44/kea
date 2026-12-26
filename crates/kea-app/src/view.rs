@@ -74,6 +74,8 @@ enum Shows {
 
 struct Drawn {
     engine: Engine,
+    /// That of its code.
+    load: u64,
     parts: Vec<Part>,
     /// No other one has it, so Rune knows when to draw again.
     number: u64,
@@ -167,20 +169,21 @@ impl View {
                     self.shows = Shows::Gone("This needs a newer Kea.".to_owned());
                     return (true, None);
                 };
-                let is_other = self.code.as_ref().is_none_or(|(old, _)| *old != load);
                 if let Some(code) = text("code") {
                     self.code = Some((load, code));
                 }
                 self.state = (kept, state);
-                self.draw(is_other, numbers);
+                self.draw(numbers);
                 (true, Some(self.says(load)))
             }
         }
     }
 
-    /// Draws the newest state. `is_other`: with other code than before.
-    fn draw(&mut self, is_other: bool, numbers: &mut u64) {
-        let Some((_, code)) = &self.code else { return };
+    /// Draws the newest state with the newest code. When that code failed before, it gets another try.
+    fn draw(&mut self, numbers: &mut u64) {
+        let Some((load, code)) = &self.code else {
+            return;
+        };
         let mut before = match std::mem::replace(&mut self.shows, Shows::Nothing) {
             Shows::Drawn(drawn) => Some(drawn),
             Shows::Wrong { before, .. } => before,
@@ -188,7 +191,8 @@ impl View {
         };
         *numbers += 1;
         let number = *numbers;
-        let goes_on = !is_other && before.as_ref().is_some_and(|old| !old.engine.is_dead());
+        let is_newest = |old: &Drawn| old.load == *load && !old.engine.is_dead();
+        let goes_on = before.as_ref().is_some_and(is_newest);
         if goes_on && let Some(mut old) = before.take() {
             self.shows = match old.engine.draw(&self.state.1) {
                 Ok(parts) => Shows::Drawn(Drawn {
@@ -211,6 +215,7 @@ impl View {
                 let parts = engine.draw(&self.state.1)?;
                 Ok(Drawn {
                     engine,
+                    load: *load,
                     parts,
                     number,
                 })
@@ -256,7 +261,7 @@ impl View {
         match drawn.engine.press(press) {
             Ok(calls) => {
                 // It can have changed what the view remembers.
-                self.draw(false, numbers);
+                self.draw(numbers);
                 calls
             }
             Err(why) => {

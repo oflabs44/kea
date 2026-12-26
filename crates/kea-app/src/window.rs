@@ -4614,6 +4614,12 @@ export const render = (state) => <>
         let all = fake.window.elements();
         assert!(all.iter().any(|one| one.text.as_deref() == Some("Pull 5")));
 
+        // The next state goes to the newest code again, not to the one that the pane still shows.
+        has_view(&mut fake, 9, 2);
+        fake.did(gives(9, 2, None, "[6]"));
+        fake.frame();
+        assert!(told_words(&mut fake).unwrap().get("wrong").is_some());
+
         // Nothing asks and nothing is told while nothing changes.
         fake.called();
         fake.waits_for(2.0);
