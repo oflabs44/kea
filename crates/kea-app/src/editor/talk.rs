@@ -295,26 +295,36 @@ impl Said {
         self.notes = notes;
     }
 
-    /// `first`: the number of the first note that is new.
-    fn opens(&mut self, first: u64, last: f64) {
+    /// `new`: the number of the first note that is new, or the highest one while nobody knows it.
+    fn opens(&mut self, new: u64, last: f64) {
         self.stay = match self.stay {
             Stay::Closed => {
                 if self.open.is_none() {
                     self.end = End::Bottom;
                 }
-                Stay::Open { first, until: last }
+                Stay::Open {
+                    first: new,
+                    until: last,
+                }
             }
             Stay::Open { first, until } => Stay::Open {
-                first,
+                first: first.min(new),
                 until: until.max(last),
             },
-            held => held,
+            Stay::Held { first } => Stay::Held {
+                first: first.min(new),
+            },
         };
     }
 
     /// What went wrong in Kea itself. It takes the place of the one before.
     pub fn tell(&mut self, text: &str, now: f64) {
-        let after = self.notes.0.last().map_or(1, |note| note.number + 1);
+        let last = self
+            .notes
+            .0
+            .iter()
+            .rfind(|note| note.level > Level::Progress);
+        let after = last.map_or(u64::MAX, |note| note.number + 1);
         self.own = Some(Note {
             number: 0,
             level: Level::Error,
@@ -1008,6 +1018,12 @@ mod tests {
         assert_eq!(said.shown().0.len(), 2);
         assert!(said.typed());
         assert_eq!(said.first(), Some("Note 1"));
+        // Before the first note, nobody knows its number, and none was missed.
+        let mut other = Said::default();
+        other.take(Notes(vec![note(0, Level::Progress)]), 0.0);
+        other.tell("Dropped", 0.1);
+        other.take(Notes(vec![note(900, Level::Info)]), 0.2);
+        assert_eq!((other.shown().0.len(), other.shown().1), (2, 0));
         // The same one again opens the box again.
         assert!(said.look(false, 10.1).0);
         said.tell("Dropped", 11.0);
