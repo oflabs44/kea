@@ -34,12 +34,12 @@ once on each machine, and again after an update of Kea.
 
 'kea guide pi' writes an extension for Pi in the same folder, and says which line
 to add to the settings of Pi. Then a Pi in a pane shows the file that you look at
-above its input, and hears of it with each message. Run it again after an update.
+above its input, hears of it with each message, and knows Kea from its start. Run it again after an update.
 
 'kea guide plugin' says how to write a plugin, which adds commands to Kea.
 
 'kea guide hello' prints the few words that an agent gets at its start. The
-plugin runs it, so they are always those of the Kea that is installed.
+plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
 /// Behind the words about a command of a plugin.
@@ -57,8 +57,9 @@ Neovim. To choose or make one: \"$KEA_BIN\" theme --help
 
 /// What an agent hears at its start.
 pub const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
-                     Run \"$KEA_BIN\" guide before you open panes or files. When the person says \
-                     this, here, or the selected code, \"$KEA_BIN\" editor show has what they see.";
+                     Run \"$KEA_BIN\" guide before you open panes or files, give work to another \
+                     agent, or wait for something. When the person says this, here, or the \
+                     selected code, \"$KEA_BIN\" editor show has what they see.";
 
 /// `kea guide plugin`: enough to write one. The rest is in the help of the commands, and in what goes wrong.
 pub const FOR_PLUGINS: &str = r#"A plugin adds commands to Kea, and can work by itself. It is a folder with two files.

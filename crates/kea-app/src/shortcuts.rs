@@ -561,11 +561,7 @@ mod tests {
         };
         assert_eq!((claude.key, pi.key), ('c', 'p'));
         assert_eq!(claude.program().unwrap(), ["claude"]);
-        let [first, option, hello] = pi.program().unwrap() else {
-            panic!("{pi:?}");
-        };
-        assert_eq!([&**first, &**option], ["pi", "--append-system-prompt"]);
-        assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
+        assert_eq!(pi.program().unwrap(), ["pi"]);
         assert_eq!((terminal.key, &terminal.runs), ('t', &Runs::Shell));
         assert_eq!((file.key, &file.runs), ('o', &Runs::File));
     }

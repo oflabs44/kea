@@ -21,15 +21,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 `kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself, but for the links of [Claude Code](#claude-code-hears-it-by-itself) and [Pi](#pi-hears-it-by-itself). These are the ways to tell one at its start:
 
 - **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. The plugin runs `kea guide hello`, so its words are always those of the Kea that is installed. One from before 26 December 2026 does not show the file above the input: run `kea guide claude` once more. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. After an update of Kea, run it again: the text can be new. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
-- **Pi: the words at its start and the [live link](#pi-hears-it-by-itself) are two things.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
-
-  ```toml
-  [[new_pane]]
-  key = "p"
-  name = "Pi"
-  command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a development environment that you can drive. Run "$KEA_BIN" guide before you open panes or files. When the person says this, here, or the selected code, "$KEA_BIN" editor show has what they see.']
-  ```
-
+- **Pi: run `kea guide pi` once on each machine,** and add the line that it prints to the settings of Pi. The extension gives the same words to each Pi that starts in a pane, also one that you type in a shell, and it is the [live link](#pi-hears-it-by-itself) too. A `keys.toml` from before 27 December 2026 gives them with `--append-system-prompt` in the list for a new pane. That can go: until then, the extension sees it and says nothing twice.
 - **Codex:** `codex -c 'developer_instructions=…'` with the same sentence. This takes the place of `developer_instructions` in your own Codex settings, and Codex calls `-c` deprecated. It is not tried.
 
 ## What an agent sees of your editor
