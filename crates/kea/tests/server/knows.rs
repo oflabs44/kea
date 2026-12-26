@@ -12,7 +12,7 @@ use crate::client::eventually;
 use crate::editor::{Editors, rows, setup_folder};
 use crate::turns::on_each;
 
-fn editors(folder: &Path) -> Editors {
+pub fn editors(folder: &Path) -> Editors {
     let editors = Editors::new(folder);
     let setup = setup_folder(&editors.home);
     fs::remove_file(setup.join("init.vim")).unwrap();
@@ -21,7 +21,7 @@ fn editors(folder: &Path) -> Editors {
 }
 
 impl Editors {
-    fn file(&self, name: &str, text: &str) -> PathBuf {
+    pub fn file(&self, name: &str, text: &str) -> PathBuf {
         let path = self.home.path.join("shop").join(name);
         fs::write(&path, text).unwrap();
         path

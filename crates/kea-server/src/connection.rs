@@ -33,6 +33,7 @@ use crate::editor::Editor;
 use crate::engine::Terminal;
 use crate::model::{ProjectRef, Refusal};
 use crate::nvim::Nvim;
+use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
 use crate::streams::{Next, Source, Stream};
 
@@ -609,6 +610,19 @@ impl Connection {
         Done {}
     }
 
+    fn given(&self, what: What, project: Option<ProjectId>) -> Result<pick::Source, Refusal> {
+        let folders = self.core.look(|model| match project {
+            Some(project) => model.folders(&ProjectRef::Id(project)),
+            None => Ok(Vec::new()),
+        })?;
+        let core = self.core.clone();
+        Ok(pick::Source::Given(Arc::new(Given {
+            core,
+            folders,
+            what,
+        })))
+    }
+
     fn open_pick(
         &mut self,
         source: PickSource,
@@ -623,6 +637,7 @@ impl Connection {
             PickSource::Question(id) => {
                 pick::Source::Question(self.core.look(|model| model.asks(id))?)
             }
+            PickSource::List(pane) => self.given(What::List(pane), project)?,
             PickSource::Unknown => {
                 let why = "this server has no such source";
                 return Err(Refusal::new(Reason::InvalidParams, why));
@@ -630,7 +645,7 @@ impl Connection {
         };
         let (folders, open_files) = self.core.look(|model| {
             let folders = match (&source, project) {
-                (pick::Source::Question(_), _) => Vec::new(),
+                (pick::Source::Question(_) | pick::Source::Given(_), _) => Vec::new(),
                 (_, Some(project)) => model.folders(&ProjectRef::Id(project))?,
                 (_, None) => {
                     let why = "`project` is missing";

@@ -189,7 +189,7 @@ local function tell()
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
 end
 
-local help_moves
+local help_moves, list_moves
 local waits = false
 local function tell_soon()
   if waits then
@@ -204,6 +204,7 @@ local function tell_soon()
       end
     end
     help_moves()
+    list_moves()
     tell()
   end)
 end
@@ -1706,6 +1707,65 @@ function help_moves()
     if pane_of(win) and covers and vim.bo[api.nvim_win_get_buf(win)].buftype == 'help' then
       help_goes(win, pane_of(win), 'right')
     end
+  end
+end
+
+-- The quickfix list, or the location list of a pane that showed that one last (`kept.locals`), as `getqflist` gives it.
+kept.locals = kept.locals or {}
+local function list_of(pane, what)
+  local win = shown()[pane]
+  return win and kept.locals[pane] and vim.fn.getloclist(win, what) or vim.fn.getqflist(what)
+end
+-- The window of a list never stays: the picker of Kea shows it. One place that a language server found opens at once.
+function list_moves()
+  for _, win in ipairs(api.nvim_list_wins()) do
+    local kind, pane = vim.fn.win_gettype(win), pane_of(win)
+    local covers = vim.iter(api.nvim_list_wins()):any(function(other)
+      return other ~= win and is_real(other) and pane_of(other) == pane
+    end)
+    if pane and covers and (kind == 'quickfix' or kind == 'loclist') then
+      kept.locals[pane] = kind == 'loclist'
+      closes = true
+      pcall(api.nvim_win_close, win, true)
+      closes = false
+      api.nvim_set_current_win(shown()[pane])
+      local list = list_of(pane, { size = 0, context = 0 })
+      local method = type(list.context) == 'table' and list.context.method
+      if list.size == 1 and vim.startswith(method or '', 'textDocument/') then
+        pcall(vim.cmd, kept.locals[pane] and 'lfirst' or 'cfirst')
+      else
+        pcall(vim.rpcnotify, channel, 'kea_list')
+      end
+    end
+  end
+end
+-- Gives the rows, how many there are, and which one is the current one. A column is in characters when Neovim has the
+-- text of the line, and else as the list has it.
+function M.list(pane, most)
+  local list, rows = list_of(pane, { items = 0, size = 0, idx = 0 }), {}
+  for i = 1, math.min(#list.items, most) do
+    local one = list.items[i]
+    local has_file = one.valid == 1 and one.bufnr > 0
+    local column = math.max(one.col, 1)
+    if has_file and one.lnum > 0 and api.nvim_buf_is_loaded(one.bufnr) then
+      column = spot(one.bufnr, one.lnum, column)[2]
+    end
+    rows[i] = { has_file and api.nvim_buf_get_name(one.bufnr) or '', one.lnum, column, (cut(one.text, 2000)), one.type }
+  end
+  return { rows, list.size, list.idx }
+end
+-- The person opened a row of the list of `pane`, and it shows in `to`.
+function M.at_row(pane, row, to)
+  local win, from = shown()[to], shown()[pane]
+  local one = list_of(pane, { items = 0, idx = row }).items[1]
+  if from and kept.locals[pane] then
+    vim.fn.setloclist(from, {}, 'a', { idx = row })
+  else
+    vim.fn.setqflist({}, 'a', { idx = row })
+  end
+  -- Only now Neovim has the line in which the column counts.
+  if win and one and one.lnum > 0 and one.col > 0 and api.nvim_win_get_buf(win) == one.bufnr then
+    pcall(api.nvim_win_set_cursor, win, { one.lnum, one.col - 1 })
   end
 end
 

@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep};
 
 use crate::commands::{names_of, not_open};
 use crate::core::Core;
-use crate::editor::{self, Editor, makes_no_sense, spot, text};
+use crate::editor::{self, Editor, file, makes_no_sense, spot, text};
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::registry::{Answer, Registry, Time, fields};
 
@@ -328,14 +328,6 @@ fn truth(word: &str) -> Option<Truth> {
 fn all<T>(value: &Value, read: impl Fn(&[Value]) -> Option<T>) -> Option<Vec<T>> {
     let rows = value.as_array()?.iter();
     rows.map(|row| read(row.as_array()?)).collect()
-}
-
-fn file(value: &Value) -> Option<Text> {
-    use std::os::unix::ffi::OsStringExt;
-    match value {
-        Value::String(name) => Some(std::ffi::OsString::from_vec(name.as_bytes().to_vec()).into()),
-        _ => None,
-    }
 }
 
 fn disk(value: &Value) -> Option<Disk> {

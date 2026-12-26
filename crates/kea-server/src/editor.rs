@@ -2239,6 +2239,15 @@ pub fn text(value: &Value) -> Option<String> {
     }
 }
 
+/// A path of Neovim.
+pub fn file(value: &Value) -> Option<Text> {
+    use std::os::unix::ffi::OsStringExt;
+    match value {
+        Value::String(name) => Some(OsString::from_vec(name.as_bytes().to_vec()).into()),
+        _ => None,
+    }
+}
+
 fn holds(kind: &Value, name: &Value) -> Option<Holds> {
     let name = match name {
         Value::String(name) => Text::from(OsString::from_vec(name.as_bytes().to_vec())),

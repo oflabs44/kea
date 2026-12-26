@@ -5,7 +5,7 @@
 
 pub mod card;
 pub mod command;
-mod gutter;
+pub mod gutter;
 pub mod look;
 pub mod markdown;
 pub mod stream;

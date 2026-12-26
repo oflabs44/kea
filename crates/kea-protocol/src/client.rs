@@ -88,6 +88,8 @@ pub enum PickSource {
     Text,
     /// The rows that a program gave with its question.
     Question(QuestionId),
+    /// The quickfix list of the editor in this pane, or its location list when it showed that one last.
+    List(PaneId),
     /// From a newer client.
     #[serde(other)]
     Unknown,
@@ -438,6 +440,9 @@ pub enum Event {
         paste: u64,
         register: Register,
     },
+    /// The person asked Neovim for its quickfix or location list: open a picker with [`PickSource::List`].
+    #[serde(rename = "editor.list")]
+    WantsList { stream: StreamId },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]
     Over {
@@ -473,6 +478,10 @@ pub struct Picked {
     /// Folders of the project that are not there, or that nobody may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<Text>,
+    /// One sentence for the person: what is not known, such as that no language server runs. So an empty list does not
+    /// say that all is well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,11 +517,14 @@ pub struct PickRow {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<u64>,
-    // The rest is only in the rows that a program gives with a question.
+    /// What it is: `error`, `warning`, `info`, or `hint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    // The rest is only in the rows that a program gives with a question, and in the lists of Neovim.
     /// Its place among them, from 1. The answer names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<u64>,
-    /// The one that the program would take.
+    /// The one that the program would take, or where the list of Neovim is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,
     /// What the program gets for it, in place of `text`. A picker leaves this and `preview` out.

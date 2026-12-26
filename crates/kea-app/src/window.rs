@@ -1837,7 +1837,7 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
         let text = match source {
             PickSource::Text => self.sought.clone(),
-            PickSource::Files | PickSource::Question(_) | PickSource::Unknown => String::new(),
+            _ => String::new(),
         };
         let name = (&project.id.name[..], elsewhere);
         let id = project.machine.on(Some(project.id.id));
@@ -2081,6 +2081,7 @@ impl Window {
             edit.column
                 .map(|column| ("column".to_owned(), json!(column))),
         );
+        args.extend(edit.row.map(|row| ("row".to_owned(), json!(row))));
         let answer = self.call("pane.edit", pane.machine, Some(pane), args);
         self.wait(To::NewPane, pane.machine, answer, tx);
     }
@@ -2095,6 +2096,7 @@ impl Window {
             file: file.into_os_string().into(),
             line,
             column: None,
+            row: None,
             is_split: false,
         };
         if self.at().is_some_and(|tab| tab.machine == HERE) {
@@ -2761,6 +2763,13 @@ impl Window {
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
                 }
+                // Who went on meanwhile types somewhere else.
+                Asks::List if self.is_in_front && self.focus() == Some(pane) => {
+                    if matches!(self.hears, Hears::Leader(_)) {
+                        self.search(PickSource::List(pane.id), tx);
+                    }
+                }
+                Asks::List => {}
                 // It hears that the answer went, and pastes nothing.
                 Asks::Paste(..) if !self.pastes(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
@@ -5760,6 +5769,7 @@ pub mod tests {
             file: Text::Utf8(file.to_owned()),
             line: None,
             column: None,
+            row: None,
             is_split: false,
         })
     }

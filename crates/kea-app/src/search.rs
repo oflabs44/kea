@@ -165,6 +165,8 @@ pub struct Search {
     total: usize,
     of: Option<String>,
     missing: Vec<Text>,
+    /// What the server does not know.
+    note: Option<String>,
     /// The chosen row, among all.
     at: usize,
     /// It, and its place, because the wheel can leave it far behind the rows that are here.
@@ -205,6 +207,7 @@ impl Search {
         let asks = match source {
             PickSource::Text => format!("Find text in the files of {place}"),
             PickSource::Files | PickSource::Unknown => format!("Find a file in {place}"),
+            PickSource::List(_) => format!("Find in the list of the editor in {place}"),
             PickSource::Question(_) => String::new(),
         };
         let search = Search {
@@ -224,6 +227,7 @@ impl Search {
             total: 0,
             of: None,
             missing: Vec::new(),
+            note: None,
             at: 0,
             kept: None,
             before: None,
@@ -333,6 +337,7 @@ impl Search {
             }
         };
         self.missing = picked.missing;
+        self.note = picked.says;
         self.since = now;
         let is_other = self.of.as_ref() != Some(&text);
         // It has only begun, and an empty list between two full ones would blink.
@@ -349,7 +354,14 @@ impl Search {
             let is_unasked = self.wants.borrow().text.trim().is_empty();
             let recommended = self.heading.as_ref().filter(|_| is_unasked);
             let recommended = recommended.and_then(|heading| heading.recommended);
-            let at = recommended.map_or(0, |row| row.saturating_sub(1).min(self.last()));
+            // Where the list of Neovim is.
+            let current = || {
+                self.rows
+                    .iter()
+                    .position(|row| is_unasked && row.recommended)
+            };
+            let at = recommended.map_or_else(current, |row| Some(row.saturating_sub(1)));
+            let at = at.unwrap_or(0).min(self.last());
             (self.at, self.kept, self.before) = (at, None, None);
             return true;
         }
@@ -431,6 +443,7 @@ impl Search {
             file: row.file.clone()?,
             line: row.line,
             column: row.column,
+            row: row.row,
             is_split,
         })
     }
@@ -700,6 +713,7 @@ mod tests {
                 total: names.len() as u64,
                 rows: names.iter().map(|name| row(name)).collect(),
                 missing: Vec::new(),
+                says: None,
             };
             let _ = self.told.send(Told::Rows(text.to_owned(), picked));
         }
@@ -750,6 +764,7 @@ mod tests {
                 ..row("a")
             }],
             missing: Vec::new(),
+            says: None,
         };
         let _ = reader.told.send(Told::Rows(String::new(), picked));
         search.take(0.1, false, false);

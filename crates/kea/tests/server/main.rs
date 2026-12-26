@@ -13,6 +13,7 @@ mod command;
 mod crashes;
 mod editor;
 mod events;
+mod given;
 #[path = "../common/guard.rs"]
 mod guard;
 mod knows;

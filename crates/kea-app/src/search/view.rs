@@ -11,6 +11,8 @@ use kea_term::Rgb;
 use super::colours::Painted;
 use super::{At, Far, Preview, Search, Slow};
 use crate::draw::rgb;
+use crate::editor::gutter;
+use crate::editor::look::{Look, Mark};
 use crate::files::{File, sign};
 use crate::layout::LINE;
 use crate::panel::{ABOVE, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
@@ -131,9 +133,12 @@ impl Search {
                 }
                 "No answer has these letters.".to_owned()
             }
+            Far::Done | Far::Cut if self.note.is_some() => return self.note.clone(),
             Far::Done | Far::Cut if is_empty => {
                 let has_text = self.of.as_ref().is_some_and(|text| !text.trim().is_empty());
                 match (self.source, has_text) {
+                    (PickSource::List(_), true) => "Nothing in the list has these letters.",
+                    (PickSource::List(_), false) => "The list is empty.",
                     (PickSource::Text, true) => "No file has this text.",
                     (PickSource::Text, false) => "Type a word that the line has.",
                     (_, true) => "No file has this name.",
@@ -406,11 +411,11 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
             if row.line.is_some() { &row.text } else { name }
         ))
         .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(opens.clone(), tx));
-    let whole = one_of(whole, is_chosen, theme).child(
-        el().size(SIGN, SIGN)
-            .center()
-            .child(icon(File::of(name).icon(), 16.0)),
-    );
+    let shown = match row.kind.as_deref().and_then(|kind| mark(kind, theme)) {
+        Some((mark, color)) => gutter::sign(mark, color),
+        None => icon(File::of(name).icon(), 16.0),
+    };
+    let whole = one_of(whole, is_chosen, theme).child(el().size(SIGN, SIGN).center().child(shown));
     let room = width - 2.0 * PAD - SIGN - GAP;
     let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet)).nowrap();
     if row.line.is_some() {
@@ -450,6 +455,19 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
     whole
         .child(shown.color(rgb(theme.ink)).max_w(room).truncate())
         .child(folder.nowrap())
+}
+
+/// How bad it is, as beside a line in the editor.
+fn mark(kind: &str, theme: &Theme) -> Option<(Mark, Rgb)> {
+    let (mark, group) = match kind {
+        "error" => (Mark::Error, "DiagnosticError"),
+        "warning" => (Mark::Warning, "DiagnosticWarn"),
+        "info" => (Mark::Information, "DiagnosticInfo"),
+        "hint" => (Mark::Hint, "DiagnosticHint"),
+        _ => return None,
+    };
+    let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
+    Some((mark, color))
 }
 
 /// The letters that matched, in this colour. `marks`: in characters.
