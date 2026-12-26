@@ -147,6 +147,9 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         let home = editors.home.path.clone();
         fs::write(home.join("how"), "hangs").unwrap();
         let pane = editors.edit("shop/a.rs", &[]);
+        eventually("the file is open", || {
+            editors.capture(&pane).to_string().contains("fn main")
+        });
         block_on(async {
             let mut window = window(&open(&editors.home).await, &pane).await;
             window.input.send_whole(Typed::Colours(0).encode()).await;
