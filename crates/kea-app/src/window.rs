@@ -59,6 +59,7 @@ use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
+use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 
@@ -697,7 +698,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
+            sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
             page: (s.page.is_some()).then_some(matches!(s.shown, Shown::Settings(_))),
             has_top: buttons.height > 0.0,
             height: area.h,
@@ -1195,8 +1196,20 @@ impl Window {
         for (id, asks, mut answer) in asks {
             match (answer.take(), asks) {
                 (None, asks) => self.notices.asks.push((id, asks, answer)),
-                (Some(Ended::Did(_)), For::Does(nth)) => {
+                (Some(Ended::Did(result)), For::Does(nth, focus, since)) => {
                     self.mark(id.machine, &[id.id], Some(nth));
+                    let pane = result.get("pane").and_then(Value::as_u64);
+                    let pane = pane.map(|pane| id.machine.on(PaneId(pane)));
+                    let place = pane.and_then(|pane| sidebar::find(&self.machines, pane));
+                    // The person asked for it, so the keys go there. But a late answer takes them away from nothing
+                    // that the person does meanwhile.
+                    let is_idle =
+                        self.typed_at <= since && self.focus() == focus && !self.order.waits();
+                    if let Some((Waiting::Shown(tab, pane), ..)) = place
+                        && is_idle
+                    {
+                        self.go(tab, Some(pane), tx);
+                    }
                 }
                 (Some(Ended::Did(result)), For::Details) => {
                     let mut placed = self.notices.placed.iter_mut();
@@ -1305,7 +1318,11 @@ impl Window {
         };
         let words: Vec<_> = action.command.iter().map(OsString::from).collect();
         match self.ask_server(&words, id.machine, pane, tx) {
-            Ok(Some(answer)) => self.notices.asks.push((id, For::Does(nth), answer)),
+            Ok(Some(answer)) => {
+                self.notices
+                    .asks
+                    .push((id, For::Does(nth, self.focus(), tx.clock()), answer))
+            }
             Ok(None) => self.mark(id.machine, &[id.id], Some(nth)),
             Err(why) => self.complain(&clean(&why), tx.clock()),
         }
@@ -3054,8 +3071,10 @@ impl Window {
             }
             Action::Fold => {
                 if let Some((project, _)) = self.project() {
+                    let team = self.work_and_focus();
+                    let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
                     let project = project.machine.on(project.id.id);
-                    self.folded.turn(project);
+                    self.folded.turn_here(project, team);
                 }
             }
             Action::Settings => self.open_page(tx),
@@ -3083,31 +3102,37 @@ impl Window {
         found.or_else(|| works.find_map(|(at, _, work)| Some((at.on(work.projects.first()?), 0))))
     }
 
-    /// Goes to a tab of the same project. After the last one comes the first.
+    /// Of the machine that shows.
+    fn work_and_focus(&self) -> Option<(&Work, Option<PaneId>)> {
+        let focus = self.focus().map(|pane| pane.id);
+        Some((self.server().last()?, focus))
+    }
+
+    /// Goes to the next row of the same project in the sidebar: a tab, or an agent below its orchestrator. After the
+    /// last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
         // The page is beside the tab from before.
         if matches!(self.shown, Shown::Settings(_)) {
             return self.leave_page(tx);
         }
-        let next = self.project().and_then(|(project, at)| {
-            let count = project.id.tabs.len() as isize;
-            let next = (at as isize + by).checked_rem_euclid(count)?;
-            let tab = project.id.tabs.get(next as usize)?;
-            Some(project.machine.on(tab.id))
+        let next = self.project().and_then(|(project, _)| {
+            let (work, focus) = self.work_and_focus()?;
+            let (tab, pane) = team::step(work, project.id, focus, by)?;
+            let on = project.machine;
+            Some((on.on(tab), pane.map(|pane| on.on(pane))))
         });
-        if let Some(tab) = next {
-            self.go(tab, None, tx);
+        if let Some((tab, pane)) = next {
+            self.go(tab, pane, tx);
         }
     }
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
     pub fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         let work = self.machines[tab.machine.0].server.last();
+        let before = self.shown;
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
-            let before = self.shown;
             self.show(Shown::Tab(tab), tx.clock());
             self.keep_zoom();
-            self.reveal(before, tx);
         }
         let is_there = |pane: &On<PaneId>| {
             let layout = self.tab().map(|tab| &tab.layout);
@@ -3116,6 +3141,7 @@ impl Window {
         if let Some(pane) = pane.filter(is_there) {
             self.choose(pane);
         }
+        self.reveal(before, tx);
         self.keep_empty(tx.clock());
         if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
             self.went(tx.clock());
@@ -3152,7 +3178,7 @@ impl Window {
         if let Shown::Tab(tab) = self.shown
             && self.shown != before
         {
-            tx.scroll_into_view(sidebar::tab_key(tab));
+            tx.scroll_into_view(sidebar::key(&self.machines, tab, self.focus()));
         }
     }
 
@@ -3996,8 +4022,7 @@ pub mod tests {
             let work = Work {
                 projects,
                 statuses,
-                questions: Vec::new(),
-                notifications: Vec::new(),
+                ..Work::default()
             };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
@@ -4545,6 +4570,36 @@ pub mod tests {
         press(&mut fake, 97.0);
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn a_click_on_an_agent_or_its_orchestrator_gives_the_keys_to_that_one_of_the_split() {
+        let mut fake = Fake::empty();
+        let mut projects = vec![project(1, "shop", vec![tab(10, &[1, 2])])];
+        projects[0].tabs[0].focus = Some(PaneId(2));
+        let task = json!({ "id": 1, "project": 1, "title": "Prices", "from": 1, "since": 0, "state": "working", "pane": 2 });
+        let work = Work {
+            projects,
+            tasks: vec![serde_json::from_value(task).unwrap()],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        // The rows: the tab from 72, and the agent from 102.
+        for (y, pane) in [(87.0, 1), (117.0, 2)] {
+            fake.mouse((-100.0, y), (-100.0, y));
+            assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(pane))));
+        }
+        // The arrow before the sign only folds.
+        fake.called();
+        fake.mouse((-218.0, 87.0), (-218.0, 87.0));
+        assert_eq!(fake.called(), []);
+        fake.mouse((-100.0, 117.0), (-100.0, 117.0));
+        assert_eq!(
+            fake.window.state.focus(),
+            Some(HERE.on(PaneId(2))),
+            "no row is there"
+        );
     }
 
     #[test]
@@ -5648,9 +5703,7 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
         fake.other_is(Server::Known(Arc::new(Work {
             projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
-            statuses: Vec::new(),
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         })));
         let there = On {
             machine: At(1),
@@ -5759,8 +5812,7 @@ pub mod tests {
         Server::Known(Arc::new(Work {
             projects,
             statuses,
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         }))
     }
 
@@ -6310,11 +6362,23 @@ pub mod tests {
         assert_eq!(fake.called().len(), 1);
         fake.refuses();
         assert_eq!(fake.called(), []);
-        fake.window.update(|s, tx| s.pick(does, tx));
-        fake.called();
-        fake.did(json!({}));
+        // It gives a pane, such as `edit`. The keys go there, but not from under somebody who types meanwhile.
         let mark = json!({ "notifications": [4], "action": 1 });
-        assert_eq!(fake.called(), [("notify.mark", mark)]);
+        let focus = ("pane.focus", json!({ "pane": 3 }));
+        for (typed, calls) in [
+            ("a", vec![("notify.mark", mark.clone())]),
+            ("", vec![("notify.mark", mark), focus]),
+        ] {
+            fake.window.update(|s, tx| s.pick(does.clone(), tx));
+            fake.called();
+            fake.frame();
+            if !typed.is_empty() {
+                fake.types(typed);
+            }
+            assert_eq!(fake.window.state.focus(), pane);
+            fake.did(json!({ "pane": 3 }));
+            assert_eq!(fake.called(), calls);
+        }
         // The cross closes it for all windows, and the server says it.
         fake.window.update(|s, _| s.close_note(None, 3));
         assert_eq!(
@@ -6389,7 +6453,7 @@ pub mod tests {
             projects,
             statuses: panes.map(blocked).collect(),
             questions: questions.collect(),
-            notifications: Vec::new(),
+            ..Work::default()
         })));
         fake.frame();
     }

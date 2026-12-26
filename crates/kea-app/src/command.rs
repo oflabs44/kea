@@ -191,7 +191,11 @@ pub const COMMANDS: &[Command] = &[
     command("pick.list", "The quickfix or location list", Action::List),
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
-    command("project.fold", "Fold this project", Action::Fold),
+    command(
+        "project.fold",
+        "Fold these agents, or this project",
+        Action::Fold,
+    ),
     command("settings.show", "Open the settings", Action::Settings),
     command(
         "settings.open",
