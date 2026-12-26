@@ -812,7 +812,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, and `notifications`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, and `footer`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -841,6 +841,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
 - **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
 - **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), `since`, `no_agent`, optional (true: nothing runs in the pane that does it), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`. Long texts are not here.
+- **`footer`**, left out when there is none, has what plugins say at the bottom of the window, by their names: `plugin`, `text` (at most 30 characters, safe to show), and `level` (`info`, `warning`, `error`). It is not saved. It changes once a second at most.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -1184,7 +1185,7 @@ Something for the person that needs no answer, from anybody: one list on the ser
 
 [Plugins](plugins.md) says how to use them. A command of a plugin is in `commands.list` like the others, as `<plugin>.<command>`.
 
-- **`plugin.list`** gives for each its `name`, `about`, `folder`, and `state`: `starting`, `running`, `faulty` (its commands work, and what it does by itself had an error), `last_good` (the newest version does not start, and the one before goes on), or `broken`. The last three have `why`. `may` is what it can do outside its folder, in words for a person, and `off` has the names of the projects where it is off.
+- **`plugin.list`** gives for each its `name`, `about`, `folder`, and `state`: `starting`, `running`, `faulty` (its commands work, and what it does by itself had an error), `last_good` (the newest version does not start, and the one before goes on), or `broken`. The last three have `why`. `may` is what it can do outside its folder, in words for a person, and `off` has the names of the projects where it is off. `footer`, optional, is what it says at the bottom of the window, as in [the state](#the-state).
 - **`plugin.add`** and **`plugin.load`** give it what its `plugin.json` asks for, and answer with `may`.
 - **`plugin.off`** and **`plugin.on`** take a `name` and a `project`. The server knows the project of a caller by its process, as for messages. A call from no pane is never refused.
 - **`plugin.help`** gives the `text` that a plugin has about itself.
@@ -1205,8 +1206,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
 | `notifications` | [The notifications](#notifications), all of them. Left out when they are as before. |
 | `tasks` | [The tasks](#tasks), all of them, as in the state, also when there is none. Left out when they are as before, because they are many and change seldom. |
+| `footer` | What plugins say at the bottom of the window, all of it, as in the state. Left out when there is nothing. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, `questions`, and `footer` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.

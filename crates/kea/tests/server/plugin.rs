@@ -1095,3 +1095,75 @@ export function start({ run, notify }) {
     let why = state(&home, "w")["why"].to_string();
     assert!(why.contains("background.ts:2:"), "{why}");
 }
+
+#[test]
+fn a_word_in_the_footer_lives_as_long_as_what_says_it() {
+    let home = home_with_node();
+    let server = home.serve();
+    let mut client = server.client();
+    let mut footer = || {
+        let words = client.state().footer.into_iter();
+        words.map(|word| word.text).collect::<Vec<_>>()
+    };
+    let code = r#"
+export const start = ({ footer }) => footer({ text: "Week: 38% left", level: "warning" });
+export const many = async (_, { footer }) => {
+	for (let i = 0; i <= 500; i++) await footer({ text: `At ${i}` });
+};
+export const bad = async (_, { footer }) => {
+	const whys = [];
+	for (const what of ["x", {}, { text: " " }, { text: "x".repeat(31) }, { text: "x", level: "red" }]) {
+		await footer(what).catch((error) => whys.push(error.message));
+	}
+	return whys.length;
+};
+export const hides = (_, { footer }) => footer({ text: "a\u202eb\n\x1b[31mc" });
+export const none = (_, { footer }) => footer();
+export const end = () => process.exit(1);"#;
+    let commands = ["many", "bad", "hides", "none", "end"];
+    let folder = write(&home, "week", &commands, code);
+    home.call(&["plugin", "add", &folder]);
+    eventually("it is there", || footer() == ["Week: 38% left"]);
+    let shown = state(&home, "week")["footer"].clone();
+    let word = json!({"plugin": "week", "text": "Week: 38% left", "level": "warning"});
+    assert_eq!(shown, word);
+
+    assert_eq!(home.call(&["week", "bad"])["text"], "5");
+    assert_eq!(state(&home, "week")["footer"], word);
+    home.call(&["week", "hides"]);
+    let safe = "a\u{fffd}b\u{fffd}\u{fffd}[31mc";
+    eventually("it is harmless", || footer() == [safe]);
+
+    // The windows do not hear each of them, but they do hear the last.
+    let before = server.client().state().position.revision;
+    let began = Instant::now();
+    home.call(&["week", "many"]);
+    eventually("the last one is there", || footer() == ["At 500"]);
+    let told = server.client().state().position.revision - before;
+    assert!(told <= began.elapsed().as_secs() + 2, "{told}");
+
+    // A new version that says nothing yet leaves no gap, and one that does not start changes nothing.
+    write(
+        &home,
+        "week",
+        &commands,
+        &code.replace("start =", "later ="),
+    );
+    home.call(&["plugin", "load", "week"]);
+    assert_eq!(state(&home, "week")["footer"]["text"], "At 500");
+    write(&home, "week", &commands, "oops(");
+    home.fails(&["plugin", "load", "week"]);
+    assert_eq!(state(&home, "week")["footer"]["text"], "At 500");
+    home.call(&["week", "none"]);
+    eventually("it takes it away", || footer().is_empty());
+
+    write(&home, "week", &commands, code);
+    home.call(&["plugin", "load", "week"]);
+    eventually("it is there again", || footer().len() == 1);
+    home.fails(&["week", "end"]);
+    eventually("a broken one says nothing", || footer().is_empty());
+    home.call(&["plugin", "load", "week"]);
+    eventually("it is mended", || footer().len() == 1);
+    home.call(&["plugin", "remove", "week"]);
+    eventually("it goes with the plugin", || footer().is_empty());
+}

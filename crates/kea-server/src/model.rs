@@ -12,9 +12,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, HiddenPane, Label, Layout, Life, Pane, PaneId,
-    PaneStatus, Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Task, Terminal,
-    Was, Window, Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, Editor, FooterWord, HiddenPane, Label, Layout, Life, Pane,
+    PaneId, PaneStatus, Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Task,
+    Terminal, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -189,6 +189,8 @@ pub struct Model {
     pub notifications: Arc<Notifications>,
     /// Without their long texts. `work.json` has them whole, and `tasks.rs` changes both.
     pub tasks: Arc<Vec<Task>>,
+    /// What plugins say in the footer. It is never saved: they say it again.
+    pub footer: Vec<FooterWord>,
 }
 
 impl Model {
@@ -2390,6 +2392,7 @@ mod tests {
             questions: Vec::new(),
             notifications: Arc::default(),
             tasks: Arc::default(),
+            footer: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2425,6 +2428,7 @@ mod tests {
                 questions: Vec::new(),
                 notifications: Arc::default(),
                 tasks: Arc::default(),
+                footer: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs {
