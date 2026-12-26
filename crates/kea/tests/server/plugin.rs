@@ -958,17 +958,18 @@ export const floods = (_, { run }) => run("floods");"#;
         id.unwrap()
     };
     std::thread::scope(|scope| {
-        let call = scope.spawn(|| home.call(&["w", "leaves"]));
-        let id = begins();
-        call.join().unwrap();
-        eventually("it ends with its call", || !lives(id));
-
+        // First the one that waits: macOS can hold a program for seconds at its very first start.
         scope.spawn(|| home.fails(&["w", "waits"]));
         let id = begins();
         home.call(&["plugin", "remove", "w"]);
         eventually("it ends with the plugin", || !lives(id));
 
         home.call(&["plugin", "add", &folder]);
+        let call = scope.spawn(|| home.call(&["w", "leaves"]));
+        let id = begins();
+        call.join().unwrap();
+        eventually("it ends with its call", || !lives(id));
+
         scope.spawn(|| home.kea(&["w", "waits"]));
         let id = begins();
         server.kill();
