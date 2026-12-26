@@ -5020,7 +5020,11 @@ pub mod tests {
             let word = |at| FooterWord {
                 plugin: format!("p{at}"),
                 text: format!("The word number {at:02} of them all"),
-                level: Level::Warning,
+                level: if at == 19 {
+                    Level::Warning
+                } else {
+                    Level::Info
+                },
             };
             let work = fake.window.state.machines[0].server.now().unwrap();
             let work = Work {
@@ -5043,6 +5047,8 @@ pub mod tests {
         assert!((2..20).contains(&words.len()), "{after:?}");
         let mut end = folder.2;
         for (at, (text, from, to)) in words.iter().enumerate() {
+            // The one that warns stays when others have to go.
+            let at = if at + 1 == words.len() { 19 } else { at };
             assert_eq!(*text, format!("The word number {at:02} of them all"));
             assert!(*from >= end + layout::EDGE, "{after:?}");
             end = *to;

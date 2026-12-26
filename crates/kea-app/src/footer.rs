@@ -1,6 +1,7 @@
 //! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
 //! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
 
+use std::cmp::Reverse;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -176,7 +177,7 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
-/// `words`: they get only the room that all the rest leaves, and go one by one, the last one first.
+/// `words`: they get only the room that all the rest leaves, and go one by one, a warning after the others.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
@@ -265,21 +266,27 @@ pub fn view(
     let gaps = gap * (left.len() + 2) as f32;
     let taken = EDGE + left.iter().sum::<f32>() + gaps + right + signs + END;
     let mut room = words.width - taken;
-    let words = words.all.iter().map_while(|word| {
+    let mut fit: Vec<_> = words.all.iter().enumerate().collect();
+    fit.sort_by_key(|(_, word)| Reverse(word.level));
+    let has_room = |(_, word): &(usize, &FooterWord)| {
         room -= wide(&word.text, numbers) + APART;
-        (room >= 0.0).then(|| {
-            let color = match word.level {
-                Level::Info => theme.quiet,
-                Level::Warning => Mark::Warning.color(theme),
-                Level::Error => Mark::Error.color(theme),
-            };
-            text(word.text.clone())
-                .key(format!("word-{}", word.plugin))
-                .font(numbers)
-                .color(rgb(color))
-                .nowrap()
-                .help(format!("From the plugin {}", word.plugin))
-        })
+        room >= 0.0
+    };
+    let mut fit: Vec<_> = fit.into_iter().take_while(has_room).collect();
+    // By their names again, so that none changes its place when another one warns.
+    fit.sort_by_key(|(at, _)| *at);
+    let words = fit.into_iter().map(|(_, word)| {
+        let color = match word.level {
+            Level::Info => theme.quiet,
+            Level::Warning => Mark::Warning.color(theme),
+            Level::Error => Mark::Error.color(theme),
+        };
+        text(word.text.clone())
+            .key(format!("word-{}", word.plugin))
+            .font(numbers)
+            .color(rgb(color))
+            .nowrap()
+            .help(format!("From the plugin {}", word.plugin))
     });
     let words: Vec<El> = words.collect();
     let says = says.into_iter().map(|says| match says {
