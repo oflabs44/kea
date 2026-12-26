@@ -1,6 +1,6 @@
 # 13. What a plugin may run, and how it loads
 
-Decided by Oladayo on 26 December 2026, from two trials and the plan of milestone E. It changes parts of [record 1](1-plugin-view-and-host.md).
+Decided by Oladayo on 26 December 2026, from two trials and the plan of milestone E. It changes parts of [record 1](1-plugin-view-and-host.md). [Record 14](14-no-question-for-plugins.md) took away the question to the person in point 1.
 
 ## Decision
 
