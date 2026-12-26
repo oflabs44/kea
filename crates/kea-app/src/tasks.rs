@@ -622,6 +622,16 @@ impl Window {
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
         let theme = &self.theme;
         let line = row().h(BUTTON).mt(14.0).gap(8.0).items_center();
+        let machine = &self.machines[item.0.machine.0];
+        if machine.server.now().is_none() {
+            let pane = crate::team::by(item.1).map(|pane| item.0.machine.on(pane));
+            let had_some = group != Group::Done
+                || pane.is_some_and(|pane| sidebar::find(&self.machines, pane).is_some());
+            // In their place, so that nothing moves.
+            let trouble = machine.server.trouble().filter(|_| had_some)?;
+            let says = text(format!("{}: {trouble}", machine.name)).font(theme.font);
+            return Some(line.child(says.color(rgb(theme.quiet)).nowrap()));
+        }
         if page.does == Does::Asks {
             let asks = "Take this task away for ever?";
             let asks = text(asks).font(theme.font).color(rgb(theme.ink));
@@ -637,20 +647,19 @@ impl Window {
                     })),
             );
         }
-        let is_there = self.machines[item.0.machine.0].server.now().is_some();
         let go = self.place_of(item).map(|_| {
             let go = button("Go to the pane", theme);
             go.on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
         });
-        let done = (is_there && group == Group::NeedsYou).then(|| {
+        let done = (group == Group::NeedsYou).then(|| {
             let done = button("Done", theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
-        let free = (is_there && item.1.pane().is_some()).then(|| {
+        let free = item.1.pane().is_some().then(|| {
             let free = button("Take back", theme);
             free.on_press(|s: &mut Window, tx: &mut Tx| s.free_task(tx))
         });
-        let cancel = (is_there && group != Group::Done).then(|| {
+        let cancel = (group != Group::Done).then(|| {
             let cancel = button("Cancel", theme);
             cancel.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx))
         });
