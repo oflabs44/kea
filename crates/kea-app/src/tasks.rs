@@ -207,7 +207,7 @@ fn text_key(id: On<u64>) -> String {
 
 impl Window {
     pub fn open_tasks(&mut self, tx: &mut Tx) {
-        let is_shown = self.shown_is(Which::Tasks);
+        let is_shown = self.shown_page() == Some(Which::Tasks);
         if self.tasks.is_none() {
             let groups = groups(&self.machines, None);
             self.tasks = Some(Tasks {
@@ -256,10 +256,12 @@ impl Window {
         }
     }
 
-    pub fn has_task_for_person(&self) -> bool {
+    pub fn tasks_for_person(&self) -> usize {
         let work = self.machines.iter().filter_map(|one| one.server.now());
-        let mut tasks = work.flat_map(|work| &work.tasks);
-        tasks.any(|task| Group::of(task) == Group::NeedsYou)
+        let tasks = work.flat_map(|work| &work.tasks);
+        tasks
+            .filter(|task| Group::of(task) == Group::NeedsYou)
+            .count()
     }
 
     pub fn tasks_count_from(&self) -> impl Iterator<Item = u64> {
@@ -535,6 +537,7 @@ impl Window {
     }
 
     fn list(&self, page: &Tasks, groups: &[(Group, &'static str, Vec<Item>)], width: f32) -> El {
+        let is_mixed = self.only(page).is_none();
         let theme = &self.theme;
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams: Vec<_> = (self.machines.iter())
@@ -570,8 +573,9 @@ impl Window {
                 let who = who(teams[id.machine.0].as_ref(), task);
                 let title = text(task.title.clone()).font(theme.font);
                 let title = title.color(rgb(theme.ink)).min_w(0.0).truncate();
-                let project = quiet(self.project_of(id, task)).nowrap();
-                let first = row().w_full().gap(8.0).child(title).child(project);
+                // The switch says it when there is only one.
+                let project = is_mixed.then(|| quiet(self.project_of(id, task)).nowrap());
+                let first = row().w_full().gap(8.0).child(title).children(project);
                 let first = first
                     .child(spacer())
                     .child(quiet(ago(task.since, self.time)));
