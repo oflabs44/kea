@@ -11,7 +11,7 @@ kea plugin add plugins/claude-week     once on each machine
 kea claude-week left                   how much is left, and when the new week begins
 ```
 
-Each Claude Code that starts in a new pane then tells it how much of the week is used, and the footer shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and Claude Code 2.1.356 or later. Kea runs the plugin from this folder, so leave it there.
+Each Claude Code that starts in a new pane then tells it how much of the week is used, and the footer shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When the footer stays empty after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there.
 
 ## Make one
 
