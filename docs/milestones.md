@@ -122,6 +122,10 @@ The main idea is that an agent builds plugins while Kea runs, from inside Kea. I
 
 From the trials: Node brought by Kea, the two layers around a plugin, the scheduled check for Node's security releases, and the open point about a program such as `gh` that needs its sign-in.
 
+| Step | What one can do after it |
+| --- | --- |
+| 1 (built) | Plugins with commands only: `kea plugin new hello`, then `kea hello greet Ada`. An agent reads the error of a broken one. No plugin reaches anything outside its folder: [Plugins](plugins.md) |
+
 **You can try:** tell an agent in a pane what you want, and watch the plugin appear.
 
 **Done when:**

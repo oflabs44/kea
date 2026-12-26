@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, eventually};
+#[cfg(target_os = "linux")]
+use crate::client::eventually;
+use crate::client::{Home, Server};
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -259,8 +261,13 @@ fn a_plugin_gets_through_no_door() {
     assert_eq!(got["through"], json!([]));
     assert_eq!(reached, (false, false));
     assert!(!written);
-    // The sandbox itself sets `PWD`.
-    assert_eq!(got["variables"], json!(["PWD"]));
+    // What the sandbox and the system set themselves.
+    let own = ["PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
+    let mut variables = got["variables"].as_array().unwrap().iter();
+    assert!(
+        variables.all(|name| own.contains(&name.as_str().unwrap())),
+        "{got}"
+    );
 }
 
 /// The processes with the folder of a plugin in their arguments, and all below them.
