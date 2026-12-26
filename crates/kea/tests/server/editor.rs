@@ -848,8 +848,9 @@ fn a_pane_has_the_name_of_what_a_plugin_shows() {
         let editors = Editors::new(&folder);
         let pane = editors.edit("shop/a.txt", &[]);
         // As oil.nvim does when one goes back to a folder: the buffer is there already, and the plugin saves it.
+        // Its list of a folder is this folder.
         let show = "(function() local b = vim.api.nvim_create_buf(false, false) \
-                    vim.api.nvim_buf_set_name(b, 'made://shop/') vim.bo[b].buftype = 'acwrite' \
+                    vim.api.nvim_buf_set_name(b, 'oil:///made/shop/') vim.bo[b].buftype = 'acwrite' \
                     vim.api.nvim_win_set_buf(0, b) return b end)()";
         editors.lua(&pane, show);
         eventually("the pane has its name", || {
@@ -857,7 +858,7 @@ fn a_pane_has_the_name_of_what_a_plugin_shows() {
             super::panes(&state.projects[0].tabs[0].layout, None)
                 .iter()
                 .any(|pane| match &pane.content {
-                    Content::Editor(editor) => editor.file == Text::Utf8("made://shop/".into()),
+                    Content::Editor(editor) => editor.file == Text::Utf8("/made/shop/".into()),
                     _ => false,
                 })
         });

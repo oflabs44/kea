@@ -78,7 +78,7 @@ api.nvim_create_autocmd('ModeChanged', {
 })
 
 local first_words = {
-  CREATE = 'Create', MOVE = 'Move', COPY = 'Copy', DELETE = 'Delete for good', PURGE = 'Delete for good',
+  CREATE = 'Create', MOVE = 'Move', COPY = 'Copy', DELETE = 'Delete for good:', PURGE = 'Delete for good:',
   TRASH = 'Move to the trash:', RESTORE = 'Restore', CHMOD = 'Change the permissions to', CHANGE = 'Change',
 }
 -- So many lines fit into a question.

@@ -1796,6 +1796,34 @@ mod tests {
         screen
     }
 
+    /// `files.lua` leaves the room and says the name.
+    #[test]
+    fn a_file_has_its_sign_only_where_there_is_room_for_it() {
+        let at = |room: u64| {
+            let mut screen = with_this_line(0);
+            let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
+            let url = Value::Map(vec![("url".into(), "kea-file:src/cart.rs".into())]);
+            let none = Value::Map(Vec::new());
+            let mark = vec![3.into(), url, none, Value::Array(Vec::new())];
+            let cells = [(" ", 0, room), ("c", 3, 1), ("a", 0, 19 - room)];
+            let cells = cells.map(|(text, id, count): (&str, u64, u64)| {
+                Value::Array(vec![text.into(), id.into(), count.into()])
+            });
+            let cells = Value::Array(cells.to_vec());
+            let row = vec![2.into(), 0.into(), 0.into(), cells, false.into()];
+            screen.redraw(&[event("hl_attr_define", mark), event("grid_line", row)]);
+            let mut drawn = Drawn::default();
+            drawn.take(&screen, &Theme::default());
+            match &drawn.body {
+                Body::Text(sheet) => sheet.rows[0].file,
+                _ => None,
+            }
+        };
+        assert_eq!(at(5), Some((5, File::of("main.rs"))));
+        // The start of the line is out of view.
+        assert_eq!(at(1), None);
+    }
+
     #[test]
     fn a_cursor_before_the_text_is_not_drawn() {
         for (col, is_there) in [(0, false), (3, false), (4, true)] {

@@ -60,11 +60,13 @@ Diagnostics and colours are as Neovim has them, but the worst diagnostic of a li
 
 **Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. After that first install, close the files of the project once: the Neovim that installed does not get the finer colours, the next one does. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
 
-**The files of a folder:** until Kea has its own file tree, the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
+**The files of a folder:** the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
 
 - `Space` `e` opens the folder of the file, and `Space` `E` the working folder. `kea edit <folder>` does it too. The lines make Space the leader of your mappings.
 - `Enter` opens, `-` goes up, and `g?` shows all keys. Oil's keys for a split, a tab, and the preview (`Ctrl+S`, `Ctrl+H`, `Ctrl+T`, `Ctrl+P`) are of little use yet: they make windows of Neovim, and a pane shows one at a time. `Ctrl+W` goes between them.
 - A folder is text. Change a name, add or delete a line, and `:w` does it to the files, after a question that `y` or `n` answers.
+- **Kea gives it the look of its own lists:** the icons of the picker, so no icon plugin and no special font is needed, folders in bold without the `/` at the end (it shows in the line where you type), no line numbers, and the folder in the title and at the bottom. The question before a save is Kea's form. When something would be deleted for good, Enter alone means no. `g?` is a list that `q` closes.
+- **Your own setup wins.** With `mini.icons` or `nvim-web-devicons`, oil shows those icons. If you took these lines from an older starting file, delete the two parts with `mini.icons` to get Kea's. A `FileType oil` command of yours can bring back the numbers.
 - **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
 
 ## Panes and tabs
