@@ -19,6 +19,9 @@ These use the file of the machine where you run them. In a pane of another machi
 ## All of them, with their defaults
 
 ```toml
+# The colours of the whole window: the name of a theme. See below.
+theme = "kea-dark"
+
 # A row of an editor, as so many times the size of its font (1 to 3), cut to whole points.
 line_height = 1.618
 
@@ -74,3 +77,32 @@ show = true
 # Not with Ctrl, Alt, or Shift held: there, one notch stays one.
 sensitivity = 1
 ```
+
+## Themes
+
+A theme gives a colour to each role, such as `ink` for text or `failed` for errors. The whole window takes its colours from it: the sidebar, the panel, the code in editors, and the 16 colours of terminals. It has no sizes and no fonts.
+
+```sh
+kea theme list                    # those of Kea, and yours
+kea theme set kea-light           # writes 'theme' into the settings
+kea theme print                   # all colours of the one in use, as a file to start from
+kea theme check foggy             # the contrast of each text where it stands
+```
+
+In the window, "Change the theme" in the command panel shows each one at once while you go through the list. Enter takes it, and Escape goes back.
+
+**Yours are files:** `themes/<name>.toml`, beside `settings.toml`. Three colours are enough, and Kea makes the others from them:
+
+```toml
+surface = "#e6ebec"
+ink = "#27343a"
+active = "#2f6b78"
+```
+
+- **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, and those of programs under `[terminal]`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code and of states, where the file does not give them.
+- **`from = "kea-dark"`** starts from all that another theme says, and the file changes some of it.
+- **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it.
+- **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the status bar says why.
+- **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read.
+- A file with the name of one of Kea's themes takes its place.
+- The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.

@@ -1,0 +1,616 @@
+//! A theme: a colour for each role, from a file. A file needs few of them, and the others are made from those here. So
+//! the window and the commands never differ.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
+
+use crate::settings::check_name;
+
+pub type Rgb = [u8; 3];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Colours {
+    pub surface: Rgb,
+    pub ink: Rgb,
+    pub active: Rgb,
+    pub selected: Rgb,
+    pub line: Rgb,
+    pub floats: Rgb,
+    pub quiet: Rgb,
+    pub needs_you: Rgb,
+    pub done: Rgb,
+    pub failed: Rgb,
+    pub cursor: Rgb,
+    pub code: Code,
+    /// The 16 colours that programs name, in their order.
+    pub terminal: [Rgb; 16],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Code {
+    pub comment: Rgb,
+    pub variable: Rgb,
+    pub keyword: Rgb,
+    pub function: Rgb,
+    pub kind: Rgb,
+    pub string: Rgb,
+    pub constant: Rgb,
+}
+
+/// The colours of the terminal, by their places.
+pub const YELLOW: usize = 3;
+pub const BLUE: usize = 4;
+
+/// Each colour as a file has it, and what it is for. The first three must be there.
+pub const ROLES: [(&str, &str); 34] = [
+    ("surface", "behind everything"),
+    ("ink", "text"),
+    ("active", "the line around the active pane, and keys"),
+    (
+        "selected",
+        "behind a chosen row, and the line of the cursor",
+    ),
+    ("line", "between the parts"),
+    ("floats", "behind what floats: the panel, cards, notes"),
+    ("quiet", "text that is not important now"),
+    ("needs_you", "an agent that waits for you"),
+    ("done", "good, and what is added"),
+    ("failed", "errors, and what is removed"),
+    ("cursor", "the cursor"),
+    ("code.comment", ""),
+    ("code.variable", ""),
+    ("code.keyword", ""),
+    ("code.function", ""),
+    ("code.kind", "types"),
+    ("code.string", ""),
+    ("code.constant", "numbers and other fixed values"),
+    ("terminal.black", ""),
+    ("terminal.red", ""),
+    ("terminal.green", ""),
+    ("terminal.yellow", "also warnings, changes, and found text"),
+    ("terminal.blue", "also information"),
+    ("terminal.magenta", ""),
+    ("terminal.cyan", ""),
+    ("terminal.white", "text, so it is dark in a light theme"),
+    ("terminal.bright_black", ""),
+    ("terminal.bright_red", ""),
+    ("terminal.bright_green", ""),
+    ("terminal.bright_yellow", ""),
+    ("terminal.bright_blue", ""),
+    ("terminal.bright_magenta", ""),
+    ("terminal.bright_cyan", ""),
+    ("terminal.bright_white", ""),
+];
+
+const DARK: &str = include_str!("../themes/kea-dark.toml");
+const LIGHT: &str = include_str!("../themes/kea-light.toml");
+
+/// Those that come with Kea. The first one is the look without a setting.
+pub const SHIPPED: [(&str, &str); 3] = [
+    ("kea-dark", DARK),
+    ("kea-light", LIGHT),
+    ("one-dark-pro", include_str!("../themes/one-dark-pro.toml")),
+];
+
+/// What a file says itself.
+#[derive(Default)]
+struct Written {
+    from: Option<String>,
+    colours: BTreeMap<&'static str, Rgb>,
+}
+
+/// The theme with this name, and each file that it is made of, also one that is not there. A file of the person wins
+/// over one of Kea. An error is for a person, and names the file.
+pub fn read(folder: &Path, name: &str) -> (Result<Colours, String>, Vec<PathBuf>) {
+    let mut files = Vec::new();
+    let colours = follow(folder, name, &mut files).and_then(|all| {
+        made(&all).map_err(|role| {
+            format!("themes/{name}.toml: it needs '{role}', such as {role} = \"#1b1f18\"")
+        })
+    });
+    (colours, files)
+}
+
+/// What the theme and all that it starts from say. The nearest one wins.
+fn follow(
+    folder: &Path,
+    name: &str,
+    files: &mut Vec<PathBuf>,
+) -> Result<BTreeMap<&'static str, Rgb>, String> {
+    let mut all = BTreeMap::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut next = Some(name.to_owned());
+    while let Some(name) = next {
+        // It becomes a part of a path.
+        check_name(&name).map_err(|why| format!("'{name}' is no theme: {why}"))?;
+        if names.contains(&name) {
+            names.push(name);
+            return Err(format!(
+                "themes/{}.toml: 'from' leads back to itself: {}",
+                names[0],
+                names.join(" → ")
+            ));
+        }
+        let file = folder.join(format!("{name}.toml"));
+        let text = fs::read_to_string(&file);
+        files.push(file);
+        let text = match text {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let shipped = SHIPPED.iter().find(|(shipped, _)| *shipped == name);
+                let (_, text) = shipped.ok_or_else(|| {
+                    let by = names.last().map(|by| format!(", which '{by}' starts from"));
+                    let by = by.unwrap_or_default();
+                    format!("There is no theme '{name}'{by}: themes/{name}.toml is not there")
+                })?;
+                (*text).to_owned()
+            }
+            Err(e) => return Err(format!("Cannot read themes/{name}.toml: {e}")),
+        };
+        let written = written(&text).map_err(|why| format!("themes/{name}.toml, {why}"))?;
+        for (role, color) in written.colours {
+            all.entry(role).or_insert(color);
+        }
+        next = written.from;
+        names.push(name);
+    }
+    Ok(all)
+}
+
+/// The names of all themes, and those files of the person that cannot be one.
+pub fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = SHIPPED.map(|(name, _)| name.to_owned()).into();
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let files = files.map(|file| file.path());
+    let mut own: Vec<_> = files
+        .filter(|path| path.extension().is_some_and(|end| end == "toml"))
+        .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .filter(|name| !names.contains(name))
+        .collect();
+    own.sort();
+    names.extend(own);
+    names
+}
+
+fn written(text: &str) -> Result<Written, String> {
+    let line = |at: usize| format!("line {}", 1 + text[..at].matches('\n').count());
+    let file = DeTable::parse(text).map_err(|e| {
+        let at = e.span().map_or(0, |span| span.start.min(text.len()));
+        format!("{}: {}", line(at), e.message())
+    })?;
+    let mut written = Written::default();
+    let mut take = |name: String, value: &Spanned<DeValue>| {
+        let line = line(value.span().start);
+        let Some((role, _)) = ROLES.iter().find(|(role, _)| *role == name) else {
+            return Err(format!(
+                "{line}: there is no colour '{name}'. 'kea theme print' has all of them"
+            ));
+        };
+        let color = value.get_ref().as_str().and_then(hex);
+        let color =
+            color.ok_or_else(|| format!("{line}: {name} must be a colour such as \"#1b1f18\""))?;
+        written.colours.insert(role, color);
+        Ok(())
+    };
+    let mut from = None;
+    for (key, value) in file.get_ref() {
+        match (&**key.get_ref(), value.get_ref()) {
+            ("from", value) => {
+                let name = value.as_str().map(str::to_owned);
+                from = Some(name.ok_or_else(|| {
+                    format!(
+                        "{}: from must be the name of a theme",
+                        line(key.span().start)
+                    )
+                })?);
+            }
+            (table @ ("code" | "terminal"), DeValue::Table(colours)) => {
+                for (key, value) in colours {
+                    take(format!("{table}.{}", key.get_ref()), value)?;
+                }
+            }
+            (name, _) => take(name.to_owned(), value)?,
+        }
+    }
+    written.from = from;
+    Ok(written)
+}
+
+fn hex(text: &str) -> Option<Rgb> {
+    let digits = text.strip_prefix('#')?;
+    let is_hex = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    is_hex.then_some([r, g, b])
+}
+
+/// All colours from those that somebody wrote. An error is the one that is missing.
+fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> {
+    let need = |role| written.get(role).copied().ok_or(role);
+    let (surface, ink, active) = (need("surface")?, need("ink")?, need("active")?);
+    let is_light = is_light(surface, ink);
+    let or = |role, made: Rgb| written.get(role).copied().unwrap_or(made);
+
+    let selected = or("selected", mix(ink, surface, 0.12));
+    let floats = match is_light {
+        true => mix([255; 3], surface, 0.6),
+        false => mix([0; 3], surface, 0.22),
+    };
+    let floats = or("floats", floats);
+    // One can read it on each ground of the window.
+    let clear = |color| readable(color, ink, &[surface, floats, selected], CONTRAST).unwrap_or(ink);
+    let quiet = or("quiet", clear(mix(ink, surface, 0.6)));
+
+    // The hues are those of Kea's own theme of the same kind.
+    let own = self::written(if is_light { LIGHT } else { DARK }).unwrap_or_default();
+    let hue = |role| or(role, clear(own.colours.get(role).copied().unwrap_or(ink)));
+    let bright = |role, color| or(role, mix(ink, color, 0.25));
+    let (red, green) = (hue("terminal.red"), hue("terminal.green"));
+    let (yellow, blue) = (hue("terminal.yellow"), hue("terminal.blue"));
+    let (magenta, cyan) = (hue("terminal.magenta"), hue("terminal.cyan"));
+    // A light theme has a dark "white", because programs write with it on the ground of the terminal.
+    let (black, white, bright_white) = match is_light {
+        true => (ink, quiet, ink),
+        false => (selected, mix(ink, surface, 0.88), mix([255; 3], ink, 0.5)),
+    };
+    let comment = or("code.comment", quiet);
+    let string = or("code.string", green);
+    Ok(Colours {
+        surface,
+        ink,
+        active,
+        selected,
+        line: or("line", mix(ink, surface, 0.15)),
+        floats,
+        quiet,
+        needs_you: or("needs_you", clear(mix(red, yellow, 0.5))),
+        done: or("done", green),
+        failed: or("failed", red),
+        cursor: or("cursor", ink),
+        code: Code {
+            comment,
+            variable: or("code.variable", ink),
+            keyword: or("code.keyword", yellow),
+            function: or("code.function", cyan),
+            kind: or("code.kind", string),
+            string,
+            constant: or("code.constant", magenta),
+        },
+        terminal: [
+            or("terminal.black", black),
+            red,
+            green,
+            yellow,
+            blue,
+            magenta,
+            cyan,
+            or("terminal.white", white),
+            or("terminal.bright_black", quiet),
+            bright("terminal.bright_red", red),
+            bright("terminal.bright_green", green),
+            bright("terminal.bright_yellow", yellow),
+            bright("terminal.bright_blue", blue),
+            bright("terminal.bright_magenta", magenta),
+            bright("terminal.bright_cyan", cyan),
+            or("terminal.bright_white", bright_white),
+        ],
+    })
+}
+
+/// What an editor has behind some text. It is made from the theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    Selection,
+    /// Text that somebody looks for.
+    Found,
+    /// The bracket that belongs to the one under the cursor.
+    Pair,
+    /// A word that is the same as the one under the cursor.
+    Same,
+    Added,
+    Removed,
+    Changed,
+    /// The part of a changed line that is another one.
+    Change,
+}
+
+const BEHIND: [(Behind, &str); 8] = [
+    (Behind::Selection, "the selection"),
+    (Behind::Found, "found text"),
+    (Behind::Pair, "a pair of brackets"),
+    (Behind::Same, "the same word"),
+    (Behind::Added, "an added line"),
+    (Behind::Removed, "a removed line"),
+    (Behind::Changed, "a changed line"),
+    (Behind::Change, "the change in a line"),
+];
+
+/// How well one can read a text where it stands.
+#[derive(Serialize)]
+pub struct Seen {
+    pub text: &'static str,
+    pub on: &'static str,
+    pub contrast: f32,
+}
+
+/// The least contrast that a text should have, as in WCAG.
+pub const CONTRAST: f32 = 4.5;
+/// Below this, a person cannot read it.
+pub const LEAST: f32 = 3.0;
+
+impl Colours {
+    /// The look without a setting.
+    pub fn of_kea() -> Colours {
+        (written(DARK).ok())
+            .and_then(|written| made(&written.colours).ok())
+            .expect("a test reads the theme that comes with Kea")
+    }
+
+    pub fn is_light(&self) -> bool {
+        is_light(self.surface, self.ink)
+    }
+
+    /// Each colour, in the order of [`ROLES`].
+    pub fn all(&self) -> impl Iterator<Item = Rgb> {
+        let code = &self.code;
+        let window = [
+            self.surface,
+            self.ink,
+            self.active,
+            self.selected,
+            self.line,
+            self.floats,
+            self.quiet,
+            self.needs_you,
+            self.done,
+            self.failed,
+            self.cursor,
+            code.comment,
+            code.variable,
+            code.keyword,
+            code.function,
+            code.kind,
+            code.string,
+            code.constant,
+        ];
+        window.into_iter().chain(self.terminal)
+    }
+
+    pub fn behind(&self, what: Behind) -> Rgb {
+        let yellow = self.terminal[YELLOW];
+        let (color, share) = match what {
+            Behind::Selection => (self.active, 0.25),
+            Behind::Found => (yellow, 0.22),
+            Behind::Pair => (self.active, 0.35),
+            Behind::Same => (self.ink, 0.12),
+            Behind::Added => (self.done, 0.16),
+            Behind::Removed => (self.failed, 0.1),
+            Behind::Changed => (yellow, 0.12),
+            Behind::Change => (yellow, 0.25),
+        };
+        mix(color, self.surface, share)
+    }
+
+    /// For line numbers, and signs that are not in the text.
+    pub fn faint(&self) -> Rgb {
+        let color = mix(self.quiet, self.surface, 0.7);
+        readable(color, self.quiet, &[self.surface], LEAST).unwrap_or(self.quiet)
+    }
+
+    /// Each text on each ground where it stands, the worst one first.
+    pub fn check(&self) -> Vec<Seen> {
+        let all: Vec<_> = (ROLES.iter().map(|(role, _)| *role).zip(self.all())).collect();
+        let is_word = |role: &str| {
+            let words = ["ink", "quiet", "active", "needs_you", "done", "failed"];
+            words.contains(&role)
+        };
+        let is_code = |role: &str| {
+            role.starts_with("code.") || ["terminal.yellow", "terminal.blue"].contains(&role)
+        };
+        let grounds = [
+            (self.surface, "surface"),
+            (self.floats, "floats"),
+            (self.selected, "selected"),
+        ];
+        let mut seen = Vec::new();
+        let mut look = |text, color, on, behind| {
+            let contrast = contrast(color, behind);
+            seen.push(Seen { text, on, contrast });
+        };
+        for (role, color) in all {
+            for (behind, on) in grounds {
+                let stands = match on {
+                    "selected" => is_word(role),
+                    "floats" => is_word(role) || is_code(role),
+                    // Programs have black behind their text.
+                    _ => {
+                        let is_terminal = role.starts_with("terminal.") && role != "terminal.black";
+                        is_word(role) || is_code(role) || is_terminal
+                    }
+                };
+                if stands {
+                    look(role, color, on, behind);
+                }
+            }
+        }
+        look("line numbers", self.faint(), "surface", self.surface);
+        // An editor makes each colour of code readable there, up to that of the text.
+        for (behind, on) in BEHIND {
+            look("ink", self.ink, on, self.behind(behind));
+        }
+        look("surface", self.surface, "cursor", self.cursor);
+        look(
+            "surface",
+            self.surface,
+            "the found text you are at",
+            self.terminal[YELLOW],
+        );
+        seen.sort_by(|one, other| one.contrast.total_cmp(&other.contrast));
+        seen
+    }
+
+    /// As a file, with each colour.
+    pub fn file(&self) -> String {
+        let mut text = String::new();
+        let mut before = "";
+        for ((role, says), [r, g, b]) in ROLES.iter().zip(self.all()) {
+            let (table, key) = role.split_once('.').unwrap_or(("", role));
+            if table != before {
+                text += &format!("\n[{table}]\n");
+                before = table;
+            }
+            let line = format!("{key} = \"#{r:02x}{g:02x}{b:02x}\"");
+            text += &match says.is_empty() {
+                true => format!("{line}\n"),
+                false => format!("{line:<27}# {says}\n"),
+            };
+        }
+        text
+    }
+}
+
+fn is_light(surface: Rgb, ink: Rgb) -> bool {
+    light(surface) > light(ink)
+}
+
+/// So much of a colour, on another one.
+pub fn mix(color: Rgb, on: Rgb, share: f32) -> Rgb {
+    std::array::from_fn(|n| {
+        (f32::from(color[n]) * share + f32::from(on[n]) * (1.0 - share)).round() as u8
+    })
+}
+
+/// The colour, or the nearest one on the way to `ink` that has so much contrast on all of these. `None`: there is none.
+pub fn readable(color: Rgb, ink: Rgb, on: &[Rgb], least: f32) -> Option<Rgb> {
+    let mut steps = (0u8..=10).map(|step| mix(ink, color, f32::from(step) / 10.0));
+    steps.find(|color| on.iter().all(|on| contrast(*color, *on) >= least))
+}
+
+/// As WCAG has it: from 1, for the same colour, to 21.
+pub fn contrast(one: Rgb, other: Rgb) -> f32 {
+    let (one, other) = (light(one) + 0.05, light(other) + 0.05);
+    one.max(other) / one.min(other)
+}
+
+/// How much light it gives, from 0 to 1.
+fn light(color: Rgb) -> f32 {
+    let [r, g, b] = color.map(|part| {
+        let part = f32::from(part) / 255.0;
+        match part <= 0.04045 {
+            true => part / 12.92,
+            false => ((part + 0.055) / 1.055).powf(2.4),
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own with these themes.
+    fn folder(name: &str, themes: &[(&str, &str)]) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("kea-themes-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for (name, text) in themes {
+            fs::write(folder.join(format!("{name}.toml")), text).unwrap();
+        }
+        folder
+    }
+
+    fn unreadable(colours: &Colours) -> Vec<String> {
+        let seen = colours.check().into_iter();
+        let bad = seen.filter(|seen| seen.contrast < LEAST);
+        bad.map(|seen| format!("{} on {}: {}", seen.text, seen.on, seen.contrast))
+            .collect()
+    }
+
+    #[test]
+    fn a_person_can_read_the_themes_of_kea() {
+        for ((name, _), is_light) in SHIPPED.iter().zip([false, true, false]) {
+            let colours = read(Path::new("/none"), name).0.unwrap();
+            assert_eq!(unreadable(&colours), [""; 0], "{name}");
+            assert_eq!(colours.is_light(), is_light, "{name}");
+        }
+        assert!(Colours::of_kea() == read(Path::new("/none"), "kea-dark").0.unwrap());
+    }
+
+    #[test]
+    fn three_colours_make_a_theme_that_one_can_read() {
+        for [surface, ink, active] in [
+            ["#000000", "#ffffff", "#ff8800"],
+            ["#ffffff", "#000000", "#0044aa"],
+            ["#1a1b26", "#c0caf5", "#7aa2f7"],
+            ["#e6ebec", "#27343a", "#2f6b78"],
+            ["#fdf6e3", "#4b5b62", "#1f6fa8"],
+        ] {
+            let text = format!("surface = '{surface}'\nink = '{ink}'\nactive = '{active}'");
+            let colours = made(&written(&text).unwrap().colours).unwrap();
+            assert_eq!(unreadable(&colours), [""; 0], "{surface}");
+            // What is printed is the same theme.
+            let again = made(&written(&colours.file()).unwrap().colours).unwrap();
+            assert!(again == colours, "{surface}");
+        }
+    }
+
+    #[test]
+    fn a_theme_starts_from_another_one_and_names_all_its_files() {
+        let folder = folder(
+            "from",
+            &[
+                ("mine", "from = 'base'\nink = '#ffffff'"),
+                (
+                    "base",
+                    "from = 'kea-dark'\nink = '#eeeeee'\nquiet = '#aaaaaa'",
+                ),
+            ],
+        );
+        let (colours, files) = read(&folder, "mine");
+        let colours = colours.unwrap();
+        assert_eq!((colours.ink, colours.quiet), ([255; 3], [0xaa; 3]));
+        assert_eq!(colours.surface, Colours::of_kea().surface);
+        let names = ["mine", "base", "kea-dark"].map(|name| folder.join(format!("{name}.toml")));
+        assert_eq!(files, names);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_theme_says_what_is_wrong_and_where() {
+        let good = "surface = '#000000'\nink = '#ffffff'\nactive = '#ff8800'\n";
+        let with = |more: &str| format!("{good}{more}");
+        for (text, says) in [
+            (String::new(), "themes/a.toml: it needs 'surface'"),
+            (
+                "surface = '#000000'\nin".to_owned(),
+                "themes/a.toml, line 2: ",
+            ),
+            (with("inc = '#ffffff'"), "line 4: there is no colour 'inc'"),
+            (
+                with("[code]\nword = '#ffffff'"),
+                "line 5: there is no colour 'code.word'",
+            ),
+            (with("quiet = '#fff'"), "line 4: quiet must be a colour"),
+            (with("quiet = '#+fffff'"), "line 4: quiet must be a colour"),
+            (with("quiet = 7"), "line 4: quiet must be a colour"),
+            (with("from = 7"), "line 4: from must be the name"),
+            (with("from = 'a'"), "leads back to itself: a → a"),
+            (with("from = 'b'"), "leads back to itself: a → b → a"),
+            (with("from = 'c'"), "no theme 'c', which 'a' starts from"),
+            (with("from = '../a'"), "'../a' is no theme"),
+        ] {
+            let folder = folder("wrong", &[("a", &text), ("b", "from = 'a'")]);
+            let why = read(&folder, "a").0.unwrap_err();
+            assert!(why.contains(says), "{text}: {why}");
+            fs::remove_dir_all(folder).unwrap();
+        }
+        for name in ["../a", "/etc/a", "", ".", "a/b", "-a"] {
+            let (colours, files) = read(Path::new("/none"), name);
+            assert!(colours.is_err() && files.is_empty(), "{name}");
+        }
+    }
+}

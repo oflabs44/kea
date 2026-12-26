@@ -12,6 +12,7 @@ use toml::Spanned;
 use toml::de::DeTable;
 
 use crate::Settings;
+use crate::settings::check_name;
 
 /// What marks the line with the cursor in an editor, when Neovim's `cursorline` is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +163,7 @@ pub enum Takes {
     Switch,
     One(&'static [&'static str]),
     Fonts,
+    Theme,
 }
 
 const fn setting(name: &'static str, takes: Takes, says: &'static str) -> Setting {
@@ -170,6 +172,11 @@ const fn setting(name: &'static str, takes: Takes, says: &'static str) -> Settin
 
 /// Every setting, but the machines and the variables.
 pub const ALL: &[Setting] = &[
+    setting(
+        "theme",
+        Takes::Theme,
+        "The colours of the whole window, with the code and the terminals",
+    ),
     setting(
         "line_height",
         Takes::Number(1.0, 3.0),
@@ -247,6 +254,7 @@ impl fmt::Display for Takes {
             Takes::Switch => write!(f, "true or false"),
             Takes::One(names) => write!(f, "one of {}", names.join(", ")),
             Takes::Fonts => write!(f, "a font, or several with commas between them"),
+            Takes::Theme => write!(f, "the name of a theme: see 'kea theme list'"),
         }
     }
 }
@@ -260,6 +268,7 @@ impl Takes {
                 (value.as_f64()).is_some_and(|n| (*least..=*most).contains(&n))
             }
             Takes::Fonts => value.as_str().is_some_and(|names| !names.trim().is_empty()),
+            Takes::Theme => value.as_str().is_some_and(|name| check_name(name).is_ok()),
             Takes::Switch | Takes::One(_) => true,
         }
     }
@@ -270,7 +279,7 @@ impl Takes {
             Takes::Number(..) => Value::from(word.parse::<f64>().ok()?),
             Takes::Switch => Value::from(word.parse::<bool>().ok()?),
             Takes::One(names) => Value::from(*names.iter().find(|name| **name == word)?),
-            Takes::Fonts => Value::from(word),
+            Takes::Fonts | Takes::Theme => Value::from(word),
         };
         // JSON writes all of these as TOML does.
         self.allows(&value).then(|| match value.as_f64() {

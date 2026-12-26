@@ -279,3 +279,53 @@ fn the_pane_of_another_machine_has_the_kea_from_there() {
         "{here}"
     );
 }
+
+#[test]
+fn a_theme_is_set_in_the_file_of_the_person_and_checked_without_a_server() {
+    let home = Home::with_workers(Way::Session);
+    let folder = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(folder.join("themes")).unwrap();
+    let file = folder.join("settings.toml");
+    let mine = "# Mine.\n[font] # code\nsize = 15\n";
+    fs::write(&file, mine).unwrap();
+    let theme = |name: &str, text: &str| {
+        fs::write(folder.join(format!("themes/{name}.toml")), text).unwrap();
+    };
+    let kea = |args: &[&str]| {
+        let out = home.kea(args);
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    theme(
+        "fog",
+        "surface = '#e6ebec'\nink = '#27343a'\nactive = '#2f6b78'",
+    );
+    theme("dim", "from = 'fog'\nink = '#b0b8ba'");
+    theme("half", "surface = '#e6");
+
+    let (code, says, _) = kea(&["theme", "set", "fog"]);
+    assert!(
+        code == Some(0) && says.contains("another machine"),
+        "{says}"
+    );
+    let set = format!("theme = \"fog\"\n{mine}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), set);
+    for wrong in ["half", "none", "../fog"] {
+        let (code, _, why) = kea(&["theme", "set", wrong]);
+        assert!(code == Some(1) && why.contains(wrong), "{why}");
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), set);
+
+    assert_eq!(kea(&["theme", "check"]).0, Some(0));
+    let (code, says, _) = kea(&["theme", "check", "dim"]);
+    assert!(code == Some(1) && says.contains("cannot read"), "{says}");
+    let (_, list, _) = kea(&["theme", "list"]);
+    assert!(
+        list.contains("in use") && list.contains("half.toml, line 1"),
+        "{list}"
+    );
+    // What is printed is a file to start from.
+    theme("copy", &kea(&["theme", "print", "fog"]).1);
+    let print = |name| kea(&["theme", "print", name]).1;
+    assert_eq!(print("copy"), print("fog"));
+}

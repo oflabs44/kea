@@ -4,10 +4,10 @@
 //! Adapted from Kea v1 (`src/term.rs` and the row drawing in `src/main.rs`, see `NOTICE.md`).
 
 use kea_client::look::CursorStyle;
+use kea_client::theme::{CONTRAST, contrast};
 use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
 use rune::{Color, El, GridRow, Shape, Span, TextDecoration, TextStyle};
 
-use crate::editor::look::{CONTRAST, contrast};
 use crate::theme::Theme;
 
 /// The width of the lines of boxes, and of the outline of a cursor, in points.

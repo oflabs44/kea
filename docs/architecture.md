@@ -126,7 +126,7 @@ One Cargo workspace, in Rust.
 
 Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, the app and the server share one protocol definition and one terminal engine, and that engine is a native library, which takes away most of Go's easy cross-building. The protocol itself must not depend on Rust, so that another client stays possible.
 
-`toml` reads the settings. It is in `kea-client` only, so the worker and the server do not have it.
+`toml` reads the settings and the themes. It is in `kea-client` only, so the worker and the server do not have it.
 
 **tokio** (decided on 23 December 2026): the server, the client, and the link for Claude Code use it. The worker and `kea-protocol` never do, and the same check enforces it.
 
@@ -230,6 +230,7 @@ profile = "dev"
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
 | `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it |
+| `kea theme list`, `set kea-light`, `print`, `check foggy` | The colours of the window of this machine: a file for each theme |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
@@ -413,7 +414,7 @@ After a reboot, projects, tabs, layout, and folders come back from the saved sta
 Nothing is hardcoded. Kea has defaults, and the settings override them. The file applies when it is saved. A bad file keeps the last good settings, and the error names the line. [The settings of the window](settings.md) has all that are built.
 
 ```toml
-theme = "paper"
+theme = "kea-light"
 
 [plugins.pr]
 check_every = "2m"
@@ -442,7 +443,7 @@ command = ["claude"]
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
 - `new_pane` lists what a new pane can open. An entry without a command is the person's shell. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
-- **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
+- **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file: `themes/<name>.toml` beside the settings. `kea-client` reads it, makes the colours that it does not have, and checks it, for the window and for `kea theme`.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.
 
 | Group | Lives on | Has |

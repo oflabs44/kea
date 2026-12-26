@@ -254,7 +254,7 @@ pub fn follow(profile: &Profile, wake: Wake) -> Result<(Read, mpsc::Receiver<Rea
         // When that fails, reading it says why.
         let _ = write(&path);
     }
-    Ok(follow::follow(path, read, wake))
+    Ok(follow::follow(path, |path| (read(path), Vec::new()), wake))
 }
 
 /// For the time until there is a right file.

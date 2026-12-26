@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 
+use kea_client::theme::Colours;
 use kea_client::{Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, TabId, Text};
 use kea_nvim::command::{CommandLine, Kind, List, Source};
 use kea_nvim::talk::Answer;
@@ -59,6 +60,7 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
+    Themes,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +94,8 @@ pub enum Choice {
     Into(String),
     /// Opens this folder, by its whole path, as a project of the machine.
     Project(At, String),
+    /// Changes to the theme with this name. The window has its colours as long as it is the chosen line.
+    Theme(String, Box<Colours>),
     Act(Action),
 }
 
@@ -279,6 +283,7 @@ impl Lines {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
                 Lists::Hidden(_) => "Nothing has this name.",
+                Lists::Themes => "No theme has this name.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             let line = row().w_full().h(LINE_HEIGHT).px(PAD).items_center();
@@ -314,6 +319,39 @@ impl Panel {
     pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
         let all = lines(machines, &lists, keys);
         Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
+    }
+
+    /// `in_use`: where one starts, so that the window looks as before.
+    pub fn themes(themes: Vec<(String, Colours)>, in_use: &str) -> Panel {
+        let line = |(name, colours): (String, Colours)| Line {
+            sign: None,
+            status: None,
+            place: match (colours.is_light(), name == in_use) {
+                (true, true) => "light, in use",
+                (true, false) => "light",
+                (false, true) => "dark, in use",
+                (false, false) => "dark",
+            }
+            .to_owned(),
+            finds: name.clone(),
+            name: name.clone(),
+            does: Choice::Theme(name, Box::new(colours)),
+        };
+        let at = themes.iter().position(|(name, _)| name == in_use);
+        let all = themes.into_iter().map(line).collect();
+        let (lists, at) = (Lists::Themes, at.unwrap_or(0));
+        Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// The theme that the person looks at.
+    pub fn colours(&self) -> Option<&Colours> {
+        let Has::Lines(lines) = &self.has else {
+            return None;
+        };
+        match &found(&lines.all, &self.typed.text).get(lines.at)?.does {
+            Choice::Theme(_, colours) => Some(colours),
+            _ => None,
+        }
     }
 
     /// `text`: in the field, where the first letter replaces it.
@@ -420,8 +458,15 @@ impl Panel {
         }
     }
 
+    /// Scrolls to the chosen line.
+    pub fn reveal(&self, tx: &mut Tx) {
+        if let Has::Lines(lines) = &self.has {
+            tx.scroll_into_view(format!("found-{}", lines.at));
+        }
+    }
+
     /// After the last line comes the first.
-    fn step(&mut self, by: isize, tx: &mut Tx) {
+    pub fn step(&mut self, by: isize, tx: &mut Tx) {
         let at = match &mut self.has {
             Has::Lines(lines) => {
                 let last = found(&lines.all, &self.typed.text).len().saturating_sub(1);
@@ -467,6 +512,7 @@ impl Panel {
             Has::Lines(lines) => match &lines.lists {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
+                Lists::Themes => "Change the theme".to_owned(),
             },
         }
     }

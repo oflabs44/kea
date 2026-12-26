@@ -1,0 +1,17 @@
+# Kea's own look for a bright room: ink on warm paper.
+surface = "#f4f3ec"
+ink = "#2a2e25"
+active = "#566a29"
+selected = "#e2e3d5"
+line = "#d2d3c5"
+floats = "#fbfaf6"
+quiet = "#5d6355"
+needs_you = "#9f430a"
+
+[terminal]
+red = "#b0352f"
+green = "#356a2c"
+yellow = "#785e0f"
+blue = "#2d5f9e"
+magenta = "#86478b"
+cyan = "#1b6a72"

@@ -16,12 +16,15 @@ use crate::look::{
     self, Bar, Claude, CurrentLine, Cursor, Font, ReduceMotion, Scroll, Setting, Terminal, UiFont,
 };
 use crate::machine::{From, Machine};
+use crate::theme::SHIPPED;
 
 /// The whole file. What is not in it has its default. The variables can be secrets, so it has no `Debug`, and they
 /// are never written out.
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    /// Its name. Whether there is one is not checked here.
+    pub theme: String,
     pub line_height: f64,
     pub current_line: CurrentLine,
     pub reduce_motion: ReduceMotion,
@@ -42,6 +45,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            theme: SHIPPED[0].0.to_owned(),
             line_height: 1.618,
             current_line: CurrentLine::All,
             reduce_motion: ReduceMotion::System,
@@ -344,7 +348,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
 }
 
 /// It becomes the name of a file.
-fn check_name(name: &str) -> Result<(), &'static str> {
+pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     match !name.is_empty() && !name.starts_with('-') && name.bytes().all(fine) {
         true => Ok(()),

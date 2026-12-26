@@ -75,9 +75,9 @@ impl Running {
     }
 
     /// The look is another one.
-    pub fn renew(&mut self) {
+    pub fn renew(&mut self, theme: &Theme) {
         match &mut self.what {
-            What::Terminal(terminal) => terminal.renew(),
+            What::Terminal(terminal) => terminal.renew(theme),
             What::Editor(editor) => editor.renew(),
         }
     }

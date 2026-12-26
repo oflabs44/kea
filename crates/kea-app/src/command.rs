@@ -35,6 +35,8 @@ pub enum Action {
     Mention,
     /// One pane fills the tab, or all have their places again.
     Zoom,
+    /// Opens the panel with the themes.
+    Theme,
     /// Shows the sidebar, or takes it away.
     Sidebar,
     /// Folds the project, or opens it.
@@ -103,6 +105,7 @@ pub const COMMANDS: &[Command] = &[
     command("panel.open", "Find anything", Action::Find),
     command("pick.files", "Find a file", Action::Files),
     command("pick.text", "Find text in all files", Action::Text),
+    command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
     // Nobody looks for these in the panel, so they come last.

@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
+use kea_client::theme::mix;
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
@@ -1288,7 +1289,7 @@ impl Sheet {
             let says = text(says).font(font).color(rgb(theme.quiet));
             // The font has more room above its letters than below them.
             let chip = el().center().pb(1.0);
-            let chip = chip.fill(rgb(look::mix(theme.ink, behind, 0.1)));
+            let chip = chip.fill(rgb(mix(theme.ink, behind, 0.1)));
             let chip = chip.child(says).size(width, h - 4.0).absolute(free, 2.0);
             let all = width + free;
             let place = el().absolute(x + left - free, y + f32::from(at) * h);
@@ -1445,11 +1446,9 @@ impl Row {
                         // The text goes away before the cut.
                         let left = (cut < from.len()).then(|| cut.saturating_sub(at));
                         match left.filter(|left| *left < FADE) {
-                            Some(left) => look::mix(
-                                color,
-                                theme.surface,
-                                (left + 1) as f32 / (FADE + 1) as f32,
-                            ),
+                            Some(left) => {
+                                mix(color, theme.surface, (left + 1) as f32 / (FADE + 1) as f32)
+                            }
                             None => color,
                         }
                     }

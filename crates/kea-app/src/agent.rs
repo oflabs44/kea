@@ -20,7 +20,7 @@ static TERMINAL: Icon = Icon::svg(
 );
 
 /// The file of Pi's press kit for a dark surface, unchanged. No light, dot, or other colour on it: its
-/// rules forbid that. A light theme needs the kit's file for a light one.
+/// rules forbid that. A light theme needs the kit's file for a light one, and has the sign of an agent until then.
 static PI: Icon = Icon::svg(
     "pi",
     include_str!("../logos/pi-logo-monochrome-on-dark.svg"),
@@ -133,6 +133,7 @@ impl Sign {
             Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
+            Self::Pi if theme.is_light() => Self::Agent.view(status, is_active, theme),
             // With a quarter of its width free on each side, as its rules ask.
             Self::Pi => icon(&PI, 12.0),
             Self::File(file) => icon(file.icon(), 16.0),

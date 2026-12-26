@@ -220,7 +220,10 @@ impl Terminal {
     }
 
     /// The look is another one, so every row is drawn again, and the text is in its place.
-    pub fn renew(&mut self) {
+    pub fn renew(&mut self, theme: &Theme) {
+        if let Err(e) = self.pane.shown().recolour(theme.terminal()) {
+            self.pane.tell(Tell::Failed(e.to_string()));
+        }
         let drawn = self.drawn.get_mut();
         drawn.glide.land();
         for row in &mut drawn.rows {

@@ -34,6 +34,20 @@ plugin runs it, so they are always those of the Kea that is installed.
 /// How an agent calls the `kea` of its pane, in the shell.
 const KEA: &str = "\"$KEA_BIN\"";
 
+/// The command that it names needs no server, so every server has it.
+const THEMES: &str = "\
+The look of the whole window, with the code in editors, is Kea's theme, and not a plugin
+or a colorscheme of Neovim. It belongs to the machine that the person sits at.
+  \"$KEA_BIN\" theme list                 (all themes, and the folder for new ones)
+  \"$KEA_BIN\" theme set one-dark-pro     (each open window has it in a second)
+  \"$KEA_BIN\" theme print kea-light      (all colours, as a file to start from)
+To make one, write <name>.toml in that folder, which you may have to make. Three lines are
+enough, such as ink = \"#e8e9e0\": surface, ink, and active. Kea makes the other colours, or
+the file has them. Then 'theme check <name>', mend what it calls weak, and set it. From
+then on, each save shows at once.
+
+";
+
 /// What an agent hears at its start.
 pub const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
                      Run \"$KEA_BIN\" guide before you open panes or files. When the person says \
@@ -267,7 +281,7 @@ check, or ask again with '--timeout 60s'.
     };
     text += &format!(
         "
-{sees}{knows}Rules:
+{sees}{knows}{THEMES}Rules:
 - Do not close, end, or type into a pane that you did not open, and do not answer
   what an editor asks: that is for the person. Do it only when you are asked to.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use
@@ -345,6 +359,6 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 66, "{guide}");
+        assert!(guide.lines().count() < 76, "{guide}");
     }
 }

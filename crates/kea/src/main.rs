@@ -7,6 +7,7 @@ mod events;
 mod guide;
 mod machines;
 mod settings;
+mod theme;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -28,6 +29,7 @@ Usage: kea <command> [arguments]
        kea serve
        kea server start
        kea settings list
+       kea theme list
        kea worker <options>
 
 A command is something that the server does, such as 'kea project new shop'.
@@ -51,6 +53,8 @@ Built in:
                  in 'server.log' in the folder that 'kea server show' names
   settings list  Shows how the window of this machine looks and moves. 'get' and
                  'set' are for one of these: see 'kea settings --help'
+  theme list     Shows the colours that the window can have. 'set', 'print', and
+                 'check' are for one of these: see 'kea theme --help'
   worker         Holds the programs of one project. The server starts it: see
                  'kea worker --help'
 
@@ -184,7 +188,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     };
     let wants_help = words.get(1).is_some_and(cli::is_help);
     if options.on.is_some()
-        && ["serve", "connect", "machine", "settings"]
+        && ["serve", "connect", "machine", "settings", "theme"]
             .iter()
             .any(|own| first == own)
     {
@@ -219,6 +223,13 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         Some("settings") => Ok(Invocation::Command(cli::Invocation::settings(
             options,
             settings::Wanted::read(&words[1..])?,
+        )?)),
+        Some("theme") if words[1..].iter().any(cli::is_help) => {
+            Ok(Invocation::Say(theme::HELP.to_owned()))
+        }
+        Some("theme") => Ok(Invocation::Command(cli::Invocation::theme(
+            options,
+            theme::Wanted::read(&words[1..])?,
         )?)),
         Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
         Some("attach") if words[1..].iter().any(cli::is_help) => {

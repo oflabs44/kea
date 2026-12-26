@@ -1,11 +1,12 @@
 //! The colours of a preview, by the same table of the theme as in the editor.
 
 use kea_client::Colours;
+use kea_client::theme::{YELLOW, mix};
 use kea_term::{Rgb, Underline};
 use rune::Span;
 
 use crate::draw::rgb;
-use crate::editor::look::{Look, mix, readable};
+use crate::editor::look::{Look, readable};
 use crate::theme::Theme;
 
 /// A part of a line, in bytes, with a colour behind it.
@@ -53,7 +54,7 @@ impl<'a> Painted<'a> {
         let mut search = Look::of_group("Search", theme);
         if is_chosen {
             // On the ground of the row, else one hardly sees it there.
-            search.background = Some(mix(theme.code.keyword, theme.selected, 0.22));
+            search.background = Some(mix(theme.terminal[YELLOW], theme.selected, 0.22));
         }
         for (from, to) in found {
             for look in &mut looks[*from..*to] {

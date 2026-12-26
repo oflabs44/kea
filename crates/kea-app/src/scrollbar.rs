@@ -6,8 +6,8 @@ use std::time::Duration;
 use rune::{Anim, Curve, Easing, El, Live, el, row, spacer};
 
 use crate::draw::rgb;
-use crate::editor::look::mix;
 use crate::theme::Theme;
+use kea_client::theme::mix;
 
 const WIDTH: f32 = 4.0;
 /// From the edge of the pane.

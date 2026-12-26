@@ -1,34 +1,15 @@
-//! The look of the app: a colour for each role, and the fonts of the settings. Nothing else in the app names a colour.
+//! The look of the app: the colours of a theme, and the fonts of the settings. Nothing else in the app names a colour.
+
+use std::ops::Deref;
 
 use kea_client::Settings;
 use kea_client::look::{CurrentLine, CursorStyle};
-use kea_term::{Colors, Rgb};
+use kea_client::theme::Colours;
+use kea_term::Colors;
 use rune::{Family, TextStyle};
 
 pub struct Theme {
-    /// Behind everything.
-    pub surface: Rgb,
-    /// Behind what one chose, or is about to press.
-    pub selected: Rgb,
-    /// The lines between the parts.
-    pub line: Rgb,
-    /// Behind what floats over the rest. It is not that of the text below, because nothing has a shadow.
-    pub floats: Rgb,
-    pub ink: Rgb,
-    /// Text that is not important now.
-    pub quiet: Rgb,
-    /// The line around the active pane, and the keys in the hints.
-    pub active: Rgb,
-    /// What an agent does. Nothing else of Kea has the first of them.
-    pub needs_you: Rgb,
-    pub done: Rgb,
-    pub failed: Rgb,
-    /// A cursor whose colour the program did not set.
-    pub cursor: Rgb,
-    /// The 16 colours that programs name: black, red, green, yellow, blue, magenta, cyan, white, and
-    /// the same brighter.
-    pub ansi: [Rgb; 16],
-    pub code: Code,
+    pub colours: Colours,
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
@@ -46,14 +27,12 @@ pub struct Theme {
     pub block: CursorStyle,
 }
 
-/// The colours of code that are not of the window. Its other ones are made from those of the window
-/// (`editor/look.rs`).
-pub struct Code {
-    pub keyword: Rgb,
-    pub function: Rgb,
-    pub kind: Rgb,
-    pub string: Rgb,
-    pub constant: Rgb,
+impl Deref for Theme {
+    type Target = Colours;
+
+    fn deref(&self) -> &Colours {
+        &self.colours
+    }
 }
 
 /// The fonts of the design come with the app (see `NOTICE.md`).
@@ -68,15 +47,10 @@ pub const FONTS: &[&[u8]] = &[
 const MONO: &str = "JetBrains Mono, JetBrainsMono Nerd Font Mono, JetBrainsMono NFM, \
     JetBrainsMono Nerd Font, JetBrainsMono NF, Symbols Nerd Font Mono";
 
-const fn hex(color: u32) -> Rgb {
-    let [_, r, g, b] = color.to_be_bytes();
-    [r, g, b]
-}
-
 #[cfg(test)]
 impl Default for Theme {
     fn default() -> Theme {
-        Theme::new(&Settings::default())
+        Theme::new(&Settings::default(), Colours::of_kea())
     }
 }
 
@@ -86,9 +60,7 @@ fn row(size: f64, line_height: f64) -> f32 {
 }
 
 impl Theme {
-    /// "Kea dark" of the design (`docs/design/app.css`). It has no blue and no magenta, and only one of
-    /// each other colour, so the rest of the 16 is made to go with them.
-    pub fn new(settings: &Settings) -> Theme {
+    pub fn new(settings: &Settings, colours: Colours) -> Theme {
         let family = Family::intern(&settings.ui_font.family);
         let ui = |more, weight| {
             let size = settings.ui_font.size + more;
@@ -106,30 +78,7 @@ impl Theme {
             style.lh(row(size, line_height))
         };
         Theme {
-            surface: hex(0x1b1f18),
-            selected: hex(0x33392c),
-            line: hex(0x393e33),
-            floats: hex(0x151812),
-            ink: hex(0xe8e9e0),
-            quiet: hex(0x9ca193),
-            active: hex(0xa1b473),
-            needs_you: hex(0xfd9149),
-            done: hex(0x9cc685),
-            failed: hex(0xf47b74),
-            cursor: hex(0xe8e9e0),
-            ansi: [
-                0x33392c, 0xf47b74, 0x9cc685, 0xd6c480, 0x7fafe2, 0xcf9ed1, 0x7cced2, 0xd1d2c9,
-                0x72776a, 0xff9e96, 0xb5e09e, 0xead793, 0x9dc9f7, 0xe6b9e8, 0x9de3e6, 0xf5f6f0,
-            ]
-            .map(hex),
-            // The design has no colour for numbers and other fixed values. It is the magenta of above.
-            code: Code {
-                keyword: hex(0xd6c480),
-                function: hex(0x7cced2),
-                kind: hex(0x98be84),
-                string: hex(0x98be84),
-                constant: hex(0xcf9ed1),
-            },
+            colours,
             font,
             strong: ui(0.0, 600.0),
             medium: ui(0.0, 500.0),
@@ -147,7 +96,7 @@ impl Theme {
     pub fn terminal(&self) -> Colors {
         let level = |n: usize| if n == 0 { 0 } else { 55 + n as u8 * 40 };
         let palette = std::array::from_fn(|n| match n {
-            0..16 => self.ansi[n],
+            0..16 => self.colours.terminal[n],
             16..232 => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6].map(level),
             _ => [8 + 10 * (n - 232) as u8; 3],
         });

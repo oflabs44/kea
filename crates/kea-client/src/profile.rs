@@ -52,6 +52,11 @@ impl Profile {
         self.of_the_person("keys.toml")
     }
 
+    /// The folder with the themes that the person has. It need not be there.
+    pub fn themes(&self) -> Result<PathBuf, String> {
+        self.of_the_person("themes")
+    }
+
     fn of_the_person(&self, name: &str) -> Result<PathBuf, String> {
         let folder = self.in_folder("XDG_CONFIG_HOME", ".config")?;
         Ok(folder.join(name))

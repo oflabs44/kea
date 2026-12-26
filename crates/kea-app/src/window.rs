@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use kea_client::look::Setting;
+use kea_client::theme::{self, Colours};
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
     ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId,
@@ -96,6 +98,7 @@ pub struct Window {
     home: Option<PathBuf>,
     shortcuts: Kept<Keys>,
     settings: Kept<Settings>,
+    colours: Kept<Colours>,
     changes: Changes,
     hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
@@ -126,8 +129,11 @@ pub struct Window {
 
 /// The files of the person, each time that one changed.
 struct Changes {
+    /// Whose files they are.
+    profile: Profile,
     keys: mpsc::Receiver<Read>,
-    settings: mpsc::Receiver<Result<Settings, String>>,
+    /// With the theme that they name.
+    settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
 }
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
@@ -289,10 +295,25 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let (read, keys) = shortcuts::follow(&profile, wake.clone())?;
     let shortcuts = Kept::new(read, shortcuts::start);
     let of = profile.clone();
-    let read = move |path: &Path| read_settings(path, &of);
-    let (read, settings) = follow::follow(profile.settings()?, read, wake.clone());
-    let changes = Changes { keys, settings };
+    let themes = profile.themes()?;
+    let mut name = Settings::default().theme;
+    let read = move |path: &Path| {
+        let settings = read_settings(path, &of);
+        // With wrong settings, the theme from before is still followed.
+        if let Ok(settings) = &settings {
+            name.clone_from(&settings.theme);
+        }
+        let (colours, files) = theme::read(&themes, &name);
+        ((settings, colours), files)
+    };
+    let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
+    let changes = Changes {
+        profile: profile.clone(),
+        keys,
+        settings,
+    };
     let settings = Kept::new(read, Settings::default);
+    let colours = Kept::new(colours, Colours::of_kea);
     if machine.is_some() {
         // Else a file that is wrong would look like one without this machine.
         kea_client::Machine::all(&profile)?;
@@ -311,7 +332,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
-        settings,
+        (settings, colours),
         changes,
     );
     #[cfg(not(feature = "timing"))]
@@ -363,10 +384,12 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.take_keys(read);
         is_new = true;
     }
-    while let Ok(read) = s.changes.settings.try_recv() {
-        s.take_settings(read);
+    while let Ok((settings, colours)) = s.changes.settings.try_recv() {
+        s.colours.take(colours);
+        s.take_settings(settings);
         is_new = true;
     }
+    is_new |= s.dress();
     for at in (0..s.machines.len()).map(At) {
         let server = {
             // `Receiver::has_changed` would miss the last words of a connection that ended.
@@ -761,7 +784,7 @@ impl Window {
         (machines, others): (Vec<Machine>, Others),
         shown: Shown,
         shortcuts: Kept<Keys>,
-        settings: Kept<Settings>,
+        (settings, colours): (Kept<Settings>, Kept<Colours>),
         changes: Changes,
     ) -> Window {
         Window {
@@ -769,7 +792,8 @@ impl Window {
             changes,
             machines,
             others,
-            theme: Theme::new(&settings.now),
+            theme: Theme::new(&settings.now, colours.now.clone()),
+            colours,
             shown,
             folded: Folded::default(),
             has_sidebar: settings.now.sidebar.show,
@@ -930,7 +954,8 @@ impl Window {
             let says: Vec<_> = wrong.into_iter().chain(missing).collect();
             (!says.is_empty()).then(|| says.join(" "))
         };
-        self.shortcuts.trouble("keys").or_else(settings)
+        let colours = || self.colours.trouble("colours");
+        (self.shortcuts.trouble("keys").or_else(settings)).or_else(colours)
     }
 
     /// Without the status bar, nothing else would say what is wrong with a file.
@@ -950,8 +975,52 @@ impl Window {
         if settings.sidebar.show != had_sidebar {
             self.has_sidebar = settings.sidebar.show;
         }
-        self.theme = Theme::new(settings);
-        self.running.iter_mut().for_each(Running::renew);
+        self.wear(self.theme.colours.clone());
+        self.resize();
+    }
+
+    /// The window has the theme that the person looks at in the panel, or else their own. `true`: it is another one.
+    fn dress(&mut self) -> bool {
+        let looks_at = match &self.hears {
+            Hears::Panel(panel) => panel.colours(),
+            Hears::Leader(_) => None,
+        };
+        let colours = looks_at.unwrap_or(&self.colours.now);
+        let is_new = *colours != self.theme.colours;
+        if is_new {
+            self.wear(colours.clone());
+        }
+        is_new
+    }
+
+    fn wear(&mut self, colours: Colours) {
+        self.theme = Theme::new(&self.settings.now, colours);
+        for running in &mut self.running {
+            running.renew(&self.theme);
+        }
+    }
+
+    /// Opens the panel with the themes. One that is wrong is not among them.
+    fn find_theme(&mut self, tx: &mut Tx) {
+        let folder = self.changes.profile.themes().unwrap_or_default();
+        let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
+        let all = theme::names(&folder).into_iter().filter_map(colours);
+        let all = all.map(|(colours, name)| (name, colours)).collect();
+        self.composed.clear();
+        let panel = Panel::themes(all, &self.settings.now.theme);
+        self.hears = Hears::Panel(Box::new(panel));
+        self.panel().inspect(|panel| panel.reveal(tx));
+    }
+
+    /// The person chose this theme. The other windows read it from the file.
+    fn set_theme(&mut self, name: String, colours: Colours) {
+        let setting = Setting::named("theme").expect("it is in the list of the settings");
+        self.colours.take(
+            Settings::set(&self.changes.profile, setting, &name).map(|()| {
+                self.settings.now.theme = name;
+                colours
+            }),
+        );
         self.resize();
     }
 
@@ -1162,6 +1231,7 @@ impl Window {
             | Action::Files
             | Action::Text
             | Action::Hidden
+            | Action::Theme
             | Action::OpenFolder),
         )) = did
         {
@@ -1170,6 +1240,10 @@ impl Window {
         if let Did::Chose(Choice::Folders(machine)) = did {
             return self.open_folder(machine, tx);
         }
+        let did = match did {
+            Did::Chose(Choice::Theme(name, colours)) => return self.set_theme(name, *colours),
+            did => did,
+        };
         let is_early = self.order.awaits_empty();
         let did = match self.order.take(did) {
             Taken::Now(did) => did,
@@ -1214,6 +1288,8 @@ impl Window {
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 // It changes only the panel.
                 Choice::Into(_) => {}
+                // It waits for nothing, so it is done above.
+                Choice::Theme(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
             },
@@ -1936,6 +2012,7 @@ impl Window {
                 }
                 None => {}
             },
+            Action::Theme => self.find_theme(tx),
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
@@ -2712,8 +2789,13 @@ pub mod tests {
                 (machines, Others::Open),
                 Shown::First,
                 Kept::new(Ok(shortcuts::start()), shortcuts::start),
-                Kept::new(Ok(Settings::default()), Settings::default),
+                (
+                    Kept::new(Ok(Settings::default()), Settings::default),
+                    Kept::new(Ok(Colours::of_kea()), Colours::of_kea),
+                ),
                 Changes {
+                    // Nobody has files for it.
+                    profile: Profile::choose(Some("no-such-window".into())).unwrap(),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
                 },
@@ -3139,6 +3221,38 @@ pub mod tests {
         // A pane that goes gives its space away, and the others hear of it.
         fake.shows(1, split(Axis::Row, [(6000, pane(1)), (4000, pane(2))]));
         assert_eq!(sizes(&mut fake)[1], fits(400.0, 660.0));
+    }
+
+    #[test]
+    fn the_window_has_the_theme_that_one_looks_at_in_the_panel_and_then_its_own_again() {
+        let mut fake = Fake::new(1, pane(1));
+        let own = Colours::of_kea();
+        let shows = |fake: &mut Fake| {
+            fake.frame();
+            fake.window.state.theme.colours.clone()
+        };
+        fake.window.update(|s, tx| s.act(Action::Theme, tx));
+        assert!(shows(&mut fake) == own);
+        fake.window.update(|s, tx| s.panel().unwrap().step(1, tx));
+        assert!(shows(&mut fake).is_light());
+        fake.window.state.close_panel();
+        assert!(shows(&mut fake) == own);
+
+        // One that was saved, and then a wrong one.
+        let new = Colours {
+            ink: [255; 3],
+            ..own
+        };
+        fake.window.state.colours.take(Ok(new.clone()));
+        assert!(shows(&mut fake) == new);
+        let wrong = Err("themes/a.toml, line 2".to_owned());
+        fake.window.state.colours.take(wrong);
+        assert!(shows(&mut fake) == new);
+        let says = fake.window.state.trouble().unwrap();
+        assert!(
+            says.contains("line 2. The colours from before still work"),
+            "{says}"
+        );
     }
 
     #[test]
