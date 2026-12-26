@@ -25,7 +25,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Begun;
-use crate::claude::Claude;
+use crate::claude::{self, Claude};
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
@@ -159,6 +159,7 @@ pub fn all() -> Registry {
         editor_mention,
     );
     servers::add(&mut all);
+    claude::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \

@@ -8,6 +8,8 @@ use kea_protocol::state::{
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
+use crate::label::Label;
+
 const FILE: &str = "file://";
 /// So many files without a known list are named.
 const NAMED: usize = 20;
@@ -23,7 +25,7 @@ pub fn path(uri: &str) -> Option<Text> {
 }
 
 /// `view` is asked for only when something is selected.
-pub fn shown(seen: Option<&Seen>, view: Option<EditorView>) -> Value {
+pub fn shown(seen: Option<&Seen>, view: Option<EditorView>, label: Label) -> Value {
     if let Some(EditorView {
         holds: Holds::File {
             file: Text::Utf8(file),
@@ -35,9 +37,9 @@ pub fn shown(seen: Option<&Seen>, view: Option<EditorView>) -> Value {
         return selection(&file, selected);
     }
     // Without a selection, Claude Code takes only the file from this. An empty one is none.
-    let file = match seen.map(|seen| &seen.file) {
-        Some(Text::Utf8(file)) => file,
-        Some(Text::Bytes(_)) | None => "",
+    let file = match (label, seen.map(|seen| &seen.file)) {
+        (Label::Claude, Some(Text::Utf8(file))) => file,
+        (Label::Plugin, _) | (Label::Claude, Some(Text::Bytes(_)) | None) => "",
     };
     let start = json!({ "line": 0, "character": 0 });
     json!({ "text": "", "filePath": file, "selection": { "start": start, "end": start, "isEmpty": true } })
