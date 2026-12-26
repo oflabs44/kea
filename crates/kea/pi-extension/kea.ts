@@ -110,6 +110,8 @@ export default function (pi: ExtensionAPI) {
 		const rests = async () => {
 			while (!ctx.isIdle()) await sleep(FIRST_WAIT, undefined, { signal });
 		};
+		// Now, because it can begin with a long run, and until then nobody could write to it.
+		await ask("message", "next", "--timeout", "0").catch(() => {});
 		/** It is in the conversation, and Kea can have missed that. */
 		let last: number | undefined;
 		for (let wait = FIRST_WAIT; !signal.aborted; ) {

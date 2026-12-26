@@ -19,7 +19,7 @@ use tokio::time::timeout;
 use crate::core::Core;
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
-use crate::registry::{Answer, Registry, fields};
+use crate::registry::{Answer, Registry, Time, fields};
 use crate::{file, sys};
 
 /// Beside `state.json`, and written in the same way.
@@ -270,6 +270,11 @@ fields! {
 
     struct Nothing {}
 
+    struct Wait {
+        /// How long to wait, or else a minute. With 0, the link only says that it is there
+        timeout: Option<Time>,
+    }
+
     struct Next {
         /// Its number. None: nothing came
         message: Option<u64>,
@@ -386,7 +391,7 @@ fn agent(core: &Core) -> Result<Link, Refusal> {
     }
 }
 
-async fn next(core: Arc<Core>, _: Nothing) -> Result<Answer<Next>, Refusal> {
+async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
     let link = agent(&core)?;
     let is_known = |saved: &Saved| saved.links.contains(&link);
     if !core.look(|model| is_known(&core.messages.read(model))) {
@@ -403,7 +408,8 @@ async fn next(core: Arc<Core>, _: Nothing) -> Result<Answer<Next>, Refusal> {
         let next = saved.waiting(link.pane).next()?;
         Some((next.id, said(next)))
     });
-    let came = timeout(ASKS_AGAIN, came).await.ok();
+    let most = args.timeout.map_or(ASKS_AGAIN, |Time(time)| time);
+    let came = timeout(most.min(ASKS_AGAIN), came).await.ok();
     let (message, text) = came.unzip();
     Ok(Next { message, text }.into())
 }

@@ -60,6 +60,8 @@ async function messages($: EngineInterface) {
   if (kea === undefined) return
   const wanted = await $.process.run([kea, 'settings', 'get', 'claude.link'], { timeoutMs: 2_000 })
   if (wanted.stdout.trim() !== 'true') return
+  // Now, because it can begin with a long turn, and until then nobody could write to it.
+  await $.process.run([kea, 'message', 'next', '--timeout', '0'], { timeoutMs: 10_000 })
   /** It is in the conversation, and Kea can have missed that. */
   let last: number | undefined
   let wait = FIRST_WAIT
