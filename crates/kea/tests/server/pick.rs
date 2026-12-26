@@ -18,7 +18,7 @@ use crate::editor::{Editors, SETUP, setup_folder};
 use crate::eventually;
 use crate::turns::on_each;
 
-fn write(folder: &Path, files: &[(&str, &str)]) {
+pub fn write(folder: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let file = folder.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -27,7 +27,7 @@ fn write(folder: &Path, files: &[(&str, &str)]) {
 }
 
 /// A home with the project 1, `shop`, and its files.
-fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
+pub fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
     let home = Home::new();
     let folder = home.path.join("shop");
     fs::create_dir(&folder).unwrap();
@@ -35,7 +35,7 @@ fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
     (home, folder)
 }
 
-fn pick(home: &Home, args: &[&str]) -> Value {
+pub fn pick(home: &Home, args: &[&str]) -> Value {
     let out = home.kea(&[&["pick"], args, &["--json"]].concat());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{args:?}: {error}");
@@ -611,7 +611,7 @@ fn a_file_of_a_gigabyte_holds_nothing_up() {
 
 // ---- As a window ----
 
-fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
+pub fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
     client.ask(&Ask::OpenPick {
         source,
         project: Some(ProjectId(1)),
@@ -619,7 +619,7 @@ fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
     })
 }
 
-fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
+pub fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
     let query = Query {
         number,
         text: text.to_owned(),
@@ -630,7 +630,7 @@ fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
 }
 
 /// The next rows, and it checks that none is of an older query than one before.
-fn picked(client: &mut Client) -> Picked {
+pub fn picked(client: &mut Client) -> Picked {
     match client.next() {
         Some(FromServer::Event(Event::Picked(picked))) => picked,
         other => panic!("no rows: {other:?}"),

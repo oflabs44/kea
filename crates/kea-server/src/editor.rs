@@ -96,16 +96,7 @@ const MOST_PAUSE: Duration = Duration::from_millis(500);
 /// `folder`: some tools choose the version by the folder.
 pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
     let needed = format!("Kea needs Neovim {}.{} or newer", OLDEST.0, OLDEST.1);
-    let variable = |name: &str| {
-        let mut all = env.0.iter().rev();
-        let found = all.find(|(key, _)| matches!(key, Text::Utf8(key) if key == name));
-        found.map(|(_, value)| OsString::from(value.clone()))
-    };
-    let path = variable("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
-        .map(|folder| folder.join("nvim"))
-        .find(|file| is_program(file));
-    let Some(found) = found else {
+    let Some(found) = on_path(env, "nvim") else {
         let why = format!("there is no 'nvim' on the PATH of your login shell. {needed}");
         return refuse(Reason::Command, why);
     };
@@ -139,6 +130,15 @@ pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
             refuse(Reason::Command, why)
         }
     }
+}
+
+/// The program with this name on the PATH of an environment.
+pub fn on_path(env: &Environment, name: &str) -> Option<PathBuf> {
+    let mut all = env.0.iter().rev();
+    let path = all.find(|(key, _)| matches!(key, Text::Utf8(key) if key == "PATH"));
+    let path = OsString::from(path?.1.clone());
+    let mut files = std::env::split_paths(&path).map(|folder| folder.join(name));
+    files.find(|file| is_program(file))
 }
 
 fn is_program(file: &Path) -> bool {

@@ -1,17 +1,19 @@
-//! Rows for the picker that are in no list of files: Neovim has them.
+//! Rows for the picker that are in no list of files: Neovim and its language servers have them, or Git.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kea_nvim::Value;
 use kea_protocol::client::PickRow;
-use kea_protocol::state::PaneId;
+use kea_protocol::state::{Diagnostic, PaneId, ProjectId, Severity, WorkerId};
 use kea_protocol::text::Text;
 
-use super::{Listing, harmless};
+use super::{Listing, changed, harmless};
 use crate::commands;
 use crate::core::Core;
 use crate::editor::{file, makes_no_sense, text};
-use crate::model::{PaneRef, Refusal};
+use crate::model::{PaneRef, ProjectRef, Refusal};
+use crate::servers;
 
 /// The most rows that somebody is asked for.
 const MOST: u64 = 20_000;
@@ -20,13 +22,18 @@ const LONGEST: usize = 300;
 
 /// Who has the rows.
 pub struct Given {
-    pub core: Arc<Core>,
+    core: Arc<Core>,
     /// The folders of the project: a name begins after them.
-    pub folders: Vec<Text>,
-    pub what: What,
+    folders: Vec<Text>,
+    /// Of the project: its editors are asked.
+    worker: Option<WorkerId>,
+    what: What,
 }
 
 pub enum What {
+    Diagnostics,
+    /// By Git.
+    Changed,
     /// The quickfix or location list of the editor in a pane.
     List(PaneId),
 }
@@ -40,16 +47,38 @@ pub struct Loaded {
 }
 
 impl Given {
+    pub fn new(core: Arc<Core>, what: What, project: ProjectId) -> Result<Given, Refusal> {
+        let (folders, worker) = core.look(|model| {
+            let project = &model.projects[model.position(&ProjectRef::Id(project))?];
+            Ok::<_, Refusal>((project.folders.clone(), project.worker.clone()))
+        })?;
+        Ok(Given {
+            core,
+            folders,
+            worker,
+            what,
+        })
+    }
+
     /// Whether another text needs other rows.
     pub fn asks_each(&self) -> bool {
         match self.what {
-            What::List(_) => false,
+            What::Diagnostics | What::Changed | What::List(_) => false,
         }
     }
 
     /// Asks for the rows, and gives them once or more. The last ones are not [`Listing::Runs`].
     pub async fn rows(self: Arc<Self>, _text: String, gives: impl Fn(Loaded, Listing) + Send) {
         let rows = match self.what {
+            What::Diagnostics => match self.diagnostics(true).await {
+                // The servers can still say more.
+                Ok((loaded, Listing::Runs)) => {
+                    gives(loaded, Listing::Runs);
+                    self.diagnostics(false).await
+                }
+                known => known,
+            },
+            What::Changed => self.changed().await,
             What::List(pane) => self.list(pane).await,
         };
         match rows {
@@ -79,6 +108,44 @@ impl Given {
             .min_by_key(|name| name.as_os_str().len())
             .unwrap_or(&file);
         harmless(&name.to_string_lossy())
+    }
+
+    async fn diagnostics(&self, is_now: bool) -> Result<(Loaded, Listing), Refusal> {
+        let (known, says) = servers::known(&self.core, self.worker.clone(), is_now).await?;
+        let listing = match known.cut {
+            _ if is_now && says.is_some() && !known.files.is_empty() => Listing::Runs,
+            true => Listing::Cut,
+            false => Listing::Done,
+        };
+        let row = |one: Diagnostic| PickRow {
+            text: one_line(&one.text),
+            detail: Some(self.name(&one.file)),
+            file: Some(one.file),
+            line: Some(one.start.line),
+            column: Some(one.start.column),
+            kind: Some(severity(one.severity).to_owned()),
+            ..PickRow::default()
+        };
+        let rows = known.list.into_iter().map(row).collect();
+        Ok((Loaded { rows, says }, listing))
+    }
+
+    async fn changed(&self) -> Result<(Loaded, Listing), Refusal> {
+        let (env, _) = self.core.login.get().await;
+        let folders: Vec<_> = self.folders.iter().map(super::path).collect();
+        let found = changed::of(&env, &folders).await?;
+        let row = |(file, kind): (PathBuf, &'static str)| {
+            let file = Text::from(file.into_os_string());
+            PickRow {
+                text: self.name(&file),
+                // One that is gone cannot open.
+                file: (kind != "deleted").then_some(file),
+                kind: Some(kind.to_owned()),
+                ..PickRow::default()
+            }
+        };
+        let rows = found.into_iter().map(row).collect();
+        Ok((Loaded { rows, says: None }, Listing::Done))
     }
 
     async fn list(&self, pane: PaneId) -> Result<(Loaded, Listing), Refusal> {
@@ -124,16 +191,25 @@ impl Given {
                 .to_ascii_lowercase()
                 .as_str()
             {
-                "e" => Some("error".to_owned()),
-                "w" => Some("warning".to_owned()),
-                "i" => Some("info".to_owned()),
-                "n" => Some("hint".to_owned()),
+                "e" => Some(severity(Severity::Error).to_owned()),
+                "w" => Some(severity(Severity::Warning).to_owned()),
+                "i" => Some(severity(Severity::Info).to_owned()),
+                "n" => Some(severity(Severity::Hint).to_owned()),
                 _ => None,
             },
             row: Some(number),
             recommended: number == at,
             ..PickRow::default()
         })
+    }
+}
+
+fn severity(of: Severity) -> &'static str {
+    match of {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Info => "info",
+        Severity::Hint => "hint",
     }
 }
 

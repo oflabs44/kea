@@ -1,13 +1,19 @@
 //! The rows of the picker that Neovim, its language servers, and Git have.
 
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kea_client::Wish;
+use kea_protocol::client::{PickSource, PickState};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use crate::editor::Editors;
 use crate::knows::editors;
+use crate::pick::{open as open_pick, pick, picked, query, shop, write};
 use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
 use crate::turns::on_each;
@@ -15,7 +21,7 @@ use crate::turns::on_each;
 impl Editors {
     #[track_caller]
     fn picks(&self, words: &[&str]) -> Value {
-        self.home.call(&[&["pick"], words].concat())
+        pick(&self.home, words)
     }
 
     /// The file, the line, and the column of the cursor.
@@ -125,4 +131,122 @@ fn a_list_of_neovim_opens_in_the_picker_and_goes_on_from_there() {
             editors.until_at(&pane, "a.pull", 2, 4).await;
         });
     });
+}
+
+#[test]
+fn an_empty_list_of_errors_says_when_nobody_looked() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let unknown = editors.picks(&["diagnostics", &editors.first]);
+        let says = unknown["says"].as_str().unwrap();
+        assert!(says.starts_with("No editor has a file"), "{says}");
+        editors.file("a.pull", "good\nü漢 bad\n");
+        editors.edit("shop/a.pull", &[]);
+        let known = editors.picks(&["diagnostics", &editors.first]);
+        assert_eq!(known["says"], Value::Null, "{known:#}");
+        let row = &known["rows"][0];
+        let place = ["kind", "detail", "line", "column", "text"].map(|field| row[field].clone());
+        assert_eq!(
+            json!(place),
+            json!(["error", "a.pull", 2, 4, "this is bad"])
+        );
+        // One that nobody checks, and one that never answers.
+        editors.edit("shop/a.txt", &[]);
+        let known = editors.picks(&["diagnostics", &editors.first]);
+        assert_eq!(
+            known["says"],
+            "Not known for a.txt: no language server runs for it."
+        );
+        assert_eq!(known["total"], 1);
+        // The window has the errors that are there at once, and does not wait for the other server.
+        editors.file("a.mute", "bad\n");
+        editors.edit("shop/a.mute", &[]);
+        let mut client = editors.server.as_ref().unwrap().client();
+        open_pick(&mut client, PickSource::Diagnostics).unwrap();
+        query(&mut client, 1, "", 0, 50);
+        let first = (0..20)
+            .map(|_| picked(&mut client))
+            .find(|picked| picked.total > 0)
+            .unwrap();
+        assert_eq!(first.state, PickState::Runs);
+        assert!(first.says.unwrap().starts_with("Not known for a.mute"));
+    });
+}
+
+fn git(folder: &Path, words: &[&str]) {
+    let mut git = Command::new("git");
+    git.args(["-c", "user.name=a", "-c", "user.email=a@example.org"])
+        .args(words);
+    git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .current_dir(folder);
+    let out = git.output().unwrap();
+    assert!(out.status.success(), "{words:?}: {out:?}");
+}
+
+#[test]
+fn git_says_what_changed_and_starts_no_program_of_the_repository() {
+    let (home, folder) = shop(&[
+        ("kept", "a"),
+        ("gone", "a"),
+        ("sub/a b", "a"),
+        ("lib/x", "a"),
+    ]);
+    let _server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    let refused = pick(&home, &["changed", "--project", "shop"]);
+    assert_eq!(refused["says"], "This project is in no Git repository.");
+    git(&folder, &["init", "-q"]);
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-qm", "a"]);
+    let evil = home.path.join("evil");
+    fs::write(
+        &evil,
+        format!("#!/bin/sh\ntouch {}/ran\ncat\n", home.path.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&evil, Permissions::from_mode(0o755)).unwrap();
+    let evil = evil.to_str().unwrap();
+    for name in ["core.fsmonitor", "filter.a=b.clean", "filter.a=b.process"] {
+        git(&folder, &["config", name, evil]);
+    }
+    git(&folder, &["config", "filter.a=b.required", "true"]);
+    write(
+        &folder,
+        &[
+            (".gitattributes", "* filter=a=b\n"),
+            ("sub/a b", "b"),
+            ("new\nline\u{1b}", "b"),
+        ],
+    );
+    // The same size and another time: Git has to read it again.
+    fs::write(folder.join("lib/x"), "b").unwrap();
+    fs::remove_file(folder.join("gone")).unwrap();
+    let found = pick(&home, &["changed", "--project", "shop"]);
+    let kinds = |row: &Value| {
+        format!(
+            "{} {}",
+            row["kind"].as_str().unwrap(),
+            row["text"].as_str().unwrap()
+        )
+    };
+    let rows: Vec<_> = found["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(kinds)
+        .collect();
+    let wanted = [
+        "new .gitattributes",
+        "deleted gone",
+        "changed lib/x",
+        "new new\u{fffd}line\u{fffd}",
+        "changed sub/a b",
+    ];
+    assert_eq!(rows, wanted, "{found:#}");
+    assert_eq!(
+        found["rows"][3]["file"],
+        json!(folder.join("new\nline\u{1b}"))
+    );
+    assert_eq!(found["rows"][1]["file"], Value::Null);
+    assert!(!home.path.join("ran").exists());
 }

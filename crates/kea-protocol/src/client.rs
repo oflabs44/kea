@@ -88,6 +88,11 @@ pub enum PickSource {
     Text,
     /// The rows that a program gave with its question.
     Question(QuestionId),
+    /// The errors and warnings of the files that the editors of a project have open, and what the language servers told
+    /// of others.
+    Diagnostics,
+    /// The files that differ from the last commit of Git.
+    Changed,
     /// The quickfix list of the editor in this pane, or its location list when it showed that one last.
     List(PaneId),
     /// From a newer client.
@@ -517,7 +522,8 @@ pub struct PickRow {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<u64>,
-    /// What it is: `error`, `warning`, `info`, or `hint`.
+    /// What it is: `error`, `warning`, `info`, or `hint`; `new`, `changed`, `deleted`, or `conflict`; or the kind of a
+    /// symbol, such as `Function`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     // The rest is only in the rows that a program gives with a question, and in the lists of Neovim.

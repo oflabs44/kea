@@ -1449,6 +1449,9 @@ impl Window {
             action @ (Action::Find
             | Action::Files
             | Action::Text
+            | Action::Diagnostics
+            | Action::Changed
+            | Action::List
             | Action::Hidden
             | Action::Theme
             | Action::OpenFolder),
@@ -2471,6 +2474,13 @@ impl Window {
             Action::Find => self.find(Lists::Everything),
             Action::Files => self.search(PickSource::Files, tx),
             Action::Text => self.search(PickSource::Text, tx),
+            Action::Diagnostics => self.search(PickSource::Diagnostics, tx),
+            Action::Changed => self.search(PickSource::Changed, tx),
+            Action::List => {
+                if let Some(pane) = self.focus() {
+                    self.search(PickSource::List(pane.id), tx);
+                }
+            }
             Action::Hidden => {
                 if let Some((project, _)) = self.project() {
                     self.find(Lists::Hidden(project.machine.on(project.id.id)));

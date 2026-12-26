@@ -10,7 +10,7 @@ use kea_nvim::Value;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     AskedServer, CheckedBy, CheckedFile, Diagnosis, Diagnostic, Disk, Doubt, FoundPlace, Places,
-    Reply, Severity, Symbol, Truth,
+    Reply, Severity, Symbol, Truth, WorkerId,
 };
 use kea_protocol::text::Text;
 use tokio::task::JoinSet;
@@ -20,6 +20,7 @@ use crate::commands::{names_of, not_open};
 use crate::core::Core;
 use crate::editor::{self, Editor, file, makes_no_sense, spot, text};
 use crate::model::{PaneRef, Refusal, refuse};
+use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 
 /// How long an agent waits when it does not say it.
@@ -30,6 +31,8 @@ const LOOK: (Duration, Duration) = (Duration::from_millis(20), Duration::from_mi
 const ROWS: u64 = 100;
 /// So many of the longest have room in one message.
 const MOST_ROWS: u64 = 1000;
+/// Of a picker, which can look for letters in them.
+const MOST_PICKED: u64 = 5000;
 
 pub fn add(all: &mut Registry) {
     all.add_wait(
@@ -110,17 +113,24 @@ struct Question {
 
 impl Question {
     fn new(timeout: Option<Time>, limit: Option<u64>) -> Result<Question, Refusal> {
-        static LAST: AtomicU64 = AtomicU64::new(0);
         let rows = limit.unwrap_or(ROWS);
         if !(1..=MOST_ROWS).contains(&rows) {
             let why = format!("`limit` is a number from 1 to {MOST_ROWS}");
             return refuse(Reason::InvalidParams, why);
         }
-        Ok(Question {
-            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
-            until: Instant::now() + timeout.map_or(WAIT, |Time(time)| time),
+        Ok(Question::with(
+            timeout.map_or(WAIT, |Time(time)| time),
             rows,
-        })
+        ))
+    }
+
+    fn with(wait: Duration, rows: u64) -> Question {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Question {
+            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
+            until: Instant::now() + wait,
+            rows,
+        }
     }
 
     /// Asks one Neovim again and again until nothing can change any more, or the time is over. `None`: it does not
@@ -165,15 +175,75 @@ fn paths(names: &[Text]) -> Value {
 // ---- Diagnostics ----
 
 async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagnosed>, Refusal> {
-    let question = Arc::new(Question::new(args.timeout, args.limit)?);
+    let question = Question::new(args.timeout, args.limit)?;
+    let worker = core.look(|model| {
+        let pane = model.resolve(&args.pane)?;
+        Ok::<_, Refusal>(model.look(pane)?.1.cloned())
+    });
+    // A file can be of any project.
+    let worker = if args.file.is_some() { None } else { worker? };
+    diagnose(&core, worker, args.file, question).await
+}
+
+/// For a picker: what is known now, or once nothing can change any more. The second one says for the person what is not
+/// known.
+pub async fn known(
+    core: &Core,
+    worker: Option<WorkerId>,
+    is_now: bool,
+) -> Result<(Diagnosis, Option<String>), Refusal> {
+    let wait = if is_now { Duration::ZERO } else { WAIT };
+    let question = Question::with(wait, MOST_PICKED);
+    let diagnosis = diagnose(core, worker, None, question)
+        .await?
+        .result
+        .diagnosis;
+    let is_open = |file: &&CheckedFile| file.truth != doubt(Doubt::NotOpen);
+    let open = diagnosis.files.iter().filter(is_open);
+    let (sure, unsure): (Vec<_>, Vec<_>) =
+        open.partition(|file| matches!(file.truth, Truth::Fresh | Truth::Settled));
+    let says = match (&sure[..], &unsure[..]) {
+        ([], []) => Some(
+            "No editor has a file of this project open, so nobody looked for errors.".to_owned(),
+        ),
+        (_, []) => None,
+        (_, [first, rest @ ..]) => {
+            let name = path_of(&first.file);
+            let name = harmless(&name.file_name().unwrap_or_default().to_string_lossy());
+            let more = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" and {} more", rest.len())
+            };
+            let why = match first.truth {
+                Truth::NotKnown { why } => why,
+                Truth::Fresh | Truth::Settled => Doubt::Busy,
+            };
+            let why = match why {
+                Doubt::NoServer => "no language server runs for it",
+                Doubt::Starting => "its language server still starts",
+                Doubt::Working | Doubt::Busy => "its language server is still busy",
+                Doubt::Failed | Doubt::Ended => "its language server failed",
+                _ => "its language server said nothing",
+            };
+            Some(format!("Not known for {name}{more}: {why}."))
+        }
+    };
+    Ok((diagnosis, says))
+}
+
+/// `worker`: whose editors to ask, when `named` is no file.
+async fn diagnose(
+    core: &Core,
+    worker: Option<WorkerId>,
+    named: Option<Text>,
+    question: Question,
+) -> Result<Answer<Diagnosed>, Refusal> {
+    let question = Arc::new(question);
     let mut editors = core.editors();
-    let names = match &args.file {
+    let names = match &named {
         Some(file) => paths(&names_of(file.clone()).await),
         None => {
-            let worker = core.look(|model| {
-                let pane = model.resolve(&args.pane)?;
-                Ok::<_, Refusal>(model.look(pane)?.1.cloned())
-            })?;
             editors.retain(|editor| worker.as_ref().is_some_and(|worker| editor.is_of(worker)));
             Value::Nil
         }
@@ -199,7 +269,7 @@ async fn diagnostics(core: Arc<Core>, args: Diagnostics) -> Result<Answer<Diagno
         }
     }
     let is_open = |file: &CheckedFile| !matches!(file.truth, Truth::NotKnown { why } if why == Doubt::NotOpen);
-    if let Some(file) = args.file {
+    if let Some(file) = named {
         // Another Neovim can have it open.
         if files.iter().any(is_open) {
             files.retain(is_open);

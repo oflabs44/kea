@@ -27,6 +27,10 @@ pub enum Action {
     Files,
     /// Opens the panel with the lines in them that have a text.
     Text,
+    /// The same with the errors and warnings, with the files that Git says changed, and with the list of Neovim.
+    Diagnostics,
+    Changed,
+    List,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
     /// Goes to the next agent that waits for the person.
@@ -114,6 +118,13 @@ pub const COMMANDS: &[Command] = &[
     command("panel.open", "Find anything", Action::Find),
     command("pick.files", "Find a file", Action::Files),
     command("pick.text", "Find text in all files", Action::Text),
+    command(
+        "pick.diagnostics",
+        "Errors and warnings",
+        Action::Diagnostics,
+    ),
+    command("pick.changed", "Changed files", Action::Changed),
+    command("pick.list", "The quickfix or location list", Action::List),
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),

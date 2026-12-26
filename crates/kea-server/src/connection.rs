@@ -611,16 +611,11 @@ impl Connection {
     }
 
     fn given(&self, what: What, project: Option<ProjectId>) -> Result<pick::Source, Refusal> {
-        let folders = self.core.look(|model| match project {
-            Some(project) => model.folders(&ProjectRef::Id(project)),
-            None => Ok(Vec::new()),
-        })?;
-        let core = self.core.clone();
-        Ok(pick::Source::Given(Arc::new(Given {
-            core,
-            folders,
-            what,
-        })))
+        let Some(project) = project else {
+            return Err(Refusal::new(Reason::InvalidParams, "`project` is missing"));
+        };
+        let given = Given::new(self.core.clone(), what, project)?;
+        Ok(pick::Source::Given(Arc::new(given)))
     }
 
     fn open_pick(
@@ -637,6 +632,8 @@ impl Connection {
             PickSource::Question(id) => {
                 pick::Source::Question(self.core.look(|model| model.asks(id))?)
             }
+            PickSource::Diagnostics => self.given(What::Diagnostics, project)?,
+            PickSource::Changed => self.given(What::Changed, project)?,
             PickSource::List(pane) => self.given(What::List(pane), project)?,
             PickSource::Unknown => {
                 let why = "this server has no such source";

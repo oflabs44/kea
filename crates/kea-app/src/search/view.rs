@@ -137,6 +137,12 @@ impl Search {
             Far::Done | Far::Cut if is_empty => {
                 let has_text = self.of.as_ref().is_some_and(|text| !text.trim().is_empty());
                 match (self.source, has_text) {
+                    (PickSource::Diagnostics, true) => "No error or warning has these letters.",
+                    (PickSource::Diagnostics, false) => {
+                        "No errors and no warnings in the open files."
+                    }
+                    (PickSource::Changed, true) => "No changed file has this name.",
+                    (PickSource::Changed, false) => "Nothing changed since the last commit.",
                     (PickSource::List(_), true) => "Nothing in the list has these letters.",
                     (PickSource::List(_), false) => "The list is empty.",
                     (PickSource::Text, true) => "No file has this text.",
@@ -407,8 +413,11 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
         .key(format!("found-{at}"))
         .role("option")
         .label(format!(
-            "{}, {place}",
-            if row.line.is_some() { &row.text } else { name }
+            "{}, {place}{}",
+            if row.line.is_some() { &row.text } else { name },
+            row.kind
+                .as_ref()
+                .map_or(String::new(), |kind| format!(", {kind}"))
         ))
         .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(opens.clone(), tx));
     let shown = match row.kind.as_deref().and_then(|kind| mark(kind, theme)) {
@@ -428,6 +437,12 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
             .child(says.grow(1.0).min_w(0.0).truncate())
             .child(quiet(place));
     }
+    let letter = row.kind.as_deref().and_then(|kind| letter(kind, theme));
+    let letter = letter.map(|(letter, color)| text(letter).font(theme.mono).color(rgb(color)));
+    let room = room
+        - letter
+            .as_ref()
+            .map_or(0.0, |_| GAP + advance("M", theme.mono).ceil());
     // The marks count from the start of the folder.
     let before = row.text.chars().count() - name.chars().count();
     let marks = row
@@ -455,6 +470,8 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
     whole
         .child(shown.color(rgb(theme.ink)).max_w(room).truncate())
         .child(folder.nowrap())
+        .child(el().grow(1.0).min_w(0.0))
+        .children(letter)
 }
 
 /// How bad it is, as beside a line in the editor.
@@ -468,6 +485,19 @@ fn mark(kind: &str, theme: &Theme) -> Option<(Mark, Rgb)> {
     };
     let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
     Some((mark, color))
+}
+
+/// What Git says of a file, in the colour of a changed line in the editor.
+fn letter(kind: &str, theme: &Theme) -> Option<(&'static str, Rgb)> {
+    let (letter, group) = match kind {
+        "new" => ("A", "Added"),
+        "changed" => ("M", "Changed"),
+        "deleted" => ("D", "Removed"),
+        "conflict" => ("U", "DiagnosticError"),
+        _ => return None,
+    };
+    let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
+    Some((letter, color))
 }
 
 /// The letters that matched, in this colour. `marks`: in characters.

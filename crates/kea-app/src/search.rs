@@ -207,6 +207,8 @@ impl Search {
         let asks = match source {
             PickSource::Text => format!("Find text in the files of {place}"),
             PickSource::Files | PickSource::Unknown => format!("Find a file in {place}"),
+            PickSource::Diagnostics => format!("Find an error or a warning in {place}"),
+            PickSource::Changed => format!("Find a changed file in {place}"),
             PickSource::List(_) => format!("Find in the list of the editor in {place}"),
             PickSource::Question(_) => String::new(),
         };

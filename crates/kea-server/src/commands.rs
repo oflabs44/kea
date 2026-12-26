@@ -186,6 +186,17 @@ pub fn all() -> Registry {
         pick_text,
     );
     all.add_wait(
+        "pick.diagnostics",
+        "Show the errors and warnings of a project, the worst first, for the files that its editors have open. It waits \
+         for the language servers. `says` is there when they did not look at all of these files",
+        pick_diagnostics,
+    );
+    all.add_wait(
+        "pick.changed",
+        "Show the files of a project that differ from the last commit of Git",
+        pick_changed,
+    );
+    all.add_wait(
         "pick.list",
         "Show the quickfix list of an editor, or its location list when it showed that one last",
         pick_list,
@@ -812,8 +823,10 @@ fields! {
     struct KnownIn {
         /// Only those with these letters
         query: Option<String>,
-        /// A pane of the project. The rows are of the editor there that had the keys last
-        pane: PaneRef,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
         /// The most rows, up to 1000. Without it: 50
         limit: Option<u64>,
     }
@@ -1480,28 +1493,39 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
     pick(&core, pick::Source::Text, args).await
 }
 
+async fn pick_diagnostics(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Diagnostics)).await
+}
+
+async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Changed)).await
+}
+
 async fn pick_list(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
-    let seen = core.look(|model| Ok::<_, Refusal>(model.seen_from(model.resolve(&args.pane)?)))?;
-    let Some(seen) = seen else {
-        return refuse(Reason::NoEditor, "this project has no editor with a file");
-    };
-    let what = What::List(seen.pane);
-    known(&core, what, args).await
+    let list = |model: &Model, project| Ok(What::List(model.seen_in(project)?.pane));
+    known(&core, args, list).await
 }
 
 /// The rows that Neovim or Git has.
-async fn known(core: &Arc<Core>, what: What, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
-    let folders = core.look(|model| model.folders_of(model.resolve(&args.pane)?))?;
-    let given = Given {
-        core: core.clone(),
-        folders,
-        what,
-    };
+async fn known(
+    core: &Arc<Core>,
+    args: KnownIn,
+    what: impl FnOnce(&Model, usize) -> Result<What, Refusal>,
+) -> Result<Answer<PickedRows>, Refusal> {
+    let (project, what) = core.look(|model| {
+        let project = match (&args.project, &args.pane) {
+            (Some(project), None) => model.position(project)?,
+            (None, Some(pane)) => model.project_with(model.resolve(pane)?)?,
+            _ => return refuse(Reason::InvalidParams, "give one of `project` and `pane`"),
+        };
+        Ok((model.projects[project].id, what(model, project)?))
+    })?;
+    let given = Given::new(core.clone(), what, project)?;
     let args = PickIn {
         query: args.query.unwrap_or_default(),
-        project: None,
+        project: Some(ProjectRef::Id(project)),
         folder: None,
-        pane: Some(args.pane),
+        pane: None,
         all: None,
         limit: args.limit,
     };
