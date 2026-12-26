@@ -366,6 +366,11 @@ fn a_row_of_a_list_that_changed_goes_where_the_row_said() {
             .call(&[&["edit", &pane, file][..], &to].concat());
         assert_eq!(editors.stands(&pane), ("a.txt".to_owned(), 3, 1));
         assert_eq!(editors.lua(&pane, "vim.fn.getqflist({ idx = 0 }).idx"), "1");
+        // One that names only a file. A window needs a line, or it takes the text for the name.
+        let only = "vim.fn.setqflist({ { filename = 'only.txt', text = 'M', valid = 1 } })";
+        editors.lua(&pane, only);
+        let list = editors.picks(&["list", &pane]);
+        assert_eq!(all(&list, "line"), [1], "{list:#}");
     });
 }
 

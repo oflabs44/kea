@@ -233,7 +233,9 @@ impl Given {
         };
         // Such as a line that a compiler printed between two errors.
         let name = file(name).filter(|name| *name != Text::Utf8(String::new()));
-        let line = line.as_u64().filter(|line| *line > 0 && name.is_some());
+        // Some lists name only files.
+        let line = line.as_u64().filter(|_| name.is_some());
+        let line = line.map(|line| line.max(1));
         let kind = match kind.as_str().unwrap_or_default() {
             "e" | "E" => Some(Severity::Error),
             "w" | "W" => Some(Severity::Warning),
