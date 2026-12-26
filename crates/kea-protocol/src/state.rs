@@ -108,6 +108,9 @@ pub struct Notification {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// `notify show` gives them. They are too long for each change of the state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_details: bool,
     pub level: Level,
     pub from: Sender,
     /// That of its pane.

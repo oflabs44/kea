@@ -812,6 +812,12 @@ fn read<'a>(
         }
         if command.name == "notify.send"
             && let Parsed::Args(args) = &mut parsed
+            && let Some(details) = args.get_mut("details").filter(|details| *details == "-")
+        {
+            *details = json!(piped("details", 1 << 20)?);
+        }
+        if command.name == "notify.send"
+            && let Parsed::Args(args) = &mut parsed
             && let Some(Value::Array(actions)) = args.get_mut("action")
         {
             for action in actions {

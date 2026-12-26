@@ -2,6 +2,7 @@
 //! A change counts at once, and its file comes after it, so that a slow or full disk holds nothing up.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -18,8 +19,8 @@ use tokio::time::timeout;
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{Model, Refusal, refuse};
-use crate::pick::harmless;
-use crate::registry::{Answer, Registry, choices, fields};
+use crate::pick::{harmless, turns_or_hides};
+use crate::registry::{Answer, Lines, Registry, choices, fields};
 
 /// Beside `state.json`.
 pub const NAME: &str = "notifications.json";
@@ -32,6 +33,8 @@ const MOST_ACTIONS: usize = 3;
 /// In characters. With them, the whole list fits into one message beside the largest state.
 const LONGEST_TITLE: usize = 100;
 const LONGEST_TEXT: usize = 1000;
+/// In bytes.
+const LONGEST_DETAILS: usize = 16 << 10;
 const LONGEST_LABEL: usize = 30;
 const LONGEST_COMMAND: usize = 300;
 /// So long a sender waits for the disk.
@@ -45,6 +48,8 @@ pub struct Notifications {
     next: u64,
     /// The oldest first.
     pub list: Vec<Notification>,
+    /// Of those that have some, by their numbers.
+    details: BTreeMap<u64, Arc<str>>,
 }
 
 impl Default for Notifications {
@@ -54,6 +59,7 @@ impl Default for Notifications {
             revision: 0,
             next: 1,
             list: Vec::new(),
+            details: BTreeMap::new(),
         }
     }
 }
@@ -122,7 +128,7 @@ fn is_same(one: &Sender, other: &Sender) -> bool {
 
 impl Notifications {
     /// `new`: its number and how often it came do not count yet.
-    fn add(&mut self, mut new: Notification) -> u64 {
+    fn add(&mut self, mut new: Notification, details: Option<Arc<str>>) -> u64 {
         let is_old = |old: &Notification| {
             new.key.is_some() && old.key == new.key && is_same(&old.from, &new.from)
         };
@@ -146,7 +152,13 @@ impl Notifications {
         } else if self.list.len() >= MOST {
             self.forget(|_| true);
         }
+        new.has_details = details.is_some();
         self.list.push(new);
+        self.details.remove(&id);
+        self.details.extend(details.map(|details| (id, details)));
+        let list = &self.list;
+        self.details
+            .retain(|id, _| list.iter().any(|one| one.id == *id));
         self.revision += 1;
         id
     }
@@ -196,6 +208,7 @@ pub fn add(all: &mut Registry) {
         "Show the last notifications, the oldest first, and the questions of 'pick show' that wait",
         list,
     );
+    all.add_wait("notify.show", "Print the details of a notification", show);
     all.add_work(
         "notify.dismiss",
         "Take back a notification that your pane sent. The person can close each of them",
@@ -218,6 +231,8 @@ fields! {
         title: String,
         /// More about it, 1000 characters at most. '-' reads it from the standard input
         text: Option<String>,
+        /// Long and raw, such as the output of a build, 16 KiB at most. The person opens it in the card. '-' reads it from the standard input
+        details: Option<String>,
         /// How bad it is. Without it: info
         level: Option<Level>,
         /// Your own name for it, such as 'build'. The next one with this key takes its place
@@ -236,6 +251,11 @@ fields! {
     struct Listed {
         /// Each with who sent it and its state. A question has the number for 'pick question' in place of its own
         notifications: Vec<Notified>,
+    }
+
+    struct Shown {
+        /// As they came
+        details: Lines,
     }
 
     struct Mark {
@@ -265,6 +285,26 @@ fn cut(text: &str, most: usize) -> String {
         Some(_) => text.chars().take(most - 1).chain(['…']).collect(),
         None => text,
     }
+}
+
+/// Raw output: its lines and tabs stay.
+fn raw(text: &str) -> String {
+    let text = text.trim_end();
+    let end = text.floor_char_boundary(LONGEST_DETAILS);
+    let keep = |c: char| match c {
+        '\n' | '\t' => c,
+        c if c.is_control() || turns_or_hides(c) => char::REPLACEMENT_CHARACTER,
+        c => c,
+    };
+    let mut raw: String = text[..end]
+        .replace("\r\n", "\n")
+        .chars()
+        .map(keep)
+        .collect();
+    if end < text.len() {
+        raw += "\n…";
+    }
+    raw
 }
 
 /// The commands of the window, `settings`, and `theme` are none of the server.
@@ -330,11 +370,14 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
         let lines: Vec<_> = text.trim().lines().map(harmless).collect();
         lines.join("\n")
     });
+    let details = args.details.map(|details| raw(&details));
+    let details = details.filter(|raw| !raw.is_empty()).map(Arc::from);
     let mut new = Notification {
         id: 0,
         key: args.key.map(|key| cut(&key, LONGEST_TITLE)),
         title: cut(title, LONGEST_TITLE),
         text: text.filter(|text| !text.is_empty()),
+        has_details: false,
         level: args.level.unwrap_or(Level::Info),
         from: Sender::Unknown,
         project: None,
@@ -359,7 +402,7 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
                 .map(|at| model.projects[at].id);
         }
         Ok(Number {
-            notification: all.add(new),
+            notification: all.add(new, details),
         })
     });
     sent.await
@@ -373,6 +416,21 @@ async fn list(core: Arc<Core>, _: List) -> Result<Answer<Listed>, Refusal> {
             .collect()
     });
     Ok(Listed { notifications }.into())
+}
+
+async fn show(core: Arc<Core>, args: Number) -> Result<Answer<Shown>, Refusal> {
+    let id = args.notification;
+    let found = core.look(|model| model.notifications.details.get(&id).cloned());
+    match found {
+        Some(details) => Ok(Shown {
+            details: Lines(details.to_string()),
+        }
+        .into()),
+        None => refuse(
+            Reason::InvalidParams,
+            format!("there is no notification {id} with details"),
+        ),
+    }
 }
 
 async fn dismiss(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {

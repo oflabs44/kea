@@ -99,6 +99,26 @@ fn no_text_hides_something_and_an_action_is_a_command_of_the_server() {
     let text = one["text"].as_str().unwrap();
     assert!(text.chars().count() == 1000 && text.ends_with('…'));
 
+    // The raw output keeps its lines, and is not in what each client gets.
+    let output = format!("a\tb\n\x1b[31mred\n{}", "x".repeat(20_000));
+    let file = home.path.join("output");
+    fs::write(&file, output).unwrap();
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    kea.args(["notify", "It failed", "--details", "-"])
+        .stdin(fs::File::open(&file).unwrap());
+    assert!(kea.output().unwrap().status.success());
+    let details = home.run(&["notify", "show", "2"])["details"].clone();
+    let details = details.as_str().unwrap();
+    assert!(details.starts_with("a\tb\n\u{fffd}[31mred\nxxx") && details.ends_with("x\n…"));
+    assert!(details.len() < 17 << 10);
+    let one = &list(&home)[1];
+    assert_eq!(
+        (&one["has_details"], &one["details"]),
+        (&json!(true), &Value::Null)
+    );
+    home.run(&["notify", "dismiss", "2"]);
+    assert_eq!(home.fails(&["notify", "show", "1"]).0, 1);
+
     let action = |action: &str| home.kea(&["notify", "x", "--action", action]);
     for wrong in [
         "edit 1 /srv/a.rs",
@@ -115,14 +135,14 @@ fn no_text_hides_something_and_an_action_is_a_command_of_the_server() {
         let out = action(wrong);
         assert!(!out.status.success(), "{wrong}");
     }
-    assert_eq!(list(&home).len(), 1);
+    assert_eq!(list(&home).len(), 2);
     // The window does it later, in another folder.
     let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
     kea.current_dir("/usr")
         .args(["notify", "x", "--action", "Show = edit 1 bin/sh --line 2"]);
     assert!(kea.output().unwrap().status.success());
     let command = json!(["edit", "1", "/usr/bin/sh", "--line", "2"]);
-    assert_eq!(list(&home)[1]["actions"][0]["command"], command);
+    assert_eq!(list(&home)[2]["actions"][0]["command"], command);
 }
 
 #[test]
