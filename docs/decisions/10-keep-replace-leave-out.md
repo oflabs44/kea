@@ -23,5 +23,5 @@ For each thing that Neovim has, one of three:
 
 ## What it costs, and what it saves
 
-- **Saved:** the layer that makes Kea's layout follow every window that Neovim opens (decision 3 proved it possible). Three kinds of buffer are still always Kea's, by their kind: help, quickfix and location list, terminal.
+- **Saved:** the layer that makes Kea's layout follow every window that Neovim opens (decision 3 proved it possible). Two kinds of buffer are still always Kea's, by their kind: help, and the quickfix and location lists. Changed on 2026-12-26: a terminal was the third. Now it is a terminal pane only when the person types `:terminal`, because a plugin that opens a terminal needs it in its own window.
 - **Lost:** what a plugin wrote into the status line is seen nowhere. A line that chains commands (a write, then a split) runs whole in Neovim. A plugin that waits for one key by itself, without a prompt of Neovim's, gives Kea nothing to draw.
