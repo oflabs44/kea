@@ -26,12 +26,17 @@ impl Editors {
         pick(&self.home, words)
     }
 
-    /// The file, the line, and the column of the cursor.
+    /// The file, the line, and the column of the cursor. Empty while a busy editor does not answer.
     fn stands(&self, pane: &str) -> (String, u64, u64) {
         let shown = self.home.call(&["editor", "show", pane]);
         let (file, cursor) = (&shown["editor"]["file"], &shown["editor"]["cursor"]);
-        let name = file.as_str().unwrap().rsplit('/').next().unwrap();
-        let at = |what: &str| cursor[what].as_u64().unwrap();
+        let name = file
+            .as_str()
+            .unwrap_or_default()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        let at = |what: &str| cursor[what].as_u64().unwrap_or_default();
         (name.to_owned(), at("line"), at("column"))
     }
 
