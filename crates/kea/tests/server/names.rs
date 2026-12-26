@@ -110,9 +110,19 @@ fn a_name_means_the_own_project_first_and_else_the_only_one() {
     shows(&home, first, "hello");
     // One of another project, and one that is nowhere.
     assert!(inside(&["pane", "focus", "logs"]).status.success());
-    let out = inside(&["pane", "end", "nobody"]);
-    let error = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(error, "kea: no pane has the name 'nobody'\n");
+    // Never the own pane in place of it.
+    for args in [
+        &["pane", "end", "nobody"][..],
+        &["pane", "close", "nobody"],
+        &["pane", "close", "nobody", "save"],
+        &["pane", "send", "nobody", "x", "--enter"],
+        &["pane", "press", "nobody", "enter"],
+        &["pane", "hide", "nobody"],
+        &["split", "nobody"],
+    ] {
+        let error = String::from_utf8(inside(args).stderr).unwrap();
+        assert_eq!(error, "kea: no pane has the name 'nobody'\n", "{args:?}");
+    }
     // A word that is something else for the command is no name, and the own pane is meant.
     assert!(
         inside(&["split", "down", "--app", "empty"])

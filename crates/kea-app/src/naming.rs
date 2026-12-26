@@ -17,6 +17,8 @@ use crate::window::{Hears, Window};
 const LONGEST: usize = 40;
 /// Room for the caret after the last letter.
 const CARET: f32 = 2.0;
+/// Also where the title has no room. A field without a width gets no keys.
+const NARROWEST: f32 = 24.0;
 
 /// The field in the title. Enter and a click elsewhere keep what is in it, and Escape does not.
 pub struct Naming {
@@ -62,7 +64,8 @@ impl Naming {
             .label("Name of this pane")
             .single_line()
             .max_len(LONGEST)
-            .w((text + CARET).min(room.max(0.0)))
+            .w((text + CARET).min(room.max(NARROWEST)))
+            .min_w(NARROWEST)
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
             .caret_blink(false)

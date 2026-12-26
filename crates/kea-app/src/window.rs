@@ -1592,14 +1592,14 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
         self.composed.clear();
         let folders = Folders::new(machine, elsewhere);
-        self.hears = Hears::Panel(Box::new(Panel::open_folder(folders)));
+        self.hear(Hears::Panel(Box::new(Panel::open_folder(folders))));
         self.list_folders(tx);
     }
 
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) => None,
+            Hears::Leader(_) | Hears::Name(_) => None,
         }
     }
 
@@ -3136,6 +3136,22 @@ pub mod tests {
         assert_eq!(fake.typed_into(), [1]);
     }
 
+    /// A field without a width would get no keys, and they would go to the program.
+    #[test]
+    fn a_pane_without_room_for_its_title_gets_a_name_too() {
+        let mut fake = Fake::new(2, split(Axis::Row, [(700, pane(1)), (9300, pane(2))]));
+        fake.waits_for(1.0);
+        fake.mouse((35.0, 18.0), (35.0, 18.0));
+        fake.mouse((35.0, 18.0), (35.0, 18.0));
+        fake.called();
+        for key in "logs".chars() {
+            fake.gets(rune::Key::Text(key.to_string()), false);
+        }
+        fake.gets(rune::Key::Enter, false);
+        let named = [("pane.rename", json!({ "pane": 1, "name": "logs" }))];
+        assert_eq!(fake.called(), named);
+    }
+
     #[test]
     fn a_click_in_the_sidebar_shows_that_tab_and_gives_it_the_keys() {
         let mut fake = Fake::empty();
@@ -3714,7 +3730,7 @@ pub mod tests {
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) => None,
+                Hears::Leader(_) | Hears::Name(_) => None,
             }
         }
     }
