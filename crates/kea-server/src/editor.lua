@@ -432,6 +432,10 @@ function M.open(pane, file, line, own_folder, column, number)
     local buf = file ~= '' and vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
     if what.buf and api.nvim_buf_is_valid(what.buf) then
       api.nvim_win_set_buf(0, what.buf)
+      -- Its options are those of the window where Neovim showed it first.
+      if vim.bo.buftype == 'help' then
+        api.nvim_exec_autocmds('FileType', { pattern = 'help', modeline = false })
+      end
       if what.view then
         vim.fn.winrestview(what.view)
       end
@@ -765,12 +769,10 @@ function M.focus(pane)
     error('the pane has no window', 0)
   end
   api.nvim_set_current_win(win)
-  -- It can have been the current one already, when the window of another pane closed. Then nothing
-  -- else tells the server, and it would end the mode before each key.
-  if kept.pane ~= pane then
-    kept.pane = pane
-    tell()
-  end
+  -- At once: what `WinEnter` tells later waits behind the next key. When that begins a command, such as `Ctrl+W`, the
+  -- server would not know that the pane has the keys, and end the command with the key after it.
+  kept.pane = pane
+  tell()
   resume(pane)
 end
 

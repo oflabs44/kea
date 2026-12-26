@@ -341,6 +341,21 @@ impl Typed {
             Typed::Room(_) => false,
         }
     }
+
+    /// Whether it can run a command that takes the person to another pane.
+    fn can_move(&self) -> bool {
+        match self {
+            Typed::Keys(names) => !names.is_empty(),
+            Typed::Text { enter, .. } => *enter,
+            Typed::Mouse(mouse) => mouse.action == "press",
+            Typed::Answer { .. } => true,
+            Typed::Messages
+            | Typed::Show(_)
+            | Typed::Restart
+            | Typed::File { .. }
+            | Typed::Room(_) => false,
+        }
+    }
 }
 
 impl Typing {
@@ -1540,10 +1555,12 @@ impl Editor {
             };
             let typist = typing.typist().cloned();
             let needs_focus = typing.needs_focus();
-            let is_key = matches!(&typing.typed, Typed::Keys(names) if !names.is_empty());
+            let can_move = typing.typed.can_move();
             let Typing {
                 pane, typed, reply, ..
             } = typing;
+            // What came too late for the input before is not from this one.
+            lock(&self.went).take();
             let done = match typed {
                 Typed::Room(room) => {
                     self.make_room(pane, room).await;
@@ -1581,7 +1598,7 @@ impl Editor {
             drop(turn);
             if let Some(nvim) = self.connected() {
                 nvim.look_again();
-                if is_key && is_done {
+                if can_move && is_done {
                     nvim.moved().await;
                     let there = lock(&self.went).take();
                     // An agent says for each key where it goes.
@@ -1766,6 +1783,7 @@ impl Editor {
         if !matches!(&typed, Typed::Keys(names) if names.is_empty()) {
             nvim.forget();
         }
+        nvim.begins_key();
         match typed {
             Typed::Answer { answer, .. } => {
                 let Some(question) = question else {
@@ -1798,7 +1816,6 @@ impl Editor {
                 self.learn(&nvim);
             }
             Typed::Keys(names) => {
-                nvim.begins_key();
                 // A command, or a client that has the question as rows.
                 let is_held = matches!(&*self.stage.borrow(), Stage::Held(_));
                 let wants_text = |open: &Question| matches!(open.answer, Answer::Text { .. });

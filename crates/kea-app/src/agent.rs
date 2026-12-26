@@ -70,6 +70,7 @@ pub fn runs(content: &Content, agent: Option<&Reported>) -> String {
 fn file(editor: &Editor) -> String {
     let path = std::ffi::OsString::from(editor.file.clone());
     match std::path::Path::new(&path).file_name() {
+        Some(name) if editor.help => format!("Help: {}", name.to_string_lossy()),
         Some(name) => name.to_string_lossy().into_owned(),
         None => "No name".to_owned(),
     }

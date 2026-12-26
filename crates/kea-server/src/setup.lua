@@ -20,6 +20,14 @@ vim.o.signcolumn = 'yes'
 vim.o.scrolloff = 8
 vim.o.linebreak = true
 vim.o.breakindent = true
+-- After a space or a comma, and never inside `->`.
+vim.o.breakat = ' \t,;'
+-- Help is a page to read. Before your `init.lua`, so a `FileType` command of yours wins.
+vim.api.nvim_create_autocmd('FileType', {
+  group = vim.api.nvim_create_augroup('kea_setup_help', {}),
+  pattern = 'help',
+  command = 'setlocal nonumber norelativenumber nocursorline signcolumn=no',
+})
 
 -- Only a fallback: the file type and an `.editorconfig` set their own for a file, after this.
 vim.o.expandtab = true

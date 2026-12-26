@@ -29,6 +29,7 @@ vim.keymap.set('n', 'P', function()
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'plugin' })
 end)
 vim.keymap.set('n', 'K', '<Cmd>help motion.txt<CR>')
+vim.api.nvim_create_autocmd('FileType', { pattern = 'help', command = 'setlocal list' })
 vim.keymap.set('n', 'M', '<Cmd>Kea terminal<CR>')
 -- A terminal as many plugins have it: it opens, hides, and comes back, and gets text by its channel.
 vim.o.shell = '/bin/sh'
@@ -302,6 +303,36 @@ fn tabs_and_the_window_follow_what_a_person_types() {
 fn help_and_a_terminal_are_panes_and_the_window_of_a_plugin_is_not() {
     for folder in neovims() {
         let editors = alone(&folder);
+        // Help is a page to read, and code is not. An own command for the file type wins.
+        let looks = |typed: &str| {
+            let pane = focus(&project(&editors).tabs[0]).0.to_string();
+            let options =
+                "vim.inspect({ vim.wo.number, vim.wo.cursorline, vim.wo.signcolumn, vim.wo.list })";
+            let is_help = editors.home.client().state().projects[0].tabs[0].clone();
+            let is_help = super::panes(&is_help.layout, None).iter().any(|shown| {
+                shown.id.0.to_string() == pane
+                    && matches!(&shown.content, Content::Editor(editor) if editor.help)
+            });
+            (typed.to_owned(), editors.lua(&pane, options), is_help)
+        };
+        let code = r#"{ true, true, "yes", false }"#;
+        assert_eq!(looks("code"), ("code".into(), code.into(), false));
+        for typed in [":help motion.txt", ":help undo.txt"] {
+            types(&editors, 0, typed);
+            let page = if typed.contains("motion") {
+                "(a | motion*)"
+            } else {
+                "(a | undo*)"
+            };
+            becomes(&editors, typed, &[page]);
+            let page = r#"{ false, false, "no", true }"#;
+            assert_eq!(looks(typed), (typed.into(), page.into(), true));
+        }
+        types(&editors, 0, ":edit b.txt");
+        becomes(&editors, ":edit", &["(a | b*)"]);
+        assert_eq!(looks("code"), ("code".into(), code.into(), false));
+        types(&editors, 0, ":q");
+        becomes(&editors, ":q", &["a*"]);
         for (typed, wanted) in [
             (":help", "(a | help*)"),
             // It is used again.

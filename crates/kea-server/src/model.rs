@@ -630,6 +630,7 @@ impl Model {
             Some(like) => Editor {
                 file,
                 unsaved: false,
+                help: false,
                 window,
                 ..like
             },
@@ -640,6 +641,7 @@ impl Model {
                 state: Life::Starting,
                 file,
                 unsaved: false,
+                help: false,
                 window,
             },
         };
@@ -877,6 +879,7 @@ impl Model {
                     self.change_editor(id, |editor| {
                         editor.window = Window::Open;
                         editor.unsaved = *unsaved;
+                        editor.help = shown.is_help;
                         if let Some(file) = &shown.file {
                             editor.file = file.clone();
                         }

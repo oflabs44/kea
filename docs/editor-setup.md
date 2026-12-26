@@ -35,7 +35,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 
 They run before your file, so your file wins. They are in `crates/kea-server/src/setup.lua`.
 
-- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`.
+- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`, and `breakat` with a space, a tab, `,`, and `;`, so that a long line does not break inside `->`. A page of the help has no line numbers, no signs, and no band on the line of the cursor; a `FileType help` command of yours wins.
 - **Scrolling is Kea's:** the text follows the hand by single rows, also inside a wrapped line. So Kea keeps `mousescroll=ver:1,hor:1` and `smoothscroll`, and your file cannot change these two.
 - **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. The indent of 2 is only a fallback: an `.editorconfig` of the project wins, and then the rule that Neovim has for the file type (Rust: 4 spaces, Go and Makefiles: tabs). Neovim has no such rule for PHP.
 - **Searching:** `ignorecase`, `smartcase`.

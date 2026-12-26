@@ -285,6 +285,9 @@ pub struct Editor {
     /// The file has text that is not saved. Not there: it has none, or an older server does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsaved: bool,
+    /// The file is a page of the help.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub help: bool,
     pub window: Window,
 }
 
