@@ -7,6 +7,9 @@ mod hover;
 mod look;
 mod parts;
 mod picture;
+mod process;
+pub use process::run;
+use process::{Answer as Reply, Ask, Job, Runner, add};
 mod still;
 
 use std::cell::Cell;
@@ -42,6 +45,8 @@ const MOST_WORDS: usize = 256 << 10;
 const MOST_TYPED: usize = 10_000;
 /// A view that gives new names to its fields again and again keeps only those that show.
 const MOST_FIELDS: usize = 200;
+/// So many programs of one load can end with no draw between. Then only a new load starts one.
+const MOST_ENDS: u8 = 3;
 
 pub struct View {
     pub id: On<PaneId>,
@@ -52,6 +57,9 @@ pub struct View {
     /// What the plugin keeps, and how many times it did.
     state: (u64, String),
     shows: Shows,
+    runner: Runner,
+    /// The programs that ended since the last draw.
+    ends: u8,
     /// The spot that the keys are on, and its own key.
     at: (usize, Option<String>),
     mark: Mark,
@@ -87,6 +95,9 @@ enum Failed {
     Press(String),
     /// It could not take what the version before remembered.
     Memory(String),
+    /// So much waited for the view that a press was not taken. An answer does not end this, only a press that is
+    /// taken when nothing waits.
+    Full,
 }
 
 impl Failed {
@@ -94,6 +105,7 @@ impl Failed {
     fn says(&self) -> String {
         match self {
             Failed::Press(why) => why.clone(),
+            Failed::Full => "The view is too busy, so it did not take every press.".to_owned(),
             Failed::Memory(why) => format!(
                 "The new version of the view cannot take what the old one remembered, so it began again without that: {why}"
             ),
@@ -129,9 +141,6 @@ enum Shows {
 }
 
 struct Drawn {
-    engine: Engine,
-    /// That of its code.
-    load: u64,
     parts: Vec<Part>,
     /// No other one has it, so Rune knows when to draw again.
     number: u64,
@@ -146,6 +155,8 @@ impl View {
             code: None,
             state: (0, "null".to_owned()),
             shows: Shows::Nothing,
+            runner: Runner::Off,
+            ends: 0,
             at: (0, None),
             mark: Mark::Hidden,
             writes: Cell::new(0),
@@ -157,6 +168,11 @@ impl View {
             pictures: Pictures::new(),
             told: Map::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.runner.busy()
     }
 
     #[cfg(test)]
@@ -194,21 +210,27 @@ impl View {
 
     /// Takes what came. Whether there is something to draw, and what to tell the server.
     /// `has`: what the pictures of all views need.
-    fn take(
-        &mut self,
-        numbers: &mut u64,
-        has: usize,
-        wake: &Wake,
-    ) -> (bool, Option<Map<String, Value>>) {
+    fn take(&mut self, numbers: &mut u64, has: usize, wake: &Wake, calls: &mut Vec<Call>) -> bool {
         let mut is_new = false;
-        // Each letter draws the view again.
-        if self
-            .fields
-            .iter()
-            .any(|(name, typed)| self.texts.get(name) != Some(&typed.text))
-        {
-            self.draw(numbers);
+        while let Some(answer) = self.runner.take() {
+            self.answered(answer, numbers, calls, wake);
+            self.go_on(wake);
             is_new = true;
+        }
+        if let Asks::Waits { answer, .. } = &mut self.asks
+            && let Some(ended) = answer.take()
+        {
+            self.received(ended, wake);
+            is_new = true;
+        }
+        // Each letter draws the view again.
+        if matches!(self.runner, Runner::Idle(_) | Runner::Busy(..))
+            && self
+                .fields
+                .iter()
+                .any(|(name, typed)| self.texts.get(name) != Some(&typed.text))
+        {
+            self.queue(Job::Draw, wake);
         }
         if picture::take(&mut self.pictures, has, wake) {
             *numbers += 1;
@@ -239,11 +261,12 @@ impl View {
         if failed.is_some() {
             (self.failed, is_new) = (failed, true);
         }
-        let Asks::Waits { of, answer } = &mut self.asks else {
-            return (is_new, None);
-        };
-        let Some(ended) = answer.take() else {
-            return (is_new, None);
+        is_new
+    }
+
+    fn received(&mut self, ended: Ended, wake: &Wake) {
+        let Asks::Waits { of, .. } = &mut self.asks else {
+            return;
         };
         let of = of.take();
         self.asks = match ended {
@@ -251,91 +274,189 @@ impl View {
             _ => Asks::Knows { of },
         };
         match ended {
-            Ended::Lost => (is_new, None),
-            Ended::Refused(why) => {
-                self.shows = Shows::Gone(clean(&why.why));
-                (true, None)
-            }
+            Ended::Lost => (),
+            Ended::Refused(why) => self.gone(clean(&why.why)),
             Ended::Did(result) => {
                 let text = |name: &str| Some(result.get(name)?.as_str()?.to_owned());
                 let number = |name: &str| result.get(name).and_then(Value::as_u64);
                 let (Some(load), Some(kept), Some(state)) =
                     (number("load"), number("kept"), text("state"))
                 else {
-                    self.shows = Shows::Gone("This needs a newer Kea.".to_owned());
-                    return (true, None);
+                    return self.gone("This needs a newer Kea.".to_owned());
                 };
+                // An ended one starts again with a new state or load, not with the same again.
+                if matches!(self.runner, Runner::Ended)
+                    && self.state.0 == kept
+                    && self.code.as_ref().is_some_and(|(old, _)| *old == load)
+                {
+                    return;
+                }
                 if let Some(code) = text("code") {
                     self.code = Some((load, code));
                     self.failed = None;
-                    // The files can be new too.
+                    self.ends = 0;
                     self.pictures.clear();
                 }
                 self.state = (kept, state);
-                self.draw(numbers);
-                (true, self.says())
+                self.queue(Job::Draw, wake);
             }
         }
     }
 
-    /// Draws the newest state with the newest code. When that code failed before, it gets another try.
-    fn draw(&mut self, numbers: &mut u64) {
-        let Some((load, code)) = &self.code else {
-            return;
+    fn gone(&mut self, why: String) {
+        self.shows = Shows::Gone(why);
+        self.code = None;
+        self.runner = Runner::Off;
+    }
+
+    fn typed(&self) -> Texts {
+        self.fields
+            .iter()
+            .map(|(name, typed)| (name.clone(), typed.text.clone()))
+            .collect()
+    }
+
+    /// Sends it now, or lets it wait behind what the program does.
+    fn queue(&mut self, job: Job, wake: &Wake) {
+        match &mut self.runner {
+            Runner::Busy(_, waiting) => {
+                if !add(waiting, job) {
+                    self.failed = Some(Failed::Full);
+                }
+            }
+            Runner::Idle(_) => {
+                if matches!(job, Job::Event { .. }) && matches!(self.failed, Some(Failed::Full)) {
+                    self.failed = None;
+                }
+                self.send(job, wake);
+            }
+            // Nothing has the functions of the picture: a press on it changes nothing.
+            Runner::Off | Runner::Ended => {
+                if matches!(job, Job::Draw) {
+                    self.send(job, wake);
+                }
+            }
+        }
+    }
+
+    /// Sends the next job that waits.
+    fn go_on(&mut self, wake: &Wake) {
+        while let Some(job) = self.runner.next() {
+            if self.send(job, wake) {
+                return;
+            }
+        }
+    }
+
+    /// Builds the job from what the window has now. False: there is nothing to send.
+    fn send(&mut self, job: Job, wake: &Wake) -> bool {
+        let ask = match job {
+            Job::Draw => {
+                let Some((load, code)) = &self.code else {
+                    return false;
+                };
+                if self.ends >= MOST_ENDS {
+                    return false;
+                }
+                self.texts = self.typed();
+                Ask::Draw {
+                    load: *load,
+                    code: code.clone(),
+                    state: self.state.1.clone(),
+                    texts: self.texts.clone(),
+                }
+            }
+            Job::Event { at, arg, may } => Ask::Event {
+                at,
+                arg,
+                may,
+                texts: self.typed(),
+            },
+            Job::Shown => Ask::Shown,
         };
-        let texts = (self.fields.iter()).map(|(name, typed)| (name.clone(), typed.text.clone()));
-        self.texts = texts.collect();
-        let texts = &self.texts;
-        let mut before = match std::mem::replace(&mut self.shows, Shows::Nothing) {
+        if let Err(why) = self.runner.send(ask, wake) {
+            self.runner = Runner::Ended;
+            self.wrong(why);
+        }
+        true
+    }
+
+    fn wrong(&mut self, why: String) {
+        let before = match std::mem::replace(&mut self.shows, Shows::Nothing) {
             Shows::Drawn(drawn) => Some(drawn),
             Shows::Wrong { before, .. } => before,
             Shows::Nothing | Shows::Gone(_) => None,
         };
-        *numbers += 1;
-        let number = *numbers;
-        let is_newest = |old: &Drawn| old.load == *load && !old.engine.is_dead();
-        let goes_on = before.as_ref().is_some_and(is_newest);
-        if goes_on && let Some(mut old) = before.take() {
-            self.shows = match old.engine.draw(&self.state.1, texts) {
-                Ok(parts) => Shows::Drawn(Drawn {
-                    parts,
-                    number,
-                    ..old
-                }),
-                Err(why) => Shows::Wrong {
-                    why,
-                    before: Some(old),
-                },
-            };
-        } else {
-            // One that cannot say what it had gives nothing to the new one.
-            let kept = before.as_mut().and_then(|old| old.engine.save().ok());
-            let begin = |kept: Option<&str>| {
-                let mut engine = Engine::start(code)?;
-                if let Some(kept) = kept {
-                    engine.restore(kept)?;
+        self.shows = Shows::Wrong { why, before };
+    }
+
+    fn answered(&mut self, reply: Reply, numbers: &mut u64, calls: &mut Vec<Call>, wake: &Wake) {
+        match reply {
+            Reply::Ended(why) => {
+                self.ends = self.ends.saturating_add(1);
+                self.wrong(why);
+            }
+            Reply::Wrong { why, ended } => {
+                self.ends = self.ends.saturating_add(u8::from(ended));
+                self.wrong(why);
+            }
+            Reply::Shown => (),
+            Reply::Drawn {
+                parts,
+                memory,
+                replaces,
+            } => {
+                // What happened on the old picture meanwhile goes to the old program first. The new one is then drawn
+                // again, with what the old one remembers of it.
+                if replaces
+                    && let Runner::Busy(_, waiting) = &self.runner
+                    && waiting.iter().any(|one| matches!(one, Job::Event { .. }))
+                {
+                    return self.queue(Job::Draw, wake);
                 }
-                let parts = engine.draw(&self.state.1, texts)?;
-                Ok::<_, String>(Drawn {
-                    engine,
-                    load: *load,
+                self.ends = 0;
+                *numbers += 1;
+                self.shows = Shows::Drawn(Drawn {
                     parts,
-                    number,
-                })
-            };
-            let drawn = begin(kept.as_deref()).or_else(|why| {
-                let drawn = kept.as_ref().map_or(Err(why.clone()), |_| begin(None))?;
-                self.failed = Some(Failed::Memory(why));
-                Ok(drawn)
-            });
-            self.shows = match drawn {
-                Ok(drawn) => Shows::Drawn(drawn),
-                Err(why) => Shows::Wrong { why, before },
-            };
+                    number: *numbers,
+                });
+                if let Some(why) = memory {
+                    self.failed = Some(Failed::Memory(why));
+                }
+                self.keep_spot();
+                self.keep_fields();
+                self.keep_pictures();
+                self.queue(Job::Shown, wake);
+            }
+            Reply::Event { result, texts } => {
+                self.queue(Job::Draw, wake);
+                match result {
+                    Ok(did) => {
+                        if !matches!(self.failed, Some(Failed::Full)) {
+                            self.failed = None;
+                        }
+                        calls.extend(did.calls);
+                        for (name, text) in did.set {
+                            let typed = self
+                                .fields
+                                .entry(name.clone())
+                                .or_insert_with(|| TextEdit::new(""));
+                            // A later letter belongs to the person, not to this old answer.
+                            if typed.text != texts.get(&name).map_or("", String::as_str) {
+                                continue;
+                            }
+                            let text: String = safe(&text).chars().take(MOST_TYPED).collect();
+                            let end = text.len();
+                            let focused = typed.focused;
+                            *typed = TextEdit::new(&text);
+                            typed.set_selection(end, end);
+                            typed.focused = focused;
+                        }
+                    }
+                    Err(why) => self.failed = Some(Failed::Press(why)),
+                }
+            }
         }
-        self.keep_spot();
-        self.keep_fields();
-        self.keep_pictures();
     }
 
     /// Each field that shows has a text.
@@ -387,46 +508,11 @@ impl View {
         self.keep_spot();
     }
 
-    /// Runs a function of the view. `may`: a person pressed something, so it can run commands.
-    fn event(&mut self, at: u64, arg: Value, may: bool, numbers: &mut u64) -> Vec<Call> {
-        self.failed = None;
-        let (Shows::Drawn(drawn)
-        | Shows::Wrong {
-            before: Some(drawn),
-            ..
-        }) = &mut self.shows
-        else {
-            return Vec::new();
-        };
-        match drawn.engine.event(at, arg, may, &self.texts) {
-            Ok(engine::Did { calls, set }) => {
-                for (name, text) in set {
-                    let text: String = safe(&text).chars().take(MOST_TYPED).collect();
-                    let end = text.len();
-                    let typed = self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
-                    let focused = typed.focused;
-                    *typed = TextEdit::new(&text);
-                    typed.set_selection(end, end);
-                    typed.focused = focused;
-                }
-                // It can have changed what the view remembers.
-                self.draw(numbers);
-                calls
-            }
-            Err(why) => {
-                let is_dead = drawn.engine.is_dead();
-                self.failed = Some(Failed::Press(why));
-                // Else no press would work until something changes.
-                if is_dead {
-                    self.draw(numbers);
-                }
-                Vec::new()
-            }
-        }
-    }
-
     /// For `plugin.shows`, when it is something new.
     fn says(&mut self) -> Option<Map<String, Value>> {
+        if self.runner.busy() {
+            return None;
+        }
         let (load, _) = self.code.as_ref()?;
         let mut args = about(self.id.id);
         args.insert("load".to_owned(), json!(load));
@@ -440,7 +526,7 @@ impl View {
             says.truncate(says.floor_char_boundary(MOST_WORDS / 2));
             let why = match why {
                 Failed::Press(why) => format!("The last press did not work: {why}"),
-                Failed::Memory(_) => why.says(),
+                Failed::Memory(_) | Failed::Full => why.says(),
             };
             says = format!("{says}\n{}", safe(&why));
         }
@@ -559,8 +645,22 @@ impl Window {
             let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
             let view = &mut views[nth];
             let moved = view.moves();
-            let (changed, mut says) =
-                view.take(&mut self.view_numbers, pictures, &self.changes.wake);
+            let mut calls = Vec::new();
+            let changed = view.take(
+                &mut self.view_numbers,
+                pictures,
+                &self.changes.wake,
+                &mut calls,
+            );
+            for Call { command, args } in calls {
+                let mut asks = about(view.id.id);
+                asks.insert("command".to_owned(), json!(command));
+                asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
+                match self.call("plugin.press", view.id.machine, None, asks) {
+                    Some(answer) => view.calls.push(answer),
+                    None => view.failed = Some(Failed::Press("Not connected.".to_owned())),
+                }
+            }
             is_new |= changed;
             // Rune moves only what an input changed, and this came from the server.
             if changed && (moved || view.moves()) {
@@ -569,10 +669,7 @@ impl Window {
             if view.mark == Mark::Lost && focus != Some(view.id) {
                 view.mark = Mark::Hidden;
             }
-            if changed && says.is_none() {
-                says = view.says();
-            }
-            if let Some(says) = says {
+            if changed && let Some(says) = view.says() {
                 self.call("plugin.shows", view.id.machine, None, says);
             }
             if !shown.iter().any(|(id, _)| *id == view.id) {
@@ -787,39 +884,9 @@ impl Window {
 
     /// `at`: the number of the function in the view. `may`: a person pressed something, so it can run commands.
     pub fn view_event(&mut self, pane: On<PaneId>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
-        let mut numbers = self.view_numbers;
-        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
-            return;
-        };
-        let moved = view.moves();
-        let calls = view.event(at, arg, may, &mut numbers);
-        // Rune does not move what a drag changed.
-        if moved || view.moves() {
-            tx.animated();
-        }
-        let says = view.says();
-        self.view_numbers = numbers;
-        if let Some(says) = says {
-            self.call("plugin.shows", pane.machine, None, says);
-        }
-        let answers: Vec<_> = calls
-            .into_iter()
-            .map(|Call { command, args }| {
-                let mut asks = about(pane.id);
-                asks.insert("command".to_owned(), json!(command));
-                asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
-                self.call("plugin.press", pane.machine, None, asks)
-            })
-            .collect();
         if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
-            for answer in answers {
-                match answer {
-                    Some(answer) => view.calls.push(answer),
-                    None => view.failed = Some(Failed::Press("Not connected.".to_owned())),
-                }
-            }
+            view.queue(Job::Event { at, arg, may }, &self.changes.wake);
         }
-        // The next key can come before the next frame.
-        self.keep_typing();
+        tx.live_only();
     }
 }

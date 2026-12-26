@@ -1,4 +1,4 @@
-//! Runs the code of a view: PsychoScript, which comes with Rune, in this process. The code has no files, no network, no
+//! Runs the code of a view: PsychoScript, which comes with Rune, in a headless process. The code has no files, no network, no
 //! timers, and little time and memory. What it draws is data ([`Part`]), so nothing here needs a window.
 
 use std::cell::Cell;
@@ -17,7 +17,7 @@ use super::parts::{self, Child, Own, Part, Texts, count, pictures, words};
 use super::picture::Pictures;
 use crate::theme::Theme;
 
-/// For one call. The window draws nothing meanwhile. A debug build is many times slower.
+/// For one call. A debug build is many times slower.
 const MOST_TIME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 50 });
 /// The engine cannot stop a regular expression, so it ends long after its time.
 const TOO_SLOW: Duration = MOST_TIME.saturating_mul(10);
@@ -26,14 +26,19 @@ const MOST_MEMORY: usize = 16 << 20;
 const MOST_PARTS: usize = 5000;
 const MOST_CALLS: usize = 16;
 /// Of what one call gives, in bytes.
-const MOST_SAID: usize = 2 << 20;
+pub(super) const MOST_SAID: usize = 2 << 20;
 /// Of the paths of all its shapes, in bytes. One arc is only a few of them, and some work to draw.
 const MOST_PATHS: usize = 256 << 10;
 const MOST_PICTURES: usize = 100;
 /// What a view gives to its next version, in bytes.
 const MOST_KEPT: usize = 64 << 10;
 
-pub struct Engine {
+pub enum Engine {
+    Here(Box<Local>),
+    Child(Box<super::process::Pipe>),
+}
+
+pub struct Local {
     script: Script,
     /// To find the place of an error.
     code: String,
@@ -88,21 +93,30 @@ impl Engine {
         if let Some(error) = script.error() {
             return Err(said(&error, code));
         }
-        let mut engine = Engine {
+        let mut engine = Self::Here(Box::new(Local {
             script,
             code: code.to_owned(),
             is_dead: false,
-        };
+        }));
         engine.ask("load", None)?;
         Ok(engine)
     }
 
     pub fn is_dead(&self) -> bool {
-        self.is_dead
+        match self {
+            Self::Here(local) => local.is_dead,
+            Self::Child(pipe) => pipe.dead(),
+        }
     }
 
     /// `state`: what the plugin keeps, as JSON.
     pub fn draw(&mut self, state: &str, texts: &Texts) -> Result<Vec<Part>, String> {
+        let parts = self.prepare(state, texts)?;
+        self.ask("shown", None)?;
+        Ok(parts)
+    }
+
+    pub fn prepare(&mut self, state: &str, texts: &Texts) -> Result<Vec<Part>, String> {
         let drawn = self.ask("draw", Some(json!({ "state": state, "texts": texts })))?;
         let all: Vec<Child> = serde_json::from_str(&drawn).map_err(|e| {
             match e.to_string().contains("recursion") {
@@ -144,7 +158,6 @@ impl Engine {
                 if names.len() > MOST_PICTURES {
                     return Err("a view shows at most 100 pictures at a time".to_owned());
                 }
-                self.ask("shown", None)?;
                 Ok(parts)
             }
             // Only the code of the view knows the place of an element. So it draws again, and stops there.
@@ -162,6 +175,9 @@ impl Engine {
         let did = self.ask("event", Some(asks))?;
         let did: Did = serde_json::from_str(&did)
             .map_err(|_| "the arguments of call() are an object".to_owned())?;
+        if did.set.len() > super::MOST_FIELDS {
+            return Err("one press changes at most 200 fields".to_owned());
+        }
         match did.calls.len() {
             0 => Ok(did),
             _ if !may => Err("call() works only when somebody presses something".to_owned()),
@@ -180,15 +196,24 @@ impl Engine {
     }
 
     pub fn restore(&mut self, kept: &str) -> Result<(), String> {
-        let answer = self
-            .script
-            .query("restore", Some(Data::from_json(&json!(kept))));
-        self.took(answer).map(drop)
+        self.query("restore", Some(kept.to_owned())).map(drop)
     }
 
-    /// `asks` goes as JSON in a text, as the answer comes.
     fn ask(&mut self, what: &str, asks: Option<Value>) -> Result<String, String> {
-        let asks = asks.map(|asks| Data::from_json(&json!(asks.to_string())));
+        self.query(what, asks.map(|v| v.to_string()))
+    }
+
+    pub fn query(&mut self, what: &str, asks: Option<String>) -> Result<String, String> {
+        match self {
+            Self::Here(local) => local.query(what, asks),
+            Self::Child(pipe) => pipe.query(what, asks),
+        }
+    }
+}
+
+impl Local {
+    fn query(&mut self, what: &str, asks: Option<String>) -> Result<String, String> {
+        let asks = asks.map(|asks| Data::from_json(&json!(asks)));
         let began = Instant::now();
         let answer = self.script.query(what, asks);
         let answer = self.took(answer)?;

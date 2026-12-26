@@ -791,6 +791,7 @@ dependencies = [
  "kea-client",
  "kea-nvim",
  "kea-term",
+ "libc",
  "rune",
  "rune-markdown",
  "rune-objc",

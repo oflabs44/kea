@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::parts::pictures;
 use super::picture::{self, Picture};
-use super::{Shows, View, key};
+use super::{Drawn, Engine, Shows, View, key};
 use crate::draw::rgb;
 use crate::link::Wake;
 use crate::machine::HERE;
@@ -82,13 +82,14 @@ fn of(asks: Asks) -> Result<Value, String> {
 
     let pane = HERE.on(PaneId(0));
     let mut view = View::new(pane, String::new());
-    view.code = Some((1, asks.code));
-    view.state = (0, asks.state);
-    let mut numbers = 0;
-    view.draw(&mut numbers);
-    if let Shows::Wrong { why, .. } = view.shows {
-        return Ok(json!({ "wrong": why }));
-    }
+    let draw =
+        Engine::start(&asks.code).and_then(|mut engine| engine.draw(&asks.state, &view.texts));
+    let parts = match draw {
+        Ok(parts) => parts,
+        Err(why) => return Ok(json!({ "wrong": why })),
+    };
+    view.shows = Shows::Drawn(Drawn { parts, number: 1 });
+    view.keep_fields();
     let shown: Vec<String> = pictures(view.parts())
         .iter()
         .map(|&n| n.to_owned())
