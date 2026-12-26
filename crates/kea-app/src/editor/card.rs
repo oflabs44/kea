@@ -34,6 +34,8 @@ const SLIM: f32 = 220.0;
 const MIDDLE: f32 = 440.0;
 /// Then it scrolls.
 const HIGH: f32 = 380.0;
+/// Longer than any card, so it goes to the end.
+const END: f32 = 1e6;
 /// So many blocks of a text. The window draws all of them.
 const MOST: usize = 500;
 /// Between two blocks, and between two items of a list.
@@ -240,6 +242,10 @@ impl Shown {
             InList::Previous => return Heard::Scrolls(-line),
             InList::PageDown => return Heard::Pages(1),
             InList::PageUp => return Heard::Pages(-1),
+            InList::HalfDown => return Heard::Scrolls(HIGH / 2.0),
+            InList::HalfUp => return Heard::Scrolls(-HIGH / 2.0),
+            InList::First => return Heard::Scrolls(-END),
+            InList::Last => return Heard::Scrolls(END),
             InList::Take | InList::TakeBeside => {
                 return self.rows().nth(self.at).map_or(Heard::Passes, Heard::Takes);
             }

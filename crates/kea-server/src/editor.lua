@@ -382,11 +382,18 @@ local function go_to_place(line, column)
   vim.cmd('normal! zvzz')
 end
 
+-- For `:edit`: a plain path from the working folder, as somebody types it, so that `%` and `Ctrl+G` say it so. Another
+-- one, such as the folder itself or `a://b`, would mean something else.
+local function short(file)
+  local path = vim.fn.fnamemodify(file, ':.')
+  return vim.fn.fnameescape(path:find('^[%w._][^:]*$') and path or file)
+end
+
 -- `:edit`, where an error in an autocommand of the setup, or in Neovim's own memory of other files, is said and the
 -- file opens all the same, as when somebody types it. Without `emsg_silent`, the first one would stop it in the middle.
 local function edit(file)
   vim.v.errmsg = ''
-  plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { silent = false, emsg_silent = true } })
+  plainly(vim.cmd.edit, { args = { short(file) }, mods = { silent = false, emsg_silent = true } })
   local why = vim.v.errmsg
   -- Without an error, a plugin took it over, such as oil.nvim a folder.
   if why ~= '' and api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
@@ -489,7 +496,7 @@ function M.turn_to(file, line, column)
       api.nvim_win_set_buf(win, buf)
     else
       -- Never as one string: the second line of a file name would run as a command.
-      plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { hide = true } })
+      plainly(vim.cmd.edit, { args = { short(file) }, mods = { hide = true } })
     end
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }

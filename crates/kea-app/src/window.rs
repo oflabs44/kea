@@ -2884,9 +2884,13 @@ impl Window {
             Did::Key(key) => self.shortcuts.now.in_list(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let in_card = match &did {
+            Did::Key(key) => self.shortcuts.now.in_card(key),
+            Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+        };
         let line = 3.0 * self.theme.font.line_height;
         if let Some(What::Editor(editor)) = self.focused().map(|running| &mut running.what)
-            && let Some((key, heard)) = editor.in_card(does, line)
+            && let Some((key, heard)) = editor.in_card(in_card, line)
         {
             match heard {
                 Heard::Passes => {}
