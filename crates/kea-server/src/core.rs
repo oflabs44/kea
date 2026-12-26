@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId, with_worker};
+use kea_protocol::state::{
+    PaneId, Position, Project, ProjectId, State, TabId, WorkerId, with_worker,
+};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
 use kea_term::Colors;
@@ -61,6 +63,8 @@ pub struct Core {
     pub clients: AtomicU64,
     /// The client whose look the programs have. `None`: it is gone, and its look stays until another one says its own.
     look_of: Mutex<Option<u64>>,
+    /// The client that goes to a tab, and the tab.
+    tabs: broadcast::Sender<(u64, TabId)>,
     /// Whether that look is a light one. `None`: no window said it yet.
     is_light: watch::Sender<Option<bool>>,
     /// The places for open pickers.
@@ -154,6 +158,7 @@ impl Core {
             streams: Streams::default(),
             clients: AtomicU64::new(0),
             look_of: Mutex::new(None),
+            tabs: broadcast::Sender::new(16),
             is_light: watch::Sender::new(None),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
@@ -480,6 +485,19 @@ impl Core {
             *of = Some(client);
             self.wear(look);
         }
+    }
+
+    /// The window where the person typed last goes to this tab. Without a window, nothing happens.
+    pub fn shows_tab(&self, tab: TabId) {
+        let of = *(self.look_of.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = of {
+            // An error: no client is there.
+            let _ = self.tabs.send((client, tab));
+        }
+    }
+
+    pub fn tabs_to_show(&self) -> broadcast::Receiver<(u64, TabId)> {
+        self.tabs.subscribe()
     }
 
     pub fn forgets_look(&self, client: u64) {

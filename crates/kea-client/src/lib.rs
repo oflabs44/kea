@@ -231,6 +231,11 @@ impl Connection {
         self.shared.silent.subscribe()
     }
 
+    /// The tab that a command wants the window to show.
+    pub fn shows(&self) -> watch::Receiver<Option<TabId>> {
+        self.shared.shows.subscribe()
+    }
+
     /// Every command of the server.
     pub async fn commands(&self) -> Result<Vec<Command>, Error> {
         let commands: Commands = self.ask(Ask::ListCommands {}).await?;

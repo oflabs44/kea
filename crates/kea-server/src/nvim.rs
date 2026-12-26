@@ -22,7 +22,9 @@ use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::editor::{self, Opens};
 use crate::model::Refusal;
+use crate::registry::Object;
 use crate::streams::Stream;
 
 /// How long Neovim may do something else, such as a long search, before a request gives up.
@@ -103,8 +105,7 @@ pub enum Quit {
     /// A person typed one, such as `:q`.
     Typed {
         pane: PaneId,
-        /// It is for each pane of the tab that has this Neovim (`:qa`).
-        all: bool,
+        closes: Closes,
         /// Text that is not saved goes (`!`).
         drops: bool,
     },
@@ -116,8 +117,25 @@ pub enum Quit {
         /// Else it goes.
         saves: bool,
     },
+    /// The person split a pane, or opened a tab.
+    Opens(Opens),
+    /// Commands of Kea, each with its arguments, one after the other.
+    Calls(Vec<(String, Object)>),
     /// All editors restart, after the text in these buffers is saved: those that the question named.
     Restart(Vec<(ProgramId, u64)>),
+}
+
+/// The panes that such a command means.
+#[derive(Clone, Copy)]
+pub enum Closes {
+    /// `:q`, `:close`.
+    Pane,
+    /// Each pane of the tab that has this Neovim (`:qa`).
+    Editors,
+    /// Each editor of the tab but this one (`:only`).
+    Others,
+    /// `:tabclose`.
+    Tab,
 }
 
 /// What Neovim draws, and who sees it.
@@ -665,12 +683,17 @@ impl Shared {
                 }
             }
             Message::Notice { name, args } if name == "kea_quit" => {
-                if let [pane, all, drops] = args.as_slice()
+                if let [pane, closes, drops] = args.as_slice()
                     && let Some(pane) = pane.as_u64()
                 {
                     let _ = self.quits.send(Quit::Typed {
                         pane: PaneId(pane),
-                        all: all.as_bool() == Some(true),
+                        closes: match closes.as_str() {
+                            Some("editors") => Closes::Editors,
+                            Some("others") => Closes::Others,
+                            Some("tab") => Closes::Tab,
+                            _ => Closes::Pane,
+                        },
                         drops: drops.as_bool() == Some(true),
                     });
                 }
@@ -685,6 +708,17 @@ impl Shared {
                         buffers: buffers.iter().filter_map(Value::as_u64).collect(),
                         saves: saves.as_bool() == Some(true),
                     });
+                }
+            }
+            Message::Notice { name, args } if name == "kea_opens" => {
+                if let Some(opens) = editor::opens(&args) {
+                    let _ = self.quits.send(Quit::Opens(opens));
+                }
+            }
+            Message::Notice { name, args } if name == "kea_calls" => {
+                let calls = args.first().and_then(Value::as_str);
+                if let Some(calls) = calls.and_then(|calls| serde_json::from_str(calls).ok()) {
+                    let _ = self.quits.send(Quit::Calls(calls));
                 }
             }
             Message::Notice { name, args } if name == "kea_leaves" => {

@@ -114,6 +114,37 @@ fn in_order<T>(direction: Direction, old: T, new: T) -> [T; 2] {
 #[derive(Clone, Copy)]
 pub struct Percent(pub u16);
 
+/// Another pane of the same tab.
+#[derive(Clone, Copy)]
+pub enum Toward {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// In the order of the layout. After the last one comes the first.
+    Next,
+    Previous,
+    First,
+    Last,
+    /// The one that had the keys before.
+    Before,
+}
+
+/// How a pane changes its size.
+#[derive(Clone, Copy)]
+pub enum Sizing {
+    /// It grows on this side.
+    Right,
+    Left,
+    Up,
+    Down,
+    /// On the side that has a border.
+    Taller,
+    Shorter,
+    Wider,
+    Narrower,
+}
+
 /// Where a pane is: the place of its project, and its place in there.
 enum Place {
     Tab(usize, usize),
@@ -148,6 +179,8 @@ pub struct Model {
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
     pub person: Person,
+    /// The pane that had the keys of a tab before the one that has them now. It is never saved.
+    pub before: BTreeMap<TabId, PaneId>,
 }
 
 impl Model {
@@ -339,6 +372,87 @@ impl Model {
         let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
         split(layout, pane, direction, new)?;
         Ok(id)
+    }
+
+    /// The pane there, or the pane itself at the edge. `count`: so many steps, or which one from the first.
+    pub fn toward(&self, pane: PaneId, to: Toward, count: usize) -> Result<PaneId, Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        let tab = &self.projects[at].tabs[tab_at];
+        let mut places = Vec::new();
+        place_all(&tab.layout, [0.0, 0.0, 1.0, 1.0], &mut places);
+        let ids: Vec<_> = places.iter().map(|(id, _)| *id).collect();
+        let here = ids.iter().position(|id| *id == pane).unwrap_or(0);
+        let steps = count % ids.len();
+        let on_side = |side| {
+            let steps = 0..count.min(ids.len());
+            steps.fold(pane, |from, _| {
+                neighbour(&places, from, side).unwrap_or(from)
+            })
+        };
+        Ok(match to {
+            Toward::Left => on_side(Direction::Left),
+            Toward::Right => on_side(Direction::Right),
+            Toward::Up => on_side(Direction::Up),
+            Toward::Down => on_side(Direction::Down),
+            Toward::Next => ids[(here + steps) % ids.len()],
+            Toward::Previous => ids[(here + ids.len() - steps) % ids.len()],
+            Toward::First => ids[count.saturating_sub(1).min(ids.len() - 1)],
+            Toward::Last => ids[ids.len() - 1],
+            Toward::Before => {
+                let before = self.before.get(&tab.id).copied();
+                before.filter(|id| ids.contains(id)).unwrap_or(pane)
+            }
+        })
+    }
+
+    /// Two panes of one tab change places.
+    pub fn swap(&mut self, one: PaneId, other: PaneId) -> Result<(), Refusal> {
+        let (at, tab_at, first) = self.find_shown(one)?;
+        let (first, second) = (first.clone(), self.find_shown(other)?.2.clone());
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        for pane in all_mut(layout) {
+            if pane.id == one {
+                *pane = second.clone();
+            } else if pane.id == other {
+                *pane = first.clone();
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a pane to the edge of its tab, over all of it.
+    pub fn move_to(&mut self, id: PaneId, edge: Direction) -> Result<(), Refusal> {
+        let (at, tab_at, pane) = self.find_shown(id)?;
+        let pane = pane.clone();
+        let layout = self.projects[at].tabs[tab_at].layout.clone();
+        let Some(rest) = without(layout, id) else {
+            return Ok(());
+        };
+        let axis = axis_of(edge);
+        let beside = match &rest {
+            Layout::Split { axis: own, parts } if *own == axis => parts.len(),
+            _ => 1,
+        };
+        let share = (WHOLE / (beside as u16 + 1)).max(SMALLEST);
+        let part = |share, layout| Part { share, layout };
+        let rest = part(WHOLE - share, rest);
+        let parts = in_order(edge, rest, part(share, Layout::Pane(pane)));
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        *layout = flat(axis, parts.into());
+        Ok(())
+    }
+
+    /// Gives the panes of the tab the same space, as far as its splits let them.
+    pub fn even(&mut self, pane: PaneId) -> Result<(), Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        even(&mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout);
+        Ok(())
+    }
+
+    /// The tab that shows a pane, and its place in the tabs of its project.
+    pub fn tab_of(&self, pane: PaneId) -> Result<(&Project, usize), Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        Ok((&self.projects[at], tab_at))
     }
 
     /// The panes of a tab.
@@ -1495,8 +1609,48 @@ impl Model {
         }
     }
 
-    /// Moves the border on one side of a pane outwards, so that the pane grows. Gives how far.
+    /// Moves a border of a pane. Gives how far.
     pub fn resize(
+        &mut self,
+        pane: PaneId,
+        sizing: Sizing,
+        by: Percent,
+    ) -> Result<Percent, Refusal> {
+        let rows = [
+            (Toward::Down, Direction::Down, Direction::Up),
+            (Toward::Up, Direction::Up, Direction::Down),
+        ];
+        let columns = [
+            (Toward::Right, Direction::Right, Direction::Left),
+            (Toward::Left, Direction::Left, Direction::Right),
+        ];
+        let (sides, is_larger) = match sizing {
+            Sizing::Right => return self.grow(pane, Direction::Right, by),
+            Sizing::Left => return self.grow(pane, Direction::Left, by),
+            Sizing::Up => return self.grow(pane, Direction::Up, by),
+            Sizing::Down => return self.grow(pane, Direction::Down, by),
+            Sizing::Taller => (rows, true),
+            Sizing::Shorter => (rows, false),
+            Sizing::Wider => (columns, true),
+            Sizing::Narrower => (columns, false),
+        };
+        for (to, side, back) in sides {
+            let beside = self.toward(pane, to, 1)?;
+            if beside != pane {
+                let (at, tab_at, _) = self.find_shown(pane)?;
+                let whole = around(&self.projects[at].tabs[tab_at].layout, pane, side);
+                let by = (f32::from(by.0) / whole.unwrap_or(1.0)).round();
+                let by = Percent(by.min(f32::from(WHOLE)) as u16);
+                return match is_larger {
+                    true => self.grow(pane, side, by),
+                    false => self.grow(beside, back, by),
+                };
+            }
+        }
+        refuse(Reason::NoRoom, "the pane has all of that space already")
+    }
+
+    fn grow(
         &mut self,
         pane: PaneId,
         direction: Direction,
@@ -1514,7 +1668,10 @@ impl Model {
     /// Gives the keys of its tab to a pane.
     pub fn focus(&mut self, pane: PaneId) -> Result<(), Refusal> {
         let (at, tab_at, _) = self.find_shown(pane)?;
-        Arc::make_mut(&mut self.projects[at]).tabs[tab_at].focus = Some(pane);
+        let tab = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at];
+        if let Some(before) = tab.focus.replace(pane).filter(|before| *before != pane) {
+            self.before.insert(tab.id, before);
+        }
         if self.is_editor(pane) {
             self.person.goes_to(pane);
         }
@@ -1605,6 +1762,7 @@ pub enum GoesTo {
     /// The empty one that somebody is in.
     Empty,
     Editor(PaneId),
+    NewTab,
 }
 
 /// What closing a pane did.
@@ -1690,7 +1848,7 @@ pub fn panes(layout: &Layout) -> Vec<&Pane> {
 }
 
 /// Every pane of a project.
-fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
+fn all_mut(layout: &mut Layout) -> Vec<&mut Pane> {
     fn of<'a>(layout: &'a mut Layout, all: &mut Vec<&'a mut Pane>) {
         match layout {
             Layout::Pane(pane) => all.push(pane),
@@ -1700,9 +1858,13 @@ fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
         }
     }
     let mut all = Vec::new();
-    for tab in &mut project.tabs {
-        of(&mut tab.layout, &mut all);
-    }
+    of(layout, &mut all);
+    all
+}
+
+fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
+    let tabs = project.tabs.iter_mut();
+    let mut all: Vec<_> = tabs.flat_map(|tab| all_mut(&mut tab.layout)).collect();
     all.extend(project.hidden.iter_mut().map(|hidden| &mut hidden.pane));
     all
 }
@@ -1788,6 +1950,87 @@ fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> R
             None => Ok(()),
         },
     }
+}
+
+type Rect = [f32; 4];
+
+/// Where each pane is in its tab, as parts of 1: left, top, right, and bottom.
+fn place_all(layout: &Layout, area: Rect, to: &mut Vec<(PaneId, Rect)>) {
+    let (axis, parts) = match layout {
+        Layout::Pane(pane) => return to.push((pane.id, area)),
+        Layout::Split { axis, parts } => (*axis as usize, parts),
+    };
+    let size = area[axis + 2] - area[axis];
+    let mut from = area[axis];
+    for part in parts {
+        let mut own = area;
+        own[axis] = from;
+        from += size * f32::from(part.share) / f32::from(WHOLE);
+        own[axis + 2] = from;
+        place_all(&part.layout, own, to);
+    }
+}
+
+/// The pane on this side: of those that touch it there, the one beside most of it, and then the first. The window has the
+/// same rule (`kea-app/src/layout.rs`).
+fn neighbour(places: &[(PaneId, Rect)], from: PaneId, side: Direction) -> Option<PaneId> {
+    let (_, here) = places.iter().find(|(id, _)| *id == from)?;
+    let axis = axis_of(side) as usize;
+    let across = 1 - axis;
+    let beside = places.iter().filter_map(|(id, there)| {
+        let [before, after] = in_order(side, here, there);
+        let both = here[across + 2].min(there[across + 2]) - here[across].max(there[across]);
+        let touches = (before[axis + 2] - after[axis]).abs() < 0.0001 && both > 0.0001;
+        (*id != from && touches).then_some((*id, both))
+    });
+    let most = beside.reduce(|most, next| if next.1 > most.1 { next } else { most });
+    most.map(|(id, _)| id)
+}
+
+/// How much of the tab the split has whose border is the nearest on that side of the pane.
+fn around(layout: &Layout, pane: PaneId, side: Direction) -> Option<f32> {
+    let Layout::Split { axis, parts } = layout else {
+        return None;
+    };
+    let at = parts.iter().position(|part| has(&part.layout, pane))?;
+    let is_along = *axis == axis_of(side);
+    if let Some(inner) = around(&parts[at].layout, pane, side) {
+        let own = f32::from(parts[at].share) / f32::from(WHOLE);
+        return Some(if is_along { inner * own } else { inner });
+    }
+    let last = in_order(side, parts.len() - 1, 0)[0];
+    (is_along && at != last).then_some(1.0)
+}
+
+/// Each part of a split gets space for the panes that it has along the axis of the split.
+fn even(layout: &mut Layout) {
+    fn count(layout: &Layout, along: Axis) -> usize {
+        match layout {
+            Layout::Pane(_) => 1,
+            Layout::Split { axis, parts } => {
+                let counts = parts.iter().map(|part| count(&part.layout, along));
+                match *axis == along {
+                    true => counts.sum(),
+                    false => counts.max().unwrap_or(1),
+                }
+            }
+        }
+    }
+    let Layout::Split { axis, parts } = layout else {
+        return;
+    };
+    let counts: Vec<_> = parts
+        .iter()
+        .map(|part| count(&part.layout, *axis))
+        .collect();
+    let all: usize = counts.iter().sum();
+    let mut left = WHOLE;
+    for (part, count) in parts.iter_mut().zip(counts) {
+        part.share = (usize::from(WHOLE) * count / all) as u16;
+        left -= part.share;
+        even(&mut part.layout);
+    }
+    parts[0].share += left;
 }
 
 /// Moves the nearest border on that side of the pane, and says by how much. The part behind the
@@ -2077,6 +2320,7 @@ mod tests {
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),
+            before: BTreeMap::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2108,6 +2352,7 @@ mod tests {
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 person: Person::default(),
+                before: BTreeMap::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs {

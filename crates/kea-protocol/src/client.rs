@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
-use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, Worker};
+use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, TabId, Worker};
 use crate::text::Text;
 use crate::worker::{Exit, Size};
 
@@ -440,6 +440,9 @@ pub enum Event {
         /// For a person.
         why: String,
     },
+    /// The window of this client goes to this tab. The state with the tab can come later.
+    #[serde(rename = "window.shows")]
+    Shows { tab: TabId },
     /// The rows of a picker, in the place of those before. While a search runs, more can come.
     #[serde(rename = "pick.rows")]
     Picked(Picked),

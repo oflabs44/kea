@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kea_client::{
     Command, Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Refused,
-    Role, StateCopy, Status,
+    Role, StateCopy, Status, TabId,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -181,6 +181,8 @@ pub struct Link {
     pub server: watch::Receiver<Server>,
     /// The commands of the server. `None`: it did not say them yet.
     pub commands: watch::Receiver<Option<Arc<Vec<Command>>>>,
+    /// The tab that the server wants to be shown. It stays unseen until the state has it.
+    pub shows: watch::Receiver<Option<TabId>>,
     want: mpsc::UnboundedSender<Want>,
 }
 
@@ -193,8 +195,10 @@ impl Link {
             .map_err(|e| e.to_string())?;
         let (tell, server) = watch::channel(Server::Connecting);
         let (list, commands) = watch::channel(None);
+        let (tab, shows) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
+            tab,
             wanted,
             look,
             tell,
@@ -208,6 +212,7 @@ impl Link {
         Ok(Link {
             server,
             commands,
+            shows,
             want,
         })
     }
@@ -221,6 +226,7 @@ impl Link {
         let link = Link {
             server,
             commands,
+            shows: watch::channel(None).1,
             want,
         };
         (link, tell, wanted)
@@ -238,6 +244,7 @@ struct Follower {
     look: watch::Receiver<Look>,
     tell: watch::Sender<Server>,
     commands: watch::Sender<Option<Arc<Vec<Command>>>>,
+    tab: watch::Sender<Option<TabId>>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -381,6 +388,7 @@ impl Follower {
             }
         });
         let mut silent = connection.silent();
+        let mut shows = connection.shows();
         // The revision that the window has. Of this connection only: after a new start of the server, the
         // numbers mean something else.
         let (has, _) = watch::channel(0);
@@ -403,6 +411,10 @@ impl Follower {
                 }
                 Ok(()) = self.look.changed() => {
                     connection.looks(self.look.borrow_and_update().clone());
+                }
+                Ok(()) = shows.changed() => {
+                    self.tab.send_replace(*shows.borrow_and_update());
+                    (self.wake)();
                 }
                 Ok(()) = silent.changed() => {
                     let is_silent = *silent.borrow_and_update();

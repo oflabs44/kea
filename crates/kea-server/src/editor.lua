@@ -82,8 +82,8 @@ end
 -- file that it has already the name from before.
 local function name_of(win)
   local buf = api.nvim_win_get_buf(win)
-  -- `acwrite`: a plugin saves it, such as a folder in oil.nvim.
-  local is_file = vim.list_contains({ '', 'acwrite' }, vim.bo[buf].buftype)
+  -- `acwrite`: a plugin saves it, such as a folder in oil.nvim. A page of the help has a pane of its own.
+  local is_file = vim.list_contains({ '', 'acwrite', 'help' }, vim.bo[buf].buftype)
   local name = is_file and api.nvim_buf_get_name(buf) or ''
   local given = vim.w[win].kea_file
   return given and given.buf == buf and given.name == name and given.file or name
@@ -188,6 +188,7 @@ local function tell()
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
 end
 
+local help_moves
 local waits = false
 local function tell_soon()
   if waits then
@@ -201,6 +202,7 @@ local function tell_soon()
         vim.w[win].kea_pane = kept.pane
       end
     end
+    help_moves()
     tell()
   end)
 end
@@ -388,9 +390,18 @@ local function edit(file)
   end
 end
 
--- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
+-- What new windows show, by the number that goes to the server and comes back with `M.open`: a buffer and its view,
+-- and a command that runs there.
+local gives, given = {}, 0
+local function give(what)
+  given = given + 1
+  gives[given] = what
+  return given
+end
+
+-- Shows `file` in a new window for `pane`, or what `number` stands for. Gives the swap file of another Neovim, when there is one: it
 -- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
-function M.open(pane, file, line, own_folder, column)
+function M.open(pane, file, line, own_folder, column, number)
   local there = shown()[pane]
   if there then
     return vim.w[there].kea_swap or vim.NIL
@@ -402,6 +413,8 @@ function M.open(pane, file, line, own_folder, column)
     kept.pane = pane
   end
   enter(win, pane)
+  local what = gives[number] or {}
+  gives[number or 0] = nil
   local asks = api.nvim_create_autocmd('SwapExists', {
     group = group,
     callback = function()
@@ -415,17 +428,31 @@ function M.open(pane, file, line, own_folder, column)
       vim.cmd.lcd(vim.fn.fnameescape(vim.fs.dirname(file)))
     end
     -- To read it again would lose that text, so Neovim refuses it.
-    local buf = vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
-    if buf and is_unsaved(buf) then
+    local buf = file ~= '' and vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
+    if what.buf and api.nvim_buf_is_valid(what.buf) then
+      api.nvim_win_set_buf(0, what.buf)
+      if what.view then
+        vim.fn.winrestview(what.view)
+      end
+    elseif file == '' then
+      vim.cmd.enew()
+    elseif buf and is_unsaved(buf) then
       api.nvim_win_set_buf(0, buf)
     else
       edit(file)
       vim.w[win].kea_swap = vim.w[win].kea_swap or other_swap()
+      -- After a restart, a page of the help is one again.
+      if vim.startswith(file, vim.env.VIMRUNTIME .. '/doc/') then
+        vim.bo.buftype, vim.bo.modifiable = 'help', false
+      end
     end
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
     if line ~= vim.NIL then
       go_to_place(line, column)
+    end
+    if what.runs then
+      plainly(vim.cmd, what.runs)
     end
   end)
   opens = false
@@ -1494,60 +1521,374 @@ local function type_soon()
   end)
 end
 
--- What a person means with these is the pane. `all`: every editor pane of its tab that has this Neovim.
+local function complain(why)
+  api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+end
+-- Commands of Kea, each with its arguments, one after the other.
+local function call(...)
+  pcall(vim.rpcnotify, channel, 'kea_calls', vim.json.encode({ ... }))
+end
+
+-- What a person means with these is the pane. `closes`: more than that, as in `Closes` (`nvim.rs`). `keeps`: `!` drops
+-- no text, as in Neovim.
 local quits = {
   quit = {}, wq = { writes = true }, xit = { writes = true }, exit = { writes = true },
-  qall = { all = true }, quitall = { all = true },
-  wqall = { all = true, writes = true }, xall = { all = true, writes = true },
+  qall = { closes = 'editors' }, quitall = { closes = 'editors' },
+  wqall = { closes = 'editors', writes = true }, xall = { closes = 'editors', writes = true },
+  close = { keeps = true }, only = { closes = 'others', keeps = true }, tabclose = { closes = 'tab', keeps = true },
 }
 
--- Whether Kea does this command, which a person typed, and not Neovim: when it closes panes, and has to ask about text
--- that is not saved, or closes more than one. A line with more than that is Neovim's, and so is a window that covers
--- the one of the pane, such as help.
-local function takes(typed)
-  local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
-  local how = ok and quits[cmd.cmd]
-  local win = api.nvim_get_current_win()
+-- Whether Kea closes something here, and not Neovim: when it has to ask about text that is not saved, or closes more than
+-- one pane. A window that covers the one of the pane, such as a list, is Neovim's.
+local function closes_panes(cmd, win, pane)
+  local how = quits[cmd.cmd]
   -- From a float, `:qa` would else end Neovim, with the panes of all tabs.
-  local pane = is_real(win) and pane_of(win) or how and how.all and kept.pane
-  if not how or not pane or cmd.nextcmd ~= '' or #cmd.args > 0 or #(cmd.range or {}) > 0 then
+  pane = pane or how.closes and kept.pane
+  if not pane or #cmd.args > 0 or #(cmd.range or {}) > 0 then
     return false
   end
-  if vim.fn.getcmdwintype() ~= '' then
-    return false
-  end
-  if not how.all then
+  if not how.closes then
     local covers = vim.tbl_filter(function(other)
       return is_real(other) and pane_of(other) == pane
     end, api.nvim_list_wins())
     local loses = vim.tbl_filter(function(buf)
       return not (how.writes and buf == api.nvim_win_get_buf(win))
     end, lost({ pane }))
-    if #covers > 1 or cmd.bang or #loses == 0 then
+    -- Neovim never closes its last window with `:close`.
+    if #covers > 1 or not how.keeps and (cmd.bang or #loses == 0) then
       return false
     end
   end
   vim.schedule(function()
     if how.writes then
-      local wrote, why = pcall(plainly, vim.cmd, how.all and 'silent wall' or 'silent update')
+      local wrote, why = pcall(plainly, vim.cmd, how.closes and 'silent wall' or 'silent update')
       if not wrote then
-        api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
-        return
+        return complain(why)
       end
     end
-    pcall(vim.rpcnotify, channel, 'kea_quit', pane, how.all or false, cmd.bang)
+    pcall(vim.rpcnotify, channel, 'kea_quit', pane, how.closes or 'pane', cmd.bang and not how.keeps)
   end)
   return true
 end
--- For `ZZ` and `ZQ`.
-function M.quit(typed)
-  if not takes(typed) then
-    local ok, why = pcall(plainly, vim.cmd, typed)
-    if not ok then
-      api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+
+-- The side of a new pane, or nil for a new tab. The options and the words before the command say it, as in Neovim.
+local function side_of(cmd, is_wide)
+  local mods = cmd.mods
+  if mods.tab >= 0 then
+    return nil
+  end
+  local after = vim.o[is_wide and 'splitright' or 'splitbelow']
+  if mods.split ~= '' then
+    after = mods.split == 'belowright' or mods.split == 'botright'
+  end
+  return is_wide and (after and 'right' or 'left') or (after and 'down' or 'up')
+end
+
+-- What `pane.resize` gets for so many rows or columns more, or fewer.
+local function resizes(pane, is_wide, by)
+  local percent = math.min(math.abs(by) / (is_wide and vim.o.columns or vim.o.lines) * 100, 100)
+  local words = is_wide and { 'wider', 'narrower' } or { 'taller', 'shorter' }
+  call({ 'pane.resize', { pane = pane, direction = words[by > 0 and 1 or 2], by = percent } })
+end
+
+-- `:split` and its family. `how`: `wide` for a pane on the right or left, `new` for one without the text of this one.
+local function splits(how)
+  return function(cmd, win, pane)
+    local arg = cmd.args[1] or ''
+    if not pane or arg:find('^%+%+') then
+      return false
+    end
+    local is_wide = how.wide or cmd.mods.vertical
+    local side = not how.tab and side_of(cmd, is_wide) or nil
+    local size = kept.sizes[pane]
+    if side and size and size[is_wide and 1 or 2] < (is_wide and 20 or 6) then
+      complain('There is no room for another pane here.')
+      return true
+    end
+    local runs, file = arg:match('^%+(%S*)%s*(.*)$')
+    file = vim.fn.expandcmd(file or arg):gsub('\\(.)', '%1')
+    local what = { runs = runs and (runs == '' and '$' or runs) }
+    if file:find('^%a[%w+.-]*://') then
+      what.buf = vim.fn.bufadd(file)
+    elseif file ~= '' then
+      file = vim.fn.fnamemodify(file, ':p')
+    elseif how.new then
+      what.buf = api.nvim_create_buf(true, false)
+    else
+      what.buf, what.view, file = api.nvim_win_get_buf(win), vim.fn.winsaveview(), name_of(win)
+    end
+    -- Without a buffer, the file can belong to another Neovim.
+    local number = (what.buf or what.runs) and give(what)
+    pcall(vim.rpcnotify, channel, 'kea_opens', pane, side, file, number, vim.NIL)
+    return true
+  end
+end
+
+local no_exact = 'Kea cannot set an exact size. Make the pane bigger or smaller.'
+local function goes_to_tab(to)
+  return function(cmd, _, pane)
+    local arg = cmd.args[1] or tostring((cmd.range or {})[1] or '')
+    local sign, count = arg:match('^([+-]?)(%d*)$')
+    if not pane or not sign and arg ~= '$' then
+      return false
+    end
+    local how = to
+    if arg == '$' then
+      how = 'last'
+    elseif to == 'next' and arg ~= '' then
+      how = sign == '+' and 'next' or sign == '-' and 'previous' or 'first'
+    end
+    call({ 'tab.focus', { from = pane, to = how, count = tonumber(count) } })
+    return true
+  end
+end
+
+-- A page of the help goes from the window that Neovim made for it into a pane of its own. Neovim uses the window of
+-- another page again: when that pane is in the same tab, it is the one.
+local function help_goes(win, pane, side)
+  local own, buf = pane_of(win), api.nvim_win_get_buf(win)
+  local uses = own and own ~= pane and own or vim.NIL
+  local number = give({ buf = buf, view = api.nvim_win_call(win, vim.fn.winsaveview) })
+  if uses == vim.NIL then
+    closes = true
+    pcall(api.nvim_win_close, win, true)
+    closes = false
+  end
+  pcall(vim.rpcnotify, channel, 'kea_opens', pane, side, api.nvim_buf_get_name(buf), number, uses)
+end
+-- The same for help that something else opened, such as a mapping.
+function help_moves()
+  local wins = vim.tbl_filter(is_real, api.nvim_list_wins())
+  for _, win in ipairs(wins) do
+    local covers = vim.iter(wins):any(function(other)
+      return other ~= win and pane_of(other) == pane_of(win)
+    end)
+    if pane_of(win) and covers and vim.bo[api.nvim_win_get_buf(win)].buftype == 'help' then
+      help_goes(win, pane_of(win), 'right')
     end
   end
 end
+
+-- A key of `Ctrl+W`, and what it does with the pane. Those that are not here are Neovim's.
+local sides = { h = 'left', j = 'down', k = 'up', l = 'right' }
+local toward = { w = 'next', W = 'previous', t = 'first', b = 'last', p = 'before' }
+local typed_for = {
+  s = 'split', S = 'split', v = 'vsplit', n = 'new', ['^'] = 'split #', q = 'quit', c = 'close', o = 'only',
+}
+local sized = { ['+'] = { 1 }, ['-'] = { -1 }, ['>'] = { 1, true }, ['<'] = { -1, true } }
+-- The next window of the same pane on a side, such as the file beside the tree of a plugin. Neovim's own answer can be
+-- the window of another pane.
+local function own_beside(win, key)
+  local along = (key == 'h' or key == 'l') and 2 or 1
+  local across, back = 3 - along, key == 'h' or key == 'k'
+  local function edges(of)
+    local at = api.nvim_win_get_position(of)
+    return at, { at[1] + api.nvim_win_get_height(of), at[2] + api.nvim_win_get_width(of) }
+  end
+  local from, to = edges(win)
+  local best, nearest
+  for _, other in ipairs(api.nvim_list_wins()) do
+    if other ~= win and is_real(other) and pane_of(other) == pane_of(win) then
+      local start, stop = edges(other)
+      local far = back and from[along] - start[along] or start[along] - from[along]
+      if far > 0 and start[across] < to[across] and from[across] < stop[across] and far < (nearest or math.huge) then
+        best, nearest = other, far
+      end
+    end
+  end
+  return best
+end
+-- Gives false when Neovim has to do it. `count`: 0 when there is none.
+local function window(key, count)
+  local win = api.nvim_get_current_win()
+  local pane = is_real(win) and pane_of(win)
+  if not pane or vim.fn.getcmdwintype() ~= '' then
+    return false
+  end
+  local steps = count > 0 and count or nil
+  if sides[key] then
+    local beside = own_beside(win, key)
+    if beside then
+      api.nvim_set_current_win(beside)
+      return true
+    end
+    call({ 'pane.focus', { pane = pane, to = sides[key], count = steps } })
+  elseif toward[key] then
+    local to = key:lower() == 'w' and steps and 'first' or toward[key]
+    call({ 'pane.focus', { pane = pane, to = to, count = to == 'first' and steps or nil } })
+  elseif typed_for[key] then
+    M.run((steps or '') .. typed_for[key])
+  elseif sides[key:lower()] then
+    call({ 'pane.move', { pane = pane, to = sides[key:lower()] } })
+  elseif key == 'x' then
+    call({ 'pane.swap', { pane = pane, to = 'next' } })
+  elseif key == '=' then
+    call({ 'pane.even', { pane = pane } })
+  elseif sized[key] then
+    resizes(pane, sized[key][2], sized[key][1] * math.max(count, 1))
+  elseif (key == '_' or key == '|') and not steps then
+    resizes(pane, key == '|', 10000)
+  elseif ('rRT_|'):find(key, 1, true) then
+    complain(key:find('[rRT]') and 'Kea has no command for this key.' or no_exact)
+  else
+    return false
+  end
+  return true
+end
+-- For the mappings of `Ctrl+W` (`setup.lua`).
+function M.window(key, count)
+  if not window(key, count) then
+    local ok, why = pcall(plainly, vim.cmd, (count > 0 and count or '') .. 'wincmd ' .. key)
+    if not ok then
+      complain(why)
+    end
+  end
+end
+
+-- The one table from the words of a person to what Kea does with its panes and tabs. Each gives false when Neovim has to
+-- do it after all.
+local does = {
+  split = splits({}), vsplit = splits({ wide = true }),
+  new = splits({ new = true }), vnew = splits({ new = true, wide = true }),
+  tabnew = splits({ new = true, tab = true }), tabedit = splits({ new = true, tab = true }),
+  tabnext = goes_to_tab('next'), tabprevious = goes_to_tab('previous'), tabNext = goes_to_tab('previous'),
+  tabfirst = goes_to_tab('first'), tabrewind = goes_to_tab('first'), tablast = goes_to_tab('last'),
+  wincmd = function(cmd)
+    return window(cmd.args[1], (cmd.range or {})[1] or 0)
+  end,
+  resize = function(cmd, _, pane)
+    local sign, count = (cmd.args[1] or ''):match('^([+-]?)(%d*)$')
+    if not pane or not sign then
+      return false
+    end
+    if sign == '' and (count ~= '' or #(cmd.range or {}) > 0) then
+      complain(no_exact)
+    else
+      local by = tonumber(count) or sign == '' and 10000 or 1
+      resizes(pane, cmd.mods.vertical, sign == '-' and -by or by)
+    end
+    return true
+  end,
+  help = function(cmd, win, pane, typed)
+    if not pane then
+      return false
+    end
+    vim.schedule(function()
+      local ok, why = pcall(plainly, vim.cmd, typed)
+      local now = api.nvim_get_current_win()
+      if not ok then
+        complain(why)
+      elseif vim.bo.buftype == 'help' and now ~= win then
+        help_goes(now, pane, cmd.mods.tab < 0 and 'right' or nil)
+      end
+    end)
+    return true
+  end,
+  terminal = function(cmd, _, pane, typed)
+    local text = typed:match('ter%a*!?%s+(.*)$')
+    local program = vim.split(vim.o.shell, '%s+')
+    if not pane then
+      return false
+    elseif text then
+      vim.list_extend(program, { vim.o.shellcmdflag, vim.fn.expandcmd(text) })
+    end
+    call({ 'pane.split', {
+      pane = pane,
+      direction = side_of(cmd, cmd.mods.vertical) or 'right',
+      folder = vim.fn.getcwd(),
+      program = text and program or nil,
+    } })
+    return true
+  end,
+}
+for name in pairs(quits) do
+  does[name] = closes_panes
+end
+
+-- Whether Kea does this line, which a person typed, and not Neovim. One with more than one command is Neovim's.
+local function takes(typed)
+  local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
+  if not ok or not does[cmd.cmd] or cmd.nextcmd ~= '' or vim.fn.getcmdwintype() ~= '' then
+    return false
+  end
+  local win = api.nvim_get_current_win()
+  local did, result = pcall(does[cmd.cmd], cmd, win, is_real(win) and pane_of(win) or nil, typed)
+  if not did then
+    complain((tostring(result):gsub('^.-Vim[^:]*:', '')))
+  end
+  return not did or result
+end
+-- Does what this line does when somebody types it: for a mapping, and for `:Kea`.
+function M.run(typed)
+  if not takes(typed) then
+    local ok, why = pcall(plainly, vim.cmd, typed)
+    if not ok then
+      complain(why)
+    end
+  end
+end
+-- A setup from an older server has this one.
+M.quit = M.run
+function M.not_done(why)
+  complain(why:sub(1, 1):upper() .. why:sub(2) .. '.')
+end
+
+-- A mapping for `Ctrl+W` and a key counts only while Neovim waits for the second key, for a second. After that, and in a
+-- mapping of the person that may not be mapped again (`<C-w>h` in `vim.keymap.set`), Neovim would do it itself.
+local is_after = false
+vim.on_key(function(key)
+  if is_after then
+    is_after = false
+    local map = vim.fn.maparg('<C-w>' .. vim.fn.keytrans(key), 'n', false, true)
+    if map.desc == 'Panes of Kea' and map.callback then
+      local count = vim.v.count
+      api.nvim_feedkeys('\27', 'in', false)
+      vim.schedule(function()
+        map.callback(count)
+      end)
+      return ''
+    end
+  elseif key == '\23' then
+    local mode = vim.fn.mode(1)
+    is_after = mode == 'n' or mode:find('^[vV\22]') ~= nil
+  end
+end, api.nvim_create_namespace('kea_window'))
+-- The same for a mapping in Lua, such as `vim.cmd.wincmd('h')`.
+kept.wincmd = kept.wincmd or vim.cmd.wincmd
+vim.cmd.wincmd = function(how, ...)
+  if not (sides[how] and is_typed() and window(how, 0)) then
+    return kept.wincmd(how, ...)
+  end
+end
+-- A shell that something else opened in a terminal of Neovim's own gets a pane of Kea. Another program there has begun
+-- already, and can be the work of a plugin, so it stays.
+api.nvim_create_autocmd('TermOpen', {
+  group = group,
+  callback = function(event)
+    local win, buf = api.nvim_get_current_win(), event.buf
+    local pane = is_real(win) and (pane_of(win) or kept.pane)
+    local argv = api.nvim_get_chan_info(vim.bo[buf].channel).argv or {}
+    if not pane or #argv ~= 1 or argv[1] ~= vim.o.shell then
+      return
+    end
+    vim.schedule(function()
+      if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
+        local covers = vim.iter(api.nvim_list_wins()):any(function(other)
+          return other ~= win and is_real(other) and pane_of(other) == pane
+        end)
+        if covers then
+          api.nvim_win_close(win, true)
+        else
+          local before = vim.fn.bufnr('#')
+          api.nvim_win_set_buf(win, before > 0 and before or api.nvim_create_buf(true, false))
+        end
+      end
+      pcall(api.nvim_buf_delete, buf, { force = true })
+      M.run('terminal')
+    end)
+  end,
+})
+
 -- A `:q` that nobody typed out. In a mapping, only Neovim can tell what it does, so Neovim refuses it, as it does with a
 -- buffer that may not be hidden, and then Kea asks. What runs without a key, such as a timer, is not refused.
 local refuses = false

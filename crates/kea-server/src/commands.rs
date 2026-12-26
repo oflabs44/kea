@@ -34,13 +34,15 @@ use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
-use crate::model::{Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
+use crate::model::{
+    Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
+};
 use crate::nvim::Nvim;
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
-    Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Registry, Rows, Time, choices, fields,
-    folded, is_key,
+    Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Object, Registry, Rows, Time, choices,
+    fields, folded, is_key,
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
@@ -79,6 +81,11 @@ pub fn all() -> Registry {
         "tab.close",
         "Close a tab. Panes where nothing runs end, and the others are hidden and go on",
         tab_close,
+    );
+    all.add_work(
+        "tab.focus",
+        "Show a tab in the window where the person typed last. Without a tab or a word, the one of the pane",
+        tab_focus,
     );
     all.add_work("pane.split", "Open a pane beside another one", pane_split);
     all.short("pane.split", "split");
@@ -124,12 +131,28 @@ pub fn all() -> Registry {
     );
     all.add(
         "pane.focus",
-        "Give a pane the keys that a person types into its tab, in every window that shows it",
+        "Give a pane the keys that a person types into its tab, in every window that shows it. With `to`, the one \
+         there gets them. At the edge of the tab nothing changes",
         pane_focus,
     );
     all.add(
+        "pane.swap",
+        "Let a pane change places with another one of its tab. The keys stay in the same pane",
+        pane_swap,
+    );
+    all.add(
+        "pane.move",
+        "Move a pane to the edge of its tab, over the whole side",
+        pane_move,
+    );
+    all.add(
+        "pane.even",
+        "Give all panes of the tab the same space, as far as its splits let them",
+        pane_even,
+    );
+    all.add(
         "pane.resize",
-        "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
+        "Make a pane larger on one side, or larger or smaller on the side that has a border",
         pane_resize,
     );
     all.add_work(
@@ -300,6 +323,14 @@ enum UnsavedText {
     Drop,
 }
 
+/// Another tab of the project.
+enum Beside {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
 /// The live link of Claude Code.
 enum ClaudeLink {
     On,
@@ -309,6 +340,15 @@ enum ClaudeLink {
 
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
+    Toward {
+        Left = "left", Right = "right", Up = "up", Down = "down", Next = "next", Previous = "previous",
+        First = "first", Last = "last", Before = "before",
+    }
+    Sizing {
+        Right = "right", Left = "left", Up = "up", Down = "down",
+        Taller = "taller", Shorter = "shorter", Wider = "wider", Narrower = "narrower",
+    }
+    Beside { Next = "next", Previous = "previous", First = "first", Last = "last" }
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
@@ -424,6 +464,17 @@ fields! {
         tab: TabId,
     }
 
+    struct TabFocus {
+        /// The tab
+        tab: Option<TabId>,
+        /// Another tab of the project, seen from the one of `from`. After the last one comes the first
+        to: Option<Beside>,
+        /// So many tabs further. With `first`: which one, from 1
+        count: Option<u64>,
+        /// A pane of the tab where `to` begins. In a pane of Kea, it is that one
+        from: Option<PaneRef>,
+    }
+
     struct ClosedTab {
         /// The panes that ended
         ended: Vec<PaneId>,
@@ -516,6 +567,29 @@ fields! {
     struct PaneFocus {
         /// The pane
         pane: PaneRef,
+        /// Another pane of its tab gets the keys: the one on this side, or in the order of the layout, or the one that had them before
+        to: Option<Toward>,
+        /// So many panes further. With `first`: which one, from 1
+        count: Option<u64>,
+    }
+
+    struct PaneSwap {
+        /// The pane
+        pane: PaneRef,
+        /// The other one, as for `pane focus`
+        to: Toward,
+    }
+
+    struct PaneMove {
+        /// The pane
+        pane: PaneRef,
+        /// The edge
+        to: Direction,
+    }
+
+    struct PaneEven {
+        /// A pane of the tab
+        pane: PaneRef,
     }
 
     struct PaneShow {
@@ -594,9 +668,9 @@ fields! {
     struct PaneResize {
         /// The pane
         pane: PaneRef,
-        /// The side where it grows. The nearest border there moves
-        direction: Direction,
-        /// How far, in percent of the split that the border is in, such as 5 or 2.5. It stops when 1 percent is left behind the border
+        /// The side where it grows: the nearest border there moves. Or `taller`, `shorter`, `wider`, or `narrower`
+        direction: Sizing,
+        /// How far, in percent of the split that the border is in, such as 5 or 2.5, and with the four words, of the tab. It stops when 1 percent is left behind the border
         by: Percent,
     }
 
@@ -2299,12 +2373,103 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         core.person_types_in(pane);
         return Ok(NewPane { pane }.into());
     }
-    let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
-    let folder = root.clone().unwrap_or_else(|| around.into());
+    let opening = OpenEditor {
+        goes_to,
+        root,
+        file: args.file,
+        at,
+        name: args.name,
+        direction: args.direction.unwrap_or(Direction::Right),
+        shows: None,
+    };
+    open_editor(core, beside, opening).await
+}
+
+/// A new pane with an editor.
+struct OpenEditor {
+    goes_to: GoesTo,
+    /// The folder of the project that its Neovim is for.
+    root: Option<Text>,
+    /// Empty: text without a file.
+    file: Text,
+    at: Option<editor::At>,
+    name: Option<Label>,
+    direction: Direction,
+    /// What `editor.lua` kept for its window.
+    shows: Option<u64>,
+}
+
+/// Does `:split`, `:tabnew`, and the like, of the person in an editor. The new pane gets the keys.
+pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<(), Refusal> {
+    let beside = opens.beside;
+    if let Some(used) = opens.uses
+        && core.look(|model| model.beside(beside).contains(&used))
+    {
+        return core.act(|draft| draft.model.focus(used)).map(drop);
+    }
+    let (folders, own) = core.look(|model| {
+        let own = match &model.look(beside)?.0.content {
+            Content::Editor(editor) => editor.root.clone(),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+        };
+        Ok::<_, Refusal>((model.folders_of(beside)?, own))
+    })?;
+    let root = match opens.shows {
+        // It is in this Neovim.
+        Some(_) => own,
+        None => root_of(folders, &path_of(&opens.file)).await,
+    };
+    let opening = OpenEditor {
+        goes_to: opens.side.map_or(GoesTo::NewTab, |_| GoesTo::NewPane),
+        root,
+        file: opens.file,
+        at: None,
+        name: None,
+        direction: opens.side.unwrap_or(Direction::Right),
+        shows: opens.shows,
+    };
+    let NewPane { pane } = open_editor(core.clone(), beside, opening).await?.result;
+    core.act(|draft| draft.model.focus(pane))?;
+    if opens.side.is_none() {
+        core.shows_tab(core.look(|model| model.tab_of(pane).map(|(p, at)| p.tabs[at].id))?);
+    }
+    Ok(())
+}
+
+/// Does what a key or a command of the person in an editor calls. A new pane gets the keys.
+pub async fn call_all(core: Arc<Core>, calls: Vec<(String, Object)>) -> Result<(), Refusal> {
+    for (command, args) in calls {
+        let result = core.call(&command, args).await?.result;
+        if command == "pane.split"
+            && let Some(pane) = result.get("pane").and_then(serde_json::Value::as_u64)
+        {
+            core.act(|draft| draft.model.focus(PaneId(pane)))?;
+        }
+    }
+    Ok(())
+}
+
+async fn open_editor(
+    core: Arc<Core>,
+    beside: PaneId,
+    opening: OpenEditor,
+) -> Result<Answer<NewPane>, Refusal> {
+    let OpenEditor {
+        goes_to,
+        root,
+        file,
+        at,
+        ..
+    } = opening;
+    let path = path_of(&file);
+    let around = path.parent().unwrap_or(&path).as_os_str().to_owned();
+    let folder = root.clone().unwrap_or_else(|| match around.is_empty() {
+        true => core.home.clone().into_os_string().into(),
+        false => around.into(),
+    });
     let (login, mut notices) = core.login.get().await;
     let command = editor::find(&login, &PathBuf::from(OsString::from(folder.clone()))).await?;
     let id = new_worker_id()?;
-    let direction = args.direction.unwrap_or(Direction::Right);
     let (pane, new_worker) = core.act(|draft| {
         let model = &mut draft.model;
         let like = model.neovim_for(beside, root.as_ref())?;
@@ -2312,14 +2477,18 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         let pane = match goes_to {
             GoesTo::Empty => model.still_empty(beside, folder)?,
             GoesTo::NewPane | GoesTo::Editor(_) => {
-                model.split(beside, direction, Some(folder), None)?
+                model.split(beside, opening.direction, Some(folder), None)?
+            }
+            GoesTo::NewTab => {
+                let project = ProjectRef::Id(model.tab_of(beside)?.0.id);
+                model.new_tab(&project, None, folder, None)?.1
             }
         };
-        if args.name.is_some() {
-            name(model, pane, args.name)?;
+        if opening.name.is_some() {
+            name(model, pane, opening.name)?;
         }
         let new = (command.clone(), root.clone());
-        model.put_editor(pane, like, new, args.file.clone(), at)?;
+        model.put_editor(pane, like, new, file.clone(), at)?;
         // A Neovim that runs has its worker already.
         let new_worker = match starts {
             true => Some(model.worker_for(pane, id)?),
@@ -2339,7 +2508,9 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
                 "the pane was ended before its file was open",
             );
         };
-        Ok(editor.open(pane, args.file, at, root.is_none()).await)
+        Ok(editor
+            .open(pane, file, at, root.is_none(), opening.shows)
+            .await)
     };
     let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
     match opened {
@@ -2870,9 +3041,58 @@ fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
 }
 
 fn pane_focus(draft: &mut Draft, args: PaneFocus) -> Result<Nothing, Refusal> {
-    let pane = draft.model.resolve(&args.pane)?;
+    let mut pane = draft.model.resolve(&args.pane)?;
+    if let Some(to) = args.to {
+        pane = draft
+            .model
+            .toward(pane, to, args.count.unwrap_or(1) as usize)?;
+    }
     draft.model.focus(pane)?;
     Ok(Nothing {})
+}
+
+fn pane_swap(draft: &mut Draft, args: PaneSwap) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    let other = draft.model.toward(pane, args.to, 1)?;
+    draft.model.swap(pane, other)?;
+    Ok(Nothing {})
+}
+
+fn pane_move(draft: &mut Draft, args: PaneMove) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.move_to(pane, args.to)?;
+    Ok(Nothing {})
+}
+
+fn pane_even(draft: &mut Draft, args: PaneEven) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.even(pane)?;
+    Ok(Nothing {})
+}
+
+async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>, Refusal> {
+    let tab = core.look(|model| {
+        if let Some(tab) = args.tab {
+            return model.panes_of(tab).map(|_| tab);
+        }
+        let Some(from) = &args.from else {
+            let why = "say which tab, because this is not a pane of Kea";
+            return refuse(Reason::InvalidParams, why);
+        };
+        let (project, here) = model.tab_of(model.resolve(from)?)?;
+        let len = project.tabs.len();
+        let count = args.count.unwrap_or(1).max(1) as usize;
+        let at = match args.to {
+            None => here,
+            Some(Beside::Next) => (here + count % len) % len,
+            Some(Beside::Previous) => (here + len - count % len) % len,
+            Some(Beside::First) => count.min(len) - 1,
+            Some(Beside::Last) => len - 1,
+        };
+        Ok(project.tabs[at].id)
+    })?;
+    core.shows_tab(tab);
+    Ok(ShownPane { tab }.into())
 }
 
 fn pane_show(draft: &mut Draft, args: PaneShow) -> Result<ShownPane, Refusal> {

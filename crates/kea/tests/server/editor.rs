@@ -454,8 +454,8 @@ fn a_window_that_neovim_opens_covers_its_pane() {
             let captured = editors.capture(pane);
             rows(&captured).iter().any(|row| row.contains(text))
         };
-        type_all(":help");
-        eventually("the help is in the pane", || has(&b, "help.txt"));
+        type_all(":cexpr 'covers' | copen");
+        eventually("the list is in the pane", || has(&b, "covers"));
         assert_eq!(size(&editors.capture(&b)), (Some(300), Some(90)));
         assert!(has(&a, "line 1"));
         type_all(":q");
@@ -471,7 +471,7 @@ fn a_window_that_neovim_opens_covers_its_pane() {
         assert!(!has(&b, "lost?"));
 
         // A key in a paste is none, also for a program in a terminal of Neovim's own.
-        type_all(":terminal cat -v");
+        type_all(":execute 'terminal cat -v'");
         editors.press(&b, &["i"]);
         editors
             .home
@@ -1101,9 +1101,13 @@ fn a_mapping_of_the_person_calls_kea_and_outside_kea_it_only_says_so() {
 }
 
 /// Each mapping that Kea's setup makes, with its mode.
-const MAPPINGS: [(&str, &str); 10] = [
+const MAPPINGS: [(&str, &str); 14] = [
     ("n", "ZZ"),
     ("n", "ZQ"),
+    ("n", "<C-w>h"),
+    ("n", "<C-w><C-v>"),
+    ("x", "<C-w>c"),
+    ("n", "gt"),
     ("n", "q:"),
     ("n", "q/"),
     ("n", "q?"),

@@ -88,6 +88,30 @@ vim.api.nvim_create_autocmd('RecordingLeave', {
     ours = {}
   end),
 })
+-- The panes and tabs of Kea. `:Kea` does what the command after it does when somebody types it, for your own mappings.
+vim.api.nvim_create_user_command('Kea', function(cmd)
+  kea_editor.run(cmd.args)
+end, { nargs = '+', complete = 'command', desc = 'A command for the panes and tabs of Kea' })
+local function window(keys, does)
+  vim.keymap.set({ 'n', 'x' }, '<C-w>' .. keys, function(count)
+    kea_editor.window(does, count or vim.v.count)
+  end, { desc = 'Panes of Kea' })
+end
+for key in ('hjklwtbpsvnqcoxr'):gmatch('.') do
+  window(key, key)
+  window('<C-' .. key .. '>', key)
+end
+for key in ('WSRHJKLT=+->_^'):gmatch('.') do
+  window(key, key)
+end
+for keys, key in pairs({ ['<lt>'] = '<', ['<Bar>'] = '|', ['<Left>'] = 'h', ['<Down>'] = 'j', ['<Up>'] = 'k', ['<Right>'] = 'l' }) do
+  window(keys, key)
+end
+for keys, does in pairs({ gt = 'tabnext', gT = 'tabprevious', ['<C-PageDown>'] = 'tabnext', ['<C-PageUp>'] = 'tabprevious' }) do
+  vim.keymap.set('n', keys, function()
+    kea_editor.run((vim.v.count > 0 and vim.v.count or '') .. does)
+  end, { desc = 'Tabs of Kea' })
+end
 -- They close the pane, and Kea asks when text is not saved.
 vim.keymap.set('n', 'ZZ', '<Cmd>lua kea_editor.quit("x")<CR>', { desc = 'Save, and close the pane' })
 vim.keymap.set('n', 'ZQ', '<Cmd>lua kea_editor.quit("q!")<CR>', { desc = 'Close the pane without saving' })

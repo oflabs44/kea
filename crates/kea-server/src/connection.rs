@@ -17,13 +17,13 @@ use kea_protocol::client::{
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, ProjectId};
+use kea_protocol::state::{PaneId, Position, ProjectId, TabId};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
@@ -84,6 +84,8 @@ struct Connection {
     stage: Stage,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
+    /// The tabs that windows go to, each with its client.
+    tabs: broadcast::Receiver<(u64, TabId)>,
     slow: Slow,
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
@@ -225,6 +227,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         },
         waits: JoinSet::new(),
         revisions: core.revisions(),
+        tabs: core.tabs_to_show(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
         core,
         reader,
@@ -304,6 +307,8 @@ impl Connection {
             let is_subscribed = matches!(self.subscription, Subscription::From(_));
             let Connection {
                 core,
+                id: own,
+                tabs,
                 reader,
                 buffer,
                 writer,
@@ -339,6 +344,12 @@ impl Connection {
                 // Several changes while a client is slow come as one.
                 _ = revisions.changed(), if is_subscribed && waits == 0 => {
                     self.tell_changes()?;
+                    continue;
+                }
+                shown = tabs.recv() => {
+                    if let Ok((client, tab)) = shown && client == *own {
+                        self.write(Event::Shows { tab }.encode())?;
+                    }
                     continue;
                 }
                 () = streams.wake.notified() => continue,

@@ -460,6 +460,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
+    is_new |= s.goes(tx);
     is_new |= s.take_search(now, tx);
     is_new |= s.take_folders(now, tx);
     s.reveal(shown, tx);
@@ -2278,6 +2279,24 @@ impl Window {
         if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
             self.went(tx.clock());
         }
+    }
+
+    /// Goes to the tab that a command wants to be shown, such as `:tabnew` in an editor, when it is there.
+    fn goes(&mut self, tx: &mut Tx) -> bool {
+        for at in (0..self.machines.len()).map(At) {
+            let Machine { link, server, .. } = &mut self.machines[at.0];
+            let wanted = (link.shows.has_changed().unwrap_or(false))
+                .then(|| *link.shows.borrow())
+                .flatten();
+            if let (Some(tab), Some(work)) = (wanted, server.last())
+                && tabs(work).any(|there| there.id == tab)
+            {
+                link.shows.mark_unchanged();
+                self.go(at.on(tab), None, tx);
+                return true;
+            }
+        }
+        false
     }
 
     /// Scrolls the sidebar to the shown tab, when it is another one than before.
@@ -4550,6 +4569,32 @@ pub mod tests {
         machine: At(1),
         id: TabId(10),
     };
+
+    /// The state with a new tab can come after the word to show it.
+    #[test]
+    fn the_window_goes_to_the_tab_that_a_command_shows_when_it_is_there() {
+        let mut fake = Fake::two();
+        fake.frame();
+        let (tell, shows) = watch::channel(None);
+        fake.window.state.machines[1].link.shows = shows;
+        tell.send_replace(Some(TabId(77)));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
+            statuses: Vec::new(),
+        })));
+        let there = On {
+            machine: At(1),
+            id: TabId(77),
+        };
+        assert_eq!(fake.window.state.shown, Shown::Tab(there));
+        // Once: the person can go away from it.
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+    }
 
     #[test]
     fn two_panes_with_one_number_are_not_mixed_and_each_action_goes_to_its_machine() {

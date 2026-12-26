@@ -25,6 +25,7 @@ mod restart;
 mod room;
 mod screens;
 mod sees;
+mod split;
 mod strange;
 mod streams;
 mod talk;
