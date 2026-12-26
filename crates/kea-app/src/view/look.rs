@@ -852,8 +852,7 @@ mod tests {
     /// An agent knows only the guide, and a property that is in one of them only helps nobody.
     #[test]
     fn the_guide_names_each_property_and_no_other() {
-        let guide = include_str!("../../../kea/src/guide.rs");
-        let guide = guide.split_once("pub const FOR_VIEWS").unwrap().1;
+        let guide = include_str!("../../../kea/skill/view.md");
         let (elements, rest) = guide.split_once("\nALL OF THEM TAKE").unwrap();
         let (all, _) = rest.split_once("\nEVENTS:").unwrap();
         // The first word of a line says what they are for.
