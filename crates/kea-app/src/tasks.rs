@@ -2,7 +2,7 @@
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
 use kea_client::{ProjectId, Task, TaskState, WaitsFor};
-use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
+use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
 use serde_json::{Map, json};
 
 use crate::agent::DOT;
@@ -92,8 +92,10 @@ enum Does {
     Chooses,
     /// In a narrow window, the task takes the place of the list.
     Reads,
-    /// Whether to take the chosen task away for ever.
-    Asks,
+    /// Whether to take the chosen task away for ever. `is_yes`: what Enter answers, and that begins with no.
+    Asks {
+        is_yes: bool,
+    },
 }
 
 /// The long texts of the chosen task.
@@ -344,6 +346,14 @@ impl Window {
     pub fn tasks_hear(&mut self, does: Option<InList>, tx: &mut Tx) {
         let (is_held, is_narrow) = (tx.key_repeat(), self.is_narrow());
         let line = f64::from(self.theme.font.line_height);
+        // The two answers are beside each other, so each step goes to the other one.
+        if let Some(page) = &mut self.tasks
+            && let Does::Asks { is_yes } = &mut page.does
+            && does.is_some_and(|does| does == InList::Into || does.steps().is_some())
+        {
+            *is_yes = !*is_yes;
+            return;
+        }
         if does == Some(InList::Into) {
             if !is_held {
                 self.turn_tasks();
@@ -391,10 +401,11 @@ impl Window {
             return;
         }
         match (does, page.does) {
-            (InList::Close, Does::Asks) => page.does = Does::Reads,
+            (InList::Close, Does::Asks { .. }) => page.does = Does::Reads,
             (InList::Close, Does::Reads) if is_narrow => page.does = Does::Chooses,
             (InList::Close, _) => self.close_page(tx),
-            (_, Does::Asks) => self.cancel_task(tx),
+            (_, Does::Asks { is_yes: true }) => self.cancel_task(tx),
+            (_, Does::Asks { is_yes: false }) => page.does = Does::Reads,
             _ if page.at == Some(Spot::Done) => self.fold_done(),
             (_, Does::Chooses) if is_narrow => page.does = Does::Reads,
             _ => self.go_to_task(tx),
@@ -448,8 +459,8 @@ impl Window {
             return;
         };
         match page.does {
-            Does::Chooses | Does::Reads => page.does = Does::Asks,
-            Does::Asks => {
+            Does::Chooses | Does::Reads => page.does = Does::Asks { is_yes: false },
+            Does::Asks { .. } => {
                 page.does = Does::Reads;
                 self.change_task("cancel", tx);
             }
@@ -520,7 +531,10 @@ impl Window {
             });
             match is_chosen {
                 true => part.fill(rgb(theme.selected)),
-                false => part.hover_fill(rgb(theme.selected).alpha(0.5)),
+                false => part
+                    .hover_fill(rgb(theme.selected).alpha(0.5))
+                    .press_fill(rgb(theme.selected))
+                    .press_motion(Anim::INSTANT, tok::motion::SNAPPY),
             }
         };
         let all = part(Of::All, "All projects").key("tasks-of-all");
@@ -710,11 +724,15 @@ impl Window {
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
         let theme = &self.theme;
         let line = row().h(button::HEIGHT).mt(EDGE).gap(STEP).items_center();
-        if page.does == Does::Asks {
+        if let Does::Asks { is_yes } = page.does {
+            let [yes, no] = [is_yes, !is_yes].map(|is_chosen| match is_chosen {
+                true => Is::Chosen,
+                false => Is::Ready,
+            });
             let asks = "Take this task away for ever?";
             let asks = text(asks).font(theme.font).color(rgb(theme.ink));
-            let yes = button::button("Cancel the task", Rank::Danger, Is::Chosen, theme);
-            let no = button("Keep it", theme);
+            let yes = button::button("Cancel the task", Rank::Danger, yes, theme);
+            let no = button::button("Keep it", Rank::Other, no, theme);
             return Some(
                 line.child(asks)
                     .child(yes.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx)))
@@ -797,7 +815,7 @@ impl Window {
     pub fn asks_to_cancel(&self) -> bool {
         self.tasks
             .as_ref()
-            .is_some_and(|page| page.does == Does::Asks)
+            .is_some_and(|page| matches!(page.does, Does::Asks { .. }))
     }
 }
 

@@ -33,7 +33,7 @@ kea task list --mine                              # those that my pane gave or d
 ## The page
 
 **The page "Tasks"** (`tasks.show`: the leader and `T`, or "Tasks" at the bottom of the sidebar, with the number of those that need you) has the tasks of all projects and machines, or after `tab` (`look-into`, or `tasks.turn`) only those of this project: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
-**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
+**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Enter alone keeps it: `tab` or an arrow key goes to the other answer. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
 
 ## In the sidebar
 
