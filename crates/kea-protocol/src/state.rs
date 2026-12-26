@@ -79,6 +79,9 @@ pub struct Message {
     /// The message that this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<u64>,
+    /// It is from Kea itself, about this task: what it waited for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
     /// In seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
@@ -212,6 +215,9 @@ pub struct Task {
     /// What to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// The end of what the command of its last [`Watch`] printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 impl Task {
@@ -220,6 +226,26 @@ impl Task {
         match self.state {
             TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
             TaskState::Next | TaskState::Done { .. } => None,
+        }
+    }
+
+    pub fn watch(&self) -> Option<&Watch> {
+        match &self.state {
+            TaskState::Waits { on, .. } => match on {
+                WaitsFor::Person(what) | WaitsFor::Outside(what) => what.watch.as_ref(),
+                WaitsFor::Task { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn watch_mut(&mut self) -> Option<&mut Watch> {
+        match &mut self.state {
+            TaskState::Waits { on, .. } => match on {
+                WaitsFor::Person(what) | WaitsFor::Outside(what) => what.watch.as_mut(),
+                WaitsFor::Task { .. } => None,
+            },
+            _ => None,
         }
     }
 }
@@ -269,6 +295,31 @@ pub struct Wanted {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// How the server sees that it happened. `None`: somebody says it. The state has it not: `task.list` gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
+}
+
+/// What ends the waiting of a task by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "until", rename_all = "snake_case")]
+pub enum Watch {
+    Time {
+        /// In seconds since 1970.
+        at: u64,
+    },
+    /// It ends with 0.
+    Command {
+        run: String,
+        folder: Text,
+        /// After so many seconds, the agent hears once that it still waits.
+        limit: u64,
+        /// It heard that.
+        told: bool,
+        /// When it runs next, in seconds since 1970. `None`: now. Never saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<u64>,
+    },
 }
 
 /// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the

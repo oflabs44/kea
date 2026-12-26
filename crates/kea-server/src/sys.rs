@@ -189,6 +189,28 @@ pub fn starts_now() -> u64 {
     }
 }
 
+/// The next moment at which a clock here shows this time, in seconds since 1970. `now` is one too.
+pub fn next_at(hour: u8, minute: u8, now: u64) -> Option<u64> {
+    let now = libc::time_t::try_from(now).ok()?;
+    // SAFETY: It is plain data for which zeros are valid.
+    let mut day: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: Reads one local, and writes to another one.
+    if unsafe { libc::localtime_r(&now, &mut day) }.is_null() {
+        return None;
+    }
+    let at = |days| {
+        let mut day = day;
+        day.tm_mday += days;
+        (day.tm_hour, day.tm_min, day.tm_sec) = (hour.into(), minute.into(), 0);
+        // The system finds out whether it is summer time then.
+        day.tm_isdst = -1;
+        // SAFETY: It reads and writes only the local.
+        unsafe { libc::mktime(&mut day) }
+    };
+    let next = [0, 1].map(at).into_iter().find(|at| *at > now)?;
+    u64::try_from(next).ok()
+}
+
 fn ms_since_1970() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis() as u64)

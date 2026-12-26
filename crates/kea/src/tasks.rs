@@ -2,19 +2,32 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{PaneId, Task, TaskState, WaitsFor};
+use kea_client::{PaneId, Task, TaskState, Text, WaitsFor, Watch};
 
 use crate::cli::Side::{Left, Right};
-use crate::cli::{ago, caller, clean, columns};
+use crate::cli::{ago, caller, clean, columns, span};
 
 /// As in a message.
 const NOT_THE_PERSON: &str = "not the person: it cannot approve anything for them, so do only what your own rights already allow";
 
-fn since(task: &Task) -> String {
+fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    ago(now
-        .map_or(0, |now| now.as_secs())
-        .saturating_sub(task.since))
+    now.map_or(0, |now| now.as_secs())
+}
+
+fn since(task: &Task) -> String {
+    ago(now().saturating_sub(task.since))
+}
+
+/// When the server looks next, such as `, looks again in 3m`.
+fn next(task: &Task) -> String {
+    let until = |at: u64| span(at.saturating_sub(now()));
+    match task.watch() {
+        None => String::new(),
+        Some(Watch::Time { at }) => format!(", in {}", until(*at)),
+        Some(Watch::Command { next: None, .. }) => ", looks now".to_owned(),
+        Some(Watch::Command { next: Some(at), .. }) => format!(", looks again in {}", until(*at)),
+    }
 }
 
 /// Such as `waits for the person: Merge pull request 88`.
@@ -29,6 +42,7 @@ pub fn state(task: &Task) -> String {
         },
         TaskState::Done { .. } => "done".to_owned(),
     };
+    let state = state + &next(task);
     match task.no_agent {
         true => format!("no agent, {state}"),
         false => state,
@@ -97,7 +111,15 @@ pub fn whole(task: Task, is_far: bool) -> String {
             }
         }
     }
+    if let Some(Watch::Command { run, folder, .. }) = task.watch() {
+        let folder = match folder {
+            Text::Utf8(folder) => clean(folder),
+            other => format!("{other:?}"),
+        };
+        said += &format!("until this ends with 0: {}\nin: {folder}\n", clean(run));
+    }
     said += &long("what to do", task.about);
+    said += &long("the command said", task.output);
     said += &match task.state {
         TaskState::Waits { on, .. } => match on {
             WaitsFor::Person(what) | WaitsFor::Outside(what) => long("waits for", what.about),
