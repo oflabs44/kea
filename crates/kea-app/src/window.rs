@@ -1115,7 +1115,7 @@ impl Window {
         let says = match (self.says_question(), self.agent(focus)) {
             (Some(question), _) => words(question),
             (None, Some(agent)) => {
-                footer::ended(agent).map_or(Vec::new(), |word| words(word.to_owned()))
+                footer::failed(agent).map_or(Vec::new(), |word| words(word.to_owned()))
             }
             (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
         };
