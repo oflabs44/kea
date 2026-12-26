@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use kea_nvim::Value;
 use kea_protocol::client::PickRow;
-use kea_protocol::state::{Diagnostic, PaneId, ProjectId, Severity, WorkerId};
+use kea_protocol::state::{
+    Comment, CommentState, Diagnostic, PaneId, ProjectId, Severity, WorkerId,
+};
 use kea_protocol::text::Text;
 
 use super::{Listing, changed, harmless};
@@ -39,6 +41,7 @@ pub enum What {
     Outline(Text),
     /// By Git.
     Changed,
+    Comments(ProjectId),
     /// The quickfix or location list of the editor in a pane.
     List(PaneId),
 }
@@ -103,6 +106,7 @@ impl Given {
             What::Symbols => self.symbols(Of::Project(text)).await,
             What::Outline(file) => self.symbols(Of::File(file.clone())).await,
             What::Changed => self.changed().await,
+            What::Comments(project) => Ok(self.comments(*project)),
             What::List(pane) => self.list(*pane).await,
         };
         match rows {
@@ -201,6 +205,24 @@ impl Given {
         };
         let rows = found.into_iter().map(row).collect();
         Ok((Loaded { rows, says: None }, Listing::Done))
+    }
+
+    fn comments(&self, project: ProjectId) -> (Loaded, Listing) {
+        let row = |one: Comment| PickRow {
+            text: one_line(&one.text),
+            detail: Some(match one.state {
+                CommentState::LinesGone => {
+                    format!("{}, its lines are deleted", self.name(&one.file))
+                }
+                _ => self.name(&one.file),
+            }),
+            file: Some(one.file),
+            line: Some(one.first),
+            ..PickRow::default()
+        };
+        let all = self.core.look(|model| model.comments(project));
+        let rows = all.into_iter().map(row).collect();
+        (Loaded { rows, says: None }, Listing::Done)
     }
 
     async fn list(&self, pane: PaneId) -> Result<(Loaded, Listing), Refusal> {

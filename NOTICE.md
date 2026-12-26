@@ -11,6 +11,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-term/src/lib.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/screen.rs` and `status.rs`, and `src/vt.rs`, changed |
 | `crates/kea-server/src/login.rs` | Kea v1: `src/login_env.rs`, changed |
 | `crates/kea-term/src/view.rs`, `crates/kea-term/src/mouse.rs` | Kea v1: `src/vt.rs`, changed |
+| The message in `crates/kea-server/src/comments.rs` | Kea v1: `src/annotation.rs`, changed |
 | `crates/kea-app/src/draw.rs` | Kea v1: `src/term.rs` and the drawing of rows in `src/main.rs`, changed |
 | `crates/kea-app/src/keys.rs`, `crates/kea-app/src/timing.rs` | Kea v1: `src/keys.rs` and `src/timing.rs`, changed |
 | `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |

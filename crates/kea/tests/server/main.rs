@@ -11,6 +11,7 @@ mod claude;
 mod client;
 mod colours;
 mod command;
+mod comments;
 mod crashes;
 mod editor;
 mod events;

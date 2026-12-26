@@ -161,12 +161,26 @@ local function say(win)
     page.found = places
     tell(win, 'found', places)
   end
+  local comments = M.comments_in(page.buf)
+  if not vim.deep_equal(comments, page.comments or {}) then
+    page.comments = comments
+    tell(win, 'comments', comments)
+  end
 end
 
 local function say_soon(win)
   vim.schedule(function()
     say(win)
   end)
+end
+
+-- A comment in this file is new, or its lines are at another place.
+function M.say_page(buf)
+  for win, page in pairs(pages) do
+    if page.buf == buf then
+      say_soon(win)
+    end
+  end
 end
 
 -- The colours of the code in it. The languages take their time, so this goes on until all have theirs.

@@ -351,6 +351,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         Kind::WholeProject
         | Kind::WholeWorker
         | Kind::WholeAgent
+        | Kind::Comment
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -423,6 +424,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::WholeProject => "whole project".to_owned(),
         Kind::WholeWorker => "worker".to_owned(),
         Kind::WholeAgent => "agent".to_owned(),
+        Kind::Comment => "comment".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),

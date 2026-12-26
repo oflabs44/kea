@@ -162,7 +162,7 @@ impl Look {
                 let name = |key| field(item, key).and_then(Value::as_str);
                 // First what a part of Neovim's own screen is, and then what the setup made of it.
                 let role = (name("ui_name").and_then(role)).or_else(|| role(name("hi_name")?));
-                let part = name("ui_name").and_then(part);
+                let part = (name("ui_name").and_then(part)).or_else(|| part(name("hi_name")?));
                 let own = field(item, "id").and_then(Value::as_u64).unwrap_or(id);
                 let look = match role {
                     Some(Role::ThisLine) if this != ThisLine::Banded => Look::default(),
@@ -338,6 +338,12 @@ fn part(name: &str) -> Option<Part> {
         "FoldColumn" | "CursorLineFold" => Part::Fold,
         "NonText" => Part::Mark,
         "Folded" => Part::Folded,
+        "KeaComment" | "KeaCommentFirst" | "KeaCommentGone" | "KeaCommentGoneFirst" => {
+            Part::Comment {
+                begins: name.ends_with("First"),
+                is_gone: name.contains("Gone"),
+            }
+        }
         _ => return None,
     })
 }
@@ -513,6 +519,7 @@ fn known(name: &str) -> Option<Role> {
         "IncSearch" | "CurSearch" => Role::ThisMatch,
         "MatchParen" => Role::Pair,
         "Folded" => Role::Fold,
+        "KeaCommented" => Role::Same,
         "ColorColumn" | "CursorColumn" => Role::Column,
         "Error" | "ErrorMsg" | "StderrMsg" | "@comment.error" => Role::Error,
         "Todo" | "WarningMsg" | "@comment.warning" | "@comment.todo" => Role::Warning,

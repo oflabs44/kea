@@ -280,6 +280,7 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
                     folders: Vec::new(),
                     tabs: Vec::new(),
                     hidden: Vec::new(),
+                    comments: Vec::new(),
                     worker: None,
                     ..new.clone()
                 };

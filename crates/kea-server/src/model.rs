@@ -217,6 +217,7 @@ impl Model {
             folders,
             tabs: Vec::new(),
             hidden: Vec::new(),
+            comments: Vec::new(),
             worker: None,
         }));
         id
@@ -1379,6 +1380,11 @@ impl Model {
         agents
     }
 
+    /// Whether the program of a pane says itself what it does.
+    pub fn says_status(&self, pane: PaneId) -> bool {
+        self.statuses.iter().any(|status| status.pane == pane)
+    }
+
     /// Every program that runs and has a screen.
     pub fn running(&self) -> Vec<(WorkerId, ProgramId)> {
         let mut running = Vec::new();
@@ -2350,6 +2356,7 @@ mod tests {
                 folders: Vec::new(),
                 tabs: vec![tab(2, halves(Axis::Row, [pane(3), side])), tab(6, pane(7))],
                 hidden: Vec::new(),
+                comments: Vec::new(),
                 worker: None,
             })],
             workers: Vec::new(),
