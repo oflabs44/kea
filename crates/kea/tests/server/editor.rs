@@ -926,10 +926,17 @@ fn the_state_says_when_a_pane_has_unsaved_text() {
 
                 editors.press(&pane, &["j"]);
                 flips(&editors, "nothing typed", false);
-                let before = (
-                    told(&editors),
-                    editors.home.client().state().position.revision,
-                );
+                let count = |editors: &Editors| {
+                    let told = told(editors);
+                    (told, editors.home.client().state().position.revision)
+                };
+                // The last editor can still tell that it opened.
+                let mut before = count(&editors);
+                eventually("a rest", || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    let last = std::mem::replace(&mut before, count(&editors));
+                    last == before
+                });
                 editors.press(&pane, &["i"]);
                 for key in ["a", "b", "c", "d", "e", "f"] {
                     editors.press(&pane, &[key]);
@@ -937,10 +944,7 @@ fn the_state_says_when_a_pane_has_unsaved_text() {
                 flips(&editors, "typed", true);
                 editors.press(&pane, &["escape", "x", "x"]);
                 assert!(!unsaved(&editors, &other));
-                let after = (
-                    told(&editors),
-                    editors.home.client().state().position.revision,
-                );
+                let after = count(&editors);
                 assert_eq!(after, (before.0 + 1, before.1 + 1), "it is said once");
                 let shown = editors.home.kea(&["project", "show", "shop"]);
                 let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
