@@ -392,13 +392,9 @@ impl Argument for Keys {
     }
 }
 
-/// Whether a command knows this word itself: as a choice, or as a key.
-pub fn knows(command: &Command, word: &str) -> bool {
-    command.args.iter().any(|field| match &field.kind {
-        Kind::Choice(values) => values.iter().any(|value| value == word),
-        Kind::Keys => word.parse::<Key>().is_ok(),
-        _ => false,
-    })
+/// Whether this is the name of a key.
+pub fn is_key(word: &str) -> bool {
+    word.parse::<Key>().is_ok()
 }
 
 /// The same for two names that mean the same pane: in capital letters or not, and with an accent as a part of

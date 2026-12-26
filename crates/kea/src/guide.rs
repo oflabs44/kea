@@ -7,10 +7,11 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
+use kea_client::words::{Found, find};
 use kea_client::{Command, Layout, Profile, Project};
 use serde_json::json;
 
-use crate::cli::{Failure, Found, clean, find};
+use crate::cli::{Failure, clean};
 
 pub const HELP: &str = "\
 Tells an agent how to work with the panes and files of this Kea.
@@ -360,7 +361,9 @@ fn has(layout: &Layout, id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::arguments;
+    use kea_client::words::arguments;
+
+    use crate::cli::caller;
 
     /// A command that gets another name or other arguments must take the guide with it.
     #[test]
@@ -373,7 +376,7 @@ mod tests {
             };
             // Those without a pane take the one that they run in, and here is none.
             let with_pane = [&["7".into()], rest].concat();
-            let reads = |words: &[OsString]| arguments(command, words, false).map(|_| ());
+            let reads = |words: &[OsString]| arguments(command, words, &caller(false)).map(|_| ());
             if let Err(why) = reads(rest).or_else(|_| reads(&with_pane)) {
                 panic!("'{}': {why}", example.words);
             }

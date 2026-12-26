@@ -16,6 +16,7 @@ mod ssh;
 mod stream;
 mod task;
 pub mod theme;
+pub mod words;
 
 use std::fmt;
 use std::io;

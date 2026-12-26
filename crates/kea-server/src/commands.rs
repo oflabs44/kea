@@ -40,7 +40,7 @@ use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Registry, Rows, Time, choices, fields,
-    folded, knows,
+    folded, is_key,
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
@@ -2211,7 +2211,11 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
 fn name(model: &mut Model, pane: PaneId, name: Option<Label>) -> Result<(), Refusal> {
     if let Some(name) = &name {
         let word = folded(name.as_str());
-        if let Some(command) = all().list().iter().find(|command| knows(command, &word)) {
+        if let Some(command) = all()
+            .list()
+            .iter()
+            .find(|command| command.knows(&word, is_key))
+        {
             let command = command.name.replace('.', " ");
             let why = format!("'{word}' is a word of '{command}', so no pane can have this name");
             return refuse(Reason::InvalidParams, why);

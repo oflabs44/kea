@@ -82,7 +82,10 @@ pub fn read(words: &[OsString], is_far: bool) -> Result<PaneName, String> {
             let text = word.to_str().unwrap_or_default();
             match text {
                 "" => Err(usage("<pane> is empty, or not UTF-8".to_owned())),
-                text => Ok(crate::cli::pane(text, is_far)),
+                text => Ok(kea_client::words::pane(
+                    text,
+                    crate::cli::caller(is_far).pane.as_ref(),
+                )),
             }
         }
         [_, extra, ..] => Err(usage(format!("unknown argument '{}'", extra.display()))),

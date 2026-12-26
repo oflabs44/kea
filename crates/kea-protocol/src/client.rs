@@ -562,6 +562,17 @@ pub struct Command {
     pub result: Vec<Field>,
 }
 
+impl Command {
+    /// Whether it knows this word itself: as a choice, or as a key.
+    pub fn knows(&self, word: &str, is_key: impl Fn(&str) -> bool) -> bool {
+        self.args.iter().any(|field| match &field.kind {
+            Kind::Choice(values) => values.iter().any(|value| value == word),
+            Kind::Keys => is_key(word),
+            _ => false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,

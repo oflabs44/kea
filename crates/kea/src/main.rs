@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kea_client::words::is_help;
 use kea_client::{Profile, Settings, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
@@ -186,7 +187,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         None => Ok(()),
         Some(extra) => Err(unknown(extra)),
     };
-    let wants_help = words.get(1).is_some_and(cli::is_help);
+    let wants_help = words.get(1).is_some_and(is_help);
     if options.on.is_some()
         && ["serve", "connect", "machine", "settings", "theme"]
             .iter()
@@ -210,21 +211,21 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 start,
             ))
         }
-        Some("machine") if words[1..].iter().any(cli::is_help) => {
+        Some("machine") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(machines::HELP.to_owned()))
         }
         Some("machine") => Ok(Invocation::Command(cli::Invocation::machines(
             options,
             machines::Wanted::read(&words[1..])?,
         )?)),
-        Some("settings") if words[1..].iter().any(cli::is_help) => {
+        Some("settings") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(settings::HELP.to_owned()))
         }
         Some("settings") => Ok(Invocation::Command(cli::Invocation::settings(
             options,
             settings::Wanted::read(&words[1..])?,
         )?)),
-        Some("theme") if words[1..].iter().any(cli::is_help) => {
+        Some("theme") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(theme::HELP.to_owned()))
         }
         Some("theme") => Ok(Invocation::Command(cli::Invocation::theme(
@@ -232,7 +233,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             theme::Wanted::read(&words[1..])?,
         )?)),
         Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
-        Some("attach") if words[1..].iter().any(cli::is_help) => {
+        Some("attach") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(attach::HELP.to_owned()))
         }
         Some("attach") => {
