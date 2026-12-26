@@ -82,9 +82,9 @@ A type is text, number, or flag. A name has small letters, digits, and _.
 background.ts exports a function for each command, and 'start' if it works by itself:
   export async function watch({ repo, number }, { run, state, notify }) { return "a text, or JSON"; }
   export function start({ run, state, notify }) { setInterval(() => look(run).catch(tell), 60_000); }
-'start' runs when a version takes over: after a load, and with Kea. An error that nobody
-catches ends the plugin, also one in a timer or a promise, until the next 'plugin load'.
-So catch what can fail for a moment, such as a program without a network.
+'start' runs when a version takes over: after a load, and with Kea. What the old one did by
+itself ends then. An error in it, also in a timer, comes after 'plugin load' is done: look
+with 'plugin list'. The commands go on. Catch what can fail for a moment, such as the network.
 
 - await run("gh pr view {number} --repo {repo} --json title", { number, repo }) gives
   { output, errors, code }. The line is the same text as in "run". No shell reads it. A word

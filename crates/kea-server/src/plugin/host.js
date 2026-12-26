@@ -58,7 +58,7 @@ const fail = (id, error) => {
 	} catch {}
 	say({ failed: { id, error: why } });
 };
-// Such as in a timer. The server ends the plugin then.
+// Such as in a timer. The commands go on.
 process.on("uncaughtException", (error) => fail(0, error));
 say("ready");
 const lines = createInterface({ input: process.stdin });

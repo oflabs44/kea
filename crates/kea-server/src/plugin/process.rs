@@ -217,24 +217,28 @@ impl Process {
     }
 
     /// Answers calls until nobody can send one any more and the last one ended, or until something is wrong, which it
-    /// gives.
+    /// gives. `fault`: hears what went wrong outside of a call, after which it goes on.
     pub async fn answer(
         mut self,
         core: Weak<Core>,
         mut calls: mpsc::UnboundedReceiver<Call>,
         waits: &mut Waits,
+        fault: impl Fn(String),
     ) -> Option<String> {
         let mut to = self.child.stdin.take().expect("it is a pipe");
         // First, it starts what runs by itself.
         let (mut last, mut unsent) = (0, b"{\"id\":0}\n".to_vec());
         let (tell, mut did) = mpsc::unbounded_channel();
-        // What belongs to no call.
-        let mut own = JoinSet::new();
+        // The short wishes of calls, and all of what runs by itself.
+        let (mut short, mut own) = (JoinSet::new(), JoinSet::new());
         loop {
             // A new version took its place.
             let is_old = calls.is_closed() && calls.is_empty();
             if is_old && waits.is_empty() {
                 return None;
+            }
+            if is_old {
+                own.abort_all();
             }
             // The numbers grow, so the first one is the oldest.
             let oldest = waits.values().next().map(|wait| wait.until);
@@ -264,12 +268,12 @@ impl Process {
                 said = self.next(), if unsent.len() < MOST_UNREAD => {
                     let (id, text) = match said {
                         Ok(Says::Done { id, text }) => (id, Ok(text)),
-                        // What runs by itself broke.
                         Ok(Says::Failed { id: 0, error }) => {
-                            return Some(place(&error, &self.seen).unwrap_or(error));
+                            fault(place(&error, &self.seen).unwrap_or(error));
+                            continue;
                         }
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        // Now the new version does this. An error would end the last calls too.
+                        // Now the new version does this.
                         Ok(Says::Want { id: 0, .. }) if is_old => continue,
                         Ok(Says::Want { id, want, what }) => {
                             let tell = tell.clone();
@@ -281,6 +285,7 @@ impl Process {
                                 }
                                 (None, What::Run { .. }) if id != 0 => None,
                                 // Those are short, and nothing is lost when the call ends before them.
+                                _ if id != 0 => Some((&mut short, None, by_itself)),
                                 _ => Some((&mut own, None, by_itself)),
                             };
                                                         let Some((runs, from, until)) = its.and_then(|its| {

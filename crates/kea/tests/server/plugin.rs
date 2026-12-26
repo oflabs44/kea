@@ -488,7 +488,7 @@ fn a_bad_plugin_harms_only_itself() {
         (
             "throws",
             "setTimeout(() => { throw new Error('no'); }); return new Promise(() => {});",
-            "background.ts:1:50: Error: no",
+            "no answer in 30 seconds",
         ),
     ];
     for (name, code, _) in &bad {
@@ -957,17 +957,21 @@ export const far = (_, { run }) => run("kea notify {title} --profile other", { t
 fn a_plugin_works_by_itself_and_only_its_newest_version_does() {
     let home = home_with_node();
     write_program(&home, "looks", "echo seen");
+    write_program(&home, "stays", r#"echo $$ >> "$1"; exec sleep 300"#);
     let _server = serve_with_login(&home);
     let code = r#"
 export const slow = () => new Promise((yes) => setTimeout(yes, 5000, "slow"));
 export function start({ run, notify }) {
+	run("stays {to}", { to: FILE }).catch(() => {});
 	setInterval(async () => {
 		const { output } = await run("looks");
 		await notify({ title: `VERSION ${output}`, key: "VERSION" });
 	}, 100);
 }"#;
+    let ids = home.path.join("ids");
+    let code = code.replace("FILE", &json!(ids).to_string());
     let folder = write(&home, "w", &["slow"], &code.replace("VERSION", "1"));
-    ask_for(&home, "w", "run", json!(["looks"]));
+    ask_for(&home, "w", "run", json!(["looks", "stays {to}"]));
     home.call(&["plugin", "add", &folder]);
     let times = |title: &str| {
         let all = home.call(&["notify", "list"])["notifications"].clone();
@@ -986,13 +990,24 @@ export function start({ run, notify }) {
         eventually("the second works", || times("2 seen") > 5);
         // Also while the old one ends its last call.
         assert!(!slow.is_finished() && times("1 seen") <= old + 1);
+        let ids = fs::read_to_string(&ids).unwrap();
+        let first = ids.lines().next().unwrap();
+        eventually("the program of the old one ends", || {
+            let asked = Command::new("ps")
+                .args(["-o", "stat=", "-p", first])
+                .output();
+            let state = String::from_utf8(asked.unwrap().stdout).unwrap();
+            state.trim().is_empty() || state.starts_with('Z')
+        });
+        assert!(!slow.is_finished());
         assert_eq!(slow.join().unwrap()["text"], "slow");
     });
     // It breaks when nobody asks.
     let code = "export const slow = () => 1;\nexport const start = () => { null.x; };";
     fs::write(&file, code).unwrap();
     home.call(&["plugin", "load", "w"]);
-    eventually("it is broken", || state(&home, "w")["state"] == "broken");
+    eventually("it says so", || state(&home, "w")["state"] == "faulty");
+    assert_eq!(home.call(&["w", "slow"])["text"], "1");
     let why = state(&home, "w")["why"].to_string();
     assert!(why.contains("background.ts:2:"), "{why}");
 }

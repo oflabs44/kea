@@ -8,7 +8,7 @@ A plugin adds commands to Kea. You write it in TypeScript, and it works at once,
 kea plugin new hello            writes a small one that works, adds it, and runs it
 kea hello greet Ada             Hello Ada
 kea plugin load hello           after each change of its files
-kea plugin list                 each one: starting, running, last_good or broken, and why
+kea plugin list                 each one: starting, running, faulty, last_good or broken, and why
 kea plugin add ./tools/size     one from any other folder. The files stay there
 kea plugin remove hello         stops it, and forgets it and its state. The files stay
 kea plugin off hello --project shop     `on` is the way back. A new one is on everywhere
@@ -109,11 +109,12 @@ export function start({ notify }: Kea) {
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time: get it just before you set it. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case.
-- **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds. An error that nobody catches, also in a timer, ends the plugin.
+- **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds, and the plugin itself decides when it looks again. After an error that nobody catches, also in a timer, the commands go on: `plugin list` says `faulty`, with the last error, until the next load.
+- **`start` belongs to no project.** So `kea plugin off` in one project does not stop it: it only refuses the commands there. `kea plugin remove` ends it.
 
 ## A new version
 
-`kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself.
+`kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself: the programs of its `start` end at the swap, and Kea takes no program, state, or notification from its timers any more. With `"network": true`, its timers can still reach the network until its last call ends.
 
 **When the new version does not start, the old one goes on,** with its own commands and rights. `plugin load` gives the error, and `plugin list` says `last_good` and why. Kea has no copy of the old files. So after a new start of the server, a plugin with a broken file is `broken` until you mend it. Its state stays.
 

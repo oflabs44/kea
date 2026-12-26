@@ -531,6 +531,10 @@ pub struct Plugin {
 pub enum PluginState {
     Starting,
     Running,
+    /// Its commands work. What it does by itself had an error, the last one.
+    Faulty {
+        why: String,
+    },
     /// The newest version does not start, and the one before goes on.
     LastGood {
         why: String,

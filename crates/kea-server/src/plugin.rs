@@ -110,6 +110,14 @@ struct Version {
     /// The load that started it.
     turn: u64,
     calls: mpsc::UnboundedSender<Call>,
+    by_itself: ByItself,
+}
+
+/// What a version does outside of its calls, such as in `start`.
+enum ByItself {
+    Fine,
+    /// The last error. It can go on after it.
+    Failed(String),
 }
 
 impl State {
@@ -119,6 +127,18 @@ impl State {
                 Some(version)
             }
             State::Starting | State::Broken(_) => None,
+        }
+    }
+
+    /// Only of the version that answers.
+    fn has_fault(&mut self, of: u64, why: String) {
+        match self {
+            State::Running(version) | State::Swapping(version) | State::LastGood(version, _)
+                if version.turn == of =>
+            {
+                version.by_itself = ByItself::Failed(why);
+            }
+            _ => {}
         }
     }
 
@@ -194,7 +214,7 @@ fields! {
     }
     struct Nothing {}
     struct All {
-        /// Each plugin with its state: `starting`, `running`, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last two have the reason
+        /// Each plugin with its state: `starting`, `running`, `faulty` when its commands work but what it does by itself had an error, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last three have the reason
         plugins: Vec<Shown>,
     }
 }
@@ -397,7 +417,10 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         may: shortened(name, may(&plugin.needs)),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
-            State::Running(_) | State::Swapping(_) => PluginState::Running,
+            State::Running(version) | State::Swapping(version) => match &version.by_itself {
+                ByItself::Fine => PluginState::Running,
+                ByItself::Failed(why) => PluginState::Faulty { why: why.clone() },
+            },
             State::LastGood(_, why) => PluginState::LastGood { why: why.clone() },
             State::Broken(why) => PluginState::Broken { why: why.clone() },
         },
@@ -606,7 +629,17 @@ async fn load(
     let (weak, own) = (Arc::downgrade(core), name.to_owned());
     let answers = async move {
         let mut waits = BTreeMap::new();
-        if let Some(why) = process.answer(weak.clone(), take, &mut waits).await
+        let fault = |why: String| {
+            if let Some(core) = weak.upgrade() {
+                core.plugins.all.send_modify(|all| {
+                    if let Some(plugin) = all.get_mut(&own) {
+                        plugin.state.has_fault(turn, why);
+                    }
+                });
+            }
+        };
+        let ends = process.answer(weak.clone(), take, &mut waits, fault);
+        if let Some(why) = ends.await
             && let Some(core) = weak.upgrade()
         {
             core.plugins.all.send_modify(|all| {
@@ -623,7 +656,12 @@ async fn load(
         shows(plugin);
         while plugin.versions.try_join_next().is_some() {}
         plugin.versions.spawn(answers);
-        plugin.state = State::Running(Version { turn, calls });
+        let by_itself = ByItself::Fine;
+        plugin.state = State::Running(Version {
+            turn,
+            calls,
+            by_itself,
+        });
     });
     let name = name.to_owned();
     Ok(Runs { name, folder, may }.into())
