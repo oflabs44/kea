@@ -2,10 +2,14 @@
 //! the window to check one. That needs no screen and no window.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, PluginView};
 use serde::{Deserialize, Serialize};
@@ -15,7 +19,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-use super::{ByItself, Plugin, State, Version, is_on, kept};
+use super::manifest::read_picture;
+use super::{ByItself, Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -25,6 +30,7 @@ use crate::sys;
 const VIEW: &str = "plugin.view";
 const PRESS: &str = "plugin.press";
 const SHOWS: &str = "plugin.shows";
+const PICTURE: &str = "plugin.picture";
 /// What only the window does, as with [`crate::comments::SEND`].
 pub const OF_THE_WINDOW: [&str; 2] = [PRESS, SHOWS];
 
@@ -77,6 +83,16 @@ fields! {
         /// What the plugin keeps, as JSON
         state: String,
     }
+    struct WhichPicture {
+        /// The pane with the view
+        pane: PaneRef,
+        /// The file, from the folder of the plugin
+        name: String,
+    }
+    struct Picture {
+        /// The file, in base64
+        picture: String,
+    }
     struct Press {
         /// The pane with the view
         pane: PaneRef,
@@ -109,6 +125,11 @@ pub fn add_to(all: &mut Registry) {
         VIEW,
         "Show the code of the view in a pane, and the state that it draws. 'kea pane capture' has its words",
         view,
+    );
+    all.add_wait(
+        PICTURE,
+        "Show a PNG or JPEG from the folder of the plugin whose view is in a pane",
+        picture,
     );
     all.add_wait(
         PRESS,
@@ -191,6 +212,19 @@ async fn now(core: &Core, plugin: &str) -> Result<String, String> {
     Ok((kept(core, plugin).await?).unwrap_or_else(|| "null".to_owned()))
 }
 
+async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>, Refusal> {
+    let (_, plugin) = plugin_of(&core, &asks.pane)?;
+    let folder = (core.plugins.all.borrow().get(&plugin)).map(|plugin| plugin.folder.clone());
+    let Some(folder) = folder else {
+        return refuse(Reason::Plugin, format!("The plugin {plugin} is not here"));
+    };
+    let folder = PathBuf::from(OsString::from(folder));
+    let read = aside(move || read_picture(&folder, &asks.name)).await;
+    let bytes = read.or_else(|why| refuse(Reason::Plugin, harmless(&why)))?;
+    let picture = BASE64_STANDARD.encode(bytes);
+    Ok(Picture { picture }.into())
+}
+
 /// The pane says whose command it is, so a view reaches those of its own plugin only.
 async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
     let (pane, plugin) = plugin_of(&core, &args.pane)?;
@@ -261,7 +295,7 @@ pub async fn capture(core: &Core, pane: PaneId) -> Result<(Vec<String>, Vec<Stri
     }
     let state = now(core, &plugin).await;
     let state = state.or_else(|why| refuse(Reason::System, why))?;
-    match check(core, &code, vec![state]).await {
+    match check(core, &code, vec![state], None).await {
         Checked::Words(words) => {
             let says = "no window showed this yet, so it is as when somebody opens it";
             Ok((rows(&words), vec![says.to_owned()]))
@@ -283,8 +317,15 @@ fn rows(words: &str) -> Vec<String> {
 
 // ---- The check ----
 
-/// Draws a view once with each of these states, in a process of its own.
-pub async fn check(core: &Core, code: &str, states: Vec<String>) -> Checked {
+/// Draws a view once with each of these states, in a process of its own. `folder`: its pictures must be there.
+async fn check(core: &Core, code: &str, states: Vec<String>, folder: Option<&Path>) -> Checked {
+    #[derive(Deserialize)]
+    struct Ran {
+        #[serde(flatten)]
+        says: Says,
+        #[serde(default)]
+        pictures: Vec<String>,
+    }
     let app = core.starter.binary.with_file_name(APP);
     if !app.is_file() {
         return Checked::Not(format!("'{APP}' is not beside 'kea'"));
@@ -306,8 +347,27 @@ pub async fn check(core: &Core, code: &str, states: Vec<String>) -> Checked {
         Err(_) => Checked::Not(format!("'{APP}' gave no answer in 10 seconds")),
         Ok(Err(e)) => Checked::Not(format!("'{APP}' does not run: {e}")),
         Ok(Ok(ran)) => match serde_json::from_slice(&ran.stdout) {
-            Ok(Says::Words(words)) => Checked::Words(words),
-            Ok(Says::Wrong(why)) => Checked::Wrong(harmless(&why)),
+            Ok(Ran {
+                says: Says::Words(words),
+                pictures,
+            }) => {
+                let folder = folder.map(Path::to_owned);
+                let missing = aside(move || {
+                    let folder = folder?;
+                    let mut all = pictures.iter();
+                    all.find_map(|name| read_picture(&folder, name).err())
+                });
+                match missing.await {
+                    Some(why) => {
+                        Checked::Wrong(harmless(&format!("a <picture> of the view: {why}")))
+                    }
+                    None => Checked::Words(words),
+                }
+            }
+            Ok(Ran {
+                says: Says::Wrong(why),
+                ..
+            }) => Checked::Wrong(harmless(&why)),
             Err(_) => Checked::Not(format!("'{APP}' is of an older Kea ({})", ran.status)),
         },
     }
@@ -315,11 +375,16 @@ pub async fn check(core: &Core, code: &str, states: Vec<String>) -> Checked {
 
 /// For a load: with nothing, as a plugin begins, and with what it kept. The words are for nobody. Gives what the person
 /// should know.
-pub async fn check_new(core: &Core, name: &str, code: &str) -> Result<Vec<String>, String> {
+pub async fn check_new(
+    core: &Core,
+    name: &str,
+    code: &str,
+    folder: &Path,
+) -> Result<Vec<String>, String> {
     let nothing = "null".to_owned();
     let mut states = vec![nothing.clone()];
     states.extend(Some(now(core, name).await?).filter(|state| *state != nothing));
-    match check(core, code, states).await {
+    match check(core, code, states, Some(folder)).await {
         Checked::Words(_) => Ok(Vec::new()),
         Checked::Wrong(why) => Err(why),
         Checked::Not(why) => Ok(vec![format!("the view is not checked: {why}")]),

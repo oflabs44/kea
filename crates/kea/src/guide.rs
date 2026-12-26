@@ -43,7 +43,12 @@ plugin and the extension run it, so they are always those of the Kea that is ins
 ";
 
 /// How the window shows the view of a plugin: nothing for an agent.
-const OF_THE_WINDOW: [&str; 3] = ["plugin.press", "plugin.shows", "plugin.view"];
+const OF_THE_WINDOW: [&str; 4] = [
+    "plugin.picture",
+    "plugin.press",
+    "plugin.shows",
+    "plugin.view",
+];
 
 /// Behind the words about a command of a plugin.
 pub const CHANGES: &str = " (changes something)";

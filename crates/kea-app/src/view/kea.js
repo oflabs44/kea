@@ -1,17 +1,21 @@
 // Between Kea and the code of a view. It makes the elements of the view plain data. Rust says what is right (`parts.rs`,
 // `look.rs`), so that no code of a view gets around it. What is here is for good errors. All that goes in and out is JSON.
-const runes = ["row", "col", "box", "spacer", "text", "rich"];
-const keas = ["Section", "List", "Item", "Button", "Row", "Text", "Space"];
+const runes = ["row", "col", "box", "spacer", "text", "rich", "shape", "picture"];
+const keas = ["Section", "List", "Item", "Button", "Row", "Text", "Space", "Field"];
 const known = new Set([...runes, ...keas]);
 
 const MOST = 5000;
 const MOST_CALLS = 16;
 
 let view;
-/** Of what the pane shows. A draw that fails leaves them. */
+/** Of what the pane shows. Those of a new draw wait until Kea takes it, because Rust can still refuse it. */
 let handlers = [];
+let waiting = [];
 /** What a press wants to run. `null`: nobody presses anything now. */
 let calls = null;
+/** The text of each field, which the app has, and what a press changes in them. */
+let fields = {};
+let set = {};
 /** Elements are counted, so that Rust can say which one is wrong: `fault` is `{ nth, why }`. */
 let count = 0;
 let loaded = 0;
@@ -89,6 +93,12 @@ module_.call = (command, args = {}) => {
 	calls.push({ command, args });
 };
 
+module_.field = (name) => (Object.hasOwn(fields, name) ? fields[name] : "");
+module_.setField = (name, text) => {
+	if (typeof name !== "string" || typeof text !== "string") throw new TypeError("setField() needs the name of a <Field>, and a text");
+	fields[name] = set[name] = text;
+};
+
 module.exports = {
 	jsx,
 	styled: (tag, style, props, ...children) => jsx(tag, { ...style, ...props }, ...children),
@@ -98,24 +108,29 @@ module.exports = {
 		loaded = count;
 	},
 	draw(asks) {
-		const { state, wrong } = JSON.parse(asks);
+		const { state, wrong, texts } = JSON.parse(asks);
+		fields = texts;
 		count = loaded;
 		fault = wrong;
 		const drawn = flat([view.render(JSON.parse(state))]);
 		check("'render'", drawn);
 		const into = { handlers: [], count: 0 };
 		const all = plainAll(drawn, into);
-		const says = JSON.stringify(all);
-		handlers = into.handlers;
-		return says;
+		waiting = into.handlers;
+		return JSON.stringify(all);
+	},
+	shown() {
+		handlers = waiting;
 	},
 	/** `may`: a person pressed something, so it can run commands. */
 	event(asks) {
-		const { at, arg, may } = JSON.parse(asks);
+		const { at, arg, may, texts } = JSON.parse(asks);
 		calls = may ? [] : null;
+		fields = texts;
+		set = {};
 		try {
 			if (handlers[at](arg) instanceof Promise) throw new TypeError("a function for an event is not async: nobody waits for it");
-			return JSON.stringify(calls ?? []);
+			return JSON.stringify({ calls: calls ?? [], set });
 		} finally {
 			calls = null;
 		}

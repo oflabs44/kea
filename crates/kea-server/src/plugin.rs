@@ -777,11 +777,11 @@ async fn load(
                 plugin.needs = needs.clone();
             }
         });
+        let folder = PathBuf::from(OsString::from(real));
         let notices = match &view {
-            Some(code) => view::check_new(core, name, code).await?,
+            Some(code) => view::check_new(core, name, code, &folder).await?,
             None => Vec::new(),
         };
-        let folder = PathBuf::from(OsString::from(real));
         let node = node(core).await?;
         let process = Process::start(&node, name, &folder, &commands, needs.clone(), turn);
         let process = in_time(process).await?;

@@ -26,6 +26,7 @@ const MOST_HELP: usize = 4 << 10;
 
 const VIEW: &str = "view.tsx";
 const MOST_VIEW: u64 = 128 << 10;
+const MOST_PICTURE: u64 = 2 << 20;
 
 /// What the program `kea` does itself, without the server.
 const OF_THE_PROGRAM: [&str; 10] = [
@@ -152,6 +153,24 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
         Ok((real.into_os_string().into(), manifest))
     };
     aside(read).await
+}
+
+/// A PNG or a JPEG in the folder of a plugin. `folder`: the real one.
+pub fn read_picture(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let real = (folder.join(name).canonicalize()).map_err(|e| format!("{name}: {e}"))?;
+    // Also what a link names must be inside.
+    let Ok(inside) = real.strip_prefix(folder) else {
+        return Err(format!("{name} is not in the folder of the plugin"));
+    };
+    let bytes = read_file(folder, &inside.to_string_lossy(), MOST_PICTURE + 1)?;
+    if bytes.len() as u64 > MOST_PICTURE {
+        return Err(format!("{name} is larger than 2 MB"));
+    }
+    let is_picture = [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff"];
+    match is_picture.iter().any(|begin| bytes.starts_with(begin)) {
+        true => Ok(bytes),
+        false => Err(format!("{name} is no PNG and no JPEG")),
+    }
 }
 
 fn read_file(folder: &Path, name: &str, most: u64) -> Result<Vec<u8>, String> {

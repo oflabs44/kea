@@ -30,6 +30,8 @@ kea-protocol.path = "crates/kea-protocol"
 kea-server.path = "crates/kea-server"
 kea-term.path = "crates/kea-term"
 kea-worker.path = "crates/kea-worker"
+# The pictures of a view on their way to the window.
+base64 = "0.23.1"
 # The picker searches with them (`docs/decisions/11-the-picker.md`): ripgrep's own libraries, and a matcher
 # for names that takes typing errors.
 frizbee = "0.13.0"

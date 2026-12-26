@@ -786,6 +786,7 @@ dependencies = [
 name = "kea-app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "kea-client",
  "kea-nvim",
  "kea-term",
@@ -840,6 +841,7 @@ dependencies = [
 name = "kea-server"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "frizbee",
  "grep-matcher",
  "grep-regex",

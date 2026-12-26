@@ -2,19 +2,23 @@
 //! means. Those of Rune look as the view says (`look.rs`).
 
 use kea_client::PaneId;
-use rune::{Cursor, Drag, El, Phase, Tx, col, el, row, spacer, text};
+use rune::{
+    Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, el, row, spacer, text, text_input,
+};
 use serde_json::{Value, json};
 
 use crate::button::{Is, Rank, button};
 use crate::draw::rgb;
 use crate::editor::look::Mark;
 use crate::layout::{EDGE, LINE, ROW, STEP};
+use crate::leader::Leader;
 use crate::machine::On;
 use crate::tasks::ground;
 use crate::theme::Theme;
-use crate::view::look::look;
+use crate::view::look::{With, look};
 use crate::view::parts::{Color, Event, Own, Part, line, said};
-use crate::window::Window;
+use crate::view::picture::Pictures;
+use crate::window::{Hears, Window};
 
 /// Above and below what is not a row of one line.
 const ABOVE: f32 = 6.0;
@@ -26,6 +30,9 @@ pub struct Drawing<'a> {
     /// The spot that the keys are on. `None`: they go to another pane.
     pub at: Option<usize>,
     pub theme: &'a Theme,
+    pub pictures: &'a Pictures,
+    /// The field that somebody writes in now, and what is in it.
+    pub typing: Option<(&'a str, &'a TextEdit)>,
     /// How many spots it drew already.
     pub count: usize,
 }
@@ -113,7 +120,7 @@ impl Drawing<'_> {
                 });
                 line.children(cells).children(end)
             }
-            Part::Button { .. } => {
+            Part::Button { .. } | Part::Field { .. } => {
                 let line = row().w_full().px(EDGE).py(ABOVE);
                 line.children(self.cells(std::slice::from_ref(part)))
             }
@@ -169,13 +176,99 @@ impl Drawing<'_> {
                     .key(key_of(pane, nth, id.as_deref()))
                     .on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx))
             }
+            Part::Field {
+                id,
+                name,
+                placeholder,
+                plain,
+                enter,
+                text,
+            } => {
+                let nth = self.count;
+                self.count += 1;
+                let key = key_of(self.pane, nth, id.as_deref());
+                let is_chosen = self.at == Some(nth);
+                let field = match self.typing.filter(|(own, _)| own == name) {
+                    Some((_, typed)) => self.typed(name, typed, placeholder, *enter),
+                    None => self.rests(text, placeholder),
+                };
+                self.frame(field, *plain, is_chosen, nth)
+                    .key(key)
+                    .label(name.clone())
+            }
             _ => self.part(part),
         }
     }
 
+    fn frame(&self, field: El, is_plain: bool, is_chosen: bool, nth: usize) -> El {
+        let pane = self.pane;
+        let line = if is_chosen {
+            self.theme.active
+        } else {
+            self.theme.line
+        };
+        let frame = row().items_center().min_w(0.0).grow(1.0).focusable(false);
+        let frame = match is_plain {
+            true => frame,
+            false => frame.h(ROW).px(EDGE - LINE).border(LINE, rgb(line)),
+        };
+        frame
+            .cursor(Cursor::Text)
+            .on_press(move |s: &mut Window, tx: &mut Tx| s.press_view(pane, nth, tx))
+            .child(field)
+    }
+
+    /// Nobody writes in it.
+    fn rests(&self, says: &str, placeholder: &str) -> El {
+        let (says, color) = match says.is_empty() {
+            true => (placeholder, self.theme.quiet),
+            false => (says, self.theme.ink),
+        };
+        let says = text(says.to_owned())
+            .font(self.theme.font)
+            .color(rgb(color));
+        says.w_full().min_w(0.0).truncate()
+    }
+
+    fn typed(&self, name: &str, typed: &TextEdit, placeholder: &str, enter: Option<u64>) -> El {
+        let (pane, theme) = (self.pane, self.theme);
+        let own = name.to_owned();
+        text_input(typed, theme.font)
+            .key(format!("{}-typed", super::key(pane)))
+            .label(name.to_owned())
+            .single_line()
+            .max_len(super::MOST_TYPED)
+            .w_full()
+            .color(rgb(theme.ink))
+            .caret_color(rgb(theme.ink))
+            .caret_blink(false)
+            .selection_color(rgb(theme.selected))
+            .placeholder(placeholder.to_owned(), rgb(theme.quiet))
+            .no_focus_ring()
+            .on_edit_opt(rune::edit_access_opt(move |s: &mut Window| {
+                s.field_of_view(pane, &own)
+            }))
+            .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
+                let is_escape = event.key == Key::Escape;
+                if is_escape {
+                    s.hear(Hears::Leader(Leader::Ended));
+                }
+                is_escape
+            })
+            .on_submit(move |s: &mut Window, _: &mut Tx| match enter {
+                // One can write the next one at once.
+                Some(at) => s.view_event(pane, at, Value::Null, true),
+                None => s.hear(Hears::Leader(Leader::Ended)),
+            })
+    }
+
     fn own(&mut self, own: &Own) -> El {
         // The engine read it once already, so there is no fault.
-        let Ok(mut e) = look(own, self.theme) else {
+        let with = With {
+            theme: self.theme,
+            pictures: self.pictures,
+        };
+        let Ok(mut e) = look(own, &with) else {
             return el();
         };
         let pane = self.pane;
@@ -197,7 +290,11 @@ impl Drawing<'_> {
         }
         for &(event, at) in &own.events {
             let does = move |s: &mut Window, arg: Value, may: bool, tx: &mut Tx| {
-                s.view_event(pane, at, arg, may, tx);
+                // The mouse can pass over a pane that has no keys.
+                if may {
+                    s.click_pane(pane, tx);
+                }
+                s.view_event(pane, at, arg, may);
             };
             e = match event {
                 // Also where the keys are, so it goes by the spot.

@@ -1461,6 +1461,52 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     assert!(words().contains("kea plugin add"), "{}", words());
 }
 
+/// A view shows pictures from its own folder, and nothing else that is on the machine.
+#[test]
+fn a_view_gets_only_the_pictures_of_its_plugin() {
+    let home = home_with_node();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    fs::write(folder.join("logo.png"), png).unwrap();
+    fs::write(folder.join("words.png"), "words").unwrap();
+    fs::write(
+        folder.join("large.png"),
+        [&png[..], &vec![0; 2 << 20]].concat(),
+    )
+    .unwrap();
+    let outside = folder.with_file_name("outside.png");
+    fs::write(&outside, png).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("link.png")).unwrap();
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success());
+    let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].clone();
+    let get = |name| {
+        let asks = json!({"pane": pane, "name": name});
+        server.client().call("plugin.picture", asks)
+    };
+    assert_eq!(
+        get("logo.png").unwrap().result["picture"],
+        "iVBORw0KGgpyZXN0"
+    );
+    let pane = pane.to_string();
+    for (name, says) in [
+        ("words.png", "is no PNG and no JPEG"),
+        ("large.png", "is larger than 2 MB"),
+        ("link.png", "is not in the folder of the plugin"),
+        ("../outside.png", "is not in the folder of the plugin"),
+        (
+            outside.to_str().unwrap(),
+            "is not in the folder of the plugin",
+        ),
+        ("none.png", "No such file"),
+    ] {
+        let why = home.fails(&["plugin", "picture", &pane, name]).2;
+        assert!(why.contains(says), "{name}: {why}");
+    }
+}
+
 /// The program of the window checks a view. Here it is a script, because a test of `kea` has no window: whether the
 /// real one is right, `kea-app` tests.
 #[test]

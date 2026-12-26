@@ -74,7 +74,7 @@ impl Naming {
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
                 Hears::Name(naming) => Some(&mut naming.typed),
-                Hears::Leader(_) | Hears::Panel(_) | Hears::Comment(_) => None,
+                Hears::Leader(_) | Hears::Panel(_) | Hears::Comment(_) | Hears::Field(..) => None,
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
                 let is_escape = event.key == Key::Escape;
@@ -104,6 +104,11 @@ impl Window {
         match std::mem::replace(&mut self.hears, next) {
             Hears::Name(naming) => self.rename(*naming),
             Hears::Comment(writing) => self.keep_draft(*writing),
+            Hears::Field(pane, name) => {
+                if let Some(typed) = self.field_of_view(pane, &name) {
+                    typed.focused = false;
+                }
+            }
             Hears::Leader(_) | Hears::Panel(_) => {}
         }
     }

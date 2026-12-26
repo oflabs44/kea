@@ -176,7 +176,7 @@ pub struct Window {
 pub struct Changes {
     /// Whose files they are.
     pub profile: Profile,
-    wake: Wake,
+    pub wake: Wake,
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
@@ -328,6 +328,8 @@ pub enum Hears {
     Name(Box<Naming>),
     /// The card for a comment on lines of an editor.
     Comment(Box<Writing>),
+    /// A field in the view of a plugin, by its name.
+    Field(On<PaneId>, String),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -756,7 +758,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let hints = s.editor_hints();
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Name(_) | Hears::Comment(_) => None,
+        Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let own = &s.said;
@@ -914,13 +916,14 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
         Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) => Leader::Off,
+        Hears::Field(..) if press.is_repeat && event.key == rune::Key::Enter => return true,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
     if matches!(
         s.hears,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
     ) && then == Then::Program
     {
         return false;
@@ -1568,7 +1571,7 @@ impl Window {
     fn dress(&mut self) -> bool {
         let looks_at = match &self.hears {
             Hears::Panel(panel) => panel.colours(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -1698,7 +1701,10 @@ impl Window {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
-            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) | Hears::Comment(_) => {}
+            Hears::Leader(Leader::Off | Leader::Ended)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..) => {}
         }
     }
 
@@ -2313,7 +2319,7 @@ impl Window {
     fn takes_text(&self, now: f64) -> bool {
         if matches!(
             self.hears,
-            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
         ) {
             return true;
         }
@@ -2323,7 +2329,7 @@ impl Window {
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
             None if matches!(self.shown, Shown::Page(..)) => false,
-            // A view has no field.
+            // Its fields hear the keys by themselves.
             None if self.focus().is_some_and(|pane| self.has_view(pane)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
@@ -2446,7 +2452,7 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -2507,7 +2513,7 @@ impl Window {
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -2636,7 +2642,7 @@ impl Window {
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -3826,7 +3832,11 @@ impl Window {
         let view = self.view_in(id).filter(|_| self.has_view(id));
         let body = body.or_else(|| {
             let body = el().w_full().grow(1.0).min_h(0.0).clip_x().clip_y();
-            Some(body.child(view?.view(is_active, theme)))
+            let typing = match &self.hears {
+                Hears::Field(pane, name) if *pane == id => Some(&name[..]),
+                _ => None,
+            };
+            Some(body.child(view?.view(is_active, typing, theme)))
         });
         let notice = self.notice(terminal, is_active);
         let notice = notice.or_else(|| view?.notice().map(Cow::from));
@@ -4549,6 +4559,54 @@ pub mod tests {
             .into_iter()
             .filter(|(name, _)| *name == "plugin.shows");
         shows.next_back().map(|(_, args)| args)
+    }
+
+    /// What somebody writes in a view is not a key of the view, and it stays over a load.
+    #[test]
+    fn a_field_in_a_view_has_the_keys_until_escape() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r#"import { call, Field, field, Item, List, setField, Text } from "@kea/view";
+export const render = () => <><Field name="find" onEnter={() => { call("add", { what: field("find") }); setField("find", ""); }} />
+<List><Item key="a"><Text>Ada {field("find")}</Text></Item><Item key="b"><Text>Bo</Text></Item></List></>;"#;
+        let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
+        fake.did(gives(7));
+        fake.frame();
+        fake.gets(rune::Key::Enter, false);
+        // The key that opened it is still down.
+        fake.gets(rune::Key::Enter, true);
+        fake.writes("jk");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [jk]\nAda jk\nBo"
+        );
+        assert_eq!(fake.window.state.views[0].spot(), 0);
+
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8));
+        fake.frame();
+        fake.writes("l");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [jkl]\nAda jkl\nBo"
+        );
+        fake.system_key(rune::Key::Enter);
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(pressed.unwrap().1["args"], "{\"what\":\"jkl\"}");
+        fake.writes("m");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [m]\nAda m\nBo"
+        );
+
+        fake.system_key(rune::Key::Escape);
+        fake.presses("j");
+        assert_eq!(fake.window.state.views[0].spot(), 1);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
     }
 
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
@@ -5744,7 +5802,7 @@ export const render = (state) => <>
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
             }
         }
     }

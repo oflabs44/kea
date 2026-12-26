@@ -1,7 +1,8 @@
 //! What a view drew, as data. The names with a capital are Kea's, and `draw.rs` gives them their look. The others are
 //! Rune's, and `look.rs` has their properties.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -66,10 +67,20 @@ pub enum Part {
         main: bool,
         children: Vec<Part>,
     },
+    /// The text belongs to the app, by its name.
+    Field {
+        id: Option<String>,
+        name: String,
+        placeholder: String,
+        /// Without its own frame, for one that the view draws.
+        plain: bool,
+        enter: Option<u64>,
+        text: String,
+    },
     Own(Own),
 }
 
-/// One of Rune's.
+/// One of Rune's, or a shape or a picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Own {
     pub kind: Kind,
@@ -89,6 +100,10 @@ pub enum Kind {
     Text,
     /// Words with a look of their own, in one text.
     Rich,
+    /// Lines and grounds from the path of an SVG.
+    Shape,
+    /// From the folder of the plugin.
+    Picture,
 }
 
 impl Kind {
@@ -125,18 +140,26 @@ const EVENTS: [(&str, Event); 5] = [
     ("onLink", Event::Link),
 ];
 
-/// Reads what a view drew. `checks`: whether Rune's properties are right.
-pub fn read(
-    all: Vec<Child>,
-    checks: &dyn Fn(&Own) -> Result<(), String>,
-) -> Result<Vec<Part>, Wrong> {
-    children(all, "", checks)
+/// The text of each field.
+pub type Texts = BTreeMap<String, String>;
+
+/// Of the name of a field, in bytes.
+const MOST_NAME: usize = 200;
+
+/// Reads what a view drew.
+pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
+    children(all, "", with)
 }
 
-type Checks<'a> = &'a dyn Fn(&Own) -> Result<(), String>;
+pub struct With<'a> {
+    /// Whether the properties of one of Rune's are right.
+    pub checks: &'a dyn Fn(&Own) -> Result<(), String>,
+    pub texts: &'a Texts,
+}
 
-/// `within`: the names of what is around it, so that each name is there once.
-fn children(all: Vec<Child>, within: &str, checks: Checks) -> Result<Vec<Part>, Wrong> {
+/// `within`: the name of what is around it, so that each name is there once. A name is as short for a long key, and for
+/// one that is deep inside.
+fn children(all: Vec<Child>, within: &str, with: &With) -> Result<Vec<Part>, Wrong> {
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut parts = Vec::with_capacity(all.len());
     for (at, child) in all.into_iter().enumerate() {
@@ -157,22 +180,27 @@ fn children(all: Vec<Child>, within: &str, checks: Checks) -> Result<Vec<Part>, 
                 return Err(Wrong { nth, why });
             }
         };
+        let name = |own: &dyn Fn(&mut DefaultHasher)| {
+            let mut hasher = DefaultHasher::new();
+            within.hash(&mut hasher);
+            own(&mut hasher);
+            format!("/{:016x}", hasher.finish())
+        };
         let id = key.map(|key| {
             let times = names.entry(key.clone()).or_default();
             *times += 1;
-            match *times {
-                1 => format!("{within}/{key}"),
-                times => format!("{within}/{key}#{times}"),
-            }
+            name(&|hasher| (&key, *times).hash(hasher))
         });
-        let around = id.clone().unwrap_or_else(|| format!("{within}/:{at}"));
-        let inside = children(std::mem::take(&mut raw.children), &around, checks)?;
-        parts.push(part(raw, id, inside, checks).map_err(|why| Wrong { nth, why })?);
+        let around = id
+            .clone()
+            .unwrap_or_else(|| name(&|hasher| at.hash(hasher)));
+        let inside = children(std::mem::take(&mut raw.children), &around, with)?;
+        parts.push(part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?);
     }
     Ok(parts)
 }
 
-fn part(raw: Raw, id: Option<String>, children: Vec<Part>, checks: Checks) -> Result<Part, String> {
+fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Result<Part, String> {
     let Raw { tag, mut props, .. } = raw;
     let kind = match &tag[..] {
         "row" => Some(Kind::Row),
@@ -181,10 +209,12 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, checks: Checks) -> Re
         "spacer" => Some(Kind::Spacer),
         "text" => Some(Kind::Text),
         "rich" => Some(Kind::Rich),
+        "shape" => Some(Kind::Shape),
+        "picture" => Some(Kind::Picture),
         _ => None,
     };
     if let Some(kind) = kind {
-        return own(kind, &tag, props, id, children, checks);
+        return own(kind, &tag, props, id, children, with);
     }
     let mut takes = |name: &str| props.remove(name);
     let flag = |name: &str, value: Option<Value>| match value {
@@ -248,6 +278,42 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, checks: Checks) -> Re
             };
             (part, "onPress, main, key")
         }
+        "Field" => {
+            let mut words = |name: &str| match takes(name) {
+                None => Ok(None),
+                Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(super::safe(&own))),
+                Some(_) => Err(format!(
+                    "'{name}' of <{tag}> is a text of at most 200 bytes"
+                )),
+            };
+            let name = words("name")?.filter(|name| !name.is_empty());
+            let placeholder = words("placeholder")?.unwrap_or_default();
+            let Some(name) = name else {
+                return Err(format!(
+                    "<{tag}> needs 'name', a text. field(name) gives what is in it"
+                ));
+            };
+            let plain = flag("plain", takes("plain"))?;
+            let enter = takes("onEnter")
+                .map(|value| handler(&value).ok_or(()))
+                .transpose();
+            let enter = enter.map_err(|()| format!("'onEnter' of <{tag}> is a function"))?;
+            if !children.is_empty() {
+                return Err(format!(
+                    "<{tag}> has nothing in it. To change its text: setField(name, text)"
+                ));
+            }
+            let text = with.texts.get(&name).cloned().unwrap_or_default();
+            let part = Part::Field {
+                id,
+                name,
+                placeholder,
+                plain,
+                enter,
+                text,
+            };
+            (part, "name, placeholder, onEnter, plain, key")
+        }
         _ => return Err(format!("Kea has no <{tag}>")),
     };
     match props.keys().next() {
@@ -264,7 +330,7 @@ fn own(
     mut props: Map<String, Value>,
     id: Option<String>,
     children: Vec<Part>,
-    checks: Checks,
+    with: &With,
 ) -> Result<Part, String> {
     let mut events = Vec::new();
     for (name, event) in EVENTS {
@@ -281,7 +347,7 @@ fn own(
     }
     match kind {
         Kind::Text => only_words(tag, &children)?,
-        Kind::Spacer if !children.is_empty() => {
+        Kind::Spacer | Kind::Shape | Kind::Picture if !children.is_empty() => {
             return Err(format!("<{tag}> has nothing in it"));
         }
         _ => {}
@@ -293,7 +359,7 @@ fn own(
         events,
         children,
     };
-    checks(&own).map_err(|why| format!("<{tag}>: {why}"))?;
+    (with.checks)(&own).map_err(|why| format!("<{tag}>: {why}"))?;
     Ok(Part::Own(own))
 }
 
@@ -358,7 +424,9 @@ fn write(part: &Part, lines: &mut Vec<String>) {
             lines.extend(all);
         }
         Part::Space => {}
-        Part::Words(_) | Part::Text { .. } | Part::Button { .. } => lines.push(line(part)),
+        Part::Words(_) | Part::Text { .. } | Part::Button { .. } | Part::Field { .. } => {
+            lines.push(line(part));
+        }
     }
 }
 
@@ -386,6 +454,7 @@ pub fn line(part: &Part) -> String {
         Part::Words(words) => words.clone(),
         Part::Button { children, .. } => format!("[{}]", said(children)),
         Part::Text { children, .. } => said(children),
+        Part::Field { name, text, .. } => format!("{name}: [{text}]"),
         Part::Own(own) if own.kind.is_text() => said(&own.children),
         Part::Own(_) => {
             let mut lines = Vec::new();
@@ -428,7 +497,17 @@ pub fn count(all: &[Child]) -> usize {
 /// What the keys can be on: an item, a button, or whatever hears a press. In the order in which they stand.
 pub struct Spot<'a> {
     pub id: Option<&'a str>,
-    pub press: Option<u64>,
+    pub does: Does<'a>,
+}
+
+/// What Enter does there, and a click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does<'a> {
+    Nothing,
+    /// The number of a function in the view.
+    Press(u64),
+    /// Somebody writes in the field with this name.
+    Types(&'a str),
 }
 
 pub fn spots(parts: &[Part]) -> Vec<Spot<'_>> {
@@ -445,19 +524,24 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
                 press,
                 children,
             } => {
-                let (id, press) = (id.as_deref(), *press);
-                spots.push(Spot { id, press });
+                let does = press.map_or(Does::Nothing, Does::Press);
+                let id = id.as_deref();
+                spots.push(Spot { id, does });
                 find(children, spots);
             }
             Part::Button { id, press, .. } => spots.push(Spot {
                 id: id.as_deref(),
-                press: Some(*press),
+                does: Does::Press(*press),
+            }),
+            Part::Field { id, name, .. } => spots.push(Spot {
+                id: id.as_deref(),
+                does: Does::Types(name),
             }),
             Part::Own(own) => {
                 if let Some(press) = own.press() {
                     spots.push(Spot {
                         id: own.id.as_deref(),
-                        press: Some(press),
+                        does: Does::Press(press),
                     });
                 }
                 find(&own.children, spots);
@@ -468,4 +552,24 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
             Part::Words(_) | Part::Text { .. } | Part::Space => {}
         }
     }
+}
+
+/// The names of the pictures in it.
+pub fn pictures(parts: &[Part]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for part in parts {
+        match part {
+            Part::Own(own) => {
+                let src = own.props.get("src").and_then(Value::as_str);
+                all.extend(src.filter(|_| own.kind == Kind::Picture));
+                all.extend(pictures(&own.children));
+            }
+            Part::Item { children, .. }
+            | Part::Section { children, .. }
+            | Part::List { children }
+            | Part::Row { children } => all.extend(pictures(children)),
+            _ => {}
+        }
+    }
+    all
 }

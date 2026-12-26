@@ -17,6 +17,7 @@ workspace = true
 kea-client.workspace = true
 kea-nvim.workspace = true
 kea-term.workspace = true
+base64.workspace = true
 rune.workspace = true
 rune-markdown.workspace = true
 rune-psychoscript = { workspace = true, features = ["serde"] }

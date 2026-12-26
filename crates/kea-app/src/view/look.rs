@@ -2,8 +2,8 @@
 //! names and most of the values are those of `@rune/ui`, so that what somebody knows of Rune is right here too.
 
 use rune::{
-    Align, Anim, Color, Cursor, Effect, El, Link, LoopSpec, ScrollSpec, Span, Spring, Transition,
-    Vec2, col, color::hex, el, row, spacer, text,
+    Align, Anim, Color, Cursor, Effect, El, LineCap, Link, LoopSpec, Path, ScrollSpec, Shape, Span,
+    Spring, SurfaceFit, Transition, Vec2, canvas_with, col, color::hex, el, row, spacer, text,
 };
 use serde_json::{Map, Value};
 
@@ -13,6 +13,7 @@ use crate::editor::markdown::is_link;
 use crate::layout::{EDGE, ROW, STEP};
 use crate::theme::Theme;
 use crate::view::parts::{Event, Kind, Own, said};
+use crate::view::picture::{Picture, Pictures};
 
 /// In points. More than any window, and little enough to count with.
 const MOST: f32 = 100_000.0;
@@ -69,8 +70,14 @@ const OFF: [(&str, &str); 14] = [
 
 type Got<T> = Result<T, String>;
 
-/// Makes the element, with nothing in it. An error is the same with each theme.
-pub fn look(own: &Own, theme: &Theme) -> Got<El> {
+pub struct With<'a> {
+    pub theme: &'a Theme,
+    pub pictures: &'a Pictures,
+}
+
+/// Makes the element, with nothing in it. An error is the same with each theme, and with no picture.
+pub fn look(own: &Own, with: &With) -> Got<El> {
+    let theme = with.theme;
     let mut font = theme.font;
     let mut ink = rgb(theme.ink);
     let mut all = Later::default();
@@ -80,6 +87,8 @@ pub fn look(own: &Own, theme: &Theme) -> Got<El> {
         Kind::Box => el(),
         Kind::Spacer => spacer(),
         Kind::Text | Kind::Rich => text(content(own)),
+        Kind::Shape => shape(own, theme)?,
+        Kind::Picture => picture(own, with)?,
     };
     let is_text = own.kind.is_text();
     // One side goes before all of them, in whatever order they are written.
@@ -152,6 +161,8 @@ pub fn look(own: &Own, theme: &Theme) -> Got<El> {
                 e.pin(l, t, r, b)
             }
             "wrap" if !is_text => p.when(e, El::flex_wrap)?,
+            "d" | "viewBox" | "fill" | "stroke" | "strokeWidth" if own.kind == Kind::Shape => e,
+            "src" | "fit" if own.kind == Kind::Picture => e,
             "fill" => e.fill(p.color()?),
             "hover" => e.hover_fill(p.color()?),
             "press" => e.press_fill(p.color()?),
@@ -629,7 +640,7 @@ fn looping(p: &Prop) -> Got<LoopSpec> {
     match (kind, numbers.as_deref()) {
         (_, Ok([time, ..])) if !(0.05..=3600.0).contains(time) => p.wants(what),
         ("spin", Ok([time])) => Ok(LoopSpec::rotation(*time)),
-        ("slide", Ok([time, x, y])) if x.abs().max(y.abs()) <= f64::from(MOST) => {
+        ("slide", Ok([time, x, y])) if [x, y].iter().all(|n| n.abs() <= f64::from(MOST)) => {
             Ok(LoopSpec::slide(*time, [0.0, 0.0], [*x as f32, *y as f32]))
         }
         ("blink", Ok([time, low])) if (0.0..=1.0).contains(low) => {
@@ -711,4 +722,113 @@ fn rich(mut e: El, own: &Own, ink: Color, theme: &Theme) -> Got<El> {
         begin = end;
     }
     Ok(e.spans(spans).strikes(strikes))
+}
+
+/// Of the path of a shape, in bytes.
+const MOST_PATH: usize = 64 << 10;
+
+/// The path goes from the numbers of its `viewBox` to the size of the element, and its line keeps its width.
+fn shape(own: &Own, theme: &Theme) -> Got<El> {
+    let prop = |name: &'static str| {
+        let value = own.props.get(name);
+        value.map(|value| Prop { name, value, theme })
+    };
+    let Some(d) = prop("d") else {
+        return Err("it needs 'd', a path as in SVG, such as \"M0 10 L10 0\"".to_owned());
+    };
+    let path = d.text()?;
+    if path.len() > MOST_PATH {
+        return Err("'d' has more than 64 KB".to_owned());
+    }
+    // The path would end at the first thing that is wrong, and nobody would know why.
+    let is_wrong =
+        |c: char| !(c.is_ascii_digit() || " \t\n\r,.+-eEMmLlHhVvCcSsQqTtAaZz".contains(c));
+    if let Some(at) = path.find(is_wrong) {
+        let near: String = path[path.floor_char_boundary(at.saturating_sub(8))..]
+            .chars()
+            .take(16)
+            .collect();
+        return Err(format!(
+            "'d' has something in it that is no path, near \"{near}\". Is a number missing?"
+        ));
+    }
+    let path = Path::from_svg(path);
+    if path.is_empty() {
+        return d.wants("a path as in SVG, such as \"M0 10 L10 0\"");
+    }
+    let Some(view) = prop("viewBox") else {
+        return Err(
+            "it needs 'viewBox', such as \"0 0 100 40\": the numbers that its path has room in"
+                .to_owned(),
+        );
+    };
+    let numbers = view.text()?.split_whitespace().map(str::parse::<f32>);
+    let numbers: Result<Vec<_>, _> = numbers.collect();
+    let (w, h) = match numbers.as_deref() {
+        Ok(&[0.0, 0.0, w, h]) if (0.01..=MOST).contains(&w) && (0.01..=MOST).contains(&h) => (w, h),
+        _ => return view.wants("\"0 0 <width> <height>\""),
+    };
+    let stroke = prop("stroke").map(|p| p.color()).transpose()?;
+    let width = prop("strokeWidth").map_or(Ok(1.5), |p| p.within(0.0, 1000.0))?;
+    let fill = match prop("fill") {
+        Some(p) => Some(p.color()?),
+        None if stroke.is_none() => Some(rgb(theme.ink)),
+        None => None,
+    };
+    let e = canvas_with(move |_, _| {
+        let mut shape = Shape::new().view_box(w, h);
+        if let Some(fill) = fill {
+            shape = shape.fill_path(&path, fill);
+        }
+        if let Some(stroke) = stroke {
+            shape = shape.stroke_path(&path, width, LineCap::Round, stroke);
+        }
+        shape
+    });
+    Ok(sized(e, own, [w, h]))
+}
+
+/// The side that the view does not give follows from the other one.
+fn sized(e: El, own: &Own, [w, h]: [f32; 2]) -> El {
+    let has = |name: &str| own.props.contains_key(name);
+    match (has("w"), has("h")) {
+        (true, true) => e,
+        (false, false) => e.w(w).h(h),
+        _ => e.aspect_ratio(w / h),
+    }
+}
+
+fn picture(own: &Own, with: &With) -> Got<El> {
+    let theme = with.theme;
+    let Some(value) = own.props.get("src") else {
+        return Err("it needs 'src', a PNG or JPEG in the folder of the plugin".to_owned());
+    };
+    let src = Prop {
+        name: "src",
+        value,
+        theme,
+    };
+    let src = src.text()?;
+    let fit = match own.props.get("fit") {
+        None => 0,
+        Some(value) => Prop {
+            name: "fit",
+            value,
+            theme,
+        }
+        .one_of(&["cover", "contain"])?,
+    };
+    let fit = [SurfaceFit::Fill, SurfaceFit::Fit][fit];
+    Ok(match with.pictures.get(src) {
+        Some(Picture::There(image)) => {
+            let size = image.intrinsic_size().unwrap_or([1.0, 1.0]);
+            sized(el().pixels_fit(image.pixels(), fit), own, size)
+        }
+        Some(Picture::Not(why)) => {
+            let says = text(super::safe(&format!("{src}: {why}")));
+            el().child(says.font(theme.font).color(rgb(theme.quiet)).wrap())
+        }
+        Some(Picture::Waits(_) | Picture::Reads(_)) | None => el(),
+    }
+    .role("img"))
 }

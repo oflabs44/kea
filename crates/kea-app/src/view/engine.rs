@@ -10,8 +10,9 @@ use rune_psychoscript::{Data, ErrorKind, Script, ScriptError, ScriptOptions, Sou
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::look::look;
-use super::parts::{self, Child, Own, Part, count, words};
+use super::look::{With, look};
+use super::parts::{self, Child, Own, Part, Texts, count, pictures, words};
+use super::picture::Pictures;
 use crate::theme::Theme;
 
 /// For one call. The window draws nothing meanwhile. A debug build is many times slower.
@@ -31,6 +32,14 @@ pub struct Engine {
     code: String,
     /// It took too much time or memory, and cannot go on.
     is_dead: bool,
+}
+
+/// What a function of the view did.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+pub struct Did {
+    pub calls: Vec<Call>,
+    /// The fields that have another text now.
+    pub set: Texts,
 }
 
 /// A command of its plugin that a press wants to run.
@@ -86,8 +95,8 @@ impl Engine {
     }
 
     /// `state`: what the plugin keeps, as JSON.
-    pub fn draw(&mut self, state: &str) -> Result<Vec<Part>, String> {
-        let drawn = self.ask("draw", Some(json!({ "state": state })))?;
+    pub fn draw(&mut self, state: &str, texts: &Texts) -> Result<Vec<Part>, String> {
+        let drawn = self.ask("draw", Some(json!({ "state": state, "texts": texts })))?;
         let all: Vec<Child> = serde_json::from_str(&drawn).map_err(|e| {
             match e.to_string().contains("recursion") {
                 true => "it has too many elements in each other".to_owned(),
@@ -99,28 +108,36 @@ impl Engine {
         }
         // Whether a property is right is the same with each theme.
         let theme = Theme::new(&Settings::default(), Colours::of_kea());
-        let checks = |own: &Own| look(own, &theme).map(drop);
-        parts::read(all, &checks).map_err(|wrong| {
-            // Only the code of the view knows the place of an element. So it draws again, and stops there.
-            let asks = json!({ "state": state, "wrong": { "nth": wrong.nth, "why": wrong.why } });
-            match self.ask("draw", Some(asks)) {
-                Err(why) => why,
-                Ok(_) => wrong.why,
+        let with = With {
+            theme: &theme,
+            pictures: &Pictures::default(),
+        };
+        let checks = &|own: &Own| look(own, &with).map(drop);
+        match parts::read(all, &parts::With { checks, texts }) {
+            Ok(parts) => {
+                self.ask("shown", None)?;
+                Ok(parts)
             }
-        })
+            // Only the code of the view knows the place of an element. So it draws again, and stops there.
+            Err(wrong) => {
+                let fault = json!({ "nth": wrong.nth, "why": wrong.why });
+                let asks = json!({ "state": state, "texts": texts, "wrong": fault });
+                Err(self.ask("draw", Some(asks)).err().unwrap_or(wrong.why))
+            }
+        }
     }
 
     /// `at`: the number that a part has for it. `may`: a person pressed something, so it can run commands.
-    pub fn event(&mut self, at: u64, arg: Value, may: bool) -> Result<Vec<Call>, String> {
-        let asks = json!({ "at": at, "arg": arg, "may": may });
-        let calls = self.ask("event", Some(asks))?;
-        let calls: Vec<Call> = serde_json::from_str(&calls)
+    pub fn event(&mut self, at: u64, arg: Value, may: bool, texts: &Texts) -> Result<Did, String> {
+        let asks = json!({ "at": at, "arg": arg, "may": may, "texts": texts });
+        let did = self.ask("event", Some(asks))?;
+        let did: Did = serde_json::from_str(&did)
             .map_err(|_| "the arguments of call() are an object".to_owned())?;
-        match calls.len() {
-            0 => Ok(calls),
+        match did.calls.len() {
+            0 => Ok(did),
             _ if !may => Err("call() works only when somebody presses something".to_owned()),
             many if many > MOST_CALLS => Err("one press makes at most 16 calls".to_owned()),
-            _ => Ok(calls),
+            _ => Ok(did),
         }
     }
 
@@ -248,20 +265,26 @@ pub fn check() -> String {
         serde_json::from_str::<Asks>(&asks).map_err(|e| format!("the input is wrong: {e}"))
     });
     let drawn = asks.and_then(|Asks { code, states }| {
-        let mut last = String::new();
+        let mut last = (String::new(), Vec::new());
+        // A person can write whatever they want, but at first nobody did.
+        let texts = Texts::new();
         for state in states {
             let mut engine = Engine::start(&code)?;
-            engine.draw(&state)?;
+            engine.draw(&state, &texts)?;
             // As the next version of it will get it.
             let kept = engine.save()?;
             let mut next = Engine::start(&code)?;
             next.restore(&kept)?;
-            last = words(&next.draw(&state)?);
+            let parts = next.draw(&state, &texts)?;
+            last.0 = words(&parts);
+            // Only the server has the folder.
+            last.1
+                .extend(pictures(&parts).into_iter().map(str::to_owned));
         }
         Ok(last)
     });
     match drawn {
-        Ok(words) => json!({ "words": words }),
+        Ok((words, pictures)) => json!({ "words": words, "pictures": pictures }),
         Err(why) => json!({ "wrong": why }),
     }
     .to_string()
@@ -272,7 +295,7 @@ mod tests {
     use super::*;
 
     fn drawn(code: &str, state: &str) -> Result<String, String> {
-        Ok(words(&Engine::start(code)?.draw(state)?))
+        Ok(words(&Engine::start(code)?.draw(state, &Texts::new())?))
     }
 
     #[test]
@@ -296,21 +319,38 @@ export function render(state: State | null) {
 }"#;
         let state = r#"{"pulls":[{"number":7,"title":"Fix it"}]}"#;
         let mut view = Engine::start(code).unwrap();
-        assert_eq!(words(&view.draw("null").unwrap()), "0 open  [Unfold]");
-        assert_eq!(words(&view.draw(state).unwrap()), "1 open  [Unfold]");
-        assert_eq!(view.event(0, Value::Null, true), Ok(Vec::new()));
+        assert_eq!(
+            words(&view.draw("null", &Texts::new()).unwrap()),
+            "0 open  [Unfold]"
+        );
+        assert_eq!(
+            words(&view.draw(state, &Texts::new()).unwrap()),
+            "1 open  [Unfold]"
+        );
+        assert_eq!(
+            view.event(0, Value::Null, true, &Texts::new()),
+            Ok(Did::default())
+        );
         let open = "1 open  [Fold]\nPulls\n#7  Fix it";
-        assert_eq!(words(&view.draw(state).unwrap()), open);
+        assert_eq!(words(&view.draw(state, &Texts::new()).unwrap()), open);
         let kept = view.save().unwrap();
         let mut next = Engine::start(code).unwrap();
         next.restore(&kept).unwrap();
-        assert_eq!(words(&next.draw(state).unwrap()), open);
-        let calls = next.event(1, Value::Null, true).unwrap();
+        assert_eq!(words(&next.draw(state, &Texts::new()).unwrap()), open);
+        let calls = next
+            .event(1, Value::Null, true, &Texts::new())
+            .unwrap()
+            .calls;
         assert_eq!(calls[0].command, "show");
         assert_eq!(calls[0].args["number"], 7);
-        // One that fails leaves the presses of what the pane still shows.
-        assert!(next.draw(r#"{"pulls":5}"#).is_err());
-        assert_eq!(next.event(1, Value::Null, true).unwrap(), calls);
+        // One that fails leaves the presses of what the pane still shows, also when only Rust sees the fault.
+        assert!(next.draw(r#"{"pulls":5}"#, &Texts::new()).is_err());
+        assert_eq!(
+            next.event(1, Value::Null, true, &Texts::new())
+                .unwrap()
+                .calls,
+            calls
+        );
     }
 
     /// An agent begins with these, so they must work.
@@ -341,25 +381,73 @@ export const render = () => <row pad={16} gap="edge" align="start">
   <rich size={13}>See {{ text: "the page", href: "https://a.test/x", bold: true }}</rich>
 </row>;"##;
         let mut view = Engine::start(code).unwrap();
-        let parts = view.draw("null").unwrap();
+        let parts = view.draw("null", &Texts::new()).unwrap();
         assert_eq!(words(&parts), "42\nopen pulls\n[Go]\nAda\nSee the page");
         let presses = parts::spots(&parts)
             .iter()
-            .map(|spot| spot.press.unwrap())
+            .map(|spot| match spot.does {
+                parts::Does::Press(at) => at,
+                _ => panic!(),
+            })
             .collect::<Vec<_>>();
         let pressed = presses.iter().map(|at| {
-            view.event(*at, Value::Null, true)
+            view.event(*at, Value::Null, true, &Texts::new())
                 .unwrap()
+                .calls
                 .remove(0)
                 .command
         });
         assert_eq!(pressed.collect::<Vec<_>>(), ["first", "second", "third"]);
         // A mouse that only passes runs no command.
         assert!(
-            view.event(presses[0], Value::Null, false)
+            view.event(presses[0], Value::Null, false, &Texts::new())
                 .unwrap_err()
                 .contains("call() works only")
         );
+    }
+
+    /// The pane goes on with what it showed, so its presses must not be those of the draw that failed.
+    #[test]
+    fn a_draw_that_rust_refuses_leaves_the_presses() {
+        let code = r#"import { call } from "@kea/view";
+export const render = (state) => <box w={state ? "wide" : 5} onPress={() => call(state ? "new" : "old")} />;"#;
+        let mut view = Engine::start(code).unwrap();
+        view.draw("null", &Texts::new()).unwrap();
+        assert!(view.draw("1", &Texts::new()).is_err());
+        let did = view.event(0, Value::Null, true, &Texts::new()).unwrap();
+        assert_eq!(did.calls[0].command, "old");
+    }
+
+    #[test]
+    fn a_long_key_does_not_grow_with_what_is_inside() {
+        let code = r#"export const render = () => { let all = <box key="x" />;
+for (let at = 0; at < 40; at++) all = <box key={"k".repeat(1000)}>{all}</box>; return all; };"#;
+        let parts = Engine::start(code)
+            .unwrap()
+            .draw("null", &Texts::new())
+            .unwrap();
+        let Part::Own(mut own) = parts.into_iter().next().unwrap() else {
+            panic!()
+        };
+        while let Some(Part::Own(inside)) = own.children.pop() {
+            assert!(inside.id != own.id && inside.id.as_ref().unwrap().len() < 20);
+            own = inside;
+        }
+    }
+
+    #[test]
+    fn a_field_has_its_text_and_a_press_can_change_it() {
+        let code = r#"import { call, Field, field, setField, Text } from "@kea/view";
+export const render = () => <>
+  <Field name="new" placeholder="What to buy" onEnter={() => { call("add", { what: field("new") }); setField("new", ""); }} />
+  <Text>{field("new").length} letters</Text></>;"#;
+        let mut view = Engine::start(code).unwrap();
+        let texts = Texts::from([("new".to_owned(), "milk".to_owned())]);
+        let parts = view.draw("null", &texts).unwrap();
+        assert_eq!(words(&parts), "new: [milk]\n4 letters");
+        let did = view.event(0, Value::Null, true, &texts).unwrap();
+        assert_eq!(did.calls[0].args["what"], "milk");
+        assert_eq!(did.set["new"], "");
     }
 
     #[test]
@@ -423,6 +511,20 @@ export const render = () => <row pad={16} gap="edge" align="start">
             ("<box menuTrigger />", "a view has no 'menuTrigger'"),
             ("<box matched=\"x\" />", "a view has no 'matched'"),
             ("<box focusable />", "a view has no 'focusable'"),
+            (
+                "<box loop=\"slide:1:NaN:0\" />",
+                "'loop' is \"spin:<seconds>\"",
+            ),
+            (
+                "<box loop=\"slide:1:0:NaN\" />",
+                "'loop' is \"spin:<seconds>\"",
+            ),
+            (
+                "<shape viewBox=\"0 0 9 9\" d={`M0 0 L5 ${0 / 0}`} />",
+                "'d' has something in it that is no path, near \"M0 0 L5 NaN\"",
+            ),
+            ("<shape d=\"M0 0 L5 5\" />", "it needs 'viewBox'"),
+            ("<picture />", "it needs 'src'"),
         ];
         for (body, says) in wrong {
             let why = of(body);
@@ -438,7 +540,11 @@ export const render = () => <row pad={16} gap="edge" align="start">
     #[test]
     fn a_view_that_takes_too_much_ends() {
         let mut view = Engine::start("export const render = () => { for (;;) {} };").unwrap();
-        assert!(view.draw("null").unwrap_err().contains("50 ms"));
+        assert!(
+            view.draw("null", &Texts::new())
+                .unwrap_err()
+                .contains("50 ms")
+        );
         assert!(view.is_dead());
         let more = "export const render = () => { const a = []; for (;;) a.push(new Array(1000).fill(1)); };";
         assert!(drawn(more, "null").unwrap_err().contains("16 MB"));
@@ -452,14 +558,31 @@ export const render = () => <row pad={16} gap="edge" align="start">
             Engine::start(&code).unwrap()
         };
         let mut many = around(r#"`[${Array(6000).fill('{"tag":"box","nth":0}').join()}]`"#);
-        assert!(many.draw("null").unwrap_err().contains("5,000 elements"));
+        assert!(
+            many.draw("null", &Texts::new())
+                .unwrap_err()
+                .contains("5,000 elements")
+        );
         let mut long = around(r#"`["${"x".repeat(3 << 20)}"]`"#);
-        assert!(long.draw("null").unwrap_err().contains("2 MB"));
+        assert!(
+            long.draw("null", &Texts::new())
+                .unwrap_err()
+                .contains("2 MB")
+        );
         let mut deep = around(
             r#"'[{"tag":"box","nth":0,"children":'.repeat(9000) + "[]" + "}]".repeat(9000)"#,
         );
-        assert!(deep.draw("null").unwrap_err().contains("in each other"));
+        assert!(
+            deep.draw("null", &Texts::new())
+                .unwrap_err()
+                .contains("in each other")
+        );
         let mut raised = around(r#"'[{"tag":"box","nth":0,"props":{"raise":true}}]'"#);
-        assert!(raised.draw("null").unwrap_err().contains("no 'raise'"));
+        assert!(
+            raised
+                .draw("null", &Texts::new())
+                .unwrap_err()
+                .contains("no 'raise'")
+        );
     }
 }
