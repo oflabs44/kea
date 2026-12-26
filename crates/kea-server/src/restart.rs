@@ -12,7 +12,7 @@ use kea_protocol::state::{Life, Window, WorkerId, WorkerState};
 use kea_protocol::worker::ProgramId;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::commands;
 use crate::core::Core;
@@ -23,6 +23,9 @@ use crate::nvim::{self, Nvim};
 
 /// How long a server that just started looks for the worker of a Neovim.
 const CONNECTS: Duration = Duration::from_secs(5);
+/// How long the news takes that a program ended.
+const ENDS: Duration = Duration::from_secs(1);
+const LOOKS: Duration = Duration::from_millis(20);
 /// Longer than an end and a start take.
 const JOINS: Duration = Duration::from_secs(40);
 
@@ -72,12 +75,12 @@ pub async fn restart(
             }
         };
         let id = (program, process);
-        let editor = match editor_of(core, &found, program) {
-            Some(editor) if process.is_some() && shows_a_file(&found) => editor,
-            _ => {
-                ready.push((id, None));
-                continue;
-            }
+        if process.is_none() || !shows_a_file(&found) {
+            ready.push((id, None));
+            continue;
+        }
+        let Some(editor) = editor_of(core, &found, program) else {
+            return Err(no_answer().into());
         };
         match editor.restarts().await? {
             Restarts::Can(at, left) => ready.push((id, Some((at, left)))),
@@ -113,7 +116,8 @@ pub async fn restart(
             Some(_) => Leaves::Asked,
             None => Leaves::Unasked,
         };
-        let (at, left) = places.unwrap_or_default();
+        let (at, left) = places.unzip();
+        let at = at.unwrap_or_default();
         let core = core.clone();
         all.spawn(async move {
             let begins = match process {
@@ -122,7 +126,9 @@ pub async fn restart(
             };
             match begins {
                 true => {
-                    core.leaves(program, left);
+                    if let Some(left) = left {
+                        core.leaves(program, left);
+                    }
                     // It goes on when nobody waits any more.
                     let goes = tokio::spawn(go(core.clone(), program, how));
                     goes.await
@@ -145,6 +151,13 @@ fn ended() -> Refusal {
     Refusal::new(
         Reason::Ended,
         "the Neovim of this pane has ended. Close the pane, and open the file again",
+    )
+}
+
+fn no_answer() -> Refusal {
+    Refusal::new(
+        Reason::NoAnswer,
+        "the worker of this editor does not answer",
     )
 }
 
@@ -196,6 +209,11 @@ async fn go(core: Arc<Core>, program: ProgramId, how: Leaves) -> Result<(), Refu
     let done = steps(&core, program, how).await;
     if done.is_err() {
         core.learn(|model| model.restarts_not(program));
+        core.leaves_nothing(program);
+        let found = core.look(|model| model.neovim(program));
+        if let Some(editor) = found.and_then(|found| editor_of(&core, &found, program)) {
+            editor.stays();
+        }
     }
     done
 }
@@ -222,12 +240,22 @@ async fn steps(core: &Arc<Core>, program: ProgramId, how: Leaves) -> Result<(), 
             .map(|found| (found.state, found.panes))
     });
     match state {
-        Some((Life::StartingAgain, panes)) => commands::start_again(core, panes[0].0).await,
+        Some((Life::StartingAgain, panes)) => {
+            // Its worker went before it did. With a second one, nobody would see the text in the first.
+            let until = Instant::now() + ENDS;
+            while core.starter.left_neovim(program).is_some() {
+                if Instant::now() > until {
+                    return refuse(
+                        Reason::Ended,
+                        "the worker of this editor is gone, and its Neovim still runs",
+                    );
+                }
+                sleep(LOOKS).await;
+            }
+            commands::start_again(core, panes[0].0).await
+        }
         // Its worker does not answer.
-        Some((Life::Restarting { .. }, _)) => refuse(
-            Reason::NoAnswer,
-            "the worker of this editor does not answer",
-        ),
+        Some((Life::Restarting { .. }, _)) => Err(no_answer()),
         _ => Ok(()),
     }
 }
@@ -238,16 +266,30 @@ async fn ends(
     program: ProgramId,
     how: Leaves,
 ) -> Result<(), Refusal> {
-    if let (Some(link), Some(editor)) = (core.link(worker), core.editor(worker, program)) {
-        match how {
-            Leaves::Asked => tokio::select! {
-                // It ended before a server died, or just now.
-                true = link.ended(program) => {}
-                left = editor.leave() => left?,
+    let (Some(link), Some(editor)) = (core.link(worker), core.editor(worker, program)) else {
+        return Err(no_answer());
+    };
+    let _turn = match how {
+        Leaves::Asked => tokio::select! {
+            // It ended before a server died, or just now.
+            true = link.ended(program) => None,
+            left = editor.leave() => match left {
+                Ok(turn) => Some(turn),
+                // Its connection ended without a word. When it ended too, another one can start.
+                Err(why) if why.reason == Reason::Ended => {
+                    match timeout(ENDS, link.ended(program)).await {
+                        Ok(true) => None,
+                        _ => return Err(why),
+                    }
+                }
+                Err(why) => return Err(why),
             },
-            Leaves::Unasked => editor.leaves_unasked(),
+        },
+        Leaves::Unasked => {
+            editor.leaves_unasked();
+            None
         }
-    }
+    };
     let (tell, told) = oneshot::channel();
     tokio::spawn(ending::end(
         core.clone(),

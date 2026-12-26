@@ -460,6 +460,15 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
         fs::write(shop.join("latin.lua"), b"local a = '\xe9'\n").unwrap();
         let comments = |file: &str, line| painted(home, &shop.join(file), line, "Comment");
         assert_eq!(comments("a.lua", "1"), [""; 0], "no editor runs");
+        // A Neovim that is slow, such as on a busy machine, gives none.
+        let some = |file: &str, line| {
+            let mut found = Vec::new();
+            eventually("colours", || {
+                found = comments(file, line);
+                !found.is_empty()
+            });
+            found
+        };
 
         let init = setup_folder(home).join("init.vim");
         let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax * \
@@ -469,9 +478,9 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
         let state = "vim.json.encode({vim.fn.execute('ls!'), vim.fn.execute('messages'), vim.fn.getjumplist(), \
                      vim.fn.undotree().seq_last, vim.b.changedtick, vim.fn.getreg('#'), vim.g.events})";
         let before = editors.lua(&pane, state);
-        assert_eq!(comments("a.lua", "50"), vec!["-- note"; 80]);
-        assert_eq!(comments("long.lua", "1")[0], "--[[");
-        let inside = comments("long.lua", "60");
+        assert_eq!(some("a.lua", "50"), vec!["-- note"; 80]);
+        assert_eq!(some("long.lua", "1")[0], "--[[");
+        let inside = some("long.lua", "60");
         assert_eq!(
             (inside.len(), &inside[0][..]),
             (80, "    print('é', 1) -- note")

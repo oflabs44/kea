@@ -266,11 +266,11 @@ impl Folders {
                     None => format!("{folder} does not answer yet."),
                 })
             }
-            Far::Here if self.found.is_empty() => Some("No folder here has this name.".to_owned()),
             Far::Here if self.listed.is_cut => Some(
                 "There are more folders than show here. Type the name with a / after it."
                     .to_owned(),
             ),
+            Far::Here if self.found.is_empty() => Some("No folder here has this name.".to_owned()),
             Far::Here | Far::Waits(_) | Far::Opens => None,
         }
     }
@@ -450,6 +450,15 @@ mod tests {
         assert_eq!(folders.typed("/srv/x"), Some("/srv/".to_owned()));
         assert_eq!(folders.typed("code/x"), Some("~/code/".to_owned()));
         assert_eq!(folders.typed("~code/x"), Some("~/~code/".to_owned()));
+    }
+
+    /// It can be among those that did not come.
+    #[test]
+    fn a_name_that_is_not_in_a_cut_list_is_not_said_to_be_missing() {
+        let mut folders = folders(&["code"]);
+        folders.listed.is_cut = true;
+        folders.typed("~/shop");
+        assert!(folders.says().unwrap().starts_with("There are more"));
     }
 
     #[test]

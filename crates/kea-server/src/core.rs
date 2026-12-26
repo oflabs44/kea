@@ -377,7 +377,14 @@ impl Core {
     /// The same for each Neovim that runs. It finds one that ran before this server.
     fn link_editors(self: &Arc<Self>, current: &mut Current) {
         let running = current.model.neovims();
-        current.editors.retain(|id, _| running.contains(id));
+        let left = &current.left;
+        current.editors.retain(|id, kept| {
+            let runs = running.contains(id);
+            if !runs && !left.contains_key(&id.1) {
+                kept.editor.takes_no_more();
+            }
+            runs
+        });
         for (worker, program) in running {
             (current.editors.entry((worker.clone(), program))).or_insert_with(|| {
                 let left = current.left.remove(&program).unwrap_or_default();
@@ -389,6 +396,17 @@ impl Core {
     /// Keeps it for the Neovim that starts in place of this one.
     pub fn leaves(&self, program: ProgramId, left: editor::Left) {
         self.current().left.insert(program, left);
+    }
+
+    /// No other one starts after all.
+    pub fn leaves_nothing(&self, program: ProgramId) {
+        let mut current = self.current();
+        let is_there = current.editors.keys().any(|(_, known)| *known == program);
+        if let Some(left) = current.left.remove(&program)
+            && !is_there
+        {
+            left.takes_no_more();
+        }
     }
 
     pub fn editor(&self, worker: &WorkerId, program: ProgramId) -> Option<Editor> {

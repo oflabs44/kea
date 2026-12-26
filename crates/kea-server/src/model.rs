@@ -742,7 +742,7 @@ impl Model {
         }
         for (id, editor) in self.editors(worker, program) {
             // What the next one opens is settled.
-            if let Life::Restarting { .. } = editor.state {
+            if let Life::Restarting { .. } | Life::StartingAgain = editor.state {
                 continue;
             }
             match (shown.get(&id), editor.window) {

@@ -4,12 +4,16 @@ use std::fs;
 use std::thread::{scope, sleep, spawn};
 use std::time::Duration;
 
+use kea_client::Reason;
 use kea_protocol::state::{Content, Life};
 use kea_protocol::text::Text;
 use serde_json::json;
 
 use crate::client::eventually;
 use crate::editor::{Editors, neovims, rows, setup_folder};
+use crate::pictures::Window;
+use crate::screens::signal;
+use crate::streams::{block_on, open};
 
 /// The process of each editor pane, by the file that it shows. `None`: it does not run now.
 fn processes(editors: &Editors) -> Vec<(String, Option<u32>)> {
@@ -246,5 +250,115 @@ fn a_setup_that_asks_and_a_file_that_is_gone_hold_up_no_pane() {
             "2 50"
         );
         assert_eq!(editors.lua(&gone, "vim.fn.expand('%:t')"), "b.txt");
+    });
+}
+
+#[test]
+fn text_that_came_as_it_refused_to_end_is_not_lost_with_the_next_try() {
+    on_each(|editors| {
+        let setup = setup_folder(&editors.home).join("init.vim");
+        fs::write(
+            setup,
+            "autocmd ExitPre * call setline(1, 'mine') | sleep 300m\n",
+        )
+        .unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        let before = processes(editors);
+        for _ in 0..2 {
+            let out = editors.home.kea(&["editor", "restart"]);
+            assert!(!out.status.success(), "it restarted");
+            assert_eq!(processes(editors), before);
+        }
+        assert_eq!(editors.lua(&pane, "vim.fn.getline(1)"), "mine");
+    });
+}
+
+#[test]
+fn what_somebody_types_while_it_ends_goes_to_the_next_one() {
+    on_each(|editors| {
+        let setup = setup_folder(&editors.home).join("init.vim");
+        fs::write(setup, "autocmd VimLeavePre * sleep 700m\n").unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = Window::attach(&connection, &pane, None).await;
+            window.press(&["j"]).await;
+            window.settle().await;
+            let mut restarts = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+            let mut restarts = restarts.args(["editor", "restart"]).spawn().unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            window.press(&["i", "m", "i", "n", "e", "escape"]).await;
+            assert_eq!(window.ends().await, Reason::Restarting);
+            assert!(restarts.wait().unwrap().success());
+        });
+        assert_eq!(editors.lua(&pane, "vim.fn.getline(2)"), "mineline 2");
+    });
+}
+
+#[test]
+fn keys_that_wait_in_neovim_keep_it_from_its_end() {
+    on_each(|editors| {
+        let setup = setup_folder(&editors.home).join("init.vim");
+        fs::write(setup, "nnoremap X <Cmd>sleep 500m<CR>\n").unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.press(&pane, &["X", "i", "m", "i", "n", "e"]);
+        let out = editors.home.kea(&["editor", "restart"]);
+        assert!(!out.status.success(), "it restarted");
+        editors.press(&pane, &["escape"]);
+        assert_eq!(editors.lua(&pane, "vim.fn.getline(1)"), "mineline 1");
+    });
+}
+
+#[test]
+fn a_setup_with_an_error_at_each_file_keeps_no_pane_away() {
+    on_each(|editors| {
+        let pane = editors.edit("shop/a.txt", &["--line", "50"]);
+        let setup = setup_folder(&editors.home).join("init.vim");
+        for event in ["BufReadPre", "BufReadPost", "BufEnter"] {
+            fs::write(&setup, format!("autocmd {event} * nosuch\n")).unwrap();
+            editors.home.call(&["editor", "restart"]);
+            assert!(
+                rows(&editors.capture(&pane))[0].ends_with("line 39"),
+                "{event}"
+            );
+            let said = editors.home.call(&["editor", "messages", &pane]);
+            assert!(said.to_string().contains("nosuch"), "{event}: {said}");
+            let opened = editors.home.call(&["editor", "setup", &pane]);
+            editors
+                .home
+                .call(&["pane", "close", &opened["pane"].to_string()]);
+        }
+    });
+}
+
+#[test]
+fn the_compiler_is_on_again_also_when_the_setup_keeps_every_event_away() {
+    for folder in neovims() {
+        let editors = Editors::with_setup(&folder, Some("vim.o.eventignore = 'all'\n"));
+        let pane = editors.edit("shop/a.txt", &[]);
+        let state = "tostring(jit.status()) .. ' ' .. tostring(debug.gethook())";
+        assert_eq!(editors.lua(&pane, state), "true nil");
+    }
+}
+
+#[test]
+fn a_neovim_that_outlives_its_worker_gets_no_second_one_beside_it() {
+    on_each(|editors| {
+        let setup = setup_folder(&editors.home).join("init.vim");
+        fs::write(
+            setup,
+            "autocmd ExitPre * call setline(1, 'mine') | sleep 500m\n",
+        )
+        .unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        let workers = editors.home.call(&["worker", "list"]);
+        let worker = workers["workers"][0]["state"]["running"]["pid"].to_string();
+        let mut restarts = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+        let mut restarts = restarts.args(["editor", "restart"]).spawn().unwrap();
+        sleep(Duration::from_millis(200));
+        signal(&worker, "-KILL");
+        assert!(!restarts.wait().unwrap().success());
+        let (_, _, why) = editors.home.fails(&["editor", "show", &pane]);
+        assert!(why.contains("The Neovim still runs"), "{why}");
     });
 }

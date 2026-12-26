@@ -139,11 +139,14 @@ debug.sethook(function()
     error(('this ran for %d seconds, so Kea stopped it'):format(LONGEST), 2)
   end
 end, '', 1000000)
+-- `editor.lua` calls it too, because a setup can keep the event away, such as with `eventignore`.
+function _G.kea_setup_ran()
+  debug.sethook()
+  jit.on()
+  _G.kea_setup_ran = nil
+end
 vim.api.nvim_create_autocmd('VimEnter', {
   group = group,
   once = true,
-  callback = function()
-    debug.sethook()
-    jit.on()
-  end,
+  callback = _G.kea_setup_ran,
 })
