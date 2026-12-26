@@ -250,18 +250,19 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             Ok(Invocation::Say(format!("{}\n", guide::HELLO)))
         }
         Some("guide") => {
-            let claude = matches!(&words[1..], [agent] if agent == "claude");
-            if claude && options.on.is_some() {
-                return Err(
-                    "'kea guide claude' works only on this machine: run it there".to_owned(),
-                );
+            let agent = match &words[1..] {
+                [agent] if agent == "claude" => Some(guide::Agent::Claude),
+                [agent] if agent == "pi" => Some(guide::Agent::Pi),
+                _ => None,
+            };
+            if agent.is_some() && options.on.is_some() {
+                let why = "'kea guide claude' and 'kea guide pi' work only on this machine: run them there";
+                return Err(why.to_owned());
             }
-            if !claude {
+            if agent.is_none() {
                 alone?;
             }
-            Ok(Invocation::Command(cli::Invocation::guide(
-                options, claude,
-            )?))
+            Ok(Invocation::Command(cli::Invocation::guide(options, agent)?))
         }
         Some("events") => {
             alone?;

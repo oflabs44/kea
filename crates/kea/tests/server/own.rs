@@ -150,6 +150,28 @@ fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
     assert_eq!(fs::read_to_string(&settings).unwrap(), "# mine\n");
 }
 
+/// The line leads to the extension, and only the person writes it into the settings of Pi.
+#[test]
+fn pi_is_set_up_without_a_change_to_a_file_of_the_person() {
+    let home = Home::with_workers(Way::Session);
+    let said = home.run(&["guide", "pi"]);
+    let line = format!("{{{}}}", said["add"].as_str().unwrap());
+    let settings: Value = serde_json::from_str(&line).unwrap();
+    let file = settings["extensions"][0].as_str().unwrap();
+    let file = match file.strip_prefix("~/") {
+        Some(below) => home.path.join(below),
+        None => file.into(),
+    };
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.contains("export default function"), "{written}");
+    assert!(!home.path.join(".pi").exists());
+
+    // One from an older Kea is replaced, and the line stays.
+    fs::write(&file, "old").unwrap();
+    assert_eq!(home.run(&["guide", "pi"]), said);
+    assert_eq!(fs::read_to_string(&file).unwrap(), written);
+}
+
 /// The server has the environment of whoever started it, so its settings can be in another folder.
 #[test]
 fn claude_code_is_set_up_in_the_settings_that_the_server_reads() {
@@ -222,6 +244,9 @@ fn the_settings_of_the_window_change_in_the_file_of_the_person() {
         code == Some(0) && says.contains("kea server stop"),
         "{says}"
     );
+    let (code, _, says) = kea(&["settings", "set", "pi.link", "false"]);
+    assert!(code == Some(0) && says.contains("A Pi that runs"), "{says}");
+    assert_eq!(kea(&["settings", "get", "pi.link"]).1, "false\n");
     fs::write(&mine, changed).unwrap();
 
     // Agents can do it at the same time, and none loses what another one wrote.

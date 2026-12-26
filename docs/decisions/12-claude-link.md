@@ -49,6 +49,16 @@ What is documented (read on 26 December 2026, with the types of Claude Code 2.1.
 
 A program that runs as the person can read the lock file, and then the selection. It can also run `kea editor show`, so this gives it nothing new.
 
+## Pi
+
+Pi loads an extension, a TypeScript file, in its own process. So its link is only `crates/kea/pi-extension/kea.ts`, with no port and nothing in the server: `kea events` says when to look, and `kea editor show` and `kea editor diagnostics` say what is there. Its documentation (Pi 1.10.0) names all that it uses: `setWidget`, `before_agent_start`, `tool_result`, and the list `extensions` in its settings.
+
+**The label and the sentence for the model are written twice, for Claude Code and for Pi,** about 10 lines: a command for them in the core would be more than they are.
+
+Pi has no rules for files that must not go to a model, and Kea adds none. The label shows before Enter what goes along.
+
+A message that the person types while Pi works fires no `before_agent_start`. A line put into Pi's queue before it (tried with `input` and `sendMessage`) gets an answer of its own, because Pi hands over one queued message at a time. So such a message brings nothing along.
+
 ## Looked at and not taken
 
 - **A port for each pane,** as in Kea v1: more ports and files, and nothing gained, because Claude Code says its process ID.

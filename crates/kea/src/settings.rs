@@ -25,7 +25,8 @@ this is not the file of the window that shows the pane.
   get         Prints the value of one
   set         Writes one into the file. Its comments and all else in it stay as
               they are. An open window has the new value after a second. But
-              'claude.link' counts from the next start of the server
+              'claude.link' counts from the next start of the server, and 'pi.link'
+              from the next start of Pi
 
 A name has a dot between its table and its key: 'kea settings set font.size 15'
 writes 'size = 15' under '[font]'. The machines and the variables in the file
@@ -40,6 +41,8 @@ Options:
 
 const NOT_YET: &str = "A server that runs goes on as before until you restart it: 'kea server stop', then \
                        'kea server start'. Your programs go on";
+
+const NOT_YET_PI: &str = "A Pi that runs goes on as before until you start it again";
 
 pub enum Wanted {
     List,
@@ -84,7 +87,11 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Fai
             Settings::set(profile, setting, value).map_err(Failure::Other)?;
             if setting.from.is_some() && !json {
                 // A person who switches it off must not think that nothing goes out any more.
-                let _ = writeln!(std::io::stderr(), "{NOT_YET}");
+                let not_yet = match setting.name {
+                    "pi.link" => NOT_YET_PI,
+                    _ => NOT_YET,
+                };
+                let _ = writeln!(std::io::stderr(), "{not_yet}");
             }
             one(setting)
         }

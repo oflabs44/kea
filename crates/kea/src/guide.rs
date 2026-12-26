@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
 use kea_client::{Command, Layout, Profile, Project};
@@ -18,6 +18,7 @@ Tells an agent how to work with the panes and files of this Kea.
 
 Usage: kea guide [--json]
        kea guide claude
+       kea guide pi
        kea guide hello
 
 In a pane of Kea, it also says which pane that is.
@@ -28,6 +29,10 @@ at above its input. It writes a small plugin for Claude Code in the state folder
 of the profile, and names it in 'settings.toml' when you have no such file. Else
 it says which line to add. Your own setup of Claude Code does not change. Run it
 once on each machine, and again after an update of Kea.
+
+'kea guide pi' writes an extension for Pi in the same folder, and says which line
+to add to the settings of Pi. Then a Pi in a pane shows the file that you look at
+above its input, and hears of it with each message. Run it again after an update.
 
 'kea guide hello' prints the few words that an agent gets at its start. The
 plugin runs it, so they are always those of the Kea that is installed.
@@ -72,6 +77,16 @@ const PLUGIN: [(&str, &str); 3] = [
     ),
 ];
 
+/// It finds Kea by the variables of its pane, so one is right for each profile.
+const EXTENSION: (&str, &str) = ("kea.ts", include_str!("../pi-extension/kea.ts"));
+
+/// An agent whose own way in Kea writes.
+#[derive(Clone, Copy)]
+pub enum Agent {
+    Claude,
+    Pi,
+}
+
 /// Which settings file the server of the profile reads.
 pub enum ServerReads {
     /// The next one reads the file of this program, when it gets the same environment.
@@ -80,6 +95,46 @@ pub enum ServerReads {
     File(PathBuf),
     /// It is older than the variables for every pane.
     NoVariables,
+}
+
+fn failed(path: &Path) -> impl Fn(std::io::Error) -> Failure + use<> {
+    let path = path.display().to_string();
+    move |e| Failure::Other(format!("cannot write {path}: {e}"))
+}
+
+/// Gives the folder as the settings of an agent name it. They know `~`, and so the same line is right on each machine.
+fn write(folder: &Path, files: &[(&str, &str)]) -> Result<String, Failure> {
+    for (file, text) in files {
+        let path = folder.join(file);
+        let around = path.parent().expect("it is in the folder");
+        let made = DirBuilder::new().recursive(true).mode(0o700).create(around);
+        made.and_then(|()| fs::write(&path, text))
+            .map_err(failed(&path))?;
+    }
+    let home = kea_client::home().map_err(Failure::Other)?;
+    Ok(match folder.strip_prefix(home) {
+        Ok(below) => format!("~/{}", below.display()),
+        Err(_) => folder.display().to_string(),
+    })
+}
+
+/// Writes the extension for Pi. No variable names it to Pi, and the settings of Pi are the person's, so the text says
+/// what to add.
+pub fn set_up_pi(profile: &Profile, json: bool) -> Result<String, Failure> {
+    let folder = profile.folder().map_err(Failure::Other)?;
+    let folder = write(&folder.join("pi-extension"), &[EXTENSION])?;
+    let file = format!("{folder}/{}", EXTENSION.0);
+    let line = format!("\"extensions\": [{file:?}]");
+    Ok(match json {
+        true => format!("{}\n", json!({ "extension": file, "add": line })),
+        false => format!(
+            "The extension is in {file}.\n\
+             If you did not do it yet, one step is yours. Add this to the settings of Pi, which are in \
+             ~/.pi/agent/settings.json, or put the path into the list that is there:\n\n  {line}\n\n\
+             After that, each Pi that starts in a pane shows the file that you look at. To try it once: \
+             pi -e {file}\n"
+        ),
+    })
 }
 
 /// Writes a plugin for Claude Code, and the variable that names its folder for every pane. A settings file
@@ -97,23 +152,7 @@ pub fn set_up_claude(
         ServerReads::File(file) => (file, false),
         ServerReads::NoVariables => (ours.clone(), true),
     };
-    let failed = |path: &std::path::Path| {
-        let path = path.display().to_string();
-        move |e: std::io::Error| Failure::Other(format!("cannot write {path}: {e}"))
-    };
-    for (file, text) in PLUGIN {
-        let path = folder.join(file);
-        let around = path.parent().expect("it is in the folder");
-        let made = DirBuilder::new().recursive(true).mode(0o700).create(around);
-        made.and_then(|()| fs::write(&path, text))
-            .map_err(failed(&path))?;
-    }
-    // Claude Code knows `~`, and so the same line is right on each machine.
-    let home = kea_client::home().map_err(Failure::Other)?;
-    let shown = match folder.strip_prefix(home) {
-        Ok(below) => format!("~/{}", below.display()),
-        Err(_) => folder.display().to_string(),
-    };
+    let shown = write(&folder, &PLUGIN)?;
     let line = format!("CLAUDE_CODE_PLUGIN_DIRS = {{ add = {shown:?} }}");
     if let Some(around) = settings.parent() {
         fs::create_dir_all(around).map_err(failed(around))?;
