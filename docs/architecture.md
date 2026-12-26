@@ -16,8 +16,8 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 
 ### What Kea never does
 
-Kea never calls a model, writes a prompt, stores a conversation, plans work, or decides which agent does what.
-Pull requests, diffs, task lists, inboxes, and orchestration are plugins, or they stay outside.
+Kea never calls a model, stores a conversation, plans work, or decides which agent does what. It writes to an agent only to hand over a message.
+Pull requests, diffs, task lists, and orchestration are plugins, or they stay outside.
 
 **The test for each new core feature:** does it work the same for a plain shell, Claude Code, and Codex? If not, it is a plugin.
 
@@ -215,7 +215,7 @@ profile = "dev"
 | `kea tab focus --to next` | Shows another tab in the window where you typed last |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
-| `kea send <pane> <text>` | A message to a pane |
+| `kea send <pane> <text>`, `kea messages` | A message to the agent in a pane. It waits for its prompt, and says if it arrived. And what waits and what came |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
@@ -404,7 +404,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 - A server can be a client of another server, with the same protocol. `kea agents --on pc` works from an agent on the Mac.
 - Each server is the only owner of its projects. Nothing is merged or copied.
-- **The core sends a message to a pane and says if it arrived.** An inbox is a plugin.
+- **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.**
 
 | Level | Allows |
 | --- | --- |

@@ -140,7 +140,10 @@ fn a_comment_stays_at_its_lines() {
                     editors.home.fails(&["editor", "show", &pane]).0 != 0
                 });
                 fs::write(&file, "a\nb\nnew\nsix\nseven!\nthree four, and five\n").unwrap();
-                editors.edit(FILE, &[]);
+                // The end can still be on its way, and then `edit` says so.
+                eventually("another editor", || {
+                    editors.home.kea(&["edit", "3", FILE]).status.success()
+                });
                 let other = [
                     (4, 5, "open", "six\nseven!"),
                     (6, 6, "lines_gone", "end"),

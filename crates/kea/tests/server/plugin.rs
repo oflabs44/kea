@@ -304,7 +304,12 @@ fn processes(folder: &str) -> Vec<PathBuf> {
             .map(|entry| entry.path())
     };
     let read = |path: &Path, name| fs::read(path.join(name)).unwrap_or_default();
-    let has = |path: &PathBuf| String::from_utf8_lossy(&read(path, "cmdline")).contains(folder);
+    let has = |path: &PathBuf| {
+        let line = read(path, "cmdline");
+        let line = String::from_utf8_lossy(&line);
+        // `kea plugin add` has the folder too, and waits as long as the plugin starts.
+        line.contains(folder) && !line.contains("\0plugin\0add\0")
+    };
     let mut found: Vec<PathBuf> = all().filter(has).collect();
     let mut at = 0;
     while at < found.len() {

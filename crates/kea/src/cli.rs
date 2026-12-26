@@ -456,7 +456,7 @@ enum Alone {
 }
 
 /// `why`: that no server runs. Those that only look at the server or end it say that. And `events` and
-/// `claude sees`: what runs them again and again would undo each `server stop`.
+/// those of the links: what runs them again and again would undo each `server stop`.
 fn without_server(
     wanted: &Wanted,
     json: bool,
@@ -496,7 +496,7 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name)
+            if ["server.show", "server.stop", "claude.sees", "message.next", "message.taken"].contains(&&*command.name)
                 // A server that starts now has no window and no question.
                 || gives_answer(command) =>
         {
@@ -812,7 +812,7 @@ fn read<'a>(
     };
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
         // The system limits the length of an argument, on Linux to 128 KiB.
-        if command.name == "pane.send"
+        if ["pane.send", "message.send"].contains(&&*command.name)
             && let Parsed::Args(args) = &mut parsed
             && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
         {

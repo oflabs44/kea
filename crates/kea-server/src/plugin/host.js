@@ -12,6 +12,8 @@ globalThis.console = new Console(process.stderr);
 process.stderr.on("error", () => {});
 
 if (parseInt(process.versions.node) < 26) throw new Error(`this is Node ${process.versions.node}, and plugins need 26`);
+// From now on, the server can end the sandbox.
+say("begun");
 const plugin = await import(pathToFileURL(`${folder}/background.ts`).href);
 for (const name of commands) {
 	if (typeof plugin[name] !== "function") throw new Error(`background.ts exports no function '${name}'`);

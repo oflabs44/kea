@@ -13,10 +13,10 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdout};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::{Call, aside, cage};
+use super::{Call, LATE, STARTS_IN, aside, cage};
 use crate::core::Core;
 use crate::model::refuse;
 use crate::sys;
@@ -26,14 +26,24 @@ const MOST_CALLS: usize = 100;
 /// Of a line that comes out of a plugin. `host.js` has it too.
 const MOST_LINE: usize = 1 << 20;
 const ANSWERS_IN: Duration = Duration::from_secs(30);
+/// For the processes that do not run Node yet.
+static BEGINS: Semaphore = Semaphore::const_new(4);
 
 /// What `host.js` says.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Says {
+    /// Node runs, and nothing of the plugin yet.
+    Begun,
     Ready,
-    Done { id: u64, text: String },
-    Failed { id: u64, error: String },
+    Done {
+        id: u64,
+        text: String,
+    },
+    Failed {
+        id: u64,
+        error: String,
+    },
 }
 
 pub struct Process {
@@ -74,6 +84,8 @@ impl Process {
             .stderr(Stdio::piped());
         sys::leave_no_core(command.as_std_mut());
         let no = |e| format!("a plugin needs the sandbox {}: {e}", cage::PROGRAM);
+        // Or many loads one after the other would be many processes.
+        let turn = BEGINS.acquire().await.expect("nobody closes it");
         let mut child = command.kill_on_drop(true).spawn().map_err(no)?;
         let from = child.stdout.take().expect("it is a pipe");
         let errors = child.stderr.take().expect("it is a pipe");
@@ -89,7 +101,20 @@ impl Process {
             came: Vec::new(),
             seen: cage::seen(folder).to_owned(),
         };
-        match process.next().await {
+        // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
+        // killed before it runs Node leaves a child that waits for it for ever.
+        let begins = tokio::spawn(async move {
+            let _turn = turn;
+            let begun = timeout(STARTS_IN, process.next()).await;
+            (process, begun)
+        });
+        let (mut process, begun) = begins.await.expect("it does not panic");
+        let first = match begun {
+            Ok(Ok(Says::Begun)) => process.next().await,
+            Ok(other) => other,
+            Err(_) => Err(LATE.to_owned()),
+        };
+        match first {
             Ok(Says::Ready) => {
                 said.abort();
                 Ok(process)
@@ -157,7 +182,7 @@ impl Process {
                     let (id, text) = match said {
                         Ok(Says::Done { id, text }) => (id, Ok(text)),
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        Ok(Says::Ready) => return Some(GARBLED.to_owned()),
+                        Ok(Says::Begun | Says::Ready) => return Some(GARBLED.to_owned()),
                         Err(why) => return Some(why),
                     };
                     let Some((_, call)) = waits.remove(&id) else {

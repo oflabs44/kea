@@ -716,6 +716,8 @@ pub enum Kind {
     PickRow,
     /// A comment on lines of a file: [`crate::state::Comment`].
     Comment,
+    /// A message between agents: [`crate::state::Message`].
+    Message,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

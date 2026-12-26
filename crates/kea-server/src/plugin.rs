@@ -33,6 +33,7 @@ use crate::registry::{Answer, Object, Registry, fields};
 const MOST_PLUGINS: usize = 32;
 /// With the reading of its files, so that a drive that is gone ends it too.
 const STARTS_IN: Duration = Duration::from_secs(10);
+const LATE: &str = "it was not ready after 10 seconds";
 
 /// The names of the added plugins with their folders, in the folder of the profile.
 const LIST: &str = "plugins.json";
@@ -270,8 +271,7 @@ async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 async fn in_time<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    let late = "it was not ready after 10 seconds";
-    (timeout(STARTS_IN, work).await).unwrap_or_else(|_| Err(late.to_owned()))
+    (timeout(STARTS_IN, work).await).unwrap_or_else(|_| Err(LATE.to_owned()))
 }
 
 async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>, Refusal> {

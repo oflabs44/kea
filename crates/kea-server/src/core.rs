@@ -27,6 +27,7 @@ use crate::file::{self, Loaded, MAX_STATE, Saver};
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
 use crate::mark;
+use crate::messages::Messages;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::pick;
 use crate::plugin::Plugins;
@@ -56,6 +57,7 @@ pub struct Core {
     pub starter: Starter,
     pub begun: Begun,
     pub login: Arc<Login>,
+    pub messages: Messages,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -141,6 +143,7 @@ impl Core {
         starter: Starter,
         login: Login,
         settings: PathBuf,
+        messages: Messages,
     ) -> io::Result<Core> {
         let Loaded {
             revision,
@@ -160,6 +163,7 @@ impl Core {
             home: login.home.clone(),
             settings,
             claude: OnceLock::new(),
+            messages,
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),

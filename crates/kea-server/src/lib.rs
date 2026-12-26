@@ -28,6 +28,7 @@ mod layers;
 mod link;
 mod login;
 mod mark;
+mod messages;
 mod model;
 mod nvim;
 mod person;
@@ -171,7 +172,8 @@ pub fn run(config: Config) -> io::Result<()> {
     };
     starter.link_kea()?;
     let login = Login::new(home, begun, more);
-    let core = Arc::new(Core::new(state, starter, login, settings)?);
+    let messages = messages::Messages::load(&starter.folder);
+    let core = Arc::new(Core::new(state, starter, login, settings, messages)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());
