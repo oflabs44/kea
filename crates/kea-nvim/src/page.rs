@@ -174,7 +174,7 @@ impl Page {
 
     pub fn comments(&self) -> Vec<Commented> {
         let one = |one: &Value| {
-            let [line, byte, says, gone, first, from, whole] = &list(Some(one))[..] else {
+            let [line, byte, says, gone, first, from, whole] = list(Some(one)) else {
                 return None;
             };
             let at = |value| index(Some(value));
