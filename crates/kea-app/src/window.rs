@@ -3203,7 +3203,7 @@ pub mod tests {
         // A click chooses, so the next key is text. On the hints, it does nothing.
         fake.presses("^");
         fake.frame();
-        fake.mouse((100.0, 600.0), (100.0, 600.0));
+        fake.mouse((900.0, 600.0), (900.0, 600.0));
         assert_eq!(fake.called(), []);
         assert!(matches!(
             fake.window.state.hears,
@@ -3709,12 +3709,15 @@ pub mod tests {
         let rows = json!([{ "text": "web", "marks": [], "file": "/far/web" }]);
         fake.did(json!({ "folder": "/far", "rows": rows, "cut": false }));
         // The second row looks into the folder, and the first one opens it.
-        let x = 500.0 - SIDE / 2.0;
-        fake.mouse((x, 82.0 + 46.0 + 6.0 + 54.0), (x, 82.0 + 46.0 + 6.0 + 54.0));
+        let row = |nth: f32| {
+            let y = 82.0 + panel::FIELD + (nth + 0.5) * panel::LINE_HEIGHT;
+            (500.0 - SIDE / 2.0, y)
+        };
+        fake.mouse(row(1.0), row(1.0));
         assert_eq!(fake.in_field().unwrap(), "~/web/");
         assert_eq!(fake.other_called().1, ["pick.folders"]);
         fake.did(json!({ "folder": "/far/web", "rows": [], "cut": false }));
-        fake.mouse((x, 82.0 + 46.0 + 6.0 + 18.0), (x, 82.0 + 46.0 + 6.0 + 18.0));
+        fake.mouse(row(0.0), row(0.0));
         assert_eq!(fake.other_called().1, ["project.open"]);
         assert_eq!(fake.called(), []);
     }
