@@ -44,4 +44,9 @@ jobs:
           echo "$SHA256  $file" | sha256sum --check
           tar -xzf "$file"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      # Plugins run only in a sandbox, and their tests fail without one. Ubuntu forbids the namespaces that it needs.
+      - name: Allow the sandbox of plugins
+        run: |
+          sudo apt-get install --yes bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - run: just check
