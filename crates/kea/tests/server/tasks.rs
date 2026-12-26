@@ -601,6 +601,35 @@ fn a_task_is_taken_back_by_those_who_may_and_its_agent_hears_it() {
 }
 
 #[test]
+fn a_task_goes_to_an_agent_that_runs_already_or_nothing_changes() {
+    let (home, _server) = home();
+    let (lead, first, second) = (agent(&home), agent(&home), agent(&home));
+    let task = between(&home, lead, first, "Prices");
+    let give = |pane: u64| format!("task give {task} {pane}");
+    let reason = |by: u64, to: u64| does(&home, by, &give(to))["error"]["reason"].clone();
+    assert_eq!(reason(second, lead), "not_your_task");
+    assert_eq!(reason(lead, lead), "own_pane");
+    assert_eq!(reason(lead, first), "task_state");
+    // Nobody hears it in a shell.
+    let shell = tab(&home, DOES);
+    assert_eq!(reason(lead, shell), "no_link");
+    assert_eq!(state(&home, task)["pane"], first);
+    for pane in [first, second] {
+        ends(&lines(&home, pane), &[]);
+    }
+
+    does(&home, lead, &give(second));
+    let now = state(&home, task);
+    assert_eq!(
+        (&now["state"], &now["pane"]),
+        (&json!("working"), &json!(second))
+    );
+    ends(&lines(&home, first), &["is not yours any more"]);
+    ends(&lines(&home, second), &["is yours now"]);
+    ends(&lines(&home, lead), &[]);
+}
+
+#[test]
 fn an_agent_that_changes_a_task_for_ever_wakes_its_lead_60_times_in_an_hour_at_most() {
     let (home, _server) = home();
     let (lead, worker) = (agent(&home), agent(&home));

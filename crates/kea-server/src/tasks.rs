@@ -13,7 +13,7 @@ use kea_protocol::text::Text;
 
 use crate::core::Core;
 use crate::messages::{self, Caller, LONGEST, Saved, change};
-use crate::model::{Model, ProjectRef, Refusal, refuse};
+use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 use crate::watch::Waiting;
@@ -505,6 +505,11 @@ pub fn add(all: &mut Registry) {
         done,
     );
     all.add_work(
+        "task.give",
+        "Give a task to an agent that runs already. It gets one line, when it is at its prompt, and does the task from now on. Only for the pane that gave the task or does it, and for the person. To a new agent: 'kea split --task'",
+        hand_over,
+    );
+    all.add_work(
         "task.free",
         "Take a task back from the pane that does it, so that nobody does it and another one can. Its agent gets one line, and what runs in the pane goes on",
         free,
@@ -529,6 +534,13 @@ fields! {
     struct Number {
         /// The number of the task
         task: u64,
+    }
+
+    struct Give {
+        /// The number of the task
+        task: u64,
+        /// The pane of the agent
+        pane: PaneRef,
     }
 
     struct List {
@@ -838,6 +850,31 @@ pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal
         Ok(())
     })
     .await
+}
+
+async fn hand_over(core: Arc<Core>, args: Give) -> Result<Answer<Nothing>, Refusal> {
+    let (id, pane) = (args.task, core.look(|model| model.resolve(&args.pane))?);
+    change_by(&core, move |saved, model, caller| {
+        if caller == Some(pane) {
+            let why = format!("this is your own pane. To do the task here: kea task take {id}");
+            return refuse(Reason::OwnPane, why);
+        }
+        let before = own(saved, id, caller)?.clone();
+        if before.state == (TaskState::Working { pane }) {
+            let why = format!("pane {} does task {id} already", pane.0);
+            return refuse(Reason::TaskState, why);
+        }
+        step(saved, id, Way::Take(pane), caller)?;
+        if before.pane() != Some(pane) {
+            stop(saved, model, &before, NOT_YOURS, caller);
+        }
+        saved.count(caller, pane, now())?;
+        let what = format!("task {id} {:?} is yours now, so do it", before.title);
+        // Without an agent that hears it, nobody would do the task, so then nothing changes.
+        line(saved, model, pane, id, &what).map(drop)
+    })
+    .await?;
+    Ok(Nothing {}.into())
 }
 
 async fn free(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {

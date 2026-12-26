@@ -1158,7 +1158,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 ### Tasks
 
-[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, `task.free`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
+[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.give`, `task.wait`, `task.done`, `task.free`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
 - **`task.wait`** takes `for`, or one of `until` (with `folder` and `limit`), `at`, and `in`. In `task.show` and `task.list`, `on` then has `watch`: `until` is `time` with `at`, or `command` with `run`, `folder`, `limit` in seconds, `told` (the agent heard that it still waits), and `next`, when it runs again. Without `next`, it runs now. The state and its events have no `watch`.
 - **`output`** in `task.show` is the end of what the command printed.

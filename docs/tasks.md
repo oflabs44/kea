@@ -6,6 +6,7 @@ A task is a piece of work in a project. It knows the pane that **gave** it, the 
 kea task new "Prices with tax come from the server" --about - < about.md    # prints 28
 kea split --name cart-api --task 28 -- claude 'Run "$KEA_BIN" task show, and do it'
 kea task show                                     # in the new pane: its own task
+kea task give 28 7                                # to the agent that runs already in pane 7
 kea task wait 28 --for person --title "Merge pull request 88"
 kea task take 28                                  # and it goes on
 kea task wait 28 --for 27                         # goes on by itself when task 27 is done
@@ -18,7 +19,7 @@ kea task list --mine                              # those that my pane gave or d
 
 | State | What | Goes to |
 | --- | --- | --- |
-| `next` | Nobody does it yet | `working`, by `take`, or by `--task` of `split` and `tab new` |
+| `next` | Nobody does it yet | `working`, by `take`, `give`, or `--task` of `split` and `tab new` |
 | `working` | A pane does it | `waits`, `done`, or `next` by `free` |
 | `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done`, or `next` by `free` |
 | `done` | With its report. The last 200 stay | |
@@ -31,6 +32,7 @@ kea task list --mine                              # those that my pane gave or d
 - **Once for each state of the task,** also over a new start of the server. A line that nobody read yet goes when the task has a new state. Those that wait for one agent come together, as one turn.
 - **When no agent there can hear it, or the task is yours,** you get a notification. You get none for a silent agent, because its dot says it, and none for what you did yourself.
 - **Two agents cannot wake each other for ever:** each line about a task needs a command of somebody or the end of an agent, or comes once for a state. Those that one pane causes for another count with its messages, 60 in an hour at most. After that, the person hears it.
+- **`give` needs an agent that Kea can write to,** as for [`kea send`](agents.md). Else it is refused, and the task stays as it was. It takes the number of the pane, because a name can change. `kea project show shop` has the numbers.
 - **`free` takes a task back.** Its agent gets one line that it is not its task any more. What runs in the pane goes on. It hears the same when another pane gets the task, and when somebody cancels it.
 - **Kea wakes the agent** when the other task is done, the time has come, or the command of `--until` ends with 0. The task is `working` again, and its agent gets one line, in the way of [`kea send`](agents.md): its number and title, what happened, and `kea task show 28`. Both are one step on the disk, so it happens once. What the command printed is only in `kea task show`, its last 5 lines.
 - **`--until` runs a command now and then,** first at once, then after a quarter of the time that the task has waited: 15 seconds at least, 10 minutes at most. `kea task wait --help` has one for a merge and one for checks. It runs in your folder with the environment of your login shell, for 60 seconds at most, and 4 of them run at the same time. The command is saved, but no variable is.
