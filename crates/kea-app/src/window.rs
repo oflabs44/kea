@@ -70,6 +70,8 @@ const OFFER: f32 = 36.0;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
+/// How long the status bar says what no pane can say.
+const SAYS: f64 = 8.0;
 /// Above and below what stands at the bottom of a pane.
 const NOTICE: f32 = 9.0;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
@@ -90,6 +92,7 @@ const MINUTE: WakeKey = WakeKey::new(1);
 const ORDER: WakeKey = WakeKey::new(2);
 const SEARCH: WakeKey = WakeKey::new(3);
 const POINTS: WakeKey = WakeKey::new(4);
+const SAID: WakeKey = WakeKey::new(5);
 
 pub struct Window {
     /// This one first.
@@ -121,6 +124,8 @@ pub struct Window {
     pub page: Option<Page>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    /// The same while no pane has the keys, for the status bar, and since when it stands there.
+    said: Option<(String, f64)>,
     pub hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
     pub sought: String,
@@ -466,6 +471,16 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     while let Ok(why) = s.failed.1.try_recv() {
         s.complain(&clean(&why), now);
         is_new = true;
+    }
+    if let Some((_, since)) = s.said {
+        match since + SAYS {
+            until if now < until => tx.wake_at_key(SAID, until),
+            _ => {
+                s.said = None;
+                s.resize();
+                is_new = true;
+            }
+        }
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
         s.colours.take(colours);
@@ -928,6 +943,7 @@ impl Window {
             paths,
             page: None,
             failed: mpsc::channel(),
+            said: None,
             machines,
             others,
             theme: Theme::new(&settings.now, colours.now.clone()),
@@ -1096,8 +1112,11 @@ impl Window {
         }
     }
 
-    /// What is wrong with a file of the person.
+    /// What went wrong just now and no pane can say, or what is wrong with a file of the person.
     fn trouble(&self) -> Option<String> {
+        if let Some((says, _)) = &self.said {
+            return Some(says.clone());
+        }
         let settings = || {
             let wrong = self.settings.trouble("settings");
             let has_more = wrong.is_some() || self.settings.now.has_machines();
@@ -1113,7 +1132,7 @@ impl Window {
             .or_else(colours)
     }
 
-    /// Without the status bar, nothing else would say what is wrong with a file.
+    /// Without the status bar, nothing else would say what is wrong.
     fn footer_height(&self) -> f32 {
         match self.settings.now.status_bar.show || self.trouble().is_some() {
             true => footer::HEIGHT,
@@ -1642,7 +1661,7 @@ impl Window {
         let is_there = match end {
             End::Refused(refused) => {
                 // A terminal says it already.
-                if self.empty.is_some() || !kept.is_empty() {
+                if self.empty.is_some() || !kept.is_empty() || self.focused().is_none() {
                     self.complain(&clean(&refused.why), now);
                 }
                 return;
@@ -1671,7 +1690,7 @@ impl Window {
         }
     }
 
-    /// Says in the active pane what went wrong.
+    /// Says in the active pane what went wrong, or in the status bar when none can.
     pub fn complain(&mut self, why: &str, now: f64) {
         if self.asks()
             && let Some(empty) = &mut self.empty
@@ -1679,6 +1698,9 @@ impl Window {
             empty.does.told(why.to_owned(), now);
         } else if let Some(terminal) = self.focused() {
             terminal.trouble()(why.to_owned());
+        } else {
+            self.said = Some((why.to_owned(), now));
+            self.resize();
         }
     }
 
@@ -4996,6 +5018,26 @@ pub mod tests {
                 .iter()
                 .all(|(name, _)| !name.starts_with("pane.re"))
         );
+    }
+
+    #[test]
+    fn without_a_pane_the_status_bar_says_for_a_while_why_a_command_failed() {
+        let mut fake = Fake::empty();
+        fake.has(vec![project(1, "shop", Vec::new())]);
+        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'c' = 'new-tab'\n'r' = 'pane rename x'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let commands = watch::channel(Some(Arc::new(some_commands()))).1;
+        fake.window.state.machines[0].link.commands = commands;
+        fake.frame();
+        for key in ["^r", "^c"] {
+            assert_eq!(fake.window.state.trouble(), None);
+            fake.presses(key);
+            fake.refuses();
+            assert_eq!(fake.window.state.focus(), None);
+            assert!(fake.window.state.trouble().is_some(), "{key}");
+            fake.waits_for(SAYS + 0.1);
+        }
+        assert_eq!(fake.window.state.trouble(), None);
     }
 
     #[test]
