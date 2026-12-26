@@ -8,6 +8,7 @@ use rune::{El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich,
 use kea_client::{PickRow, PickSource, Text};
 use kea_term::Rgb;
 
+use super::colours::Painted;
 use super::{Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::files::File;
@@ -246,15 +247,18 @@ impl Search {
         let last = first + rows.len() as u64;
         let numbers = advance(&last.to_string(), font).ceil();
         let marks: Vec<String> = row.map(marked).unwrap_or_default();
+        let colours = self.colours.as_ref().filter(|(of, _)| of == at);
+        let painted = Painted::new(colours.map(|(_, colours)| colours), theme);
         let lines = rows.iter().enumerate().skip(from).take(fits);
         let lines = lines.map(|(nth, line)| {
             let is_chosen = Some(nth) == chosen;
             let number = text((first + nth as u64).to_string()).font(font);
             let number = number.color(rgb(if is_chosen { theme.ink } else { theme.quiet }));
-            let spans = match is_chosen {
-                true => spans(line, &all_of(line, &marks), theme.active),
+            let found = match is_chosen {
+                true => all_of(line, &marks),
                 false => Vec::new(),
             };
+            let spans = painted.spans(nth, line, is_chosen, &found);
             let line = rich(line.clone(), spans).font(font).color(rgb(theme.ink));
             let whole = self::row()
                 .w_full()

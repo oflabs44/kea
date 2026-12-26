@@ -14,7 +14,7 @@ use kea_protocol::state::ProjectId;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home};
-use crate::editor::Editors;
+use crate::editor::{Editors, SETUP, setup_folder};
 use crate::eventually;
 use crate::turns::on_each;
 
@@ -358,6 +358,155 @@ fn a_preview_has_the_lines_around_a_place_and_never_what_nobody_can_read() {
     assert_eq!(preview("e", &[])["rows"], json!([]));
     let (_, reason, _) = home.fails(&["pick", "preview", folder.to_str().unwrap()]);
     assert_eq!(reason, "system");
+}
+
+// ---- Folders ----
+
+#[test]
+fn the_folders_in_a_folder_are_listed_and_a_wrong_one_is_refused() {
+    let (home, folder) = shop(&[
+        ("b/x", ""),
+        ("A/x", ""),
+        ("a file", ""),
+        (".git/x", ""),
+        ("deep/er/x", ""),
+        ("bad\u{1b}[2J/x", ""),
+    ]);
+    symlink(folder.join("deep/er"), folder.join("link")).unwrap();
+    symlink(folder.join("a file"), folder.join("link to a file")).unwrap();
+    symlink("/nowhere", folder.join("lost")).unwrap();
+    fs::create_dir(folder.join("locked")).unwrap();
+    fs::set_permissions(folder.join("locked"), Permissions::from_mode(0o000)).unwrap();
+    let server = home.serve();
+    let list = |folder: &Path, more: &[&str]| {
+        let folder = folder.to_str().unwrap();
+        pick(&home, &[&["folders", "--folder", folder], more].concat())
+    };
+    let shown = list(&folder, &[]);
+    let names = ["A", "b", "bad\u{fffd}[2J", "deep", "link", "locked"];
+    assert_eq!(texts(&shown), names);
+    let path = folder.to_str().unwrap();
+    assert_eq!(shown["folder"], path);
+    assert_eq!(shown["rows"][0]["file"], format!("{path}/A"));
+    assert_eq!(shown["cut"], false);
+    assert_eq!(texts(&list(&folder, &["--all"]))[0], ".git");
+
+    // As the window asks, which does not know the home folder.
+    let mut client = server.client();
+    let mut ask = |folder: String| client.call("pick.folders", json!({ "folder": folder }));
+    let own = ask("~".to_owned()).unwrap().result["folder"].clone();
+    let own = own.as_str().unwrap();
+    assert!(Path::new(own).is_absolute());
+    let up = ask(format!("{path}/link/..")).unwrap().result;
+    assert_eq!(up["folder"], format!("{path}/deep"));
+    for (wrong, reason) in [
+        (format!("{path}/nowhere"), Reason::Folder),
+        (format!("{path}/a file"), Reason::Folder),
+        (format!("{path}/locked"), Reason::Folder),
+        ("shop".to_owned(), Reason::InvalidParams),
+    ] {
+        assert_eq!(ask(wrong.clone()).err(), Some(reason), "{wrong}");
+    }
+    fs::set_permissions(folder.join("locked"), Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_folder_with_very_many_folders_is_cut() {
+    let (home, folder) = shop(&[]);
+    for at in 0..5010 {
+        fs::create_dir(folder.join(at.to_string())).unwrap();
+    }
+    let _server = home.serve();
+    let shown = pick(&home, &["folders", "--folder", folder.to_str().unwrap()]);
+    assert!(shown["cut"] == true && texts(&shown).len() <= 5000);
+}
+
+/// The words of a preview that have this highlight.
+fn painted(home: &Home, file: &Path, line: &str, name: &str) -> Vec<String> {
+    let file = file.to_str().unwrap();
+    let rows = home.call(&["pick", "preview", file, "--line", line])["rows"].take();
+    let colours = home.call(&["pick", "colours", file, "--line", line])["colours"].take();
+    let marks = colours["marks"].as_array().unwrap().iter().filter(|mark| {
+        let highlight = mark[3].as_u64().unwrap() as usize;
+        colours["highlights"][highlight]["name"] == name
+    });
+    let word = |mark: &Value| {
+        let at = |n: usize| mark[n].as_u64().unwrap() as usize;
+        let row = rows[at(0)].as_str().unwrap().chars();
+        row.skip(at(1)).take(at(2) - at(1)).collect()
+    };
+    marks.map(word).collect()
+}
+
+/// Lua has its parser from Neovim itself.
+#[test]
+fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let home = &editors.home;
+        let shop = home.path.join("shop");
+        let filler = "\tprint('é', 1) -- note\n".repeat(100);
+        // Only its start says that all of this is a comment.
+        let comment = format!("--[[\n{filler}]]\n");
+        write(
+            &shop,
+            &[
+                ("a.lua", &filler),
+                ("long.lua", &comment),
+                ("slow.lua", &"x".repeat(100 << 10)),
+                ("what.unknown", "local a = 1\n"),
+            ],
+        );
+        fs::write(shop.join("latin.lua"), b"local a = '\xe9'\n").unwrap();
+        let comments = |file: &str, line| painted(home, &shop.join(file), line, "Comment");
+        assert_eq!(comments("a.lua", "1"), [""; 0], "no editor runs");
+        // A Neovim that is slow, such as on a busy machine, gives none.
+        let some = |file: &str, line| {
+            let mut found = Vec::new();
+            eventually("colours", || {
+                found = comments(file, line);
+                !found.is_empty()
+            });
+            found
+        };
+
+        let init = setup_folder(home).join("init.vim");
+        let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax * \
+                      call add(g:events, expand('<amatch>'))\n";
+        fs::write(init, format!("{SETUP}{events}")).unwrap();
+        let pane = editors.edit("shop/a.txt", &[]);
+        let state = "vim.json.encode({vim.fn.execute('ls!'), vim.fn.execute('messages'), vim.fn.getjumplist(), \
+                     vim.fn.undotree().seq_last, vim.b.changedtick, vim.fn.getreg('#'), vim.g.events})";
+        let before = editors.lua(&pane, state);
+        assert_eq!(some("a.lua", "50"), vec!["-- note"; 80]);
+        assert_eq!(some("long.lua", "1")[0], "--[[");
+        let inside = some("long.lua", "60");
+        assert_eq!(
+            (inside.len(), &inside[0][..]),
+            (80, "    print('é', 1) -- note")
+        );
+        for plain in ["latin.lua", "slow.lua", "what.unknown", "gone.lua"] {
+            let file = shop.join(plain);
+            let found = home.call(&["pick", "colours", file.to_str().unwrap()]);
+            assert_eq!(found["colours"]["marks"], json!([]), "{plain}");
+        }
+        assert_eq!(comments("a.lua", "18446744073709551615"), [""; 0]);
+        assert_eq!(editors.lua(&pane, state), before);
+
+        // One that does something else holds nobody up, and gives colours again after it.
+        editors.type_text(&pane, ":lua vim.uv.sleep(3000)");
+        editors.press(&pane, &["enter"]);
+        let start = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(comments("a.lua", "1"), [""; 0]);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        eventually("colours again", || comments("a.lua", "1").len() == 80);
+    });
 }
 
 // ---- Text ----

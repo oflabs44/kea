@@ -4,6 +4,7 @@
 //! answers the last query. A new text stops the search before it, and dropping the [`Pick`] stops all.
 //! `docs/decisions/11-the-picker.md` says why it is so.
 
+pub mod folders;
 mod names;
 pub mod preview;
 mod text;
