@@ -160,9 +160,10 @@ fn a_question_outlives_its_command_and_ends_with_its_pane() {
 #[test]
 fn a_question_that_nobody_can_fetch_goes_with_its_command() {
     let (home, _server, mut window, [first, _]) = asked();
-    for args in [&[][..], &["--pane", &first, "--typed"]] {
+    for args in [&["--typed"][..], &["--pane", &first, "--typed"]] {
         let mut asks = Asks::new(&home, "a\n", args);
-        waiting(&mut window, 1);
+        // It opens by itself only over its own pane.
+        assert_eq!(waiting(&mut window, 1)[0].typed, args.len() > 1);
         asks.0.kill().unwrap();
         asks.0.wait().unwrap();
         waiting(&mut window, 0);

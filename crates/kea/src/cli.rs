@@ -621,7 +621,10 @@ async fn once(
     let value = called.result.get("value").and_then(Value::as_str);
     let (code, value) = match gives_answer(command) {
         true if called.result.get("answer") == Some(&json!("no")) => (SAID_NO, Some(String::new())),
-        // As it was given, because a script goes on with it.
+        // A script goes on with it as it was given. A terminal would obey what is hidden in it.
+        true if io::stdout().is_terminal() => {
+            (0, value.map(|value| format!("{}\n", clean_lines(value))))
+        }
         true => (0, value.map(|value| format!("{value}\n"))),
         false => (code, None),
     };

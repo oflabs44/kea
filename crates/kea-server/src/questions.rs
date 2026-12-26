@@ -222,7 +222,8 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
             "no window of Kea is open, so nobody would see it",
         );
     }
-    let typed = args.typed == Some(true);
+    // Without a pane, nobody could say that it has the keys.
+    let typed = args.typed == Some(true) && args.pane.is_some();
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let (id, stays) = core.act(|draft| {
         let model = &mut draft.model;

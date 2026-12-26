@@ -1066,7 +1066,7 @@ A program puts rows into the picker of the window and gets the choice: `git bran
 - **The answer** has `answer` (`row`, `words`, or `no`), `row` (its number, from 1), and `value`: that of the row, or the words.
 - **`pick.wait`** gives the answer to a question, also when it is there already. The server keeps the last 32 answers.
 - **`pick.question`** gives `title`, `own_words`, `previews` (some row has something to show), `recommended`, `total`, and some rows. **`pick.answer`** takes `question` and one of `row`, `words`, and `no`. A window uses both. **`pick.cancel`** takes a question back.
-- **A question ends** with its answer, with its pane, and with the server. One without a pane, or with `typed`, also ends with its command.
+- **A question ends** with its answer, with its pane, and with the server. One without a pane, or with `typed`, also ends with its command. `typed` counts only with a `pane`.
 - **A pane whose question waits** has the status `blocked` with the kind `question`, whatever its program says.
 - For the place beside the list, `pick.preview` gives the file of a row, and `pick.question` with `first` the text that came with it.
 
