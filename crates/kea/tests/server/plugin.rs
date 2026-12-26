@@ -1390,7 +1390,9 @@ fn the_examples_of_the_guide_run() {
     let _server = home.serve();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/examples");
     for name in ["todo", "disk"] {
-        home.run(&["plugin", "add", examples.join(name).to_str().unwrap()]);
+        // It can say that the view is not checked: `kea-app` can be missing here.
+        let added = home.kea(&["plugin", "add", examples.join(name).to_str().unwrap()]);
+        assert!(added.status.success(), "{added:?}");
     }
     let added = home.kea(&["todo", "add", "Milk"]);
     assert_eq!(String::from_utf8_lossy(&added.stdout), "Added: Milk\n");
