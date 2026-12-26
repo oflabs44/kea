@@ -362,8 +362,7 @@ check, or ask again with '--timeout 60s'.
 - Every pane is on this machine. Only '--on <machine>' reaches another one, so use
   it only when you are asked to. A pane number is then one of that machine.
 {setup}
-All commands. '{KEA} <command> --help' explains one, and '--json' after a command
-gives its result as JSON:
+All commands. '--help' after one explains it, and '--json' gives its result as JSON:
 "
     );
     let names: Vec<_> = (commands.iter())
