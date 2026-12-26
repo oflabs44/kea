@@ -1600,6 +1600,10 @@ impl Window {
         }
     }
 
+    pub fn shown_is(&self, page: Which) -> bool {
+        matches!(self.shown, Shown::Page(shown, _) if shown == page)
+    }
+
     /// The open ones, and whether each one shows.
     fn pages(&self) -> Vec<(Which, bool)> {
         let open = [
@@ -1607,13 +1611,7 @@ impl Window {
             (Which::Settings, self.page.is_some()),
         ];
         let open = open.into_iter().filter(|(_, is_open)| *is_open);
-        open.map(|(page, _)| {
-            (
-                page,
-                matches!(self.shown, Shown::Page(shown, _) if shown == page),
-            )
-        })
-        .collect()
+        open.map(|(page, _)| (page, self.shown_is(page))).collect()
     }
 
     /// Goes back to the tab from before the page, or to the first one of its machine.
@@ -3148,6 +3146,7 @@ impl Window {
             }
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
+            Action::TurnTasks => self.turn_tasks(),
             Action::EndTask => self.end_task(tx),
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
