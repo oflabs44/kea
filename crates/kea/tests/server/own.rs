@@ -140,6 +140,15 @@ fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
     let said = String::from_utf8(said).unwrap();
     assert!(said.contains(r#""$KEA_BIN" guide"#), "{said}");
 
+    // Claude Code and Pi find a skill by its folder and its header, and Pi takes 1024 letters at most.
+    let skill = home
+        .folder()
+        .join("claude-plugin/skills/kea-plugin-author/SKILL.md");
+    let skill = fs::read_to_string(skill).unwrap();
+    let header = "---\nname: kea-plugin-author\ndescription: ";
+    let about = skill.strip_prefix(header).unwrap().lines().next().unwrap();
+    assert!(about.len() <= 1024 && !about.contains(": "), "{about}");
+
     let line = written.lines().last().unwrap();
     let spaced = line.replace(" = ", "=") + " # mine";
     fs::write(&settings, format!("[env]\n  {spaced}\n")).unwrap();
@@ -165,6 +174,8 @@ fn pi_is_set_up_without_a_change_to_a_file_of_the_person() {
     let written = fs::read_to_string(&file).unwrap();
     assert!(written.contains("export default function"), "{written}");
     assert!(!home.path.join(".pi").exists());
+    let skill = file.with_file_name("skills/kea-plugin-author/SKILL.md");
+    assert!(skill.is_file(), "{skill:?}");
 
     // One from an older Kea is replaced, and the line stays.
     fs::write(&file, "old").unwrap();

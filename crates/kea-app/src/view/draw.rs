@@ -189,8 +189,10 @@ impl Drawing<'_> {
                 let nth = self.count;
                 self.count += 1;
                 let key = key_of(self.pane, nth, id.as_deref());
-                let is_chosen = self.at == Some(nth);
-                let field = match self.typing.filter(|(own, _)| own == name) {
+                let typing = self.typing.filter(|(own, _)| own == name);
+                // Also after a click, which shows no mark.
+                let is_chosen = self.at == Some(nth) || typing.is_some();
+                let field = match typing {
                     Some((_, typed)) => self.typed(name, typed, placeholder, *enter),
                     None => self.rests(text, placeholder),
                 };
