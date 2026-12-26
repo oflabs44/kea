@@ -114,13 +114,10 @@ impl Saved {
             }
         }
         let is_over = |kept: &Kept| kept.message.state != MessageState::Waiting;
-        let over = self.messages.iter().filter(|kept| is_over(kept)).count();
-        let mut too_many = over.saturating_sub(MOST_KEPT);
-        self.messages.retain(|kept| {
-            let goes = too_many > 0 && is_over(kept);
-            too_many -= usize::from(goes);
-            !goes
-        });
+        while self.messages.iter().filter(|kept| is_over(kept)).count() > MOST_KEPT {
+            let oldest = self.messages.iter().position(is_over);
+            self.messages.remove(oldest.expect("there are some"));
+        }
     }
 
     fn waiting(&self, pane: PaneId) -> impl Iterator<Item = &Message> {

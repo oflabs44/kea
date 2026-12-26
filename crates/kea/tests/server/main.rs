@@ -22,6 +22,7 @@ mod hints;
 mod knows;
 mod looks;
 mod menu;
+mod messages;
 mod names;
 mod own;
 mod page;

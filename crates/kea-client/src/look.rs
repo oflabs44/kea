@@ -326,7 +326,7 @@ pub const ALL: &[Setting] = &[
             Group::Window,
             "Claude Code sees your selection",
             Takes::Switch,
-            "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server",
+            "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server, and whether it gets messages from other agents",
         )
     },
     Setting {
@@ -336,7 +336,7 @@ pub const ALL: &[Setting] = &[
             Group::Window,
             "Pi sees your selection",
             Takes::Switch,
-            "Whether a Pi in a pane of this machine sees your selection live and sends it to its model with your next message, from the next start of Pi. Needs 'kea guide pi'",
+            "Whether a Pi in a pane of this machine sees your selection live and sends it to its model with your next message, and gets messages from other agents, from the next start of Pi. Needs 'kea guide pi'",
         )
     },
 ];
