@@ -348,13 +348,15 @@ impl Window {
     }
 
     /// `does`: what the key does in a card.
-    pub fn tasks_hear(&mut self, does: Option<InList>, tx: &mut Tx) {
+    pub fn tasks_hear(&mut self, did: &Did, does: Option<InList>, tx: &mut Tx) {
         let (is_held, is_narrow) = (tx.key_repeat(), self.is_narrow());
         let line = f64::from(self.theme.font.line_height);
-        // The two answers are beside each other, so each step goes to the other one.
+        // The two answers are beside each other, so each step and each arrow goes to the other one.
+        let is_aside =
+            matches!(did, Did::Key(key) if matches!(&key.to_string()[..], "left" | "right"));
         if let Some(page) = &mut self.tasks
             && let Does::Asks { is_yes } = &mut page.does
-            && does.is_some_and(|does| does == InList::Into || does.steps().is_some())
+            && (is_aside || does.is_some_and(|does| does == InList::Into || does.steps().is_some()))
         {
             *is_yes = !*is_yes;
             return;
