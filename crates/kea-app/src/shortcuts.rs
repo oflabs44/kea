@@ -6,10 +6,11 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::mpsc;
 
-use kea_client::{KeysFile, NewPane, Placed, Profile, Wrong};
+use kea_client::{Calls, Command, KeysFile, NewPane, Placed, Profile, Wrong};
 use kea_term::Key;
 
-use crate::command::{self, Action, Command};
+use crate::call::{self, Call};
+use crate::command::{self, Action};
 use crate::follow;
 use crate::link::Wake;
 use crate::panel::MOST;
@@ -21,10 +22,18 @@ pub struct Keys {
     anywhere: Combo,
     plain: Option<Combo>,
     /// In the order of the file.
-    after: Vec<(Vec<Combo>, &'static Command)>,
-    direct: Vec<(Combo, &'static Command)>,
+    after: Vec<(Vec<Combo>, Bound)>,
+    direct: Vec<(Combo, Bound)>,
     lists: Vec<(Combo, InList)>,
     pub opens: Vec<Opens>,
+}
+
+/// What the person gave to a key.
+struct Bound {
+    call: Call,
+    /// For the hints.
+    says: String,
+    line: usize,
 }
 
 /// A key with all that is held, and how the person wrote it.
@@ -114,7 +123,7 @@ impl Opens {
 
 /// What comes after some keys.
 pub enum Next {
-    Does(Action),
+    Does(Call),
     /// More keys.
     Waits,
     Nothing,
@@ -126,7 +135,7 @@ impl Keys {
         let anywhere = shortcut(&file.leader_anywhere)?;
         let plain = file.leader.as_ref().map(combo).transpose()?;
 
-        let mut after: Vec<(Vec<Combo>, &Command)> = Vec::new();
+        let mut after: Vec<(Vec<Combo>, Bound)> = Vec::new();
         let mut lines = Vec::new();
         for (keys, call) in &file.leader_map {
             let combos = keys.is.split_whitespace().map(|key| parse(key, keys.line));
@@ -152,7 +161,7 @@ impl Keys {
             lines.push(keys.line);
         }
 
-        let mut direct: Vec<(Combo, &Command)> = Vec::new();
+        let mut direct: Vec<(Combo, Bound)> = Vec::new();
         for (key, call) in &file.shortcuts {
             let combo = shortcut(key)?;
             let is_leader = [Some(&anywhere), plain.as_ref()];
@@ -210,41 +219,41 @@ impl Keys {
     }
 
     /// What this key does without the leader.
-    pub fn direct(&self, key: &Key) -> Option<Action> {
+    pub fn direct(&self, key: &Key) -> Option<Call> {
         let mut direct = self.direct.iter();
         let found = direct.find(|(combo, _)| combo.key == *key);
-        found.map(|(_, command)| command.action)
+        found.map(|(_, bound)| bound.call.clone())
     }
 
     /// What these keys do after the leader.
     pub fn after(&self, keys: &[Key]) -> Next {
         match self.follow(keys).next() {
-            Some(([], command)) => Next::Does(command.action),
+            Some(([], bound)) => Next::Does(bound.call.clone()),
             Some(_) => Next::Waits,
             None => Next::Nothing,
         }
     }
 
-    /// All that can follow these keys after the leader: the keys that are left, and the command.
-    fn follow(&self, keys: &[Key]) -> impl Iterator<Item = (&[Combo], &'static Command)> {
-        self.after.iter().filter_map(move |(combos, command)| {
+    /// All that can follow these keys after the leader: the keys that are left, and what they do.
+    fn follow(&self, keys: &[Key]) -> impl Iterator<Item = (&[Combo], &Bound)> {
+        self.after.iter().filter_map(move |(combos, bound)| {
             let is_same = combos.len() >= keys.len()
                 && combos
                     .iter()
                     .zip(keys)
                     .all(|(combo, key)| combo.key == *key);
-            is_same.then(|| (&combos[keys.len()..], *command))
+            is_same.then(|| (&combos[keys.len()..], bound))
         })
     }
 
     /// The lines of the hints after these keys, in the order of the file. Keys that do the same kind of
     /// thing are on one line.
-    pub fn hints(&self, keys: &[Key]) -> Vec<(Vec<String>, &'static str)> {
+    pub fn hints(&self, keys: &[Key]) -> Vec<(Vec<String>, &str)> {
         let mut hints: Vec<(Vec<String>, &str)> = Vec::new();
-        for (rest, command) in self.follow(keys) {
-            let says = match command.action {
-                Action::Focus(_) => "Move between panes",
-                _ => command.says,
+        for (rest, bound) in self.follow(keys) {
+            let says = match bound.call {
+                Call::Act(Action::Focus(_)) => "Move between panes",
+                _ => &bound.says,
             };
             match hints.iter_mut().find(|(_, other)| *other == says) {
                 Some((keys, _)) => keys.push(written(rest)),
@@ -254,11 +263,30 @@ impl Keys {
         hints
     }
 
+    /// The first command that the server of this machine does not have, or not with these arguments. All other keys
+    /// work.
+    pub fn check(&self, commands: &[Command]) -> Option<String> {
+        let after = self.after.iter().map(|(_, bound)| bound);
+        let all = after.chain(self.direct.iter().map(|(_, bound)| bound));
+        let wrong = all.filter_map(|bound| {
+            let Call::Server(words) = &bound.call else {
+                return None;
+            };
+            let why = call::asks(words, commands, &call::anybody()).err()?;
+            Some((bound.line, why))
+        });
+        let (line, why) = wrong.min_by_key(|(line, _)| *line)?;
+        Some(format!(
+            "keys.toml, line {line}: {why}. The other keys work."
+        ))
+    }
+
     /// Every way to do this by keys, for a person. Empty: there is none.
     pub fn ways(&self, action: Action) -> String {
-        let after = self.after.iter().filter(|(_, c)| c.action == action);
+        let does = |bound: &Bound| bound.call == Call::Act(action);
+        let after = self.after.iter().filter(|(_, bound)| does(bound));
         let after = after.map(|(keys, _)| format!("{} {}", self.anywhere.written, written(keys)));
-        let direct = self.direct.iter().filter(|(_, c)| c.action == action);
+        let direct = self.direct.iter().filter(|(_, bound)| does(bound));
         let direct = direct.map(|(combo, _)| combo.written.clone());
         after.chain(direct).collect::<Vec<_>>().join(", ")
     }
@@ -353,8 +381,14 @@ fn shortcut(key: &Placed<String>) -> Result<Combo, Wrong> {
     }
 }
 
-fn called(call: &Placed<String>) -> Result<&'static Command, Wrong> {
-    command::find(&call.is).or_else(|why| wrong(call.line, why))
+fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
+    let line = calls.line;
+    let call = Call::read(&calls.is).or_else(|why| wrong(line, why))?;
+    let says = match &call {
+        Call::Act(action) => command::says(*action).to_owned(),
+        _ => call::written(calls),
+    };
+    Ok(Bound { call, says, line })
 }
 
 fn open(entry: NewPane) -> Result<Opens, Wrong> {
@@ -474,7 +508,7 @@ mod tests {
         ] {
             let does = keys.after(&[written.parse().unwrap()]);
             assert!(
-                matches!(does, Next::Does(has) if has == action),
+                matches!(does, Next::Does(has) if has == Call::Act(action)),
                 "{written}"
             );
         }
@@ -509,7 +543,7 @@ mod tests {
                 5,
                 "the key 'v' is there twice",
             ),
-            ("[leader_map]\nv = 1", 4, "expected a string"),
+            ("[leader_map]\nv = 1", 4, "a command, or { program"),
             ("[leader_maps]", 3, "leader_maps"),
             (
                 "[leader_map]\n\n'hyper+v' = 'pane.zoom'",
@@ -517,22 +551,24 @@ mod tests {
                 "no key 'hyper+v'",
             ),
             ("[leader_map]\n'' = 'pane.zoom'", 4, "missing"),
-            (
-                "[leader_map]\n'v' = 'pane.zoomed'",
-                4,
-                "no command 'pane.zoomed'",
-            ),
             ("[leader_map]\n'v' = ''", 4, "missing"),
+            ("[leader_map]\n'v' = 'attach 3'", 4, "only in a terminal"),
             (
-                "[leader_map]\n'v' = 'pane.zoom direction=up'",
+                "[leader_map]\n'v' = 'server  stop'",
                 4,
-                "no argument",
+                "only in a terminal",
             ),
-            ("[leader_map]\n'v' = 'pane.split'", 4, "direction=right"),
+            ("[leader_map]\n'v' = 'pane send \"a'", 4, "end of the text"),
+            ("[leader_map]\n'v' = { program = [] }", 4, "missing"),
             (
-                "[leader_map]\n'v' = 'pane.split direction=in'",
+                "[leader_map]\n\n'v' = { program = ['a'], side = 'in' }",
+                5,
+                "right",
+            ),
+            (
+                "[leader_map]\n'v' = { program = ['a'], shell = 'b' }",
                 4,
-                "direction=right",
+                "shell",
             ),
             (
                 "[leader_map]\n'v x' = 'tab.new'\n'v' = 'tab.next'",

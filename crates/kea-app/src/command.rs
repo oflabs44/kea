@@ -140,25 +140,16 @@ pub const COMMANDS: &[Command] = &[
     ),
 ];
 
-/// The one that this text calls. An error is for the person.
-pub fn find(call: &str) -> Result<&'static Command, String> {
-    let words: Vec<_> = call.split_whitespace().collect();
-    let Some(name) = words.first() else {
-        return Err("a command is missing".to_owned());
-    };
-    let same_name = |command: &&Command| command.call.split(' ').next() == Some(*name);
-    let calls: Vec<_> = COMMANDS.iter().filter(same_name).collect();
-    let found = calls.iter().find(|command| command.call == words.join(" "));
-    if let Some(command) = found {
-        return Ok(command);
-    }
-    let takes: Vec<_> = calls
-        .iter()
-        .filter_map(|command| Some(command.call.split_once(' ')?.1))
-        .collect();
-    Err(match (calls.is_empty(), takes.is_empty()) {
-        (true, _) => format!("there is no command '{name}'"),
-        (false, true) => format!("'{name}' takes no argument"),
-        (false, false) => format!("'{name}' needs one of {}", takes.join(", ")),
-    })
+/// The one that this text calls.
+pub fn find(call: &str) -> Option<&'static Command> {
+    let call: Vec<_> = call.split_whitespace().collect();
+    let call = call.join(" ");
+    COMMANDS.iter().find(|command| command.call == call)
+}
+
+/// Of this action, for a person.
+pub fn says(action: Action) -> &'static str {
+    let mut commands = COMMANDS.iter();
+    let command = commands.find(|command| command.action == action);
+    command.map_or("", |command| command.says)
 }

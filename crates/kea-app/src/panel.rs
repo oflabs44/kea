@@ -14,6 +14,7 @@ use rune::{
 };
 
 use crate::agent::{self, Sign, word};
+use crate::call::Call;
 use crate::command::{Action, COMMANDS, Command};
 use crate::draw::{AROUND, floating, rgb};
 use crate::editor::command;
@@ -97,6 +98,8 @@ pub enum Choice {
     /// Changes to the theme with this name. The window has its colours as long as it is the chosen line.
     Theme(String, Box<Colours>),
     Act(Action),
+    /// What else a key can call.
+    Call(Call),
 }
 
 /// A file to open where the person works.

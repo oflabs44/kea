@@ -71,6 +71,11 @@ impl Profile {
         Ok(around.join(format!("kea-{}", self.0)))
     }
 
+    /// The `kea` that belongs to the server of this machine: a link that the server makes when it starts.
+    pub fn kea(&self) -> Result<PathBuf, String> {
+        Ok(self.folder()?.join("bin/kea"))
+    }
+
     pub fn socket(&self) -> Result<PathBuf, String> {
         Ok(self.folder()?.join("socket"))
     }

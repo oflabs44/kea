@@ -60,23 +60,34 @@ end
 -- Kea lists the commands of before itself, in place of Neovim's window for them (`:help cmdline-window`).
 vim.o.cedit = ''
 vim.keymap.set('c', '<C-f>', '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })
-local function list_history()
-  for _, kind in ipairs({ ':', '/', '?' }) do
-    vim.keymap.set('n', 'q' .. kind, kind .. '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })
-  end
+for _, kind in ipairs({ ':', '/', '?' }) do
+  vim.keymap.set('n', 'q' .. kind, kind .. '<Cmd>lua kea_editor.history()<CR>', { desc = 'The commands of before' })
 end
-list_history()
--- `q` alone ends a recording, and must not wait for a second key then.
+-- `q` alone ends a recording, and must not wait for a second key then. A mapping that the person changed or removed
+-- stays as it is.
 local group = vim.api.nvim_create_augroup('kea_setup_command', {})
+local ours = {}
 vim.api.nvim_create_autocmd('RecordingEnter', {
   group = group,
   callback = function()
     for _, kind in ipairs({ ':', '/', '?' }) do
-      pcall(vim.keymap.del, 'n', 'q' .. kind)
+      local now = vim.fn.maparg('q' .. kind, 'n', false, true)
+      if now.buffer == 0 and (now.rhs or ''):find('kea_editor.history()', 1, true) then
+        table.insert(ours, now)
+        vim.keymap.del('n', 'q' .. kind)
+      end
     end
   end,
 })
-vim.api.nvim_create_autocmd('RecordingLeave', { group = group, callback = vim.schedule_wrap(list_history) })
+vim.api.nvim_create_autocmd('RecordingLeave', {
+  group = group,
+  callback = vim.schedule_wrap(function()
+    for _, before in ipairs(ours) do
+      vim.fn.mapset('n', false, before)
+    end
+    ours = {}
+  end),
+})
 -- They close the pane, and Kea asks when text is not saved.
 vim.keymap.set('n', 'ZZ', '<Cmd>lua kea_editor.quit("x")<CR>', { desc = 'Save, and close the pane' })
 vim.keymap.set('n', 'ZQ', '<Cmd>lua kea_editor.quit("q!")<CR>', { desc = 'Close the pane without saving' })

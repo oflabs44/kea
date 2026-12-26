@@ -6,7 +6,7 @@ use kea_term::Key;
 use rune::text::advance;
 use rune::{El, KeyEvent, Mods, ScrollSpec, col, el, row, text};
 
-use crate::command::Action;
+use crate::call::Call;
 use crate::draw::{floating, rgb};
 use crate::keys::key;
 use crate::layout::{LINE, TITLE};
@@ -28,12 +28,12 @@ pub enum Leader {
 }
 
 /// What becomes of a key.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     /// It goes to the program.
     Program,
     Nothing,
-    Act(Action),
+    Does(Call),
 }
 
 /// A key as it came, and what it depends on.
@@ -61,7 +61,7 @@ impl Leader {
                     return (Leader::Waits(Vec::new()), Then::Nothing);
                 }
                 match keys.direct(&key) {
-                    Some(action) => (Leader::Ended, Then::Act(action)),
+                    Some(call) => (Leader::Ended, Then::Does(call)),
                     None => (Leader::Off, Then::Program),
                 }
             }
@@ -85,7 +85,7 @@ impl Leader {
                     let mut all = before.clone();
                     all.push(key);
                     match keys.after(&all) {
-                        Next::Does(action) => return (Leader::Ended, Then::Act(action)),
+                        Next::Does(call) => return (Leader::Ended, Then::Does(call)),
                         Next::Waits => return (Leader::Waits(all), Then::Nothing),
                         Next::Nothing => {}
                     }
@@ -121,7 +121,9 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
     let mut lines: Vec<_> = (hints.iter())
         .map(|(keys, says)| {
             let keys = text(keys.clone()).font(theme.key).color(rgb(theme.active));
-            let says = text(*says).font(theme.font).color(rgb(theme.ink));
+            let says = text(says.to_string())
+                .font(theme.font)
+                .color(rgb(theme.ink));
             let line = row().w_full().h(ROW).px(PAD).gap(GAP).items_center();
             line.child(el().w(of_keys).child(keys))
                 .child(says.min_w(0.0).truncate())
@@ -164,6 +166,7 @@ pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::Action;
     use crate::shortcuts::START;
 
     const CTRL: Mods = Mods {
@@ -218,10 +221,10 @@ mod tests {
         let command = rune::Key::Command;
         // Each of them ends it. A held key does not run into the program, and the next one does.
         for (key, mods, expected) in [
-            (text("x"), Mods::NONE, Then::Act(Action::Close)),
+            (text("x"), Mods::NONE, Then::Does(Call::Act(Action::Close))),
             // Ctrl is still down, or Caps Lock is on.
-            (command('x'), CTRL, Then::Act(Action::Close)),
-            (text("X"), Mods::NONE, Then::Act(Action::Close)),
+            (command('x'), CTRL, Then::Does(Call::Act(Action::Close))),
+            (text("X"), Mods::NONE, Then::Does(Call::Act(Action::Close))),
             (text("q"), Mods::NONE, Then::Nothing),
             (rune::Key::Escape, Mods::NONE, Then::Nothing),
             (rune::Key::CapsLock, Mods::NONE, Then::Nothing),
@@ -274,15 +277,21 @@ mod tests {
             .collect();
         assert_eq!(left, [["x"], ["shift+x"]]);
         let does = |typed: &[_]| types(typed).1;
-        assert_eq!(does(&[("g", none), ("x", none)]), Then::Act(Action::Close));
+        assert_eq!(
+            does(&[("g", none), ("x", none)]),
+            Then::Does(Call::Act(Action::Close))
+        );
         let shifted = [("g", none), ("X", Mods::SHIFT)];
-        assert_eq!(does(&shifted), Then::Act(Action::Zoom));
-        assert_eq!(does(&[("?", Mods::SHIFT)]), Then::Act(Action::Find));
+        assert_eq!(does(&shifted), Then::Does(Call::Act(Action::Zoom)));
+        assert_eq!(
+            does(&[("?", Mods::SHIFT)]),
+            Then::Does(Call::Act(Action::Find))
+        );
         assert_eq!(does(&[("g", none), ("?", none)]), Then::Nothing);
 
         let ctrl_shift = CTRL | Mods::SHIFT;
         let (after, then) = press(&Leader::Off, keys, rune::Key::Right, ctrl_shift);
-        assert_eq!(then, Then::Act(Action::NextTab));
+        assert_eq!(then, Then::Does(Call::Act(Action::NextTab)));
         assert_eq!(repeat(&after, keys), Then::Nothing);
         let cmd = Mods {
             logo: true,
@@ -290,6 +299,6 @@ mod tests {
             ..none
         };
         let (_, then) = press(&Leader::Off, keys, rune::Key::Command('t'), cmd);
-        assert_eq!(then, Then::Act(Action::NewTab));
+        assert_eq!(then, Then::Does(Call::Act(Action::NewTab)));
     }
 }

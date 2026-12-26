@@ -13,10 +13,33 @@ use crate::{Command, Field, Kind, PaneId, PaneName, Text, with_worker};
 pub struct Caller {
     /// Its own pane, as in `KEA_PANE`. `None`: it is in none, or in one of another machine than the server.
     pub pane: Option<OsString>,
+    /// Where a relative path starts. `None`: in the folder of this process.
+    pub folder: Option<PathBuf>,
     /// The server is on another machine.
     pub is_far: bool,
     /// Whether a word is the name of a key.
     pub is_key: fn(&str) -> bool,
+}
+
+/// The words of a text as a shell splits it: at each space that is not between quotes. Nothing else means more than
+/// itself.
+pub fn split(text: &str) -> Result<Vec<String>, String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in text.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    match quote {
+        Some(open) => Err(format!("the end of the text after {open} is missing")),
+        None => Ok(words.into_iter().chain(word).collect()),
+    }
 }
 
 pub enum Found<'a, 'w> {
@@ -274,6 +297,10 @@ fn set(
             .push(json!(pair));
         return Ok(());
     }
+    let joined = (caller.folder.as_ref())
+        .filter(|_| field.kind == Kind::Path)
+        .map(|folder| folder.join(word).into_os_string());
+    let word = joined.as_ref().unwrap_or(word);
     if field.kind == Kind::Path && caller.is_far && !is_whole(Path::new(word)) {
         let why = "must be a whole path of the other machine, such as '/srv/shop', without '..'";
         return Err(format!("'{}' {why}", field.name));
@@ -396,5 +423,17 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Exit => "exit".to_owned(),
         Kind::List(kind) => format!("list of {}", kind_name(kind)),
         Kind::Unknown(_) => "unknown type".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn quotes_keep_a_word_together_and_nothing_else_is_special() {
+        let words = split(r#" pane  send 3 "it's  $HOME" '' a'b c'd "#).unwrap();
+        assert_eq!(words, ["pane", "send", "3", "it's  $HOME", "", "ab cd"]);
+        assert!(split("pane send 'a").is_err());
     }
 }

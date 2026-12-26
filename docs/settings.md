@@ -110,9 +110,53 @@ active = "#2f6b78"
 - The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.
 - **Not yet: a program that asks its terminal for colours, or for light or dark, gets no answer.** So one that chooses its look that way, such as Claude Code with the theme `auto`, can keep its dark look in a light theme. Choose the light look in that program.
 
-## The row "Open a file" in an older keys file
+## The keys
 
-A `keys.toml` from before 26 December 2026 has no row "Open a file" for an empty pane, and Kea never changes that file. Add these lines at its end, with another letter if `o` is taken in your list:
+`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong.
+
+**What a key can do,** after the leader (`[leader_map]`) or at once (`[shortcuts]`):
+
+```toml
+[leader_map]
+"v" = "pane.split direction=right"                      # an action of the window
+"r" = "pane rename 'my server'"                         # a command of Kea, as you type it after "kea"
+"g" = "theme set kea-light"
+"i" = { program = ["npm", "test"], side = "right" }     # a program in a new pane
+```
+
+- **An action of the window** has its own name. The command panel shows all actions, and `keys.toml` starts with the usual ones. When an action and a command have the same words, the action wins: `pane.rename` opens the field in the title.
+- **A command of Kea** is each one of `kea --help`, with its arguments. Quotes keep words together. No shell reads it, so `$HOME`, `~`, and `|` mean nothing special. A command without a pane takes the pane with the keys, also on another machine, and then the Kea there does it. A path starts from the folder of that pane.
+- **It says nothing when it worked.** An error is a note in the pane. What a command prints, such as `pane capture`, is dropped: run it in a terminal to read it.
+- **Not from a key:** `attach`, `connect`, `events`, `guide`, `machine`, `serve`, `server start`, `server stop`, and `worker` work only in a terminal, and so do the options `--on`, `--json`, and `--profile`.
+- **`settings` and `theme`** change the files of the machine where the window is.
+- **A program** starts in the folder of the pane with the keys, on its machine. `side` is `right`, `left`, `up`, or `down`, and `right` without it. No shell reads the words: for a pipe, name one, as in `program = ["sh", "-c", "npm test | less"]`.
+- **A command that Kea does not have** has its line named at the bottom of the window, and all other keys work. Any other mistake refuses the whole file, and the keys from before stay.
+
+Only this file counts. No file of a project can give a key something to do.
+
+**The keys in lists** are in `[list_keys]`, one set for the command panel, the pickers, the folders, and the questions of the editor:
+
+| Action | What it does | The key that Kea starts with |
+| --- | --- | --- |
+| `next`, `previous` | One row down or up | `ctrl+n`, and `ctrl+p` or `shift+tab` |
+| `page-down`, `page-up` | Nine rows | `pagedown`, `pageup` |
+| `take` | Takes the row | Only Enter |
+| `take-beside` | Opens a file in a pane of its own. For all else, as `take` | `ctrl+enter` |
+| `look-into` | Goes into the chosen folder. In the other lists, as `next` | `tab` |
+| `close` | Closes the list, or leaves the question | `ctrl+c`, `ctrl+[` |
+
+- **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
+- **An action that you leave out keeps its key from this table.** One that you give a key has only yours.
+- **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins.
+- A question with a text field, and the command line of the editor, are Neovim's: their keys are mappings in your `init.lua`.
+
+## An older keys file
+
+Kea never changes your file, so what is new works like this:
+
+- **No `[list_keys]`** (before 27 December 2026): the keys in the table above work.
+- **A new action of the window** has no key until you give it one. The command panel lists it.
+- **No row "Open a file"** for an empty pane (before 26 December 2026): add these lines at the end, with another letter if `o` is taken in your list:
 
 ```toml
 [[new_pane]]
@@ -121,4 +165,4 @@ name = "Open a file"
 action = "pick.files"
 ```
 
-An older Kea refuses a file with this entry, so first update each window that reads the file.
+An older Kea refuses a file with something that it does not know, so first update each window that reads the file.

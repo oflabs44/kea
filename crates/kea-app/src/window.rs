@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use kea_client::look::Setting;
 use kea_client::theme::{self, Colours};
+use kea_client::words::Caller;
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
     ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId, Text,
@@ -26,6 +28,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use crate::agent::{self, Files, Sign};
+use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
@@ -98,10 +101,14 @@ pub struct Window {
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
+    /// A command in the keys file that the server does not have.
+    wrong_key: Option<String>,
     settings: Kept<Settings>,
     colours: Kept<Colours>,
     changes: Changes,
     paths: Paths,
+    /// Why something that a key called did not work.
+    failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     pub hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
     pub sought: String,
@@ -134,6 +141,7 @@ pub struct Window {
 struct Changes {
     /// Whose files they are.
     profile: Profile,
+    wake: Wake,
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
@@ -320,6 +328,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
     let changes = Changes {
         profile: profile.clone(),
+        wake: wake.clone(),
         keys,
         settings,
     };
@@ -398,6 +407,20 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     let mut is_new = s.settle() || ended.is_some();
     while let Ok(read) = s.changes.keys.try_recv() {
         s.take_keys(read);
+        is_new = true;
+    }
+    if s.machines[HERE.0]
+        .link
+        .commands
+        .has_changed()
+        .unwrap_or(false)
+    {
+        s.machines[HERE.0].link.commands.mark_unchanged();
+        s.check_keys();
+        is_new = true;
+    }
+    while let Ok(why) = s.failed.1.try_recv() {
+        s.complain(&clean(&why), now);
         is_new = true;
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
@@ -758,8 +781,12 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Then::Program => {}
         // The system still gets its own, such as Cmd+Q.
         Then::Nothing => return !event.mods.logo,
-        Then::Act(action) => {
-            s.does(Did::Chose(Choice::Act(action)), tx);
+        Then::Does(call) => {
+            let choice = match call {
+                Call::Act(action) => Choice::Act(action),
+                call => Choice::Call(call),
+            };
+            s.does(Did::Chose(choice), tx);
             return true;
         }
     }
@@ -813,8 +840,10 @@ impl Window {
     ) -> Window {
         Window {
             shortcuts,
+            wrong_key: None,
             changes,
             paths,
+            failed: mpsc::channel(),
             machines,
             others,
             theme: Theme::new(&settings.now, colours.now.clone()),
@@ -981,7 +1010,10 @@ impl Window {
             (!says.is_empty()).then(|| says.join(" "))
         };
         let colours = || self.colours.trouble("colours");
-        (self.shortcuts.trouble("keys").or_else(settings)).or_else(colours)
+        let keys = || self.wrong_key.clone();
+        (self.shortcuts.trouble("keys").or_else(keys))
+            .or_else(settings)
+            .or_else(colours)
     }
 
     /// Without the status bar, nothing else would say what is wrong with a file.
@@ -1053,14 +1085,21 @@ impl Window {
     /// The person changed the keys file.
     fn take_keys(&mut self, read: Read) {
         self.shortcuts.take(read);
-        // The footer can come or go.
-        self.resize();
+        self.check_keys();
         match &mut self.hears {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
             Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) => {}
         }
+    }
+
+    /// Whether the server of this machine has the commands in the keys file. Without one, it is looked at later.
+    fn check_keys(&mut self) {
+        let commands = self.machines[HERE.0].link.commands.borrow().clone();
+        self.wrong_key = commands.and_then(|all| self.shortcuts.now.check(&all));
+        // The footer can come or go.
+        self.resize();
     }
 
     /// Takes what the server of this machine says.
@@ -1327,6 +1366,7 @@ impl Window {
                 Choice::Theme(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
+                Choice::Call(call) => self.calls(call, tx),
             },
         }
     }
@@ -2000,6 +2040,67 @@ impl Window {
         }
     }
 
+    /// Does what a key of the person calls. The pane with the keys is "this pane".
+    fn calls(&mut self, call: Call, tx: &mut Tx) {
+        let focus = self.focus();
+        match call {
+            Call::Act(action) => self.act(action, tx),
+            Call::Program(program, side) => {
+                if let Some(pane) = focus {
+                    let mut args = about(pane.id);
+                    args.insert("direction".to_owned(), json!(side));
+                    args.insert("program".to_owned(), json!(program));
+                    let answer = self.call("pane.split", pane.machine, focus, args);
+                    self.wait(To::NewPane, pane.machine, answer, tx);
+                }
+            }
+            Call::Server(words) => {
+                if let Err(why) = self.ask_server(&words) {
+                    self.complain(&clean(&why), tx.clock());
+                }
+            }
+            Call::Kea(words) => {
+                let (profile, wake) = (self.changes.profile.clone(), self.changes.wake.clone());
+                let failed = self.failed.0.clone();
+                std::thread::spawn(move || {
+                    if let Err(why) = call::run(&profile, &words) {
+                        let _ = failed.send(why);
+                        wake();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Nobody waits for the result, and an error is for the person.
+    fn ask_server(&self, words: &[OsString]) -> Result<(), String> {
+        let focus = self.focus();
+        let machine = focus.map_or(self.shown.machine(), |pane| pane.machine);
+        let link = &self.machines[machine.0].link;
+        let not_connected = || "Not connected.".to_owned();
+        let commands = link.commands.borrow().clone().ok_or_else(not_connected)?;
+        let caller = Caller {
+            // As in `KEA_PANE`: the worker says in which project a name of a pane is meant.
+            pane: focus.map(|pane| {
+                let worker = self
+                    .project()
+                    .and_then(|(project, _)| project.id.worker.clone());
+                let worker = worker.map(|worker| format!("@{}", worker.as_str()));
+                format!("{}{}", pane.id.0, worker.unwrap_or_default()).into()
+            }),
+            folder: (focus.and_then(|pane| self.shown_pane(pane)))
+                .map(|pane| OsString::from(pane.folder.clone()).into()),
+            is_far: machine != HERE,
+            is_key: call::is_key,
+        };
+        let (command, args) = call::asks(words, &commands, &caller)?;
+        let failed = self.failed.0.clone();
+        let failed = Box::new(move |why| drop(failed.send(why)));
+        self.want(command.into(), machine, args, failed)
+            .map(drop)
+            .ok_or_else(not_connected)
+    }
+
     fn act(&mut self, action: Action, tx: &mut Tx) {
         let focus = self.focus();
         match action {
@@ -2494,6 +2595,16 @@ impl Window {
             Some(terminal) => Box::new(terminal.trouble()),
             None => Box::new(|_| {}),
         };
+        self.want(command.into(), machine, args, failed)
+    }
+
+    fn want(
+        &self,
+        command: Cow<'static, str>,
+        machine: At,
+        args: Map<String, Value>,
+        failed: Box<dyn FnOnce(String) + Send>,
+    ) -> Option<Answer> {
         let (done, answer) = oneshot::channel();
         let sent = self.machines[machine.0].link.want(Want::Call {
             command,
@@ -2838,6 +2949,13 @@ pub mod tests {
     }
 
     /// Without a screen and without a server. The panes have 1000 by 660 points.
+    fn name(command: Cow<'static, str>) -> &'static str {
+        match command {
+            Cow::Borrowed(name) => name,
+            Cow::Owned(name) => name.leak(),
+        }
+    }
+
     struct Fake {
         window: rune::Runtime<Window>,
         server: watch::Sender<Server>,
@@ -2903,6 +3021,7 @@ pub mod tests {
                 Changes {
                     // Nobody has files for it.
                     profile: Profile::choose(Some("no-such-window".into())).unwrap(),
+                    wake: Arc::new(|| {}),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
                 },
@@ -3057,7 +3176,7 @@ pub mod tests {
                         ..
                     } => {
                         self.waits.push(done);
-                        called.push((command, args.into()));
+                        called.push((name(command), args.into()));
                     }
                 }
             }
@@ -4181,6 +4300,74 @@ pub mod tests {
         assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
     }
 
+    /// As a server says them.
+    fn some_commands() -> Vec<kea_client::Command> {
+        let field = |name, kind: Value, optional| json!({ "name": name, "about": "", "type": kind, "optional": optional });
+        let command =
+            |name, args: Value| json!({ "name": name, "about": "", "args": args, "result": [] });
+        let pane = || field("pane", json!("pane"), false);
+        serde_json::from_value(json!([
+            command(
+                "pane.rename",
+                json!([pane(), field("name", json!("text"), false)])
+            ),
+            command(
+                "pane.edit",
+                json!([
+                    field("file", json!("path"), false),
+                    field("beside", json!("pane"), true)
+                ])
+            ),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_key_calls_a_command_of_the_server_or_a_program_for_the_pane_with_the_keys() {
+        let mut fake = Fake::two();
+        fake.called();
+        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'r' = 'pane rename \"my server\"'\n'e' = 'pane edit src/a.rs'
+            't' = { program = ['npm', 'test'] }\n'd' = { program = ['a b'], side = 'down' }\n'w' = 'pane renam x'\n'z' = 'pane.zoom'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        // Nobody knows the commands yet.
+        assert_eq!(fake.window.state.trouble(), None);
+        let (tell, commands) = watch::channel(None);
+        fake.window.state.machines[0].link.commands = commands.clone();
+        fake.window.state.machines[1].link.commands = commands;
+        tell.send_replace(Some(Arc::new(some_commands())));
+        fake.frame();
+        let says = fake.window.state.trouble().unwrap();
+        assert!(
+            says.contains("line 7: Kea has no command 'pane renam x'"),
+            "{says}"
+        );
+        let pane = fake.window.state.focus().unwrap();
+        fake.presses("^r");
+        let args = json!({ "pane": pane.id.0, "name": "my server" });
+        assert_eq!(fake.called(), [("pane.rename", args)]);
+        let folder = fake.window.state.shown_pane(pane).unwrap().folder.clone();
+        fake.presses("^e");
+        let folder = PathBuf::from(OsString::from(folder)).join("src/a.rs");
+        assert_eq!(fake.called(), [("pane.edit", json!({ "file": folder }))]);
+        fake.presses("^t");
+        let split = |side, program: Value| json!({ "pane": pane.id.0, "direction": side, "program": program });
+        assert_eq!(
+            fake.called(),
+            [("pane.split", split("right", json!(["npm", "test"])))]
+        );
+        fake.refuses();
+        // On another machine, its own server does it.
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        fake.other_called();
+        fake.presses("^r^d");
+        assert_eq!(fake.other_called().1, ["pane.rename", "pane.split"]);
+        assert!(
+            fake.called()
+                .iter()
+                .all(|(name, _)| !name.starts_with("pane.re"))
+        );
+    }
+
     #[test]
     fn a_space_is_the_leader_only_where_no_program_is() {
         let mut fake = Fake::new(1, nested());
@@ -4261,7 +4448,7 @@ pub mod tests {
                     Want::Edit(..) | Want::Pick(_) => {}
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
-                        called.push(command);
+                        called.push(name(command));
                     }
                 }
             }

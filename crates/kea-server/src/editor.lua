@@ -1717,6 +1717,8 @@ local function show_page(name, pieces, at_end, closed)
       end
     end, { buffer = buf, nowait = true, desc = 'Close this list' })
   end
+  -- After the keys, so that a `FileType` command of the person can change them.
+  vim.bo[buf].filetype = 'kea-list'
   if at_end then
     api.nvim_win_set_cursor(win, { #lines, 0 })
   end

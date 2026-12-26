@@ -58,6 +58,45 @@ Diagnostics and colours are as Neovim has them. Neovim 0.12 has no colours for S
 - A folder is text. Change a name, add or delete a line, and `:w` does it to the files, after a question that `y` or `n` answers.
 - **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
 
+## Your mappings
+
+All keys in the editor are mappings of Neovim, and Kea sets only these. Your `init.lua` runs after them, so it can change or remove each one:
+
+| Mode | Keys | What they do |
+| --- | --- | --- |
+| Normal | `ZZ`, `ZQ` | Close the pane |
+| Normal | `q:`, `q/`, `q?` | List the commands of before. Not while you record, because `q` alone ends that |
+| Command line | `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<C-f>` | Move in the list and in the text |
+| Normal, in a list of messages | `q`, `<Esc>` | Close it. The list has the file type `kea-list`, so a `FileType` command can change them |
+
+```lua
+vim.keymap.set('n', 'ZZ', '<Cmd>wa<CR>')   -- another one
+vim.keymap.del('n', 'ZQ')                  -- as Neovim has it
+```
+
+**A mapping can call each command of Kea.** Put this into your `init.lua`:
+
+```lua
+-- Runs a command of Kea for the pane of this window.
+local function kea(...)
+  if not vim.env.KEA_BIN then
+    vim.notify('This Neovim does not run in Kea.', vim.log.levels.WARN)
+    return
+  end
+  -- In Kea's editor, the window knows its pane. In a terminal pane, the environment has it.
+  local env = vim.w.kea_pane and { KEA_PANE = tostring(vim.w.kea_pane) } or nil
+  vim.system({ vim.env.KEA_BIN, ... }, { env = env }, vim.schedule_wrap(function(done)
+    if done.code ~= 0 then
+      vim.notify(vim.trim(done.stderr), vim.log.levels.ERROR)
+    end
+  end))
+end
+
+vim.keymap.set('n', '<F6>', function() kea('split', 'right', '--', 'npm', 'test') end)
+```
+
+The same lines work in the Neovim of your terminal. Outside Kea, the key only says that it is not in Kea.
+
 ## Language servers
 
 Each one starts for its files when its program is on the `PATH` of your login shell. The Neovim for files outside of all project folders starts none. Kea installs none. `:checkhealth vim.lsp` lists them, and says which program is not there.

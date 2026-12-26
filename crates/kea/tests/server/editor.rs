@@ -6,6 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use kea_protocol::client::{Ask, RequestId};
 use kea_protocol::state::{Content, Life, PaneId};
@@ -1033,6 +1034,145 @@ fn the_setup_is_apart_and_kea_writes_the_first_file_only_once() {
         assert_eq!(editors.lua(&pane, "vim.o.number"), "false");
         assert_eq!(editors.lua(&pane, "vim.g.before"), "8");
         assert_eq!(rows(&editors.capture(&pane))[0].trim(), "line 1");
+    }
+}
+
+/// The part of the docs that says how a mapping calls Kea.
+fn calls_kea() -> &'static str {
+    let docs = include_str!("../../../../docs/editor-setup.md");
+    let from = docs.find("-- Runs a command of Kea").unwrap();
+    let part = &docs[from..];
+    &part[..part.find("```").unwrap()]
+}
+
+#[test]
+fn a_mapping_of_the_person_calls_kea_and_outside_kea_it_only_says_so() {
+    for folder in neovims() {
+        let more = "vim.keymap.set('n', '<F7>', function() kea('pane', 'rename', 'from vim') end)
+            vim.keymap.set('n', '<F8>', function() kea('pane', 'nonsense') end)";
+        let init = format!("{}{more}", calls_kea());
+        let editors = Editors::with_setup(&folder, Some(&init));
+        let first = editors.edit("shop/a.txt", &[]);
+        // The second one is in the same Neovim.
+        let pane = editors.edit("shop/b.txt", &[]);
+        editors.press(&pane, &["f7"]);
+        let has = |pane: &str| {
+            editors
+                .home
+                .call(&["project", "list"])
+                .to_string()
+                .contains(pane)
+        };
+        eventually("the pane has the name", || has("from vim"));
+        let shown = editors.home.call(&["editor", "show", "from vim"]);
+        assert_eq!(
+            shown["editor"]["pane"].to_string(),
+            pane,
+            "not {first}: {shown}"
+        );
+        editors.press(&pane, &["f8"]);
+        eventually("the error is a note", || {
+            let said = editors.home.call(&["editor", "messages", &pane]);
+            said.to_string().contains("'pane' needs one of")
+        });
+
+        // As in a terminal without Kea.
+        let file = editors.home.path.join("outside.lua");
+        fs::write(&file, format!("{init}\nvim.g.after = 1\n")).unwrap();
+        let mut nvim = std::process::Command::new(folder.join("nvim"));
+        nvim.args(["--headless", "--clean", "-n", "-u"]).arg(&file);
+        nvim.args([
+            "-c",
+            "exe \"normal \\<F6>\"",
+            "-c",
+            "echo g:after",
+            "-c",
+            "qa!",
+        ]);
+        let out = nvim
+            .env_remove("KEA_BIN")
+            .env_remove("KEA_PANE")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("This Neovim does not run in Kea."), "{said}");
+        assert!(out.status.success() && !said.contains("Error"), "{said}");
+    }
+}
+
+/// Each mapping that Kea's setup makes, with its mode.
+const MAPPINGS: [(&str, &str); 10] = [
+    ("n", "ZZ"),
+    ("n", "ZQ"),
+    ("n", "q:"),
+    ("n", "q/"),
+    ("n", "q?"),
+    ("c", "<Up>"),
+    ("c", "<Down>"),
+    ("c", "<Left>"),
+    ("c", "<Right>"),
+    ("c", "<C-f>"),
+];
+
+#[test]
+fn the_person_can_change_and_remove_each_mapping_of_kea() {
+    let every = |what: &str| {
+        let lines = MAPPINGS.map(|(mode, keys)| what.replace("MODE", mode).replace("KEYS", keys));
+        lines.join("\n")
+    };
+    for folder in neovims() {
+        for (init, now) in [
+            (String::new(), "kea_editor"),
+            (
+                every("vim.keymap.set('MODE', 'KEYS', '<Cmd>let g:mine = 1<CR>')"),
+                "g:mine",
+            ),
+            (every("vim.keymap.del('MODE', 'KEYS')"), ""),
+        ] {
+            // The arrows call a function, which has no text.
+            let all = "vim.g.all = function()
+                local all = {}
+                for _, map in ipairs({ MAPS }) do
+                  local has = vim.fn.maparg(map[2], map[1], false, true)
+                  table.insert(all, has.callback and 'kea_editor' or has.rhs or '')
+                end
+                return table.concat(all, ' ')
+              end";
+            let maps = MAPPINGS.map(|(mode, keys)| format!("{{ '{mode}', '{keys}' }}"));
+            let init = format!("{init}\n{}", all.replace("MAPS", &maps.join(", ")));
+            let init = init.replace("vim.g.all =", "vim.o.timeoutlen = 50\n_G.all =");
+            let editors = Editors::with_setup(&folder, Some(&init));
+            let pane = editors.edit("shop/a.txt", &[]);
+            let is_right = |said: String| {
+                let count = if now.is_empty() { 0 } else { MAPPINGS.len() };
+                let own = said.matches("kea_editor").count();
+                said.matches(now).count() == count || now.is_empty() && own == 0
+            };
+            let said = editors.lua(&pane, "_G.all()");
+            assert!(is_right(said.clone()), "{now}: {said}");
+            // Kea takes some away while a recording runs, and brings back only its own.
+            editors.press(&pane, &["q", "a"]);
+            editors.press(&pane, &["q"]);
+            // With a mapping of the person that begins with it, `q` waits for the next key.
+            std::thread::sleep(Duration::from_millis(300));
+            let said = editors.lua(&pane, "_G.all()");
+            assert!(is_right(said.clone()), "after a recording, {now}: {said}");
+        }
+        // The keys of a list of messages.
+        let init = "vim.api.nvim_create_autocmd('FileType', { pattern = 'kea-list', callback = function(event)
+              vim.keymap.set('n', 'q', '<Cmd>let g:mine = 1<CR>', { buffer = event.buf })
+              vim.keymap.del('n', '<Esc>', { buffer = event.buf })
+            end })";
+        let editors = Editors::with_setup(&folder, Some(init));
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.type_text(&pane, ":lua kea_editor.page({{'hello', 0}})");
+        editors.press(&pane, &["enter"]);
+        eventually("the list is open", || {
+            editors.lua(&pane, "vim.bo.filetype") == "kea-list"
+        });
+        let rhs = |keys: &str| editors.lua(&pane, &format!("vim.fn.maparg('{keys}', 'n')"));
+        assert_eq!(rhs("q"), "<Cmd>let g:mine = 1<CR>");
+        assert_eq!(rhs("<Esc>"), "");
     }
 }
 

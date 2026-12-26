@@ -2,13 +2,14 @@
 //! It follows the state of the server, reads the terminals of the panes that the window shows, and calls
 //! commands. The way to another machine, and back to it, is that of `kea-client`.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role, StateCopy,
-    Status,
+    Command, Connection, Error, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role,
+    StateCopy, Status,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -140,7 +141,7 @@ pub enum Want {
     Pick(Box<search::Reader>),
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
-        command: &'static str,
+        command: Cow<'static, str>,
         args: Map<String, Value>,
         failed: Box<dyn FnOnce(String) + Send>,
         /// Gets the result when the window has what the command did, or why the server refused it. Goes when the connection ends.
@@ -178,6 +179,8 @@ impl Answer {
 
 pub struct Link {
     pub server: watch::Receiver<Server>,
+    /// The commands of the server. `None`: it did not say them yet.
+    pub commands: watch::Receiver<Option<Arc<Vec<Command>>>>,
     want: mpsc::UnboundedSender<Want>,
 }
 
@@ -188,17 +191,23 @@ impl Link {
             .build()
             .map_err(|e| e.to_string())?;
         let (tell, server) = watch::channel(Server::Connecting);
+        let (list, commands) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
             wanted,
             tell,
+            commands: list,
             line: watch::Sender::new(Line::Down("Connecting…".to_owned())),
             wake,
             copy: StateCopy::default(),
             readers: JoinSet::new(),
         };
         std::thread::spawn(move || runtime.block_on(follower.run(way)));
-        Ok(Link { server, want })
+        Ok(Link {
+            server,
+            commands,
+            want,
+        })
     }
 
     /// Without a server: the test says what the server has, and gets what the window wants.
@@ -206,7 +215,13 @@ impl Link {
     pub fn fake() -> (Link, watch::Sender<Server>, mpsc::UnboundedReceiver<Want>) {
         let (tell, server) = watch::channel(Server::Connecting);
         let (want, wanted) = mpsc::unbounded_channel();
-        (Link { server, want }, tell, wanted)
+        let commands = watch::channel(None).1;
+        let link = Link {
+            server,
+            commands,
+            want,
+        };
+        (link, tell, wanted)
     }
 
     /// False: the connection has ended, and none comes any more.
@@ -219,6 +234,7 @@ impl Link {
 struct Follower {
     wanted: mpsc::UnboundedReceiver<Want>,
     tell: watch::Sender<Server>,
+    commands: watch::Sender<Option<Arc<Vec<Command>>>>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -353,6 +369,13 @@ impl Follower {
             Err(error) => return Ok(error),
         };
         self.line.send_replace(Line::Up(connection.clone()));
+        let (asks, commands, wake) = (connection.clone(), self.commands.clone(), self.wake.clone());
+        tokio::spawn(async move {
+            if let Ok(all) = asks.commands().await {
+                commands.send_replace(Some(Arc::new(all)));
+                wake();
+            }
+        });
         let mut silent = connection.silent();
         // The revision that the window has. Of this connection only: after a new start of the server, the
         // numbers mean something else.
@@ -393,7 +416,7 @@ impl Follower {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();
                         tokio::spawn(async move {
-                            match connection.call(command.to_owned(), args).await {
+                            match connection.call(command.into_owned(), args).await {
                                 Ok(called) => {
                                     let has = has.wait_for(|has| *has >= called.revision).await;
                                     if has.is_ok() {

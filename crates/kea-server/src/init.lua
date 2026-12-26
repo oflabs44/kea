@@ -9,6 +9,8 @@
 -- For example:
 -- vim.o.relativenumber = true
 --
+-- A mapping can call a command of Kea too: docs/editor-setup.md has the lines for it.
+--
 -- Language servers run in the folders of a project, and can run code of the project. To turn all off:
 -- vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)
 --

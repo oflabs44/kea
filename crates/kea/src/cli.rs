@@ -738,6 +738,7 @@ pub async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
 pub fn caller(is_far: bool) -> Caller {
     Caller {
         pane: std::env::var_os("KEA_PANE").filter(|_| !is_far),
+        folder: None,
         is_far,
         is_key: kea_server::is_key,
     }

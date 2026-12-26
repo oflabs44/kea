@@ -49,7 +49,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
-pub use keys::{KeysFile, NewPane, Placed, Wrong};
+pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
