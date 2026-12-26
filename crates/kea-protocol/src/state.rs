@@ -129,12 +129,22 @@ pub struct Notification {
     pub state: NotificationState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The next one weighs more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Info,
     Warning,
     Error,
+}
+
+/// What a plugin says at the bottom of the window. The text is safe to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FooterWord {
+    /// The name of the plugin. Each has one word at most.
+    pub plugin: String,
+    pub text: String,
+    pub level: Level,
 }
 
 /// The server finds it out itself.
@@ -454,6 +464,9 @@ pub struct State {
     /// The oldest first, without their long texts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<Task>,
+    /// By the names of the plugins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footer: Vec<FooterWord>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose

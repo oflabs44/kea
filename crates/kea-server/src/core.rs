@@ -416,6 +416,7 @@ impl Core {
             && model.person == current.model.person
             && model.questions == current.model.questions
             && model.tasks == current.model.tasks
+            && model.footer == current.model.footer
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -671,6 +672,7 @@ impl Core {
             questions: current.model.open_questions(),
             notifications: current.model.notifications.list.clone(),
             tasks: current.model.shown_tasks(),
+            footer: current.model.footer.clone(),
         }
     }
 
@@ -701,6 +703,7 @@ impl Core {
             tasks: after
                 .is_none_or(|after| current.tasks_changed > after.revision)
                 .then(|| current.model.shown_tasks()),
+            footer: current.model.footer.clone(),
         }
     }
 }
