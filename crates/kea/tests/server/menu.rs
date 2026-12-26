@@ -15,9 +15,10 @@ use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
 use crate::turns::on_each;
 
-/// A language server that names more signs than one wants, and gives the same rows everywhere. `Many` adds more of them.
+/// A language server that names more signs than one wants, and gives the same rows everywhere. `Many` adds more of them, and `Delay` is how slow it is.
 const INIT: &str = r#"
 Many = 0
+Delay = 10
 local function rows()
   local all = {
     { label = 'count', kind = 3, sortText = '1', labelDetails = { description = 'shop' } },
@@ -44,7 +45,7 @@ vim.api.nvim_create_autocmd('FileType', { pattern = 'lua', callback = function()
         elseif method == 'completionItem/resolve' then
           result = vim.tbl_extend('force', params, { detail = 'function ' .. params.label .. '()', documentation = 'About ' .. params.label })
         end
-        vim.defer_fn(function() callback(nil, result, this) end, 10)
+        vim.defer_fn(function() callback(nil, result, this) end, Delay)
         return true, this
       end,
       notify = function() return true end,
@@ -187,5 +188,18 @@ fn the_words_of_the_file_are_there_too() {
             .press(&["S", "-", "-", "space", "f", "ctrl+n", "ctrl+n"])
             .await;
         sees(window, "in a comment", |s| line(s).ends_with("-- first")).await;
+    });
+}
+
+#[test]
+fn after_a_sign_no_words_come_while_a_server_is_slow() {
+    typing("Delay = 700", async |_, _, window| {
+        // The words of the file are there with a letter, and the server has not started yet.
+        types(window, "f").await;
+        menu(window, "a word", |menu| menu.all == 1).await;
+        types(window, ".").await;
+        sees(window, "the dot", |s| line(s).ends_with("f.")).await;
+        window.settle().await;
+        assert_eq!(window.screen().menu(), None);
     });
 }

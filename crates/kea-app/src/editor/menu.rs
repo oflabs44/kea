@@ -326,9 +326,13 @@ impl Shown {
 
 /// Its type or where it comes from, or else a kind that has no sign.
 fn from(offer: &Offer) -> &str {
-    match offer.from.is_empty() && sign(offer).is_none() {
-        true => &offer.kind,
-        false => &offer.from,
+    match &offer.from[..] {
+        "" if sign(offer).is_none() => &offer.kind,
+        // Neovim gives a word of another file with the whole path.
+        path if path.starts_with('/') && offer.kind.is_empty() => {
+            path.rsplit('/').next().unwrap_or(path)
+        }
+        from => from,
     }
 }
 
