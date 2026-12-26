@@ -11,6 +11,11 @@ done = "#98c379"
 failed = "#e06c75"
 cursor = "#528bff"
 
+[mode]
+visual = "#c678dd"
+replace = "#e06c75"
+command = "#e5c07b"
+
 [code]
 comment = "#7f848e"
 variable = "#e06c75"

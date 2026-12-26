@@ -10,6 +10,7 @@ use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 use crate::agent::DOT;
 use crate::command::Action;
 use crate::draw::rgb;
+use crate::editor::Mode;
 use crate::layout::LINE;
 use crate::order::Did;
 use crate::panel::Choice;
@@ -47,11 +48,16 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     (passed / 60, 60 - passed % 60)
 }
 
-/// The right end. `cursor`: where it is, for a pane without an agent.
-pub fn says(agent: Option<&Reported>, cursor: Option<String>, time: u64) -> Option<String> {
-    let Some(agent) = agent else {
-        return cursor;
-    };
+/// A part of the right end.
+#[derive(Debug, PartialEq)]
+pub enum Says {
+    Words(String),
+    /// The mode of an editor, and the word for it. It has the colour of the mode.
+    Mode(Mode, &'static str),
+}
+
+/// What the agent does. `None`: nothing that one must know.
+pub fn does(agent: &Reported, time: u64) -> Option<String> {
     let does = match agent.status {
         ProgramStatus::Working => "Working",
         ProgramStatus::Blocked { .. } => "Waiting",
@@ -154,7 +160,7 @@ fn decoded(path: &str) -> Option<String> {
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
-    says: Option<String>,
+    says: Vec<Says>,
     trouble: Option<String>,
     has_missed: bool,
     theme: &Theme,
@@ -228,6 +234,10 @@ pub fn view(
                 .group_color(rgb(theme.ink)),
         )
         .children(mark);
+    let says = says.into_iter().map(|says| match says {
+        Says::Words(words) => text(words).font(numbers).color(ink),
+        Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
+    });
     row()
         .pl(14.0)
         .pr(8.0)
@@ -239,7 +249,7 @@ pub fn view(
         .children(machine)
         .children(folder)
         .child(spacer())
-        .children(says.map(|says| text(says).font(numbers).color(ink)))
+        .child(row().gap(12.0).children(says))
         // In the corner, where a longer or shorter text does not move it.
         .child(bell)
 }
@@ -250,10 +260,10 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn it_says_how_long_an_agent_works_or_waits_and_else_where_the_cursor_is() {
+    fn it_says_how_long_an_agent_works_or_waits() {
         let says = |agent: Value, time| {
             let agent: Reported = serde_json::from_value(agent).unwrap();
-            says(Some(&agent), Some("3:7".to_owned()), time).unwrap_or_default()
+            does(&agent, time).unwrap_or_default()
         };
         let works = |time| says(json!({ "state": "working", "since": 1000 }), time);
         assert_eq!(works(1059), "Working for less than a minute");
@@ -267,8 +277,6 @@ mod tests {
         assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
         let ended = |state| says(json!({ "state": state, "since": 1000 }), 1130);
         assert_eq!(["idle", "done", "error"].map(ended), ["", "Done", "Failed"]);
-        assert_eq!(super::says(None, Some("3:7".to_owned()), 0).unwrap(), "3:7");
-        assert_eq!(super::says(None, None, 0), None);
     }
 
     #[test]

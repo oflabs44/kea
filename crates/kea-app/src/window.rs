@@ -43,7 +43,7 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
-use crate::footer;
+use crate::footer::{self, Says};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
@@ -1088,9 +1088,12 @@ impl Window {
                 home.as_deref(),
             )
         });
-        let cursor = terminal.and_then(Running::says);
-        let says = footer::says(self.agent(focus), cursor, self.time);
-        let says = self.says_question().or(says);
+        let words = |words| vec![Says::Words(words)];
+        let says = match (self.says_question(), self.agent(focus)) {
+            (Some(question), _) => words(question),
+            (None, Some(agent)) => footer::does(agent, self.time).map_or(Vec::new(), words),
+            (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
+        };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         let has_missed = self.notices().any(|(notice, ..)| notice.is_missed());
         footer::view(other, folder, says, self.trouble(), has_missed, &self.theme)
