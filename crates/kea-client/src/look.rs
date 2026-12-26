@@ -102,6 +102,19 @@ impl Default for Claude {
     }
 }
 
+/// The live link of Pi, which the extension that `kea guide pi` writes has.
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pi {
+    pub link: bool,
+}
+
+impl Default for Pi {
+    fn default() -> Pi {
+        Pi { link: true }
+    }
+}
+
 impl Default for Font {
     fn default() -> Font {
         Font {
@@ -314,6 +327,16 @@ pub const ALL: &[Setting] = &[
             "Claude Code sees your selection",
             Takes::Switch,
             "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server",
+        )
+    },
+    Setting {
+        from: Some("Counts from the next start of Pi"),
+        ..setting(
+            "pi.link",
+            Group::Window,
+            "Pi sees your selection",
+            Takes::Switch,
+            "Whether a Pi in a pane of this machine sees your selection live and sends it to its model with your next message, from the next start of Pi. Needs 'kea guide pi'",
         )
     },
 ];

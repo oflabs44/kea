@@ -19,7 +19,7 @@ use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout_at};
 
-use crate::guide::ServerReads;
+use crate::guide::{self, ServerReads};
 
 /// The options that every command has. No argument of a command can have one of these names.
 #[derive(Default)]
@@ -67,8 +67,8 @@ enum Wanted {
     Call(Vec<OsString>),
     Events,
     Guide,
-    /// Writes what tells Claude Code about Kea.
-    GuideClaude,
+    /// Writes what tells an agent about Kea.
+    SetUp(guide::Agent),
     /// With the words after it.
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
@@ -96,13 +96,9 @@ impl Invocation {
         Invocation::new(options, Wanted::Events)
     }
 
-    /// `claude`: set Claude Code up, and do not print the guide.
-    pub fn guide(options: Options, claude: bool) -> Result<Invocation, String> {
-        let wanted = match claude {
-            true => Wanted::GuideClaude,
-            false => Wanted::Guide,
-        };
-        Invocation::new(options, wanted)
+    /// `agent`: set this one up, and do not print the guide.
+    pub fn guide(options: Options, agent: Option<guide::Agent>) -> Result<Invocation, String> {
+        Invocation::new(options, agent.map_or(Wanted::Guide, Wanted::SetUp))
     }
 
     pub fn attach(options: Options, words: Vec<OsString>) -> Result<Invocation, String> {
@@ -283,7 +279,7 @@ pub fn run(invocation: Invocation) -> ExitCode {
         Wanted::Help(_)
         | Wanted::Events
         | Wanted::Guide
-        | Wanted::GuideClaude
+        | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
         | Wanted::Theme(_) => false,
@@ -395,7 +391,10 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
             let (text, code) = crate::theme::run(&profile, wanted, json)?;
             return Ok(Done { text, code });
         }
-        Wanted::GuideClaude => {
+        Wanted::SetUp(guide::Agent::Pi) => {
+            return crate::guide::set_up_pi(&profile, json).map(Done::said);
+        }
+        Wanted::SetUp(guide::Agent::Claude) => {
             let server = settings_of_server(&profile).await?;
             return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
         }
@@ -471,7 +470,7 @@ fn without_server(
             return Ok(Alone::Says(says_guide(guide, json)));
         }
         Wanted::Events
-        | Wanted::GuideClaude
+        | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
         | Wanted::Theme(_) => {
@@ -567,7 +566,7 @@ async fn once(
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
-        Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) | Wanted::Theme(_) => {
+        Wanted::SetUp(_) | Wanted::Machines(_) | Wanted::Settings(_) | Wanted::Theme(_) => {
             return Ok(Done::said(""));
         }
         Wanted::Attach(words) => {
@@ -706,7 +705,7 @@ async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec
     let commands = match wanted {
         Wanted::Events
         | Wanted::Attach(_)
-        | Wanted::GuideClaude
+        | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
         | Wanted::Theme(_) => Vec::new(),

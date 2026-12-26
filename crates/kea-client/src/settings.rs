@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Profile;
 use crate::look::{
-    self, Bar, Claude, CurrentLine, Cursor, Font, ReduceMotion, Scroll, Setting, Terminal, UiFont,
+    self, Bar, Claude, CurrentLine, Cursor, Font, Pi, ReduceMotion, Scroll, Setting, Terminal,
+    UiFont,
 };
 use crate::machine::{From, Machine};
 use crate::theme::SHIPPED;
@@ -37,6 +38,7 @@ pub struct Settings {
     pub status_bar: Bar,
     pub scroll: Scroll,
     pub claude: Claude,
+    pub pi: Pi,
     #[serde(skip_serializing)]
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
@@ -58,6 +60,7 @@ impl Default for Settings {
             status_bar: Bar::default(),
             scroll: Scroll::default(),
             claude: Claude::default(),
+            pi: Pi::default(),
             machines: BTreeMap::new(),
             env: Table::new(),
         }

@@ -78,6 +78,11 @@ show = true
 # programs of this machine with its secret can use. A change counts from the next start of the server, on each machine.
 link = true
 
+[pi]
+# The same for a Pi in a pane, which sends them to its model. It needs `kea guide pi`. A change counts from the next
+# start of Pi: one that runs goes on as before.
+link = true
+
 [status_bar]
 show = true
 

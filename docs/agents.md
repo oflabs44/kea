@@ -18,10 +18,10 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 ## How an agent learns of it
 
-`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself, but for the [link of Claude Code](#claude-code-hears-it-by-itself). These are the ways to tell one at its start:
+`kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself, but for the links of [Claude Code](#claude-code-hears-it-by-itself) and [Pi](#pi-hears-it-by-itself). These are the ways to tell one at its start:
 
 - **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. The plugin runs `kea guide hello`, so its words are always those of the Kea that is installed. One from before 26 December 2026 does not show the file above the input: run `kea guide claude` once more. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. After an update of Kea, run it again: the text can be new. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
-- **Pi has no such way.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
+- **Pi: the words at its start and the [live link](#pi-hears-it-by-itself) are two things.** No variable names one more folder for it. So the entry for Pi in the list of a new pane has the sentence, with `--append-system-prompt`. A `pi` that you type has only `KEA_GUIDE`. A `keys.toml` from before does not have it, and Kea never changes that file:
 
   ```toml
   [[new_pane]]
@@ -63,6 +63,18 @@ It is on after Kea is installed, on each machine for the panes there. What you s
 - **A Claude Code that already runs** when Kea gets this does not have it. Start it again. After a restart of the server, it comes back by itself when the server is there again within about 20 seconds, and else with `/ide`.
 - **In `tmux` in a pane,** Kea does not know the pane, and so not the project. Then no selection comes, and only errors of a named file.
 - `kea server show` says if the link is `on`. The safety of the port is in [decision 12](decisions/12-claude-link.md).
+
+## Pi hears it by itself
+
+**Run `kea guide pi` once on each machine, and add the line that it prints to the settings of Pi.** It writes an extension of Pi into the state folder of the profile. One line is enough for all profiles. After an update of Kea, run it again: the line stays right. Tried with Pi 1.10.0. Outside Kea, and in `pi -p`, the extension does nothing.
+
+- **The file is above its input, at the right,** such as `src/cart.rs:12-20`. Only from the editors of its own project. With lines, a selection goes along with your next message. Without lines, only the name of the file and the line of your cursor.
+- **The text of a selection goes once.** While you keep the same selection, later messages only name the file and the lines.
+- **A message that you type while Pi works brings nothing along.** The next one that you send when Pi rests does.
+- **Pi has no rule that keeps a file from the model,** such as the `Read` deny rules of Claude Code. So the text that you select in a `.env` goes out too. Look at the label before you press Enter.
+- **What an edit broke:** after Pi changed a file that an editor has open, its model hears of the errors that the language servers see there, also of those from before. This takes 2 seconds at most.
+- **To switch it off:** `kea settings set pi.link false`. A Pi that already runs hears of it at its next start.
+- After a restart of the server, it comes back by itself within 30 seconds.
 
 ## What an agent learns from your language servers
 

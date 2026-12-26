@@ -1,0 +1,157 @@
+// Written by `kea guide pi`. It shows the file that the person looks at in Kea above the input of Pi, and tells
+// the model of it with each prompt. It asks Kea with its commands, and changes nothing there.
+import { execFile, spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+
+type Place = { line: number; column: number };
+/** What `kea editor show` says of an editor with a file. */
+type View = {
+	file: string;
+	folder?: string;
+	cursor: Place;
+	selection?: { start: Place; end: Place; text: string; cut: boolean };
+};
+
+/** Off outside of a session, in `pi -p`, and when the person does not want it. */
+type Link =
+	| { kind: "off" }
+	| {
+			kind: "on";
+			end: AbortController;
+			/** What the label shows. Nothing: no file, or Kea does not answer. */
+			view?: View;
+			/** The selection whose text the model has. */
+			told?: string;
+	  };
+type On = Extract<Link, { kind: "on" }>;
+
+const LONGEST_ANSWER = 2_000;
+const FIRST_WAIT = 1_000;
+const LONGEST_WAIT = 30_000;
+
+export default function (pi: ExtensionAPI) {
+	const { KEA_BIN: kea, KEA_PANE: pane } = process.env;
+	if (!kea || !pane) return;
+
+	let link: Link = { kind: "off" };
+
+	/** Killed hard, so that a Kea that hangs holds nobody up. */
+	const ask = (...args: string[]) =>
+		new Promise<string>((done, failed) => {
+			const most = { timeout: LONGEST_ANSWER, killSignal: "SIGKILL", maxBuffer: 1 << 24 } as const;
+			execFile(kea, args, most, (why, out) => (why ? failed(why) : done(out)));
+		});
+
+	const lines = ({ selection }: View) => {
+		if (!selection) return "";
+		const [first, last] = [selection.start.line, selection.end.line].sort((a, b) => a - b);
+		return first === last ? `${first}` : `${first}-${last}`;
+	};
+
+	async function look(ctx: ExtensionContext, on: On) {
+		const said = await ask("editor", "show", "--json").then(JSON.parse).catch(() => undefined);
+		if (on.end.signal.aborted) return;
+		const editor = said?.editor;
+		// A name with characters that nobody sees is no file to show or to tell of.
+		const is_file = editor?.kind === "file" && typeof editor.file === "string";
+		on.view = is_file && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(editor.file) ? editor : undefined;
+		if (!on.view?.selection) on.told = undefined;
+		draw(ctx, on.view);
+	}
+
+	function draw(ctx: ExtensionContext, view?: View) {
+		if (!view) return ctx.ui.setWidget("kea", undefined);
+		const inside = view.file.startsWith(`${ctx.cwd}/`) ? view.file.slice(ctx.cwd.length + 1) : view.file;
+		const all = [...(view.selection ? `${inside}:${lines(view)}` : inside)];
+		ctx.ui.setWidget("kea", (_tui, theme) => ({
+			invalidate() {},
+			render(width) {
+				// Short from the left, so that the name of the file stays.
+				const most = Math.max(2, Math.min(60, width - 2));
+				const text = all.length <= most ? all.join("") : `…${all.slice(1 - most).join("")}`;
+				return [truncateToWidth(theme.fg("dim", `${text} `.padStart(width)), width)];
+			},
+		}));
+	}
+
+	/** For as long as this session lives. `kea events` ends by itself when Pi is gone, and it starts no server. */
+	async function follow(ctx: ExtensionContext, on: On) {
+		const { signal } = on.end;
+		for (let wait = FIRST_WAIT; !signal.aborted; wait = Math.min(wait * 2, LONGEST_WAIT)) {
+			const events = spawn(kea!, ["events", "--json"], { stdio: ["ignore", "pipe", "ignore"], signal });
+			events.on("error", () => {});
+			let seen: string | undefined;
+			for await (const line of createInterface({ input: events.stdout })) {
+				wait = FIRST_WAIT;
+				const now = JSON.parse(line);
+				const is_same = JSON.stringify(now.seen) === seen && now.changed.length === 0;
+				seen = JSON.stringify(now.seen);
+				if (!is_same) await look(ctx, on);
+			}
+			if (signal.aborted) return;
+			on.view = undefined;
+			draw(ctx);
+			await sleep(wait, undefined, { signal }).catch(() => {});
+		}
+	}
+
+	/** One line for the model, and the text of a selection that it does not have yet. */
+	function message(on: On) {
+		if (!on.view) return;
+		const { file, cursor, selection } = on.view;
+		const some = lines(on.view);
+		const where = selection ? `${some.includes("-") ? "lines" : "line"} ${some} selected` : `the cursor on line ${cursor.line}`;
+		let content = `The editor in Kea shows ${JSON.stringify(file)}, with ${where}.`;
+		const now = selection && JSON.stringify([file, selection]);
+		if (selection && now !== on.told) {
+			const cut = selection.cut ? "\n[Kea cut the text here. The selection goes on]" : "";
+			content += ` The selected text:\n${selection.text}${cut}`;
+		}
+		on.told = now;
+		return { customType: "kea", content, display: false };
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		// Not in `pi -p` and the like, which a program starts.
+		if (ctx.mode !== "tui") return;
+		const wanted = await ask("settings", "get", "pi.link").catch(() => "");
+		if (wanted.trim() !== "true") return;
+		link = { kind: "on", end: new AbortController() };
+		void follow(ctx, link).catch(() => {});
+	});
+
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (link.kind === "off" || event.messageType !== "user") return;
+		const on = link;
+		await look(ctx, on);
+		return { message: message(on) };
+	});
+
+	// What the language servers of the editors say of a file that Pi changed.
+	pi.on("tool_result", async (event, ctx) => {
+		const folder = link.kind === "on" ? link.view?.folder : undefined;
+		if (!folder || event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+		try {
+			const file = realpathSync(resolve(ctx.cwd, String(event.input.path)));
+			if (!file.startsWith(`${realpathSync(folder)}/`)) return;
+			const said = JSON.parse(await ask("editor", "diagnostics", "--file", file, "--timeout", "1.5", "--json"));
+			const errors = said.diagnosis.list.filter((one: { severity: string }) => one.severity === "error");
+			if (said.diagnosis.word === "not_known" || errors.length === 0) return;
+			const rows = errors.slice(0, 20).map((one: Place & { text: string }) => `${one.line}:${one.column} ${one.text}`);
+			const text = `The language servers see ${errors.length} errors in this file now:\n${rows.join("\n")}`;
+			return { content: [...event.content, { type: "text" as const, text }] };
+		} catch {
+			// The edit is good without it.
+		}
+	});
+
+	pi.on("session_shutdown", () => {
+		if (link.kind === "on") link.end.abort();
+		link = { kind: "off" };
+	});
+}
