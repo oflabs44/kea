@@ -156,11 +156,14 @@ Only this file counts. No file of a project can give a key something to do.
 | `take` | Takes the row | Only Enter |
 | `take-beside` | Opens a file in a pane of its own. For all else, as `take` | `ctrl+enter` |
 | `look-into` | Goes into the chosen folder. In the other lists, as `next` | `tab` |
+| `half-page-down`, `half-page-up` | Four rows | None |
+| `first`, `last` | The first or the last row | None |
 | `close` | Closes the list, or leaves the question | `ctrl+c`, `ctrl+[` |
 
 - **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
 - **An action that you leave out keeps its key from this table.** One that you give a key has only yours.
 - **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins. Held down, it counts once.
+- **`[card_keys]` is for what you only read**, such as the card of `K` after a second `K`: `j`, `k`, `ctrl+d`, `ctrl+u`, `ctrl+f`, `g` for the start (so `gg` works too), `G` for the end, and `q` closes. The actions are the same, and the keys of `[list_keys]` work there too. `Ctrl+B` is the leader, so Page Up goes a page up. When your file has this table, only its lines count.
 - A question with a text field, and the command line of the editor, are Neovim's: their keys are mappings in your `init.lua`.
 
 ## An older keys file
@@ -168,6 +171,7 @@ Only this file counts. No file of a project can give a key something to do.
 Kea never changes your file, so what is new works like this:
 
 - **No `[list_keys]`** (before 27 December 2026): the keys in the table above work.
+- **No `[card_keys]`** (before 27 December 2026): the keys that Kea starts with work in a card.
 - **No key for the page with the settings** (before 27 December 2026): add `"cmd+," = "settings.show"` and `"ctrl+," = "settings.show"` under `[shortcuts]`.
 - **A new action of the window** has no key until you give it one. The command panel lists it.
 - **No row "Open a file"** for an empty pane (before 26 December 2026): add these lines at the end, with another letter if `o` is taken in your list:

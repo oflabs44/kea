@@ -18,6 +18,8 @@ pub struct KeysFile {
     pub shortcuts: Vec<(Placed<String>, Placed<Calls>)>,
     /// A key in a list, and what it does there.
     pub list_keys: Vec<(Placed<String>, Placed<String>)>,
+    /// The same where one only reads. `None`: the file is from before there was this table.
+    pub card_keys: Option<Vec<(Placed<String>, Placed<String>)>>,
     pub new_pane: Vec<NewPane>,
 }
 
@@ -65,6 +67,7 @@ struct Raw {
     shortcuts: Table<toml::Value>,
     #[serde(default)]
     list_keys: Table<String>,
+    card_keys: Option<Table<String>>,
     #[serde(default)]
     new_pane: Vec<Entry>,
 }
@@ -164,6 +167,7 @@ impl KeysFile {
             leader_map: table(raw.leader_map)?,
             shortcuts: table(raw.shortcuts)?,
             list_keys: sorted(raw.list_keys, line),
+            card_keys: raw.card_keys.map(|table| sorted(table, line)),
             new_pane: new_pane.collect(),
         })
     }
