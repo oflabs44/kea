@@ -710,7 +710,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
             sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
-            pages: s.pages(),
+            page: s.shown_page(),
+            needs_you: s.tasks_for_person(),
             has_top: buttons.height > 0.0,
             height: area.h,
             shimmer,
@@ -779,7 +780,9 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             false
         })
         .children(sidebar)
-        .children((footer.h > 0.0).then(|| at(footer).child(s.footer().w_full().h_full())));
+        .children(
+            (footer.h > 0.0).then(|| at(footer).child(s.footer(area.x > 0.0).w_full().h_full())),
+        );
     // What the window's own buttons take of a title here.
     let taken = |place: &Rect| {
         let taken = |is_there, buttons| {
@@ -1084,7 +1087,7 @@ impl Window {
     }
 
     /// Of the active pane.
-    fn footer(&self) -> El {
+    fn footer(&self, has_sidebar: bool) -> El {
         let focus = self.focus();
         let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
         let panes = panes.map_or(Vec::new(), |places| places.panes);
@@ -1119,7 +1122,7 @@ impl Window {
         let has_missed = self.notices().any(|(at, one)| self.is_missed(at, one));
         let marks = Marks {
             has_missed,
-            has_task: self.has_task_for_person(),
+            has_task: (!has_sidebar).then(|| self.tasks_for_person() > 0),
         };
         footer::view(other, folder, says, self.trouble(), marks, &self.theme)
     }
@@ -1600,20 +1603,11 @@ impl Window {
         }
     }
 
-    /// The open ones, and whether each one shows.
-    fn pages(&self) -> Vec<(Which, bool)> {
-        let open = [
-            (Which::Tasks, self.tasks.is_some()),
-            (Which::Settings, self.page.is_some()),
-        ];
-        let open = open.into_iter().filter(|(_, is_open)| *is_open);
-        open.map(|(page, _)| {
-            (
-                page,
-                matches!(self.shown, Shown::Page(shown, _) if shown == page),
-            )
-        })
-        .collect()
+    pub fn shown_page(&self) -> Option<Which> {
+        match self.shown {
+            Shown::Page(page, _) => Some(page),
+            _ => None,
+        }
     }
 
     /// Goes back to the tab from before the page, or to the first one of its machine.
@@ -3148,6 +3142,7 @@ impl Window {
             }
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
+            Action::TurnTasks => self.turn_tasks(),
             Action::EndTask => self.end_task(tx),
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
@@ -4511,6 +4506,28 @@ pub mod tests {
         assert_eq!(fake.window.state.chosen_id(), Some(2));
         fake.has_tasks(&[rest[1].clone(), rest[2].clone()]);
         assert_eq!(fake.window.state.chosen_id(), Some(3));
+    }
+
+    #[test]
+    fn the_page_shows_this_project_alone_until_it_opens_again() {
+        let next = json!({ "state": "next" });
+        let mut fake = Fake::new(1, pane(1));
+        // A later 'project' takes the place of the first.
+        let other = json!({ "state": "next", "project": 2000 });
+        fake.has_tasks(&[(1, other, 1), (2, next, 2)]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        assert_eq!(fake.window.state.chosen_id(), Some(1));
+        fake.system_key(rune::Key::Tab);
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+        // Nothing else is there to go to.
+        fake.system_key(rune::Key::Down);
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::NextTab)), tx));
+        fake.frame();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(1));
     }
 
     #[test]

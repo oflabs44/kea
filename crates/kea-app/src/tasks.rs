@@ -1,7 +1,7 @@
 //! The tasks of all projects and machines as a tab of this window alone: what needs the person comes first. The rows
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
-use kea_client::{Task, TaskState, WaitsFor};
+use kea_client::{ProjectId, Task, TaskState, WaitsFor};
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, json};
 
@@ -37,6 +37,8 @@ const HEAD: f32 = 36.0;
 /// The names of what one knows about a task.
 const FACT: f32 = 84.0;
 const BUTTON: f32 = 26.0;
+/// Of a project, in the switch.
+const MOST_NAME: f32 = 160.0;
 /// From here on, the list and the chosen task are beside each other.
 const WIDE: f32 = 760.0;
 const LIST: (f32, f32) = (320.0, 440.0);
@@ -111,7 +113,16 @@ enum Texts {
     },
 }
 
+/// Whose tasks have a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Of {
+    All,
+    /// The project of the tab from before the page.
+    Project,
+}
+
 pub struct Tasks {
+    of: Of,
     at: Option<Spot>,
     /// Which row that is. When the task goes, the one that takes its place is chosen.
     nth: usize,
@@ -122,14 +133,17 @@ pub struct Tasks {
 
 type Item<'a> = (On<u64>, &'a Task);
 
-/// All tasks by their groups. What is oldest comes first, but what was done last.
-fn groups(machines: &[Machine]) -> Vec<(Group, &'static str, Vec<Item<'_>>)> {
+/// All tasks by their groups, or those of `only` this project. What is oldest comes first, but what was done last.
+fn groups(
+    machines: &[Machine],
+    only: Option<On<ProjectId>>,
+) -> Vec<(Group, &'static str, Vec<Item<'_>>)> {
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
         work.flat_map(move |work| {
-            work.tasks
-                .iter()
-                .map(move |task| (At(at).on(task.id), task))
+            let own = (work.tasks.iter())
+                .filter(move |task| only.is_none_or(|only| only == At(at).on(task.project)));
+            own.map(move |task| (At(at).on(task.id), task))
         })
     });
     let all: Vec<_> = all.collect();
@@ -155,9 +169,9 @@ impl Tasks {
         own.iter().enumerate().filter_map(has_row).collect()
     }
 
-    fn spots(&self, machines: &[Machine]) -> Vec<Spot> {
+    fn spots(&self, machines: &[Machine], only: Option<On<ProjectId>>) -> Vec<Spot> {
         let mut spots = Vec::new();
-        for (group, _, own) in groups(machines) {
+        for (group, _, own) in groups(machines, only) {
             spots.extend((group == Group::Done).then_some(Spot::Done));
             let shown = self.shown(group, &own).into_iter();
             spots.extend(shown.map(|(id, _)| Spot::Task(id)));
@@ -193,18 +207,41 @@ fn text_key(id: On<u64>) -> String {
 
 impl Window {
     pub fn open_tasks(&mut self, tx: &mut Tx) {
+        let is_shown = self.shown_page() == Some(Which::Tasks);
         if self.tasks.is_none() {
-            let groups = groups(&self.machines);
+            let groups = groups(&self.machines, None);
             self.tasks = Some(Tasks {
+                of: Of::All,
                 at: None,
                 nth: 0,
                 does: Does::Chooses,
                 shows_done: groups.iter().all(|(group, ..)| *group == Group::Done),
                 texts: Texts::Nothing,
             });
-            self.take_tasks();
+        } else if let Some(page) = self.tasks.as_mut().filter(|_| !is_shown) {
+            page.of = Of::All;
         }
         self.show_page(Which::Tasks, tx.clock());
+        self.take_tasks();
+    }
+
+    /// The project that the page has alone.
+    fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
+        let (project, _) = self.project().filter(|_| page.of == Of::Project)?;
+        Some(project.machine.on(project.id.id))
+    }
+
+    /// All tasks, or only those of this project.
+    pub fn turn_tasks(&mut self) {
+        let has_project = self.project().is_some();
+        if let Some(page) = &mut self.tasks {
+            page.of = match page.of {
+                Of::All if has_project => Of::Project,
+                Of::All | Of::Project => Of::All,
+            };
+            page.does = Does::Chooses;
+        }
+        self.take_tasks();
     }
 
     fn task(&self, id: On<u64>) -> Option<&Task> {
@@ -219,10 +256,12 @@ impl Window {
         }
     }
 
-    pub fn has_task_for_person(&self) -> bool {
+    pub fn tasks_for_person(&self) -> usize {
         let work = self.machines.iter().filter_map(|one| one.server.now());
-        let mut tasks = work.flat_map(|work| &work.tasks);
-        tasks.any(|task| Group::of(task) == Group::NeedsYou)
+        let tasks = work.flat_map(|work| &work.tasks);
+        tasks
+            .filter(|task| Group::of(task) == Group::NeedsYou)
+            .count()
     }
 
     pub fn tasks_count_from(&self) -> impl Iterator<Item = u64> {
@@ -236,7 +275,7 @@ impl Window {
         let Some(mut page) = self.tasks.take() else {
             return false;
         };
-        let spots = page.spots(&self.machines);
+        let spots = page.spots(&self.machines, self.only(&page));
         let nth = spots.iter().position(|spot| Some(*spot) == page.at);
         if nth.is_none() {
             page.does = Does::Chooses;
@@ -307,6 +346,13 @@ impl Window {
     pub fn tasks_hear(&mut self, does: Option<InList>, tx: &mut Tx) {
         let (is_held, is_narrow) = (tx.key_repeat(), self.is_narrow());
         let line = f64::from(self.theme.font.line_height);
+        if does == Some(InList::Into) {
+            if !is_held {
+                self.turn_tasks();
+            }
+            return;
+        }
+        let only = self.tasks.as_ref().and_then(|page| self.only(page));
         let Some((page, does)) = self.tasks.as_mut().zip(does) else {
             return;
         };
@@ -318,7 +364,7 @@ impl Window {
             InList::HalfUp => Some(-10.0),
             InList::First if reads => Some(-1e5),
             InList::Last if reads => Some(1e5),
-            InList::Next | InList::Into if reads => Some(3.0),
+            InList::Next if reads => Some(3.0),
             InList::Previous if reads => Some(-3.0),
             _ => None,
         };
@@ -329,7 +375,7 @@ impl Window {
             return;
         }
         if let Some(by) = does.steps() {
-            let spots = page.spots(&self.machines);
+            let spots = page.spots(&self.machines, only);
             let nth = step(page.nth, by, spots.len().saturating_sub(1));
             if let Some(at) = spots.get(nth) {
                 page.choose(*at, Does::Chooses);
@@ -432,12 +478,17 @@ impl Window {
             .child(title.ml(8.0))
             .child(spacer())
             .children(back)
+            .children(self.whose(page))
             .child(close);
-        let groups = groups(&self.machines);
+        let groups = groups(&self.machines, self.only(page));
         let body = row().w_full().h(at.h - TITLE);
         let body = if groups.is_empty() {
-            let says =
-                "No tasks yet. An agent writes one down with “kea task new”, and it shows here.";
+            let says = match page.of {
+                Of::All => {
+                    "No tasks yet. An agent writes one down with “kea task new”, and it shows here."
+                }
+                Of::Project => "No tasks in this project.",
+            };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             body.center().px(PAD).child(says)
         } else if is_narrow && page.does == Does::Chooses {
@@ -453,7 +504,40 @@ impl Window {
         col().w_full().h_full().label(NAME).child(bar).child(body)
     }
 
+    /// The switch between all tasks and those of this project. The one that counts has the ground of a chosen row.
+    fn whose(&self, page: &Tasks) -> Option<El> {
+        let theme = &self.theme;
+        let (project, _) = self.project()?;
+        let part = |of: Of, name: &str| {
+            let is_chosen = page.of == of;
+            let color = if is_chosen { theme.ink } else { theme.quiet };
+            let name = text(name.to_owned()).font(theme.font).color(rgb(color));
+            let part = row().h(BUTTON).px(10.0).center().max_w(MOST_NAME);
+            let part = part.child(name.min_w(0.0).truncate());
+            let part = part.hover_group().focusable(false).cursor(Cursor::Pointer);
+            let part = part.on_press(move |s: &mut Window| {
+                if s.tasks.as_ref().is_some_and(|page| page.of != of) {
+                    s.turn_tasks();
+                }
+            });
+            match is_chosen {
+                true => part.fill(rgb(theme.selected)),
+                false => part.hover_fill(rgb(theme.selected).alpha(0.5)),
+            }
+        };
+        let all = part(Of::All, "All projects").key("tasks-of-all");
+        let own = part(Of::Project, &project.id.name).key("tasks-of-project");
+        let both = row().mr(8.0).border(LINE, rgb(theme.line));
+        Some(
+            both.role("group")
+                .label("Whose tasks")
+                .child(all)
+                .child(own),
+        )
+    }
+
     fn list(&self, page: &Tasks, groups: &[(Group, &'static str, Vec<Item>)], width: f32) -> El {
+        let is_mixed = self.only(page).is_none();
         let theme = &self.theme;
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams: Vec<_> = (self.machines.iter())
@@ -489,8 +573,9 @@ impl Window {
                 let who = who(teams[id.machine.0].as_ref(), task);
                 let title = text(task.title.clone()).font(theme.font);
                 let title = title.color(rgb(theme.ink)).min_w(0.0).truncate();
-                let project = quiet(self.project_of(id, task)).nowrap();
-                let first = row().w_full().gap(8.0).child(title).child(project);
+                // The switch says it when there is only one.
+                let project = is_mixed.then(|| quiet(self.project_of(id, task)).nowrap());
+                let first = row().w_full().gap(8.0).child(title).children(project);
                 let first = first
                     .child(spacer())
                     .child(quiet(ago(task.since, self.time)));
