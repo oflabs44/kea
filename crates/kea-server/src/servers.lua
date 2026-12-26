@@ -961,6 +961,10 @@ function M.places(question, kind, names, line, column, most, last)
       local ok, count = pcall(rows_of, server, kind, buf and api.nvim_buf_get_name(buf), line_of, rows, most)
       all = all + (ok and count or 0)
       server.state = ok and 'answered' or 'failed'
+      local client = is_named and vim.lsp.get_client_by_id(server.id)
+      if ok and client and next(client.progress.pending or {}) then
+        server.state = 'working'
+      end
     end
     table.insert(servers, { short(server.name, SHORT), server.state })
   end

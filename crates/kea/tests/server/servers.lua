@@ -109,7 +109,7 @@ local function start(kind)
             definitionProvider = kind.pulls,
             referencesProvider = kind.pulls,
             documentSymbolProvider = kind.pulls,
-            workspaceSymbolProvider = kind.pulls or kind.dead,
+            workspaceSymbolProvider = kind.pulls or kind.dead or kind.works,
           },
         }
       end,

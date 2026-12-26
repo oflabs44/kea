@@ -12,6 +12,7 @@ use kea_protocol::client::{PickSource, PickState};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+use crate::client::eventually;
 use crate::editor::Editors;
 use crate::knows::editors;
 use crate::pick::{open as open_pick, pick, picked, query, result, shop, write};
@@ -300,4 +301,90 @@ fn git_says_what_changed_and_starts_no_program_of_the_repository() {
     );
     assert_eq!(found["rows"][1]["file"], Value::Null);
     assert!(!home.path.join("ran").exists());
+}
+
+#[test]
+fn what_nobody_could_say_is_never_an_empty_list() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        editors.file("a.pull", "good\n");
+        let pane = editors.edit("shop/a.pull", &[]);
+        let known = editors.picks(&["diagnostics", &editors.first]);
+        assert_eq!(known["says"], Value::Null, "{known:#}");
+        // The person did not save, and an agent wrote an error to the disk.
+        editors.type_text(&pane, "x");
+        editors.file("a.pull", "bad\n");
+        let known = editors.picks(&["diagnostics", &editors.first]);
+        let says = known["says"].as_str().unwrap_or_default();
+        assert!(says.starts_with("a.pull is newer on the disk"), "{known:#}");
+        // Neovim does something else.
+        editors.type_text(&pane, ":lua vim.uv.sleep(4000)");
+        editors.press(&pane, &["enter"]);
+        let known = editors.picks(&["diagnostics", &editors.first]);
+        let says = known["says"].as_str().unwrap_or_default();
+        assert!(says.starts_with("An editor does not answer"), "{known:#}");
+    });
+}
+
+#[test]
+fn symbols_of_a_server_that_still_reads_the_project_say_so() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        editors.file("a.late", "good\n");
+        let pane = editors.edit("shop/a.late", &[]);
+        let found = editors.picks(&["symbols", "shop", "--pane", &pane]);
+        assert_eq!(found["total"], 1, "{found:#}");
+        assert_eq!(
+            found["says"],
+            "late is still at work, so more can be missing."
+        );
+    });
+}
+
+#[test]
+fn a_row_of_a_list_that_changed_goes_where_the_row_said() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        editors.file("a.txt", "1\n2\n3\n4\n");
+        let pane = editors.edit("shop/a.txt", &[]);
+        let set = |lines: &str| {
+            let list = format!(
+                "vim.fn.setqflist(vim.tbl_map(function(line) return {{ bufnr = 1, lnum = line, col = 1 }} end, {{ {lines} }}))"
+            );
+            let list = list.replace("bufnr = 1", "filename = vim.api.nvim_buf_get_name(0)");
+            editors.lua(&pane, &list);
+        };
+        set("2, 3");
+        let list = editors.picks(&["list", &pane]);
+        assert_eq!(all(&list, "line"), [2, 3]);
+        let file = list["rows"][1]["file"].as_str().unwrap();
+        // A second `:grep` ended meanwhile.
+        set("4, 1");
+        let to = ["--line", "3", "--column", "1", "--row", "2", "--reuse"];
+        editors
+            .home
+            .call(&[&["edit", &pane, file][..], &to].concat());
+        assert_eq!(editors.stands(&pane), ("a.txt".to_owned(), 3, 1));
+        assert_eq!(editors.lua(&pane, "vim.fn.getqflist({ idx = 0 }).idx"), "1");
+    });
+}
+
+#[test]
+fn a_command_gives_the_list_of_the_pane_that_it_names() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        editors.file("a.txt", "1\n2\n");
+        editors.file("b.txt", "1\n2\n");
+        let one = editors.edit("shop/a.txt", &[]);
+        let two = editors.edit("shop/b.txt", &["--direction", "right"]);
+        for (pane, says) in [(&one, "one"), (&two, "two")] {
+            editors.type_text(pane, &format!(":lgetexpr ['{says}'] | lopen"));
+            editors.press(pane, &["enter"]);
+        }
+        for (pane, says) in [(&one, "one"), (&two, "two")] {
+            eventually("its own list", || {
+                all(&editors.picks(&["list", pane]), "text") == [says]
+            });
+        }
+    });
 }

@@ -1754,17 +1754,25 @@ function M.list(pane, most)
   end
   return { rows, list.size, list.idx }
 end
--- The person opened a row of the list of `pane`, and it shows in `to`.
+-- The person opened a row of the list of `pane`, and it shows in `to`. The list can be another one by now, and then its
+-- row is not what they opened.
 function M.at_row(pane, row, to)
   local win, from = shown()[to], shown()[pane]
   local one = list_of(pane, { items = 0, idx = row }).items[1]
+  if not win or not one or api.nvim_win_get_buf(win) ~= one.bufnr then
+    return
+  end
+  -- The last line, when that one is gone.
+  if api.nvim_win_get_cursor(win)[1] ~= math.max(math.min(one.lnum, api.nvim_buf_line_count(one.bufnr)), 1) then
+    return
+  end
   if from and kept.locals[pane] then
     vim.fn.setloclist(from, {}, 'a', { idx = row })
   else
     vim.fn.setqflist({}, 'a', { idx = row })
   end
   -- Only now Neovim has the line in which the column counts.
-  if win and one and one.lnum > 0 and one.col > 0 and api.nvim_win_get_buf(win) == one.bufnr then
+  if one.lnum > 0 and one.col > 0 then
     pcall(api.nvim_win_set_cursor, win, { one.lnum, one.col - 1 })
   end
 end

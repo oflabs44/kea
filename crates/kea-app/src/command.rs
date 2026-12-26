@@ -2,6 +2,7 @@
 //! names. Those that the server has too have its names (`kea commands`).
 
 use kea_client::Direction::{self, Down, Left, Right, Up};
+use kea_client::PickSource;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
@@ -27,11 +28,9 @@ pub enum Action {
     Files,
     /// Opens the panel with the lines in them that have a text.
     Text,
-    /// The same with the symbols of the project and of the file, with the errors and warnings, with the files that Git says changed, and with the list of Neovim.
-    Symbols,
-    Outline,
-    Diagnostics,
-    Changed,
+    /// The same with the rows of another source.
+    Pick(PickSource),
+    /// The same with the quickfix or location list of the editor.
     List,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
@@ -123,15 +122,23 @@ pub const COMMANDS: &[Command] = &[
     command(
         "pick.symbols",
         "Find a symbol in the project",
-        Action::Symbols,
+        Action::Pick(PickSource::Symbols),
     ),
-    command("pick.outline", "Symbols of this file", Action::Outline),
+    command(
+        "pick.outline",
+        "Symbols of this file",
+        Action::Pick(PickSource::Outline),
+    ),
     command(
         "pick.diagnostics",
         "Errors and warnings",
-        Action::Diagnostics,
+        Action::Pick(PickSource::Diagnostics),
     ),
-    command("pick.changed", "Changed files", Action::Changed),
+    command(
+        "pick.changed",
+        "Changed files",
+        Action::Pick(PickSource::Changed),
+    ),
     command("pick.list", "The quickfix or location list", Action::List),
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),

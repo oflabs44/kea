@@ -136,7 +136,7 @@ async fn run(
 fn read(said: &[u8], root: &Path, found: &mut BTreeMap<PathBuf, &'static str>) {
     for one in said.split(|byte| *byte == 0).filter(|one| one.len() > 3) {
         let kind = match &one[..2] {
-            b"??" | b"A " | b"AM" => "new",
+            b"??" | b"A " | b"AM" | b" A" => "new",
             b"DD" | b"AA" => "conflict",
             letters if letters.contains(&b'U') => "conflict",
             letters if letters.contains(&b'D') => "deleted",

@@ -1449,10 +1449,7 @@ impl Window {
             action @ (Action::Find
             | Action::Files
             | Action::Text
-            | Action::Symbols
-            | Action::Outline
-            | Action::Diagnostics
-            | Action::Changed
+            | Action::Pick(_)
             | Action::List
             | Action::Hidden
             | Action::Theme
@@ -2476,10 +2473,7 @@ impl Window {
             Action::Find => self.find(Lists::Everything),
             Action::Files => self.search(PickSource::Files, tx),
             Action::Text => self.search(PickSource::Text, tx),
-            Action::Symbols => self.search(PickSource::Symbols, tx),
-            Action::Outline => self.search(PickSource::Outline, tx),
-            Action::Diagnostics => self.search(PickSource::Diagnostics, tx),
-            Action::Changed => self.search(PickSource::Changed, tx),
+            Action::Pick(source) => self.search(source, tx),
             Action::List => {
                 if let Some(pane) = self.focus() {
                     self.search(PickSource::List(pane.id), tx);

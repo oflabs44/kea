@@ -1541,7 +1541,14 @@ async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRow
 }
 
 async fn pick_list(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
-    let list = |model: &Model, project| Ok(What::List(model.seen_in(project)?.pane));
+    let named = core.look(|model| {
+        let pane = args.pane.as_ref().and_then(|pane| model.resolve(pane).ok());
+        pane.filter(|pane| model.runs_editor(*pane))
+    });
+    let list = |model: &Model, project| {
+        let seen = || model.seen_in(project).map(|seen| seen.pane);
+        Ok(What::List(named.map_or_else(seen, Ok)?))
+    };
     known(&core, args, list).await
 }
 

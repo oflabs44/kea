@@ -108,17 +108,15 @@ impl Given {
         match rows {
             Ok((loaded, listing)) => gives(loaded, listing),
             Err(refusal) => {
-                let mut why = refusal.why.chars();
-                let first = why.next().map(|first| first.to_ascii_uppercase());
-                let says = first.into_iter().chain(why).chain(['.']).collect();
-                let rows = Vec::new();
-                gives(
-                    Loaded {
-                        rows,
-                        says: Some(says),
-                    },
-                    Listing::Done,
-                );
+                let mut says = format!("{}.", refusal.why);
+                if let Some(first) = says.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                let loaded = Loaded {
+                    says: Some(says),
+                    ..Loaded::default()
+                };
+                gives(loaded, Listing::Done);
             }
         }
     }
@@ -236,24 +234,20 @@ impl Given {
         // Such as a line that a compiler printed between two errors.
         let name = file(name).filter(|name| *name != Text::Utf8(String::new()));
         let line = line.as_u64().filter(|line| *line > 0 && name.is_some());
+        let kind = match kind.as_str().unwrap_or_default() {
+            "e" | "E" => Some(Severity::Error),
+            "w" | "W" => Some(Severity::Warning),
+            "i" | "I" => Some(Severity::Info),
+            "n" | "N" => Some(Severity::Hint),
+            _ => None,
+        };
         Some(PickRow {
             text: one_line(&text(says).unwrap_or_default()),
             detail: name.as_ref().map(|name| self.name(name)),
             file: name,
             line,
             column: line.and(column.as_u64()),
-            kind: match kind
-                .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "e" => Some(severity(Severity::Error).to_owned()),
-                "w" => Some(severity(Severity::Warning).to_owned()),
-                "i" => Some(severity(Severity::Info).to_owned()),
-                "n" => Some(severity(Severity::Hint).to_owned()),
-                _ => None,
-            },
+            kind: kind.map(|kind| severity(kind).to_owned()),
             row: Some(number),
             recommended: number == at,
             ..PickRow::default()

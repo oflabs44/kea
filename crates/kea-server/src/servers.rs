@@ -218,14 +218,27 @@ pub async fn known(
     let open = diagnosis.files.iter().filter(is_open);
     let (sure, unsure): (Vec<_>, Vec<_>) =
         open.partition(|file| matches!(file.truth, Truth::Fresh | Truth::Settled));
+    let other = sure.iter().find(|file| file.disk != Disk::Same);
     let says = match (&sure[..], &unsure[..]) {
+        // Of that one nobody knows even the files.
+        _ if diagnosis.truth == doubt(Doubt::Busy) => {
+            Some("An editor does not answer, so its errors can be missing.".to_owned())
+        }
         ([], []) => Some(
             "No editor has a file of this project open, so nobody looked for errors.".to_owned(),
         ),
-        (_, []) => None,
+        (_, []) => other.map(|file| {
+            let is = match file.disk {
+                Disk::Gone => "gone from the disk",
+                Disk::Same | Disk::Newer => "newer on the disk",
+            };
+            format!(
+                "{} is {is}, and this is for the text in the editor.",
+                name_of(file)
+            )
+        }),
         (_, [first, rest @ ..]) => {
-            let name = path_of(&first.file);
-            let name = harmless(&name.file_name().unwrap_or_default().to_string_lossy());
+            let name = name_of(first);
             let more = if rest.is_empty() {
                 String::new()
             } else {
@@ -371,6 +384,12 @@ async fn diagnose(
 
 fn path_of(file: &Text) -> PathBuf {
     std::ffi::OsString::from(file.clone()).into()
+}
+
+/// To show, without its folder.
+fn name_of(file: &CheckedFile) -> String {
+    let name = path_of(&file.file);
+    harmless(&name.file_name().unwrap_or_default().to_string_lossy())
 }
 
 fn doubt(why: Doubt) -> Truth {
@@ -640,6 +659,7 @@ fn why_not(reply: Reply) -> Option<&'static str> {
         Reply::Answered => None,
         Reply::Cannot => Some("cannot do this"),
         Reply::Starting => Some("still starts"),
+        Reply::Working => Some("is still at work"),
         Reply::Silent => Some("did not answer in time"),
         Reply::Failed => Some("gave an error"),
         Reply::Ended => Some("has ended"),
@@ -657,6 +677,7 @@ fn found(said: &[Value]) -> Option<(Places, Disk)> {
             "answered" => Reply::Answered,
             "cannot" => Reply::Cannot,
             "starting" => Reply::Starting,
+            "working" => Reply::Working,
             "silent" => Reply::Silent,
             "failed" => Reply::Failed,
             "ended" => Reply::Ended,

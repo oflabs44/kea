@@ -112,23 +112,19 @@ impl Search {
                         Some(machine) => format!("{machine} does not answer yet."),
                         None => "Kea does not answer yet.".to_owned(),
                     },
-                    Slow::No | Slow::Disk
-                        if !matches!(
-                            self.source,
-                            PickSource::Files | PickSource::Text | PickSource::Question(_)
-                        ) =>
-                    {
-                        let who = match self.source {
-                            PickSource::Changed => "Git does",
-                            PickSource::List(_) => "The editor does",
-                            _ => "The language servers do",
-                        };
-                        format!("{who} not answer yet.")
-                    }
-                    Slow::No | Slow::Disk => {
-                        let of = whose.map_or(String::new(), |machine| format!(" of {machine}"));
-                        format!("The disk{of} does not answer yet. The files come when it does.")
-                    }
+                    Slow::No | Slow::Disk => match self.source {
+                        PickSource::Changed => "Git does not answer yet.".to_owned(),
+                        PickSource::List(_) => "The editor does not answer yet.".to_owned(),
+                        PickSource::Symbols | PickSource::Outline | PickSource::Diagnostics => {
+                            "The language servers do not answer yet.".to_owned()
+                        }
+                        _ => {
+                            let of = whose.map_or(String::new(), |own| format!(" of {own}"));
+                            format!(
+                                "The disk{of} does not answer yet. The files come when it does."
+                            )
+                        }
+                    },
                 }
             }
             Far::Waits | Far::Runs => return None,
