@@ -601,13 +601,49 @@ async fn wait(
             let left = until.saturating_duration_since(Instant::now());
             args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
         }
-        let call = line.connection().call(command.name.clone(), args.clone());
+        let call = async {
+            for field in command.args.iter().filter(|field| field.kind == Kind::Pane) {
+                if let Some(value) = args.get_mut(&field.name)
+                    && let Value::String(name) = value
+                {
+                    *value = json!(numbered(&line, PaneName::Text(name.clone())).await?);
+                }
+            }
+            line.connection()
+                .call(command.name.clone(), args.clone())
+                .await
+        };
         let called = call.await;
         let (link, lost) = match (called, line) {
             (Err(error), Line::There(link)) if error.is_lost() => (link, error),
             (called, _) => return called,
         };
         line = Line::There(in_time(until, again(link, lost)).await?);
+    }
+}
+
+/// The number of the only pane with this name on another machine: when the connection comes back, the name can
+/// be that of another pane. A name that this does not find goes to the server, which says what is wrong.
+pub async fn numbered(line: &Line, pane: PaneName) -> Result<PaneName, Error> {
+    let (Line::There(_), PaneName::Text(name)) = (line, &pane) else {
+        return Ok(pane);
+    };
+    let list = line
+        .connection()
+        .call("project.list".to_owned(), Map::new());
+    let all = list.await?.result.remove("projects").unwrap_or_default();
+    // What this program cannot read, the server can.
+    let all: Vec<Project> = serde_json::from_value(all).unwrap_or_default();
+    let name = kea_server::folded(name);
+    let has_it = |pane: &&Pane| {
+        let own = pane.name.as_ref();
+        own.is_some_and(|own| kea_server::folded(own.as_str()) == name)
+    };
+    let panes = all.iter().flat_map(crate::events::places);
+    let mut found = panes.map(|(_, (_, pane))| pane).filter(has_it);
+    match (found.next(), found.next()) {
+        (Some(only), None) => Ok(PaneName::Id(only.id)),
+        _ => Ok(pane),
     }
 }
 
@@ -936,14 +972,9 @@ fn option_name(field: &Field) -> String {
 
 /// Whether a word can be the name of the pane, when there are enough of them for each argument. In
 /// `kea split down` and `kea pane press up enter`, the first one is something else, and the pane is the own
-/// one: a pane with such a name needs `--pane`.
+/// one. The server gives no pane such a name.
 fn can_be_name(command: &Command, word: &OsString) -> bool {
-    let word = word.to_str().unwrap_or_default();
-    !command.args.iter().any(|field| match &field.kind {
-        Kind::Choice(values) => values.iter().any(|value| value == word),
-        Kind::Keys => kea_server::is_key(word),
-        _ => false,
-    })
+    !kea_server::knows(command, word.to_str().unwrap_or_default())
 }
 
 /// A word for a pane, as the server wants it: a number, what a program has in `KEA_PANE`, or a name. A name goes

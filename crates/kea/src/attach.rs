@@ -108,6 +108,7 @@ pub async fn run(mut line: Line, pane: PaneName) -> Result<Done, Error> {
     let cannot = |e| Error::Lost(format!("cannot use this terminal: {e}"));
     let mut tty = Tty::open().map_err(cannot)?;
     let from = std::env::var("KEA_PANE").ok();
+    let pane = crate::cli::numbered(&line, pane).await?;
     let stream = (line.connection())
         .attach(pane.clone(), Some(tty.size()), from.clone())
         .await?;

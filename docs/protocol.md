@@ -578,11 +578,11 @@ The words and arguments are in `commands.list`. This is what the commands promis
 ### Names of panes
 
 - **`pane.rename`** gives a pane a name, and an empty one takes it away. `name` of `pane.split` and `pane.edit`, and `pane_name` of `tab.new`, name the new pane. `pane.edit` refuses it with `reuse`.
-- **A name** has 1 to 40 characters, no space at its ends, and no control characters. It is not only digits, and does not end as `KEA_PANE` does. No other pane of the project has it (`name_taken`), also no hidden one. Capital letters do not count.
+- **A name** has 1 to 40 characters, no `-` at its start, no space at its ends, and no control characters. It is not only digits, and does not end as `KEA_PANE` does. No other pane of the project has it (`name_taken`), also no hidden one. Capital letters do not count, nor whether an accent is a part of its letter or a character of its own.
 - **It belongs to the pane, not to the program:** it stays when another program starts there and over a restart of the server, and goes with the pane.
 - **An argument that is a pane can be its name.** With the worker of a project behind it, such as `server@3fa9c1d2`, the pane of that project is meant first. The command line adds the worker of its own pane, but not for another machine. Without one in that project, it is the only pane with the name. When several have it, it is refused with `invalid_params`, and the text says which. When none has it: `no_such_pane`.
 - **The server reads a name once, at the start of the command.** So `pane.wait` waits for the same pane when the name goes to another one.
-- **On the command line, some words are no names in the first place:** those that another argument of the command has, such as `down` in `kea split down`, and the keys of `kea pane press`. A pane with such a name needs `--pane`.
+- **A word that a command knows itself is no name:** a choice, such as `save` in `kea pane close save`, and each key of `kea pane press`, so also a single letter. In a pane, such a command is about that pane.
 
 ### Programs in panes
 

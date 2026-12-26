@@ -362,7 +362,7 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
 }
 
 /// Each pane, and its tab. `None`: it is hidden.
-fn places(project: &Project) -> BTreeMap<PaneId, (Option<TabId>, &Pane)> {
+pub fn places(project: &Project) -> BTreeMap<PaneId, (Option<TabId>, &Pane)> {
     fn add<'a>(
         places: &mut BTreeMap<PaneId, (Option<TabId>, &'a Pane)>,
         tab: TabId,

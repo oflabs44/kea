@@ -21,6 +21,7 @@ use kea_term::Key;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::core::{Core, Draft};
 use crate::model::{PaneRef, Percent, ProjectRef, Refusal, refuse};
@@ -391,9 +392,19 @@ impl Argument for Keys {
     }
 }
 
-/// Whether a word is the name of a key.
-pub fn is_key(word: &str) -> bool {
-    word.parse::<Key>().is_ok()
+/// Whether a command knows this word itself: as a choice, or as a key.
+pub fn knows(command: &Command, word: &str) -> bool {
+    command.args.iter().any(|field| match &field.kind {
+        Kind::Choice(values) => values.iter().any(|value| value == word),
+        Kind::Keys => word.parse::<Key>().is_ok(),
+        _ => false,
+    })
+}
+
+/// The same for two names that mean the same pane: in capital letters or not, and with an accent as a part of
+/// its letter or as a character of its own.
+pub fn folded(name: &str) -> String {
+    name.to_lowercase().nfc().collect()
 }
 
 /// A time that somebody types: `30s`, `5m`, `1h`, or a number of seconds.

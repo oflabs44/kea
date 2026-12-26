@@ -39,6 +39,7 @@ use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
     Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Registry, Rows, Time, choices, fields,
+    folded, knows,
 };
 use crate::streams::{Source, Stream};
 use crate::{editor, ending, engine, environment, file, servers, shell};
@@ -2039,7 +2040,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
             }
         };
         let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, runs)?;
-        draft.model.name(pane, args.pane_name)?;
+        name(&mut draft.model, pane, args.pane_name)?;
         Ok((pane, NewTab { tab, pane }))
     })
     .await
@@ -2073,15 +2074,28 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         let old = draft.model.resolve(&args.pane)?;
         let direction = args.direction.unwrap_or(Direction::Right);
         let pane = (draft.model).split(old, direction, args.folder, runs)?;
-        draft.model.name(pane, args.name)?;
+        name(&mut draft.model, pane, args.name)?;
         Ok((pane, NewPane { pane }))
     })
     .await
 }
 
+/// Not with a word that a command knows itself: in a pane, `kea pane close save` is about that pane.
+fn name(model: &mut Model, pane: PaneId, name: Option<Label>) -> Result<(), Refusal> {
+    if let Some(name) = &name {
+        let word = folded(name.as_str());
+        if let Some(command) = all().list().iter().find(|command| knows(command, &word)) {
+            let command = command.name.replace('.', " ");
+            let why = format!("'{word}' is a word of '{command}', so no pane can have this name");
+            return refuse(Reason::InvalidParams, why);
+        }
+    }
+    model.name(pane, name)
+}
+
 fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> {
     let pane = draft.model.resolve(&args.pane)?;
-    draft.model.name(pane, args.name.0)?;
+    name(&mut draft.model, pane, args.name.0)?;
     Ok(Nothing {})
 }
 
@@ -2149,7 +2163,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
             }
         };
         if args.name.is_some() {
-            model.name(pane, args.name)?;
+            name(model, pane, args.name)?;
         }
         let new = (command.clone(), root.clone());
         model.put_editor(pane, like, new, args.file.clone(), at)?;

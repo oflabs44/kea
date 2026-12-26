@@ -23,6 +23,7 @@ use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
+use crate::registry::folded;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -735,11 +736,11 @@ impl Model {
 
     /// The pane with this name: in the project of this worker, or else the only one that has it.
     pub fn named(&self, name: &str, from: Option<&WorkerId>) -> Result<PaneId, Refusal> {
-        let name_folded = Label::folded(name);
+        let name_folded = folded(name);
         let mut found = Vec::new();
         for (at, project) in self.projects.iter().enumerate() {
             let is_it = |pane: &&Pane| {
-                (pane.name.as_ref()).is_some_and(|name| Label::folded(name.as_str()) == name_folded)
+                (pane.name.as_ref()).is_some_and(|name| folded(name.as_str()) == name_folded)
             };
             if let Some(pane) = self.panes_in(at).find(is_it) {
                 if from.is_some() && project.worker.as_ref() == from {
@@ -1451,7 +1452,7 @@ impl Model {
             for pane in shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)) {
                 check_folder(&pane.folder)?;
                 if let Some(name) = &pane.name
-                    && !labels.insert(Label::folded(name.as_str()))
+                    && !labels.insert(folded(name.as_str()))
                 {
                     let why = "another pane of this project has this name";
                     return refuse(Reason::NameTaken, why);

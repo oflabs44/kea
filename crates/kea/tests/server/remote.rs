@@ -168,7 +168,7 @@ impl Near<'_> {
 
     /// `kea attach` for a far pane in a new terminal here, as the person sees it. It has a view of its own
     /// size, and `attach` in the folder has its process.
-    async fn person(&self, server: &Server, pane: u64) -> View {
+    async fn person(&self, server: &Server, pane: impl std::fmt::Display) -> View {
         let near = self.path.display();
         let script = format!(
             r#"export PATH="{near}/bin:$PATH" XDG_CONFIG_HOME="{near}/config"
@@ -781,6 +781,49 @@ fn a_wait_goes_on_and_its_time_too() {
     fs::write(far.path.join("go"), "").unwrap();
     near.host("pc", "far");
     assert_eq!(wait.wait().unwrap().code(), Some(7));
+}
+
+/// The connection comes back to the pane that it had, also when its name went to another one meanwhile.
+#[test]
+fn a_name_that_moved_while_nobody_was_connected_leads_to_the_same_pane() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let here = near.serve();
+    let first = tab(&far, TYPED).to_string();
+    let second = tab(&far, "echo other; read -r line; exit 9").to_string();
+    let moves = |from: &str, to: &str| {
+        far.run(&["pane", "rename", from, ""]);
+        far.run(&["pane", "rename", to, "server"]);
+    };
+    far.run(&["pane", "rename", &first, "server"]);
+    block_on(async {
+        let mut person = near.person(&here, "server").await;
+        person.shows("ready").await;
+        near.cut();
+        person.shows(AWAY).await;
+        moves(&first, &second);
+        near.host("pc", "far");
+        person.until(|rows| rows == ["ready"]).await;
+        person.input.send(b"a").await;
+        typed(&far, "a").await;
+        person.input.send(b"\x11\x11").await;
+        person.shows("code 0").await;
+    });
+
+    // The same for one that waits: it has the name of the second pane now.
+    let _ = fs::remove_file(near.path.join("ssh"));
+    let mut wait = near.command(env!("CARGO_BIN_EXE_kea"));
+    let mut wait = wait.args(["--on", "pc", "wait", "server"]).spawn().unwrap();
+    eventually("it is connected", || near.path.join("ssh").exists());
+    std::thread::sleep(Duration::from_millis(300));
+    near.cut();
+    moves(&second, &first);
+    near.host("pc", "far");
+    far.run(&["pane", "send", &second, "", "--enter"]);
+    eventually("it ends with the second pane", || {
+        wait.try_wait().unwrap().is_some()
+    });
+    assert_eq!(wait.wait().unwrap().code(), Some(9));
 }
 
 /// On this machine, a socket that closed with the request unread says that nothing was done, and the

@@ -147,3 +147,52 @@ fn a_name_stays_when_the_program_ends() {
     assert_eq!(home.kea(&["wait", "server"]).status.code(), Some(7));
     assert_eq!(names(&home), [format!("{pane}: server")]);
 }
+
+/// `kea pane close save` in a pane closes that pane, and saves. So no other pane can have this name.
+#[test]
+fn a_word_that_a_command_knows_is_no_name() {
+    let home = Home::new();
+    let _server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    home.call(&["tab", "new", "shop"]);
+    for word in [
+        "save", "Drop", "down", "enter", "Up", "ctrl+c", "y", "--json",
+    ] {
+        let args = ["pane.rename", "--pane=3", &format!("--name={word}")];
+        let (code, reason, why) = home.fails(&args);
+        assert_eq!((code, &reason[..]), (1, "invalid_params"), "{word}: {why}");
+    }
+    let why = home.fails(&["pane", "rename", "3", "save"]).2;
+    assert!(why.contains("'save' is a word of 'pane close'"), "{why}");
+    for new in [
+        &["split", "3", "--app", "empty", "--name", "save"][..],
+        &[
+            "tab",
+            "new",
+            "shop",
+            "--app",
+            "empty",
+            "--pane-name",
+            "save",
+        ],
+        &["edit", "3", "/x", "--name", "save"],
+    ] {
+        assert_eq!(home.fails(new).2, why);
+    }
+    assert_eq!(names(&home), [""; 0]);
+    home.call(&["pane", "rename", "3", "saved"]);
+}
+
+/// An accent can be a part of its letter, or a character of its own after it. Nobody sees which.
+#[test]
+fn a_letter_is_the_same_in_both_ways_to_write_it() {
+    let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+    let home = Home::new();
+    let _server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    home.call(&["tab", "new", "shop", "--pane-name", one]);
+    home.call(&["split", "3", "--app", "empty"]);
+    assert_eq!(home.fails(&["pane", "rename", "4", two]).1, "name_taken");
+    home.call(&["pane", "end", two]);
+    assert_eq!(names(&home), [""; 0]);
+}

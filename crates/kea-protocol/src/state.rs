@@ -64,16 +64,11 @@ pub struct Label(String);
 
 impl Label {
     pub const RULE: &str = "is not a name for a pane: one is not only digits, and has 1 to 40 characters, \
-                            no space at its ends, and no control characters";
+                            no '-' at its start, no space at its ends, and no control characters";
     pub const LONGEST: usize = 40;
 
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// The same for two names that mean the same pane.
-    pub fn folded(name: &str) -> String {
-        name.to_lowercase()
     }
 }
 
@@ -83,6 +78,8 @@ impl TryFrom<String> for Label {
     fn try_from(name: String) -> Result<Label, Self::Error> {
         let fits = (1..=Label::LONGEST).contains(&name.chars().count())
             && name.trim() == name
+            // A command line would take it for an option.
+            && !name.starts_with('-')
             && !name.chars().any(char::is_control)
             && !name.bytes().all(|b| b.is_ascii_digit())
             && with_worker(&name).is_none();
