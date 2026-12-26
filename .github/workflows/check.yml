@@ -31,11 +31,11 @@ jobs:
         # Each test is in exactly one part: what the first two choose, the last one skips.
         include:
           - part: screens
-            words: "screens:: streams:: arrange::"
+            words: "screens:: streams:: arrange:: plugin:: turns:: editor:: pictures::"
           - part: workers
-            words: "crashes:: alone:: workers:: remote:: restart:: --skip screens:: --skip streams:: --skip arrange::"
+            words: "crashes:: alone:: workers:: remote:: restart:: --skip screens:: --skip streams:: --skip arrange:: --skip plugin:: --skip turns:: --skip editor:: --skip pictures::"
           - part: rest
-            words: "--skip screens:: --skip streams:: --skip arrange:: --skip crashes:: --skip alone:: --skip workers:: --skip remote:: --skip restart::"
+            words: "--skip screens:: --skip streams:: --skip arrange:: --skip plugin:: --skip turns:: --skip editor:: --skip pictures:: --skip crashes:: --skip alone:: --skip workers:: --skip remote:: --skip restart::"
     # A first run builds libghostty-vt, which took 8 minutes of 14 here. Later runs take it from the cache.
     timeout-minutes: 30
     steps:
