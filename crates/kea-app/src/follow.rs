@@ -47,6 +47,14 @@ impl<T> Kept<T> {
         };
     }
 
+    /// What is wrong with the file.
+    pub fn fault(&self) -> Option<&str> {
+        match &self.file {
+            State::Right => None,
+            State::Before(why) | State::Start(why) => Some(why),
+        }
+    }
+
     /// For the person, until the file is right. `what`: such as "keys".
     pub fn trouble(&self, what: &str) -> Option<String> {
         match &self.file {

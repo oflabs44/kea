@@ -1,0 +1,830 @@
+//! The settings as a tab of this window alone. No server hears of it: the settings are those of the machine that the
+//! person sits at. Its rows come from the list that `kea settings list` has ([`look::ALL`]), so a new setting shows
+//! here by itself. The card beside them has a real editor and a real terminal, with a text that never changes.
+
+use std::time::Duration;
+
+use kea_client::look::{self, Setting, Takes, word};
+use kea_client::{Settings, theme};
+use kea_nvim::Value;
+use kea_nvim::screen::Screen;
+use rune::text::installed_families;
+use rune::{Cursor, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+
+use crate::agent::{DOT, PLUS};
+use crate::command::Action;
+use crate::draw::rgb;
+use crate::editor::{Editor, stream};
+use crate::layout::{LINE, Rect, TITLE};
+use crate::leader::Leader;
+use crate::order::Did;
+use crate::pane::Pane;
+use crate::panel::{Choice, step};
+use crate::shortcuts::InList;
+use crate::sidebar;
+use crate::terminal::{Shows, Terminal};
+use crate::theme::Theme;
+use crate::window::{Hears, Window, bar, cell, cross};
+
+pub const NAME: &str = "Settings";
+
+/// In the style of the other signs.
+pub static SIGN: Icon = Icon::svg(
+    "settings",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.5 4.5H9M13 4.5h1.5M1.5 11.5H3M7 11.5h7.5M9 2.5h4v4H9zM3 9.5h4v4H3z"/></svg>"#,
+);
+static MINUS: Icon = Icon::svg(
+    "minus",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2.5 8h11"/></svg>"#,
+);
+
+/// A held button waits so long before its second step, and then between two.
+const WAITS: Duration = Duration::from_millis(400);
+const AGAIN: Duration = Duration::from_millis(60);
+
+const PAD: f32 = 20.0;
+/// The column with the names of the groups.
+const GROUP: f32 = 84.0;
+const ROW: f32 = 36.0;
+/// With a line of quiet text under the name.
+const HIGH_ROW: f32 = 52.0;
+/// Above and below the rows of a group.
+const ABOUT: f32 = 10.0;
+/// From the edge of a row to its words.
+const INSIDE: f32 = 12.0;
+/// The lines at the top and at the end, about the files.
+const FILE: f32 = 44.0;
+const CONTROL: f32 = 26.0;
+/// The name of a font or a theme gets cut at this width.
+const LONGEST: f32 = 168.0;
+/// The rows get tight below the first one, and the way from a name to its control gets long above the second.
+const ROWS: (f32, f32) = (400.0, 560.0);
+const CARD: (f32, f32) = (210.0, 480.0);
+/// So many rows has the editor of the card, and so many the terminal.
+const LINES: (f32, f32) = (9.0, 7.0);
+
+pub struct Page {
+    /// The row that has the keys, in [`look::ALL`].
+    at: usize,
+    /// A key or a button is down and changes a setting. When it is up, the file changes once.
+    held: Option<Held>,
+    /// Why the last change is not in the file.
+    pub failed: Option<String>,
+    editor: Editor,
+    /// Without memory for it, there is none.
+    terminal: Option<Terminal>,
+}
+
+/// The window has the new value already, and the file not yet.
+struct Held {
+    setting: &'static Setting,
+    /// What the file has.
+    before: String,
+}
+
+impl Page {
+    pub fn new(theme: &Theme) -> Page {
+        let (pane, _) = stream::halves();
+        pane.shown().show(&code(), true);
+        let terminal = Pane::new(theme.terminal()).ok().map(|(pane, _)| {
+            let terminal = Terminal::new(pane);
+            terminal.writes(SAID);
+            terminal
+        });
+        let mut page = Page {
+            at: 0,
+            held: None,
+            failed: None,
+            editor: Editor::new(pane),
+            terminal,
+        };
+        page.renew(theme);
+        page
+    }
+
+    /// The look is another one.
+    pub fn renew(&mut self, theme: &Theme) {
+        self.editor.renew();
+        self.editor.take(theme, 0.0);
+        if let Some(terminal) = &mut self.terminal {
+            terminal.renew(theme);
+            terminal.take();
+        }
+    }
+
+    fn setting(&self) -> &'static Setting {
+        &look::ALL[self.at]
+    }
+}
+
+/// The value one step further, as it is written. `None`: this setting has no steps.
+fn stepped(takes: &Takes, now: &str, by: isize) -> Option<String> {
+    match takes {
+        Takes::Number(least, most, step) => {
+            // To the next whole step, also from a number between two.
+            let at = now.parse::<f64>().ok()? / step;
+            let next = match by > 0 {
+                true => (at + 1e-6).floor() + 1.0,
+                false => (at - 1e-6).ceil() - 1.0,
+            };
+            let next = (next * step * 1000.0).round() / 1000.0;
+            Some(next.clamp(*least, *most).to_string())
+        }
+        Takes::One(words) => {
+            let at = words.iter().position(|word| *word == now)?;
+            let next = at.saturating_add_signed(by).min(words.len() - 1);
+            Some(words[next].to_owned())
+        }
+        Takes::Switch => Some((by > 0).to_string()),
+        Takes::Fonts | Takes::Theme => None,
+    }
+}
+
+/// The default, as it is written.
+pub fn usual(setting: &Setting) -> String {
+    word(&setting.of(&Settings::default()))
+}
+
+/// Those of the system, and the two in Kea.
+pub fn fonts() -> Vec<(&'static str, bool)> {
+    let installed = installed_families().iter();
+    let mut all: Vec<_> = installed
+        .map(|font| (font.name(), font.monospace()))
+        .collect();
+    for own in [("JetBrains Mono", true), ("Instrument Sans", false)] {
+        if !all.iter().any(|(name, _)| *name == own.0) {
+            let at = all.partition_point(|(name, _)| name.to_lowercase() < own.0.to_lowercase());
+            all.insert(at, own);
+        }
+    }
+    all
+}
+
+/// Whether one of these names, with commas between them, is that of a font here.
+fn is_installed(names: &str) -> bool {
+    let all = fonts();
+    let mut names = names
+        .split(',')
+        .map(|name| name.trim().trim_matches(['"', '\'']));
+    names.any(|name| all.iter().any(|(font, _)| font.eq_ignore_ascii_case(name)))
+}
+
+/// A word of the file, for a person.
+fn said(word: &str) -> String {
+    let mut letters = word.chars();
+    let first = letters.next().map(|first| first.to_uppercase());
+    first.into_iter().flatten().chain(letters).collect()
+}
+
+/// A click opens the settings file at the line that a message names.
+fn line_of(why: &str) -> Option<u64> {
+    let (_, after) = why.split_once("line ")?;
+    after.split(':').next()?.parse().ok()
+}
+
+impl Window {
+    /// Shows the page, and leaves out nothing of what the tab before has.
+    pub fn open_page(&mut self, tx: &mut Tx) {
+        if self.page.is_none() {
+            self.page = Some(Page::new(self.theme()));
+        }
+        self.show_page(tx.clock());
+    }
+
+    /// A click on its row in the sidebar.
+    pub fn go_to_page(&mut self, tx: &mut Tx) {
+        self.hear(Hears::Leader(Leader::Off));
+        self.does(Did::Chose(Choice::Act(Action::Settings)), tx);
+    }
+
+    /// The cross of the page, and Escape in it.
+    pub fn close_page(&mut self, tx: &mut Tx) {
+        self.leave_page(tx);
+        self.page = None;
+    }
+
+    /// Changes it in the window, and not yet in the file. A file with a fault in it gets no change.
+    fn try_setting(&mut self, setting: &'static Setting, new: &str) {
+        let now = word(&setting.of(&self.settings.now));
+        if new == now || self.settings.fault().is_some() {
+            return;
+        }
+        // Only one waits for the file.
+        if self
+            .held_setting()
+            .is_some_and(|(held, _)| held.name != setting.name)
+        {
+            self.save_setting();
+        }
+        let had_sidebar = self.settings.now.sidebar.show;
+        let changed = self.settings.now.change(setting, new);
+        let Some(page) = &mut self.page else { return };
+        page.failed = changed.err();
+        if page.failed.is_none() {
+            page.held.get_or_insert(Held {
+                setting,
+                before: now,
+            });
+        }
+        self.looks_new(had_sidebar);
+    }
+
+    /// Writes what the window has already. When that fails, the window goes back to what the file has.
+    pub fn save_setting(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let Some(Held { setting, before }) = page.held.take() else {
+            return;
+        };
+        let new = word(&setting.of(&self.settings.now));
+        // One went there and back.
+        if new == before {
+            return;
+        }
+        if let Err(why) = Settings::set(&self.changes.profile, setting, &new) {
+            page.failed = Some(why);
+            let had_sidebar = self.settings.now.sidebar.show;
+            let _ = self.settings.now.change(setting, &before);
+            self.looks_new(had_sidebar);
+        }
+    }
+
+    /// What the window has and the file not yet. A file that comes now must not take it back.
+    pub fn held_setting(&self) -> Option<(&'static Setting, String)> {
+        let setting = self.page.as_ref()?.held.as_ref()?.setting;
+        Some((setting, word(&setting.of(&self.settings.now))))
+    }
+
+    /// A change that is whole at once, such as a choice in a list.
+    pub fn set_setting(&mut self, setting: &'static Setting, new: &str) {
+        if let Takes::Theme = setting.takes {
+            let folder = self.changes.profile.themes().unwrap_or_default();
+            if let Ok(colours) = theme::read(&folder, new).0 {
+                self.set_theme(new.to_owned(), colours);
+            }
+            return;
+        }
+        self.try_setting(setting, new);
+        self.save_setting();
+    }
+
+    /// Gives the keys to this row.
+    fn go_to_row(&mut self, at: usize) {
+        if let Some(page) = &mut self.page {
+            page.at = at;
+        }
+    }
+
+    /// One step of the row with the keys.
+    fn turn(&mut self, by: isize) {
+        let Some(setting) = self.page.as_ref().map(Page::setting) else {
+            return;
+        };
+        let now = word(&setting.of(&self.settings.now));
+        if let Some(new) = stepped(&setting.takes, &now, by) {
+            self.try_setting(setting, &new);
+        }
+    }
+
+    /// Enter on the row with the keys: what a click on its control does.
+    fn take_row(&mut self, tx: &mut Tx) {
+        let Some(setting) = self.page.as_ref().map(Page::setting) else {
+            return;
+        };
+        let now = word(&setting.of(&self.settings.now));
+        match setting.takes {
+            Takes::Number(..) => {}
+            Takes::Switch => self.turn(if now == "true" { -1 } else { 1 }),
+            // After the last word comes the first.
+            Takes::One(words) => match words.last() == Some(&&now[..]) {
+                true => self.try_setting(setting, words[0]),
+                false => self.turn(1),
+            },
+            Takes::Fonts => self.find_font(setting, tx),
+            Takes::Theme => self.find_theme(tx),
+        }
+    }
+
+    /// A key while the page shows. `does`: what it does in a list.
+    pub fn page_hears(&mut self, did: &Did, does: Option<InList>, tx: &mut Tx) {
+        let is_held = tx.key_repeat();
+        let Some(page) = &self.page else { return };
+        if let Some(by) = does.and_then(InList::steps) {
+            let at = step(page.at, by, look::ALL.len() - 1);
+            self.go_to_row(at);
+            return tx.scroll_into_view(key_of(&look::ALL[at]));
+        }
+        match (did, does) {
+            (_, Some(InList::Close)) if !is_held => self.close_page(tx),
+            (_, Some(InList::Take | InList::TakeBeside)) if !is_held => self.take_row(tx),
+            (Did::Key(key), None) => match &key.to_string()[..] {
+                "left" => self.turn(-1),
+                "right" => self.turn(1),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Why the last change is not in the file, or what is wrong with that.
+    fn wrong_setting<'a>(&'a self, page: &'a Page) -> Option<&'a str> {
+        page.failed.as_deref().or(self.settings.fault())
+    }
+
+    /// Opens the settings file, at the line with the fault.
+    fn open_file(&mut self, tx: &mut Tx) {
+        let why = self.page.as_ref().and_then(|page| self.wrong_setting(page));
+        let line = why.and_then(line_of);
+        self.edit_own(self.paths.settings.clone(), line, tx);
+    }
+
+    /// `at`: its place. `buttons`: as for [`bar`].
+    pub fn page_view(&self, page: &Page, at: Rect, buttons: (f32, f32), shows: &Shows) -> El {
+        let theme = shows.theme;
+        let close = cross(format!("Close {NAME}"), true, theme);
+        let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
+        let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
+        let bar = bar(buttons, theme)
+            .child(sidebar::sign_of_page(theme.ink))
+            .child(title.ml(8.0))
+            .child(spacer())
+            .child(close);
+        let room = at.w - 2.0 * PAD - GROUP;
+        // The rows get most of it, and the card what is left. Without enough for both, the card goes.
+        let beside = room - PAD;
+        let rows = (beside * 0.58).clamp(ROWS.0, ROWS.1);
+        let card = (beside - rows >= CARD.0).then(|| (beside - rows).min(CARD.1));
+        let rows = if card.is_some() {
+            rows
+        } else {
+            room.min(ROWS.1)
+        };
+        let height = at.h - TITLE;
+        let (list, needs) = self.rows(page, GROUP + rows, theme);
+        let list = list.w(GROUP + rows + 2.0 * PAD).h_full().px(PAD);
+        // With an area that scrolls, Rune draws the whole window again for each key.
+        let list = match needs > height {
+            true => list.scroll(ScrollSpec::default()),
+            false => list,
+        };
+        let card = card.map(|width| {
+            let card = page.card(width.floor(), height - 2.0 * PAD, shows);
+            card.absolute(GROUP + rows + 2.0 * PAD, PAD)
+        });
+        let body = el().w_full().h(height).clip_x().clip_y();
+        let page = col().w_full().h_full().label(NAME).child(bar);
+        page.child(body.child(list.key("settings")).children(card))
+    }
+
+    /// All rows with their groups, and how high that is.
+    fn rows(&self, page: &Page, width: f32, theme: &Theme) -> (El, f32) {
+        let mut needs = 2.0 * FILE;
+        let mut groups = Vec::new();
+        let all: Vec<_> = look::ALL.iter().enumerate().collect();
+        for group in all.chunk_by(|(_, a), (_, b)| a.group == b.group) {
+            let name = row().w(GROUP).h(ROW).items_center();
+            let name = name.child(
+                text(format!("{:?}", group[0].1.group))
+                    .font(theme.font)
+                    .color(rgb(theme.quiet)),
+            );
+            let rows = group.iter().map(|(at, setting)| {
+                let (row, height) = self.row(page, *at, setting, theme);
+                needs += height;
+                row
+            });
+            let rows = col().w(width - GROUP).children(rows);
+            needs += 2.0 * ABOUT + LINE;
+            groups.push(
+                row()
+                    .w(width)
+                    .py(ABOUT)
+                    .pt(ABOUT + LINE)
+                    .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
+                    .child(name)
+                    .child(rows),
+            );
+        }
+        let (says, is_wrong) = match self.wrong_setting(page) {
+            Some(why) => (why.to_owned(), true),
+            None => ("Each change is saved in settings.toml".to_owned(), false),
+        };
+        let top = file("settings-file", says, is_wrong, theme);
+        let end = file(
+            "keys-file",
+            "The keys are in keys.toml".to_owned(),
+            false,
+            theme,
+        );
+        // Nothing can change before the file is right.
+        let dim = if self.settings.fault().is_some() {
+            0.5
+        } else {
+            1.0
+        };
+        let groups = col().children(groups).opacity(dim);
+        let list = col()
+            .child(top.on_press(|s: &mut Window, tx: &mut Tx| s.open_file(tx)))
+            .child(groups)
+            .child(end.on_press(|s: &mut Window, tx: &mut Tx| {
+                s.does(Did::Chose(Choice::Act(Action::Keys)), tx)
+            }));
+        (list, needs)
+    }
+
+    fn row(&self, page: &Page, at: usize, setting: &'static Setting, theme: &Theme) -> (El, f32) {
+        let now = word(&setting.of(&self.settings.now));
+        let is_missing = matches!(setting.takes, Takes::Fonts) && !is_installed(&now);
+        let under = match is_missing {
+            true => Some("Not installed here"),
+            false => setting.from,
+        };
+        let height = if under.is_some() { HIGH_ROW } else { ROW };
+        let is_at = page.at == at;
+        let line = row()
+            .key(key_of(setting))
+            .role("group")
+            .label(format!("{}, {}", setting.title, said(&now)))
+            .w_full()
+            .h(height)
+            .px(INSIDE)
+            .gap(INSIDE)
+            .items_center()
+            .on_background_press(move |s: &mut Window, _: &mut Tx| s.go_to_row(at));
+        let line = match is_at {
+            true => line.fill(rgb(theme.selected)),
+            false => line,
+        };
+        let title = text(setting.title).font(theme.font).color(rgb(theme.ink));
+        let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
+        let name = col()
+            .help(setting.says)
+            .child(title.nowrap())
+            .children(under.map(|under| quiet(under.to_owned()).nowrap()));
+        let usual = usual(setting);
+        let reset = (now != usual).then(|| {
+            let says = match (&setting.takes, &usual[..]) {
+                (Takes::Switch, "true") => "on",
+                (Takes::Switch, _) => "off",
+                (_, usual) => usual,
+            };
+            let says = quiet(format!("Reset to {says}")).group_color(rgb(theme.ink));
+            let reset = row().key("reset").hover_group().focusable(false).shrink();
+            reset
+                .child(says.shrink().truncate())
+                .on_press(move |s: &mut Window, _: &mut Tx| {
+                    s.go_to_row(at);
+                    s.set_setting(setting, &usual);
+                })
+        });
+        let line = line
+            .child(name)
+            .child(spacer())
+            .children(reset)
+            .child(control(at, setting, &now, theme));
+        (line, height)
+    }
+}
+
+fn key_of(setting: &Setting) -> String {
+    format!("setting-{}", setting.name)
+}
+
+/// A line about a file, and a click opens it.
+fn file(key: &'static str, says: String, is_wrong: bool, theme: &Theme) -> El {
+    let dot = is_wrong.then(|| {
+        let dot = el().size(DOT, DOT).radius(DOT / 2.0);
+        dot.fill(rgb(theme.failed))
+    });
+    let color = if is_wrong { theme.ink } else { theme.quiet };
+    let line = text(says.clone()).font(theme.font).color(rgb(color));
+    let line = line.group_color(rgb(theme.ink)).min_w(0.0).truncate();
+    row()
+        .key(key)
+        .label(says.clone())
+        .help(if is_wrong {
+            says
+        } else {
+            "Opens the file".to_owned()
+        })
+        .h(FILE)
+        .pl(GROUP + INSIDE)
+        .gap(8.0)
+        .items_center()
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .focusable(false)
+        .children(dot)
+        .child(line)
+}
+
+/// What stands at the right end of a row.
+fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El {
+    let line = rgb(theme.line);
+    // It has a ground of its own, so that what is chosen in it shows on the band too.
+    let frame = row().h(CONTROL).padding(LINE).fill(rgb(theme.surface));
+    let frame = frame.border(LINE, line);
+    let part = || {
+        let part = row().h_full().center().focusable(false);
+        part.hover_fill(rgb(theme.selected).alpha(0.5))
+    };
+    let between = || el().w(LINE).h_full().fill(line);
+    let font = theme.font.features("'tnum' 1");
+    match &setting.takes {
+        Takes::Number(..) => {
+            let button = |sign: &'static Icon, by: isize, says: &str| {
+                let is_last = stepped(&setting.takes, now, by).as_deref() == Some(now);
+                let color = if is_last { theme.line } else { theme.ink };
+                part()
+                    .key(says)
+                    .role("button")
+                    .label(format!("{}, {says}", setting.title))
+                    .w(CONTROL)
+                    .child(icon(sign, 12.0).color(rgb(color)))
+                    .on_drag(move |s: &mut Window, drag, tx| match drag.phase {
+                        Phase::Down => {
+                            s.go_to_row(at);
+                            s.turn(by);
+                            tx.drag_repeat_after(WAITS);
+                        }
+                        Phase::Move if tx.drag_repeat() => {
+                            s.turn(by);
+                            tx.drag_repeat_after(AGAIN);
+                        }
+                        Phase::Move => {}
+                        Phase::Up => s.save_setting(),
+                    })
+            };
+            let number = text(now.to_owned()).font(font).color(rgb(theme.ink));
+            let number = row().w(56.0).h_full().center().child(number);
+            frame
+                .child(button(&MINUS, -1, "less"))
+                .child(between())
+                .child(number)
+                .child(between())
+                .child(button(&PLUS, 1, "more"))
+        }
+        Takes::One(words) => {
+            let parts = words.iter().enumerate().flat_map(|(nth, word)| {
+                let is_chosen = *word == now;
+                let color = if is_chosen { theme.ink } else { theme.quiet };
+                let says = text(said(word)).font(theme.font).color(rgb(color));
+                let part = part()
+                    .key(*word)
+                    .label(said(word))
+                    .role("radio")
+                    .px(10.0)
+                    .hover_group()
+                    .child(says.group_color(rgb(theme.ink)).nowrap())
+                    .on_press(move |s: &mut Window| {
+                        s.go_to_row(at);
+                        s.set_setting(setting, word);
+                    });
+                let part = match is_chosen {
+                    true => part
+                        .fill(rgb(theme.selected))
+                        .hover_fill(rgb(theme.selected)),
+                    false => part,
+                };
+                [(nth > 0).then(between), Some(part)].into_iter().flatten()
+            });
+            frame.children(parts)
+        }
+        Takes::Switch => {
+            let is_on = now == "true";
+            let knob = el().size(14.0, 14.0);
+            let (track, knob) = match is_on {
+                true => (theme.active, knob.fill(rgb(theme.surface))),
+                false => (theme.surface, knob.fill(rgb(theme.quiet))),
+            };
+            let edge = if is_on { theme.active } else { theme.quiet };
+            let track = row()
+                .size(36.0, 20.0)
+                .px(2.0)
+                .items_center()
+                .fill(rgb(track))
+                .border(LINE, rgb(edge));
+            let track = if is_on { track.child(spacer()) } else { track };
+            el().key("switch")
+                .role("switch")
+                .label(setting.title)
+                .h(CONTROL)
+                .center()
+                .focusable(false)
+                .on_press(move |s: &mut Window| {
+                    s.go_to_row(at);
+                    s.set_setting(setting, &(!is_on).to_string());
+                })
+                .child(track.child(knob))
+        }
+        Takes::Fonts | Takes::Theme => {
+            let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));
+            let list = part()
+                .key("list")
+                .label(format!("{}, choose another one", setting.title))
+                .pl(10.0)
+                .pr(6.0)
+                .gap(6.0)
+                .max_w(LONGEST)
+                .child(name.min_w(0.0).truncate())
+                .child(icon(&sidebar::OPEN, 14.0).color(rgb(theme.quiet)))
+                .on_press(move |s: &mut Window, tx: &mut Tx| {
+                    s.go_to_row(at);
+                    s.take_row(tx);
+                });
+            frame.child(list)
+        }
+    }
+}
+
+impl Page {
+    /// The editor above the terminal. A row more or less does not matter: what has no room is cut.
+    fn card(&self, width: f32, room: f32, shows: &Shows) -> El {
+        let theme = shows.theme;
+        let editor = Shows {
+            cell: cell(theme.text),
+            has_keys: true,
+            composed: "",
+            ..*shows
+        };
+        let terminal = Shows {
+            has_keys: false,
+            composed: "",
+            ..*shows
+        };
+        let height = |rows: f32, cell: (f32, f32)| (rows * cell.1 + 22.0).min(room * rows / 16.0);
+        let part = |rows, cell| {
+            let part = el().w_full().h(height(rows, cell).floor());
+            part.clip_x().clip_y().a11y_hidden()
+        };
+        let above = part(LINES.0, editor.cell).child(self.editor.view(&editor).0);
+        let below = part(LINES.1, terminal.cell);
+        let below = below.children(self.terminal.as_ref().map(|t| t.view(&terminal)));
+        col()
+            .key("card")
+            .w(width)
+            // Else the band of a line would cover the frame.
+            .padding(LINE)
+            .border(LINE, rgb(theme.line))
+            .child(above)
+            .child(el().w_full().h(LINE).fill(rgb(theme.line)))
+            .child(below)
+    }
+}
+
+/// What a terminal of the card shows. Like the code, it is made up.
+const SAID: &str = "\x1b[32m~/shop\x1b[0m $ cargo test\r\n\
+    \x1b[32m   Compiling\x1b[0m shop\r\n\
+    running 3 tests\r\n\
+    price \x1b[32mok\x1b[0m\r\n\
+    stock \x1b[32mok\x1b[0m\r\n\
+    order \x1b[31mfailed\x1b[0m\r\n\
+    \x1b[32m~/shop\x1b[0m $ ";
+
+/// A few lines of code, as Neovim would send them. The cursor is in the fourth one.
+fn code() -> Screen {
+    const GROUPS: [&str; 10] = [
+        "Normal",
+        "LineNr",
+        "CursorLineNr",
+        "CursorLine",
+        "@comment",
+        "@keyword",
+        "@function",
+        "@type",
+        "@string",
+        "@number",
+    ];
+    const LINES: [&[(&str, &str)]; 9] = [
+        &[("@comment", "// With the tax.")],
+        &[
+            ("@keyword", "fn "),
+            ("@function", "price"),
+            ("Normal", "("),
+            ("Normal", "sum: "),
+            ("@type", "u32"),
+            ("Normal", ") {"),
+        ],
+        &[
+            ("@keyword", "    let "),
+            ("Normal", "tax = "),
+            ("@number", "19"),
+            ("Normal", ";"),
+        ],
+        &[
+            ("@keyword", "    if "),
+            ("Normal", "sum == "),
+            ("@number", "0"),
+            ("Normal", " {"),
+        ],
+        &[
+            ("@keyword", "        return "),
+            ("@string", "\"free\""),
+            ("Normal", ";"),
+        ],
+        &[("Normal", "    }")],
+        &[("@function", "    show"), ("Normal", "(sum + tax)")],
+        &[("Normal", "}")],
+        &[],
+    ];
+    const THIS: usize = 3;
+    let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
+    let id = |name: &str| GROUPS.iter().position(|group| *group == name).unwrap_or(0) as u64;
+    let mut events = vec![
+        event("grid_resize", vec![1.into(), 80.into(), 9.into()]),
+        event("grid_resize", vec![2.into(), 80.into(), 9.into()]),
+        event("win_pos", vec![2.into(), 7.into()]),
+        event(
+            "win_viewport",
+            [2, 7, 0, 9, THIS as u64, 7, 8, 0].map(Value::from).to_vec(),
+        ),
+        event("kea_pane", vec![2.into(), true.into(), false.into()]),
+    ];
+    // One look has the band of the line below its colour.
+    for (at, group) in GROUPS.iter().enumerate() {
+        for band in [0, 100] {
+            let item = |name: &str| {
+                let item = [("kind", "ui"), ("ui_name", name), ("hi_name", name)];
+                Value::Map(item.map(|(key, value)| (key.into(), value.into())).to_vec())
+            };
+            let below = (band > 0).then(|| item("CursorLine"));
+            let items = below.into_iter().chain([item(group)]).collect();
+            let none = Value::Map(Vec::new());
+            let look = vec![
+                (at as u64 + band).into(),
+                none.clone(),
+                none,
+                Value::Array(items),
+            ];
+            events.push(event("hl_attr_define", look));
+        }
+    }
+    for (at, line) in LINES.iter().enumerate() {
+        let is_this = at == THIS;
+        let cell = |text: &str, id: u64, count: u64| {
+            Value::Array(vec![text.into(), id.into(), count.into()])
+        };
+        let number = if is_this { "CursorLineNr" } else { "LineNr" };
+        let mut cells: Vec<_> = format!(" {} ", at + 1)
+            .chars()
+            .map(|c| cell(&c.to_string(), id(number), 1))
+            .collect();
+        for (group, words) in *line {
+            let id = id(group) + if is_this { 100 } else { 0 };
+            cells.extend(words.chars().map(|c| cell(&c.to_string(), id, 1)));
+        }
+        let rest = 80 - cells.len() as u64;
+        cells.push(cell(" ", if is_this { id("CursorLine") } else { 0 }, rest));
+        let row = vec![
+            2.into(),
+            (at as u64).into(),
+            0.into(),
+            cells.into(),
+            false.into(),
+        ];
+        events.push(event("grid_line", row));
+    }
+    events.push(event(
+        "grid_cursor_goto",
+        vec![2.into(), (THIS as u64).into(), 7.into()],
+    ));
+    let mut screen = Screen::default();
+    screen.redraw(&events);
+    screen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_goes_to_the_next_whole_one_and_ends_at_the_ends() {
+        let step = |name: &str, now: &str, by| {
+            stepped(&Setting::named(name).unwrap().takes, now, by).unwrap()
+        };
+        for (name, now, less, more) in [
+            ("font.size", "14", "13", "15"),
+            ("font.size", "72", "71", "72"),
+            ("font.size", "6.5", "6", "7"),
+            ("line_height", "1.618", "1.6", "1.65"),
+            ("line_height", "1.15", "1.1", "1.2"),
+            ("scroll.sensitivity", "0.3", "0.2", "0.4"),
+            ("cursor.style", "solid", "solid", "outline"),
+            ("cursor.blink", "true", "false", "true"),
+        ] {
+            assert_eq!(step(name, now, -1), less, "{name} {now}");
+            assert_eq!(step(name, now, 1), more, "{name} {now}");
+        }
+    }
+
+    #[test]
+    fn a_message_about_the_file_has_the_line_to_open() {
+        assert_eq!(
+            line_of("settings.toml, line 12: font.size must be a number"),
+            Some(12)
+        );
+        assert_eq!(
+            line_of("cannot write /me/settings.toml: it is a link"),
+            None
+        );
+    }
+}

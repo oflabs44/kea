@@ -20,6 +20,7 @@ use crate::footer::short;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::{Server, Work};
 use crate::machine::{At, HERE, Machine, On, works};
+use crate::page;
 use crate::panel::Lists;
 use crate::theme::Theme;
 use crate::window::Window;
@@ -37,7 +38,7 @@ static FOLDED: Icon = Icon::svg(
     "folded",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m6 4 4 4-4 4"/></svg>"#,
 );
-static OPEN: Icon = Icon::svg(
+pub static OPEN: Icon = Icon::svg(
     "open",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m12 6-4 4-4-4"/></svg>"#,
 );
@@ -392,6 +393,8 @@ pub fn sections<'a>(
 /// What it draws, apart from the theme.
 pub struct Sidebar<'a> {
     pub sections: Vec<Section<'a>>,
+    /// Whether the window shows the page with the settings. `None`: it is not open.
+    pub page: Option<bool>,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
     /// The room that it has.
@@ -428,6 +431,7 @@ impl Sidebar<'_> {
         let TextStyle { size, family, .. } = theme.font;
         let version = (
             sections,
+            self.page,
             (size.to_bits(), family),
             &theme.colours,
             self.has_top,
@@ -479,7 +483,8 @@ impl Sidebar<'_> {
             true => rest,
             false => rest.scroll(ScrollSpec::default()),
         };
-        let rest = rest.children(sections).child(el().h(END));
+        let page = self.page.map(|is_shown| page_row(is_shown, theme));
+        let rest = rest.children(sections).children(page).child(el().h(END));
         col()
             .w(WIDTH)
             .h_full()
@@ -509,7 +514,8 @@ impl Sidebar<'_> {
             });
             ABOVE + machine + rows.sum::<f32>() + BELOW
         });
-        TITLE + sections.sum::<f32>() <= self.height
+        let page = self.page.map_or(0.0, |_| ABOVE + Is::TAB + BELOW);
+        TITLE + sections.sum::<f32>() + page <= self.height
     }
 }
 
@@ -581,11 +587,42 @@ impl Section<'_> {
     }
 }
 
+/// The page belongs to the window, so it is in no project.
+fn page_row(is_shown: bool, theme: &Theme) -> El {
+    let line = row()
+        .key("page")
+        .label(page::NAME)
+        .w_full()
+        .h(Is::TAB)
+        .pl(TAB)
+        .gap(GAP)
+        .items_center()
+        .hover_group()
+        .press_on_down()
+        .on_press(|s: &mut Window, tx: &mut Tx| s.go_to_page(tx));
+    let (line, font, color) = match is_shown {
+        true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
+        false => (line, theme.font, theme.quiet),
+    };
+    let name = named(page::NAME, font, theme.ink);
+    let line = line.child(sign_of_page(color)).child(name);
+    let part = col().w_full().pt(ABOVE).pb(BELOW).child(line);
+    part.border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
+}
+
+/// As wide as the sign of a tab.
+pub fn sign_of_page(color: Rgb) -> El {
+    let sign = icon(&page::SIGN, 16.0).color(rgb(color));
+    el().size(SIGN, SIGN).center().child(sign)
+}
+
 impl Is {
+    const TAB: f32 = 30.0;
+
     fn height(self) -> f32 {
         match self {
             Is::Open(_) | Is::Folded(_) => 28.0,
-            Is::Tab(_) | Is::Hidden(_) => 30.0,
+            Is::Tab(_) | Is::Hidden(_) => Is::TAB,
         }
     }
 }

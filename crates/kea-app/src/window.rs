@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use kea_client::look::Setting;
+use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
@@ -45,6 +45,7 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
+use crate::page::Page;
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
 use crate::running::{Running, What};
@@ -103,10 +104,12 @@ pub struct Window {
     pub shortcuts: Kept<Keys>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
-    settings: Kept<Settings>,
+    pub settings: Kept<Settings>,
     colours: Kept<Colours>,
-    changes: Changes,
-    paths: Paths,
+    pub changes: Changes,
+    pub paths: Paths,
+    /// The tab with the settings, while it is open. It stays when the person goes to another tab.
+    pub page: Option<Page>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     pub hears: Hears,
@@ -138,9 +141,9 @@ pub struct Window {
 }
 
 /// The files of the person, each time that one changed.
-struct Changes {
+pub struct Changes {
     /// Whose files they are.
-    profile: Profile,
+    pub profile: Profile,
     wake: Wake,
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
@@ -150,14 +153,14 @@ struct Changes {
 }
 
 /// Where these files are, on the machine of the window.
-struct Paths {
-    keys: PathBuf,
-    settings: PathBuf,
+pub struct Paths {
+    pub keys: PathBuf,
+    pub settings: PathBuf,
 }
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
 /// `With` and `First` become `Tab` when there is such a tab. When it goes, `Tab` becomes the one that takes
-/// its place in the project, or `First`.
+/// its place in the project, or `First`. `Settings` stays until the person goes elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shown {
     /// The one that has this pane.
@@ -167,6 +170,21 @@ enum Shown {
     /// The first one of this machine, whose last tab went. Never one of another machine by itself.
     FirstOf(At),
     Tab(On<TabId>),
+    /// The page with the settings, which no server knows.
+    Settings(Before),
+}
+
+/// Where the person was before the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Before {
+    machine: At,
+    tab: Option<TabId>,
+}
+
+impl Before {
+    fn tab(self) -> Option<On<TabId>> {
+        self.tab.map(|tab| self.machine.on(tab))
+    }
 }
 
 impl Shown {
@@ -176,6 +194,7 @@ impl Shown {
             Shown::First => HERE,
             Shown::FirstOf(at) => at,
             Shown::Tab(tab) => tab.machine,
+            Shown::Settings(before) => before.machine,
         }
     }
 
@@ -188,6 +207,7 @@ impl Shown {
             Shown::With(pane) => tabs.find(|tab| has(&tab.layout, pane.id)),
             Shown::First => return first(machines).map_or(self, Shown::Tab),
             Shown::FirstOf(_) => tabs.next(),
+            Shown::Settings(_) => return self,
             Shown::Tab(shown) => {
                 // While its machine is away, the tab stays as it was.
                 let Some(now) = now else { return self };
@@ -378,6 +398,8 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
             s.is_in_front = has;
+            // The key can go up in another window.
+            s.save_setting();
             // Somebody can type in another window meanwhile.
             s.entered = None;
             s.enter();
@@ -487,7 +509,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     s.answer(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
-    let blinks = may_blink && s.focused().is_some_and(Running::blinks);
+    let is_page = matches!(s.shown, Shown::Settings(_));
+    let blinks = may_blink && (is_page || s.focused().is_some_and(Running::blinks));
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
@@ -628,6 +651,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
             sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
+            page: (s.page.is_some()).then_some(matches!(s.shown, Shown::Settings(_))),
             has_top: buttons.height > 0.0,
             height: area.h,
             shimmer,
@@ -673,6 +697,11 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .fill(rgb(theme.surface))
         .on_layout_tx(fit)
+        // A setting that a held key changes is written when the key is up.
+        .on_key_up(|s: &mut Window, _, _| {
+            s.save_setting();
+            false
+        })
         .children(sidebar)
         .children((footer.h > 0.0).then(|| at(footer).child(s.footer().w_full().h_full())));
     // What the window's own buttons take of a title here.
@@ -695,6 +724,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .size(beside_buttons(buttons.leading), TITLE)
             .window_drag()
     });
+    if let (Shown::Settings(_), Some(page)) = (s.shown, &s.page) {
+        let page = s.page_view(page, area, taken(&area), &shows);
+        return window
+            .child(at(area).child(page))
+            .children(handle)
+            .children(over);
+    }
     let Some(layout) = s.layout() else {
         if let Some(machine) = s.has_nothing() {
             let several = s.machines.len() > 1;
@@ -852,6 +888,7 @@ impl Window {
             wrong_key: None,
             changes,
             paths,
+            page: None,
             failed: mpsc::channel(),
             machines,
             others,
@@ -979,7 +1016,7 @@ impl Window {
             Shown::With(pane) => format!("There is no pane {}.", pane.id.0),
             // The window has a row for it.
             _ if self.has_nothing().is_some() => return None,
-            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) => {
+            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) | Shown::Settings(_) => {
                 match &self.shortcuts.now.ways(Action::NewTab)[..] {
                     "" => "There is no tab. Open one with 'kea tab new <project>'.".to_owned(),
                     keys => format!("There is no tab. Open one with {keys}."),
@@ -990,7 +1027,8 @@ impl Window {
 
     /// The machine that shows, when it has no project yet. Enter opens a folder there.
     fn has_nothing(&self) -> Option<At> {
-        let is_waiting = matches!(self.shown, Shown::With(_)) || self.order.says().is_some();
+        let is_elsewhere = matches!(self.shown, Shown::With(_) | Shown::Settings(_));
+        let is_waiting = is_elsewhere || self.order.says().is_some();
         let work = self.server().now().filter(|_| !is_waiting)?;
         work.projects.is_empty().then(|| self.shown.machine())
     }
@@ -1036,7 +1074,20 @@ impl Window {
     /// The person changed the settings file.
     fn take_settings(&mut self, read: Result<Settings, String>) {
         let had_sidebar = self.settings.now.sidebar.show;
+        let held = self.held_setting();
         self.settings.take(read);
+        if let Some((setting, word)) = held {
+            let _ = self.settings.now.change(setting, &word);
+        }
+        if let Some(page) = &mut self.page {
+            // What stood in the way of the last change can be gone.
+            page.failed = None;
+        }
+        self.looks_new(had_sidebar);
+    }
+
+    /// After a change of the settings, here or in the file.
+    pub fn looks_new(&mut self, had_sidebar: bool) {
         let settings = &self.settings.now;
         // Else a sidebar that the person took away would come back with another change.
         if settings.sidebar.show != had_sidebar {
@@ -1065,10 +1116,37 @@ impl Window {
         for running in &mut self.running {
             running.renew(&self.theme);
         }
+        if let Some(page) = &mut self.page {
+            page.renew(&self.theme);
+        }
+    }
+
+    /// Goes to the page, from the tab that shows now.
+    pub fn show_page(&mut self, now: f64) {
+        if !matches!(self.shown, Shown::Settings(_)) {
+            let (machine, tab) = (self.shown.machine(), self.at().map(|tab| tab.id));
+            self.stop();
+            self.show(Shown::Settings(Before { machine, tab }), now);
+            self.keep_empty(now);
+        }
+    }
+
+    /// Goes back to the tab from before the page, or to the first one of its machine.
+    pub fn leave_page(&mut self, tx: &mut Tx) {
+        let Shown::Settings(before) = self.shown else {
+            return;
+        };
+        let now = tx.clock();
+        let first = Shown::FirstOf(before.machine);
+        let shown = before.tab().map_or(first, Shown::Tab);
+        // The tab can be gone since then.
+        self.show(shown.next(None, &self.machines), now);
+        self.keep_empty(now);
+        self.went(now);
     }
 
     /// Opens the panel with the themes. One that is wrong is not among them.
-    fn find_theme(&mut self, tx: &mut Tx) {
+    pub fn find_theme(&mut self, tx: &mut Tx) {
         let folder = self.changes.profile.themes().unwrap_or_default();
         let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
         let all = theme::names(&folder).into_iter().filter_map(colours);
@@ -1079,8 +1157,16 @@ impl Window {
         self.panel().inspect(|panel| panel.reveal(tx));
     }
 
+    /// Opens the panel with the fonts, for this setting.
+    pub fn find_font(&mut self, setting: &'static Setting, tx: &mut Tx) {
+        self.composed.clear();
+        let now = word(&setting.of(&self.settings.now));
+        self.hears = Hears::Panel(Box::new(Panel::fonts(setting, &now)));
+        self.panel().inspect(|panel| panel.reveal(tx));
+    }
+
     /// The person chose this theme. The other windows read it from the file.
-    fn set_theme(&mut self, name: String, colours: Colours) {
+    pub fn set_theme(&mut self, name: String, colours: Colours) {
         let setting = Setting::named("theme").expect("it is in the list of the settings");
         self.colours.take(
             Settings::set(&self.changes.profile, setting, &name).map(|()| {
@@ -1307,7 +1393,7 @@ impl Window {
 
     /// All that a person types or chooses comes here. It happens now, or in its order when the keys
     /// wait for another pane.
-    fn does(&mut self, did: Did, tx: &mut Tx) {
+    pub fn does(&mut self, did: Did, tx: &mut Tx) {
         // The panel is of the window, and the next keys are for its field.
         if let Did::Chose(Choice::Act(
             action @ (Action::Find
@@ -1325,6 +1411,12 @@ impl Window {
         }
         let did = match did {
             Did::Chose(Choice::Theme(name, colours)) => return self.set_theme(name, *colours),
+            Did::Chose(Choice::Font(name, font)) => {
+                if let Some(setting) = Setting::named(name) {
+                    self.set_setting(setting, &font);
+                }
+                return;
+            }
             did => did,
         };
         let is_early = self.order.awaits_empty();
@@ -1357,6 +1449,13 @@ impl Window {
                 }
             }
         }
+        if matches!(self.shown, Shown::Settings(_)) && !matches!(did, Did::Chose(_)) {
+            let does = match &did {
+                Did::Key(key) => self.shortcuts.now.in_list(key),
+                Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+            };
+            return self.page_hears(&did, does, tx);
+        }
         if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
             return self.open_folder(machine, tx);
         }
@@ -1371,8 +1470,8 @@ impl Window {
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 // It changes only the panel.
                 Choice::Into(_) => {}
-                // It waits for nothing, so it is done above.
-                Choice::Theme(..) => {}
+                // They wait for nothing, so they are done above.
+                Choice::Theme(..) | Choice::Font(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
@@ -1502,6 +1601,7 @@ impl Window {
 
     fn show(&mut self, shown: Shown, now: f64) {
         if self.shown != shown {
+            self.save_setting();
             // All of this belongs to the tab before.
             self.composed.clear();
             self.moving = Moving::No;
@@ -1663,6 +1763,7 @@ impl Window {
         }
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
+            None if matches!(self.shown, Shown::Settings(_)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -1826,6 +1927,8 @@ impl Window {
     }
 
     fn edit(&mut self, edit: Edit, tx: &mut Tx) {
+        // The page has no pane for a file.
+        self.leave_page(tx);
         let Some(pane) = self.focus().filter(|pane| pane.machine == edit.machine) else {
             return;
         };
@@ -1843,12 +1946,13 @@ impl Window {
 
     /// Opens a file that this window reads, in the shown tab. Only this machine has it, so when the window shows
     /// another one, or no tab, it goes to the first tab here. Without any, the folder of the file becomes a project.
-    fn edit_own(&mut self, file: PathBuf, tx: &mut Tx) {
+    pub fn edit_own(&mut self, file: PathBuf, line: Option<u64>, tx: &mut Tx) {
+        self.leave_page(tx);
         let folder = file.parent().unwrap_or(&file).as_os_str().to_owned();
         let edit = Edit {
             machine: HERE,
             file: file.into_os_string().into(),
-            line: None,
+            line,
             column: None,
             is_split: false,
         };
@@ -2147,6 +2251,7 @@ impl Window {
                     self.went(tx.clock());
                 }
             }
+            Action::Close if matches!(self.shown, Shown::Settings(_)) => self.close_page(tx),
             Action::Close => {
                 if let Some(pane) = focus {
                     self.close(pane, tx);
@@ -2224,8 +2329,9 @@ impl Window {
                     self.folded.turn(project);
                 }
             }
-            Action::Settings => self.edit_own(self.paths.settings.clone(), tx),
-            Action::Keys => self.edit_own(self.paths.keys.clone(), tx),
+            Action::Settings => self.open_page(tx),
+            Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
+            Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
         }
     }
 
@@ -2233,7 +2339,10 @@ impl Window {
     /// machine that shows.
     fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
-        let shown = self.tab().map(|tab| tab.id);
+        let shown = match self.shown {
+            Shown::Settings(before) => before.tab,
+            _ => self.tab().map(|tab| tab.id),
+        };
         let mut projects = (self.server().last().into_iter()).flat_map(|work| &work.projects);
         let found = projects.find_map(|project| {
             let at = (project.tabs.iter()).position(|tab| Some(tab.id) == shown)?;
@@ -2247,6 +2356,10 @@ impl Window {
 
     /// Goes to a tab of the same project. After the last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
+        // The page is beside the tab from before.
+        if matches!(self.shown, Shown::Settings(_)) {
+            return self.leave_page(tx);
+        }
         let next = self.project().and_then(|(project, at)| {
             let count = project.id.tabs.len() as isize;
             let next = (at as isize + by).checked_rem_euclid(count)?;
@@ -3380,6 +3493,64 @@ pub mod tests {
         fake.refuses();
         fake.types("f");
         assert_eq!(fake.typed_into(), [3]);
+    }
+
+    #[test]
+    fn the_page_with_the_settings_is_a_tab_that_no_server_hears_of() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.window.verify_memos(rune::memo::MemoVerifyMode::STRICT);
+        let shown = fake.window.state.shown;
+        let act = |fake: &mut Fake, action| {
+            fake.window
+                .update(|s, tx| s.does(Did::Chose(Choice::Act(action)), tx));
+            fake.frame();
+        };
+        fake.called();
+        act(&mut fake, Action::Settings);
+        assert_eq!(fake.window.state.focus(), None);
+        // What one types there reaches no program.
+        fake.writes("ls");
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        assert!(fake.window.state.panel().is_some());
+        fake.window.state.close_panel();
+        // Another tab leaves it open, and it comes back as it was.
+        act(&mut fake, Action::NextTab);
+        assert_eq!(fake.window.state.shown, shown);
+        assert!(fake.window.state.page.is_some());
+        act(&mut fake, Action::Settings);
+        assert!(matches!(fake.window.state.shown, Shown::Settings(_)));
+        // The tab behind it goes meanwhile.
+        fake.has(vec![project(1000, "shop", vec![tab(101, &[2])])]);
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(fake.window.state.at(), Some(HERE.on(TabId(101))));
+        assert!(fake.window.state.page.is_none());
+        assert_eq!(fake.called(), []);
+    }
+
+    /// Nothing here is written: each held change goes back before its key is up.
+    #[test]
+    fn a_held_setting_shows_at_once_and_no_news_of_the_file_takes_it_back() {
+        use rune::Key::{Down, Left, Right};
+        let mut fake = Fake::new(1, pane(1));
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
+        fake.system_key(Right);
+        fake.system_key(Right);
+        let size = |fake: &Fake| fake.window.state.theme.mono.size;
+        assert_eq!(size(&fake), 16.0);
+        let read = |text: &str| Settings::read(text, &Profile::choose(None).unwrap());
+        fake.window.state.take_settings(read("line_height = 2"));
+        assert_eq!(size(&fake), 16.0);
+        assert_eq!(fake.window.state.settings.now.line_height, 2.0);
+        fake.system_key(Left);
+        fake.system_key(Left);
+        fake.window.state.save_setting();
+        assert!(fake.window.state.held_setting().is_none());
+        // A wrong file takes no change.
+        fake.window.state.take_settings(read("font.size = 5"));
+        fake.system_key(Right);
+        assert_eq!(size(&fake), 14.0);
     }
 
     #[test]
@@ -5178,7 +5349,7 @@ pub mod tests {
         };
         let mut fake = fake_shop();
         fake.called();
-        act(&mut fake, Action::Settings);
+        act(&mut fake, Action::SettingsFile);
         assert_eq!(fake.called(), [edits(1, settings)]);
 
         // From a pane of another machine, whose file would not count.
@@ -5193,7 +5364,7 @@ pub mod tests {
         // Without a project here, their folder becomes one.
         let mut fake = Fake::empty();
         fake.has(vec![]);
-        act(&mut fake, Action::Settings);
+        act(&mut fake, Action::SettingsFile);
         assert_eq!(fake.called(), opens("/me/.config/kea-dev"));
         fake.has_empty(vec![project(1, "kea-dev", vec![tab(10, &[7])])], &[7]);
         fake.did(json!({ "project": 1, "tab": 10 }));
