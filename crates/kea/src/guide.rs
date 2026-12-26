@@ -218,7 +218,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 17] = [
+const EXAMPLES: [Example; 18] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -272,6 +272,10 @@ const EXAMPLES: [Example; 17] = [
     plain(
         "Write to the agent in a pane. Its answer comes to you by itself. 'messages': what waits and what came",
         "send 7 'Is it up?'",
+    ),
+    plain(
+        "Give work to a new agent. 'task new' gives the 28, and 'task show 28' the report later. More: 'task --help'",
+        "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];

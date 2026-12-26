@@ -641,7 +641,7 @@ async fn once(
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
         false if let Some(value) = value => text = value,
-        false => show_result(&mut text, command, called.result),
+        false => show_result(&mut text, command, called.result, place.is_far()),
     }
     Ok(Done { text, code })
 }
@@ -812,11 +812,16 @@ fn read<'a>(
     };
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
         // The system limits the length of an argument, on Linux to 128 KiB.
-        if ["pane.send", "message.send"].contains(&&*command.name)
-            && let Parsed::Args(args) = &mut parsed
-            && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+        let long = match &*command.name {
+            "pane.send" | "message.send" => "text",
+            "task.new" | "task.wait" => "about",
+            "task.done" => "report",
+            _ => "",
+        };
+        if let Parsed::Args(args) = &mut parsed
+            && let Some(text) = args.get_mut(long).filter(|text| *text == "-")
         {
-            *text = json!(piped("text", 1 << 20)?);
+            *text = json!(piped(long, 1 << 20)?);
         }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed
@@ -920,7 +925,7 @@ fn list(commands: &[&Command]) -> String {
 }
 
 /// The types that have a form of their own, and everything else by its shape.
-fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
+fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>, is_far: bool) {
     if command.result.iter().any(|field| field.kind == Kind::Rows) {
         *text += &rows(command, &result);
         for field in &command.result {
@@ -963,6 +968,11 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
                 serde_json::from_value(value.clone()).ok().map(agents)
             }
+            (Kind::List(kind), Some(value)) if **kind == Kind::Task => {
+                (serde_json::from_value(value.clone()).ok()).map(crate::tasks::list)
+            }
+            (Kind::Task, Some(value)) => (serde_json::from_value(value.clone()).ok())
+                .map(|task| crate::tasks::whole(task, is_far)),
             (Kind::List(kind), Some(value))
                 if **kind == Kind::PickRow && command.name != "pick.question" =>
             {
@@ -1343,7 +1353,7 @@ pub fn status(status: ProgramStatus) -> String {
     text.to_owned()
 }
 
-fn ago(seconds: u64) -> String {
+pub fn ago(seconds: u64) -> String {
     let (count, unit) = match seconds {
         0..60 => (seconds, "s"),
         60..3600 => (seconds / 60, "m"),

@@ -13,7 +13,7 @@ use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Agent, Asked, Comment, Diagnosis, EditorView, Label, Message, PaneId, Places, Project,
-    ProjectId, TabId, Worker, WorkerId, with_worker,
+    ProjectId, TabId, Task, Worker, WorkerId, with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -159,6 +159,11 @@ pub trait Fields: Sized {
     fn write(self) -> Object;
 }
 
+/// `r#for` is the argument `for`, which Rust has as a word of its own.
+pub fn word(field: &str) -> &str {
+    field.trim_start_matches("r#")
+}
+
 /// Makes structs that are [`Fields`]. The comment on a field is its description.
 macro_rules! fields {
     ($($(#[derive($($Derive:ident),*)])? struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
@@ -167,18 +172,18 @@ macro_rules! fields {
 
         impl $crate::registry::Fields for $Name {
             fn describe() -> Vec<kea_protocol::client::Field> {
-                vec![$($crate::registry::describe::<$Type>(stringify!($field), $about)),*]
+                vec![$($crate::registry::describe::<$Type>($crate::registry::word(stringify!($field)), $about)),*]
             }
 
             #[allow(unused_mut, reason = "a struct can have no fields")]
             fn read(mut from: $crate::registry::Object) -> Result<Self, $crate::model::Refusal> {
-                let read = $Name { $($field: $crate::registry::take(&mut from, stringify!($field))?),* };
+                let read = $Name { $($field: $crate::registry::take(&mut from, $crate::registry::word(stringify!($field)))?),* };
                 $crate::registry::nothing_left(&from, &Self::describe())?;
                 Ok(read)
             }
 
             fn write(self) -> $crate::registry::Object {
-                [$((stringify!($field).to_owned(), $crate::registry::Argument::write(self.$field))),*]
+                [$(($crate::registry::word(stringify!($field)).to_owned(), $crate::registry::Argument::write(self.$field))),*]
                     .into_iter()
                     // An optional field that is not there, as in the state.
                     .filter(|(_, value): &(String, serde_json::Value)| !value.is_null())
@@ -540,6 +545,8 @@ arguments! {
     Vec<Plugin> => Kind::List(Box::new(Kind::Plugin)),
     Vec<Comment> => Kind::List(Box::new(Kind::Comment)),
     Vec<Message> => Kind::List(Box::new(Kind::Message)),
+    Task => Kind::Task,
+    Vec<Task> => Kind::List(Box::new(Kind::Task)),
     Exit => Kind::Exit,
     EditorView => Kind::EditorView,
     Asked => Kind::Asked,

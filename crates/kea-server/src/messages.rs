@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Message, MessageState, PaneId};
+use kea_protocol::state::{Message, MessageState, PaneId, Task};
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -20,13 +20,15 @@ use crate::core::{Core, Phase};
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
-use crate::{file, sys};
+use crate::{file, sys, tasks};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
+/// It goes up with each new state of a task or a message: an older Kea puts the whole file aside for one that it does
+/// not know.
 const VERSION: u32 = 1;
 /// In bytes.
-const LONGEST: usize = 16 << 10;
+pub const LONGEST: usize = 16 << 10;
 /// So many can wait for one pane.
 const MOST_WAITING: usize = 32;
 /// So many are kept that wait no more.
@@ -57,8 +59,9 @@ pub struct Caller {
 
 impl Caller {
     /// The process, its parent, and so on. A number that the system gave away again ends it: a parent is never younger
-    /// than its child, and the caller not younger than its connection.
-    fn chain() -> Vec<u32> {
+    /// than its child, and the caller not younger than its connection. The leader of its session is the last one: it
+    /// tells the pane of a command in the background whose shell has ended.
+    pub fn chain() -> Vec<u32> {
         let Ok(Some(Caller { process, came })) = CALLER.try_with(|caller| *caller) else {
             return Vec::new();
         };
@@ -69,18 +72,23 @@ impl Caller {
             chain.push(next);
             (next, latest) = (found.parent, found.started);
         }
+        chain.extend(chain.first().and_then(|first| sys::session_of(*first)));
         chain
     }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Saved {
+pub struct Saved {
     version: u32,
-    next: u64,
+    /// The number of the next message or task.
+    pub next: u64,
     messages: Vec<Kept>,
     links: Vec<Link>,
     /// From, to, and when, for one hour: `messages` forgets faster when many are sent.
     sent: Vec<(Option<PaneId>, PaneId, u64)>,
+    /// Shared, because each look for a message copies all of this while a key waits.
+    #[serde(default)]
+    pub tasks: Arc<Vec<Task>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -113,6 +121,7 @@ impl Default for Saved {
             messages: Vec::new(),
             links: Vec::new(),
             sent: Vec::new(),
+            tasks: Arc::default(),
         }
     }
 }
@@ -155,11 +164,13 @@ pub struct Messages {
 }
 
 impl Messages {
-    /// A file that it cannot use is put aside: the terminals of the person must not wait for messages.
+    /// A file that it cannot use is put aside: the terminals of the person must not wait for tasks and messages.
     pub fn load(folder: &Path) -> Messages {
         let path = folder.join(NAME);
         let saved = read_file(&path).unwrap_or_else(|why| {
-            let aside = folder.join(format!("{NAME}.broken"));
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(0, |now| now.as_secs());
+            let aside = folder.join(format!("{NAME}.broken-{now}"));
             let moved = match fs::rename(&path, &aside) {
                 Ok(()) => format!("It is now {}", aside.display()),
                 Err(e) => format!("It cannot be moved away: {e}"),
@@ -167,7 +178,7 @@ impl Messages {
             // Whoever started the server can have closed this.
             let _ = writeln!(
                 io::stderr(),
-                "kea serve: cannot use {}: {why}. {moved}. The messages between agents begin anew",
+                "kea serve: cannot use {}: {why}. {moved}. The tasks and the messages between agents begin anew",
                 path.display()
             );
             Saved::default()
@@ -180,7 +191,13 @@ impl Messages {
         }
     }
 
-    fn read(&self, model: &Model) -> Saved {
+    /// As the model has them. Before there is a server.
+    pub fn tasks(&self) -> Vec<Task> {
+        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks::without_texts(&saved.tasks)
+    }
+
+    pub fn read(&self, model: &Model) -> Saved {
         let mut saved = (self.saved.lock().unwrap_or_else(PoisonError::into_inner)).clone();
         saved.settle(model);
         saved
@@ -200,7 +217,7 @@ fn read_file(path: &Path) -> Result<Saved, String> {
 }
 
 /// On the disk before it counts. Nobody can drop it halfway, because a thread of its own does it.
-async fn change<R: Send + 'static>(
+pub async fn change<R: Send + 'static>(
     core: &Arc<Core>,
     change: impl FnOnce(&mut Saved, &Model) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
@@ -215,10 +232,16 @@ async fn change<R: Send + 'static>(
         saved.version = VERSION;
         let bytes = serde_json::to_vec(&saved).expect("it has only string keys");
         file::swap(&all.folder, NAME, &bytes).map_err(|e| {
-            let why = format!("cannot save the message, so nothing was done: {e}");
+            let why = format!("cannot save it, so nothing was done: {e}");
             Refusal::new(Reason::System, why)
         })?;
-        *all.saved.lock().unwrap_or_else(PoisonError::into_inner) = saved;
+        let tasks = Arc::new(tasks::without_texts(&saved.tasks));
+        let mut current = all.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = std::mem::replace(&mut *current, saved);
+        drop(current);
+        // Not under the lock: it can have many long texts.
+        drop(old);
+        core.learn(|model| model.tasks = tasks);
         all.changes.send_replace(());
         Ok(result)
     });

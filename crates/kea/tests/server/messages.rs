@@ -11,13 +11,13 @@ use crate::screens::home;
 use crate::workers::tab;
 
 /// Does each line that it reads.
-const DOES: &str = r#"while read -r line; do eval "$line"; done"#;
+pub const DOES: &str = r#"while read -r line; do eval "$line"; done"#;
 /// Fetches each message and says that it has it.
 const TAKES: &str = r#"while :; do "$KEA_BIN" message next --json >"$0$$"
     "$KEA_BIN" message taken "$(sed -n 's/.*"message":\([0-9]*\).*/\1/p' "$0$$")"; done"#;
 
 /// What a command of Kea says in this pane, which goes on meanwhile. The shell itself starts it, as an agent does.
-fn asks(home: &Home, pane: u64, name: &str, command: &str) -> impl Fn() -> Value + use<> {
+pub fn asks(home: &Home, pane: u64, name: &str, command: &str) -> impl Fn() -> Value + use<> {
     let file = home.path.join(name);
     let line = format!(
         r#""$KEA_BIN" {command} --json >'{}' 2>&1 &"#,
@@ -234,8 +234,13 @@ fn messages_do_not_keep_the_server_from_its_end_or_its_start() {
     fs::write(&file, "{").unwrap();
     let _server = home.serve();
     assert!(states(&home).is_empty());
-    let aside = home.folder().join("work.json.broken");
-    assert_eq!(fs::read_to_string(aside).unwrap(), "{");
+    let aside = || {
+        let mut files = fs::read_dir(home.folder())
+            .unwrap()
+            .map(|file| file.unwrap().path());
+        files.find(|file| file.to_string_lossy().contains("work.json.broken-"))
+    };
+    assert_eq!(fs::read_to_string(aside().unwrap()).unwrap(), "{");
 }
 
 /// Also when they are so many that the first ones are forgotten.
