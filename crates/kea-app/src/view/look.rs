@@ -150,6 +150,7 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             "grow" => e.grow(p.within(0.0, MOST)?),
             "shrink" => p.when(e, El::shrink)?,
             "cols" => e.equal_columns(p.within(1.0, 100.0)? as usize),
+            "minCol" => e.auto_fit_columns(p.within(1.0, MOST)?),
             "aspect" => e.aspect_ratio(p.within(0.01, 100.0)?),
             "align" => match p.one_of(&["start", "center", "end", "stretch"])? {
                 0 => e.items_start(),
