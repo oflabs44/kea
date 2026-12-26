@@ -1520,6 +1520,8 @@ fn a_view_that_does_not_draw_changes_nothing() {
     let script = r#"#!/bin/sh
 read -r asks || true
 case "$1 $asks" in
+"--check-view "*DEEP*) kill -ABRT $$ ;;
+"--check-view "*SLOW*) exec sleep 30 ;;
 "--check-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
 "--check-view "*'"null"'*) echo '{"words":"Sum 0"}' ;;
 "--check-view "*) echo '{"words":"Sum 5"}' ;;
@@ -1584,6 +1586,12 @@ esac
     );
     assert_eq!(state(&home, "sums")["state"], "last_good");
     assert_eq!(seen(), json!(["Sum 5"]));
+    // The window must not get what ends or stops the check.
+    for (code, says) in [("DEEP", "ended the program"), ("SLOW", "in 10 seconds")] {
+        fs::write(folder.join("view.tsx"), code).unwrap();
+        let why = home.fails(&["plugin", "load", "sums"]).2;
+        assert!(why.contains(says) && why.ends_with("goes on"), "{why}");
+    }
     fs::write(folder.join("view.tsx"), good).unwrap();
     home.call(&["plugin", "load", "sums"]);
     assert_eq!(state(&home, "sums")["state"], "running");

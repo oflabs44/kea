@@ -227,13 +227,13 @@ A design of your own:
 | `<picture src>` | a PNG or JPEG in the folder of the plugin, at most 2 MB |
 
 ```tsx
-<col gap={4} pad={16} radius={10} fill="floats" border="line" hover="selected" onPress={() => call("refresh")}>
+<col gap={4} pad={16} fill="floats" border="line" hover="selected" onPress={() => call("refresh")}>
 	<text color="quiet">Sold today</text>
 	<text size={40} weight="bold">{sold}</text>
 </col>
 ```
 
-- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. One that does not exist is an error with its line.
+- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are square, as everywhere in Kea. One that does not exist is an error with its line.
 - **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.

@@ -1,7 +1,8 @@
 //! What a view drew, as data. The names with a capital are Kea's, and `draw.rs` gives them their look. The others are
 //! Rune's, and `look.rs` has their properties.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::Deserialize;
@@ -145,26 +146,58 @@ pub type Texts = BTreeMap<String, String>;
 
 /// Of the name of a field, in bytes.
 const MOST_NAME: usize = 200;
+/// Of one text, in letters. Without a space, twice as many take four times as long to draw.
+const MOST_LETTERS: usize = 20_000;
+const TOO_LONG: &str = "one text has at most 20,000 letters. Show a part of it";
+/// Of all texts of a view.
+const MOST_ALL_LETTERS: usize = 200_000;
+/// What only the window itself could say of a place, such as words with no element around them.
+const NOWHERE: u64 = u64::MAX;
 
 /// Reads what a view drew.
 pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
-    children(all, "", with)
+    children(all, "", NOWHERE, with)
 }
 
 pub struct With<'a> {
     /// Whether the properties of one of Rune's are right.
     pub checks: &'a dyn Fn(&Own) -> Result<(), String>,
     pub texts: &'a Texts,
+    pub seen: Seen,
+}
+
+/// What it read of a view until now.
+#[derive(Default)]
+pub struct Seen {
+    letters: Cell<usize>,
+    /// The names of the fields.
+    fields: RefCell<BTreeSet<String>>,
+}
+
+impl Seen {
+    /// A long text holds the window while it is drawn.
+    fn fits(&self, text: &str) -> Result<(), String> {
+        let own = text.chars().count();
+        self.letters.set(self.letters.get() + own);
+        if own > MOST_LETTERS {
+            return Err(TOO_LONG.to_owned());
+        }
+        match self.letters.get() > MOST_ALL_LETTERS {
+            true => Err("a view has at most 200,000 letters. Show fewer rows".to_owned()),
+            false => Ok(()),
+        }
+    }
 }
 
 /// `within`: the name of what is around it, so that each name is there once. A name is as short for a long key, and for
-/// one that is deep inside.
-fn children(all: Vec<Child>, within: &str, with: &With) -> Result<Vec<Part>, Wrong> {
+/// one that is deep inside. `around`: the element that these are in.
+fn children(all: Vec<Child>, within: &str, around: u64, with: &With) -> Result<Vec<Part>, Wrong> {
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut parts = Vec::with_capacity(all.len());
     for (at, child) in all.into_iter().enumerate() {
         let mut raw = match child {
             Child::Words(words) => {
+                (with.seen.fits(&words)).map_err(|why| Wrong { nth: around, why })?;
                 parts.push(Part::Words(super::safe(&words)));
                 continue;
             }
@@ -191,10 +224,10 @@ fn children(all: Vec<Child>, within: &str, with: &With) -> Result<Vec<Part>, Wro
             *times += 1;
             name(&|hasher| (&key, *times).hash(hasher))
         });
-        let around = id
+        let own = id
             .clone()
             .unwrap_or_else(|| name(&|hasher| at.hash(hasher)));
-        let inside = children(std::mem::take(&mut raw.children), &around, with)?;
+        let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
         parts.push(part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?);
     }
     Ok(parts)
@@ -247,6 +280,7 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         "Space" => (Part::Space, "key"),
         "Section" => match takes("title") {
             Some(Value::String(title)) => {
+                with.seen.fits(&title)?;
                 let title = super::safe(&title);
                 (Part::Section { title, children }, "title, key")
             }
@@ -281,18 +315,29 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         "Field" => {
             let mut words = |name: &str| match takes(name) {
                 None => Ok(None),
-                Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(super::safe(&own))),
+                Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(own)),
                 Some(_) => Err(format!(
                     "'{name}' of <{tag}> is a text of at most 200 bytes"
                 )),
             };
             let name = words("name")?.filter(|name| !name.is_empty());
-            let placeholder = words("placeholder")?.unwrap_or_default();
+            let placeholder = super::safe(&words("placeholder")?.unwrap_or_default());
             let Some(name) = name else {
                 return Err(format!(
                     "<{tag}> needs 'name', a text. field(name) gives what is in it"
                 ));
             };
+            // field(name) would look for another one than the app has.
+            if super::safe(&name) != name {
+                return Err(format!(
+                    "'name' of <{tag}> has a tab, a line break, or something else in it that nobody sees"
+                ));
+            }
+            if !with.seen.fields.borrow_mut().insert(name.clone()) {
+                return Err(format!(
+                    "two <{tag}> have the name '{name}'. Each one needs its own"
+                ));
+            }
             let plain = flag("plain", takes("plain"))?;
             let enter = takes("onEnter")
                 .map(|value| handler(&value).ok_or(()))
@@ -346,7 +391,7 @@ fn own(
         events.retain(|(event, _)| *event == Event::Hover);
     }
     match kind {
-        Kind::Text => only_words(tag, &children)?,
+        Kind::Text | Kind::Rich => only_words(tag, &children)?,
         Kind::Spacer | Kind::Shape | Kind::Picture if !children.is_empty() => {
             return Err(format!("<{tag}> has nothing in it"));
         }
@@ -359,6 +404,15 @@ fn own(
         events,
         children,
     };
+    // `kea.js` gives the same words as its children, but only these are drawn.
+    let items = own.props.get("items").and_then(Value::as_array);
+    let letters = items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("text")?.as_str());
+    if letters.map(|text| text.chars().count()).sum::<usize>() > MOST_LETTERS {
+        return Err(TOO_LONG.to_owned());
+    }
     (with.checks)(&own).map_err(|why| format!("<{tag}>: {why}"))?;
     Ok(Part::Own(own))
 }
@@ -479,6 +533,11 @@ impl Own {
         own.map(|(_, at)| *at)
     }
 
+    /// Whether it moves when it comes or goes.
+    pub fn moves(&self) -> bool {
+        self.props.contains_key("enter") || self.props.contains_key("exit")
+    }
+
     /// What it is, for who cannot see it.
     pub fn label(&self) -> Option<&str> {
         self.props.get("label")?.as_str()
@@ -552,6 +611,18 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
             Part::Words(_) | Part::Text { .. } | Part::Space => {}
         }
     }
+}
+
+/// Whether one of Rune's elements in it is so.
+pub fn any(parts: &[Part], is: &dyn Fn(&Own) -> bool) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Own(own) => is(own) || any(&own.children, is),
+        Part::Item { children, .. }
+        | Part::Section { children, .. }
+        | Part::List { children }
+        | Part::Row { children } => any(children, is),
+        _ => false,
+    })
 }
 
 /// The names of the pictures in it.

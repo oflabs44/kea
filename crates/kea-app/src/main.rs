@@ -67,13 +67,21 @@ The window writes that file when it is not there. A change works when you save i
 
 fn main() -> ExitCode {
     // For the server: `kea plugin load` runs the check, and `kea pane capture` both.
-    let of_the_server = match std::env::args_os().nth(1) {
-        Some(arg) if arg == "--check-view" => Some(view::check as fn() -> String),
-        Some(arg) if arg == "--picture-view" => Some(view::still as fn() -> String),
+    let says = match std::env::args_os().nth(1) {
+        Some(arg) if arg == "--check-view" => {
+            // With less room than the window has, so that what is too deep ends here and not there.
+            let checks = std::thread::Builder::new().stack_size(4 << 20);
+            let says = checks.spawn(view::check).map(|check| check.join());
+            let Ok(Ok(says)) = says else {
+                return ExitCode::FAILURE;
+            };
+            Some(says)
+        }
+        Some(arg) if arg == "--picture-view" => Some(view::still()),
         _ => None,
     };
-    if let Some(does) = of_the_server {
-        return ExitCode::from(std::io::stdout().write_all(does().as_bytes()).is_err() as u8);
+    if let Some(says) = says {
+        return ExitCode::from(std::io::stdout().write_all(says.as_bytes()).is_err() as u8);
     }
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "timing")]

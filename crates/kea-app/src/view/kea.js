@@ -57,6 +57,8 @@ const jsx = (tag, given, ...rest) => {
 	const nth = count++;
 	if (fault?.nth === nth) throw new TypeError(fault.why);
 	if (tag === "rich") {
+		const inside = children.find((child) => typeof child === "object" && child.tag);
+		if (inside) throw new TypeError(`<rich> takes only words, numbers, and { text }, and it has a <${inside.tag}> in it`);
 		props.items = children.filter(isRich).length ? children.map((child) => (isRich(child) ? child : { text: String(child) })) : undefined;
 		if (props.items) return { tag, nth, props, children: props.items.map(({ text }) => text) };
 	}

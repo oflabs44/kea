@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, PoisonError, Weak};
@@ -348,8 +349,16 @@ async fn check(core: &Core, code: &str, states: Vec<String>, folder: Option<&Pat
         child.wait_with_output().await
     };
     match timeout(CHECKED_IN, checks).await {
-        Err(_) => Checked::Not(format!("'{APP}' gave no answer in 10 seconds")),
+        // In the window, both of these would end or stop all of Kea.
+        Err(_) => Checked::Wrong(
+            "it gave no answer in 10 seconds. Look for a loop without an end, or a regular expression that takes very long, such as /(a+)+$/"
+                .to_owned(),
+        ),
         Ok(Err(e)) => Checked::Not(format!("'{APP}' does not run: {e}")),
+        Ok(Ok(ran)) if ran.status.signal().is_some() => Checked::Wrong(
+            "its code ended the program that checks it. Something in it can be too deep, such as thousands of brackets in each other"
+                .to_owned(),
+        ),
         Ok(Ok(ran)) => match serde_json::from_slice(&ran.stdout) {
             Ok(Ran {
                 says: Says::Words(words),

@@ -139,7 +139,8 @@ fn decode(view: &mut View, given: &BTreeMap<String, Value>) -> Result<(), String
         view.pictures.insert(name.clone(), one);
         // One at a time, so that the limit of memory holds.
         loop {
-            picture::take(&mut view.pictures, &wake);
+            let has = picture::size(&view.pictures);
+            picture::take(&mut view.pictures, has, &wake);
             if !matches!(view.pictures.get(name), Some(Picture::Reads(_))) {
                 break;
             }

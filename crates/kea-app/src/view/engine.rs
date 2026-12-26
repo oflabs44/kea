@@ -1,8 +1,10 @@
 //! Runs the code of a view: PsychoScript, which comes with Rune, in this process. The code has no files, no network, no
 //! timers, and little time and memory. What it draws is data ([`Part`]), so nothing here needs a window.
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kea_client::Settings;
 use kea_client::theme::Colours;
@@ -17,12 +19,17 @@ use crate::theme::Theme;
 
 /// For one call. The window draws nothing meanwhile. A debug build is many times slower.
 const MOST_TIME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 50 });
+/// The engine cannot stop a regular expression, so it ends long after its time.
+const TOO_SLOW: Duration = MOST_TIME.saturating_mul(10);
 const MOST_MEMORY: usize = 16 << 20;
 /// `kea.js` has these two also, with the line. But the code of the view runs beside it, and can change what it uses.
 const MOST_PARTS: usize = 5000;
 const MOST_CALLS: usize = 16;
 /// Of what one call gives, in bytes.
 const MOST_SAID: usize = 2 << 20;
+/// Of the paths of all its shapes, in bytes. One arc is only a few of them, and some work to draw.
+const MOST_PATHS: usize = 256 << 10;
+const MOST_PICTURES: usize = 100;
 /// What a view gives to its next version, in bytes.
 const MOST_KEPT: usize = 64 << 10;
 
@@ -112,9 +119,31 @@ impl Engine {
             theme: &theme,
             pictures: &Pictures::default(),
         };
-        let checks = &|own: &Own| look(own, &with).map(drop);
-        match parts::read(all, &parts::With { checks, texts }) {
+        let paths = Cell::new(0);
+        let checks = &|own: &Own| {
+            let path = own.props.get("d").and_then(Value::as_str);
+            paths.set(paths.get() + path.map_or(0, str::len));
+            if paths.get() > MOST_PATHS {
+                return Err(
+                    "the paths of all shapes have more than 256 KB. Show fewer points".to_owned(),
+                );
+            }
+            look(own, &with).map(drop)
+        };
+        let seen = parts::Seen::default();
+        match parts::read(
+            all,
+            &parts::With {
+                checks,
+                texts,
+                seen,
+            },
+        ) {
             Ok(parts) => {
+                let names = pictures(&parts).into_iter().collect::<BTreeSet<_>>();
+                if names.len() > MOST_PICTURES {
+                    return Err("a view shows at most 100 pictures at a time".to_owned());
+                }
                 self.ask("shown", None)?;
                 Ok(parts)
             }
@@ -160,8 +189,16 @@ impl Engine {
     /// `asks` goes as JSON in a text, as the answer comes.
     fn ask(&mut self, what: &str, asks: Option<Value>) -> Result<String, String> {
         let asks = asks.map(|asks| Data::from_json(&json!(asks.to_string())));
+        let began = Instant::now();
         let answer = self.script.query(what, asks);
-        self.took(answer)
+        let answer = self.took(answer)?;
+        match began.elapsed() {
+            long if long > TOO_SLOW => Err(format!(
+                "it took {:.1} seconds, and has 50 ms. Look for a regular expression that takes very long, such as /(a+)+$/",
+                long.as_secs_f32()
+            )),
+            _ => Ok(answer),
+        }
     }
 
     fn took(&mut self, answer: Result<Data, ScriptError>) -> Result<String, String> {
@@ -372,7 +409,7 @@ export function render(state: State | null) {
     fn a_free_design_has_words_and_keys_as_the_parts_of_kea() {
         let code = r##"import { call, Item, List, Text } from "@kea/view";
 export const render = () => <row pad={16} gap="edge" align="start">
-  <col w="50%" fill="floats" radius={12} border="line" pad="edge" onPress={() => call("first")}>
+  <col w="50%" fill="floats" border="line" pad="edge" onPress={() => call("first")}>
     <text size={32} weight="bold" color="done" tabular>{42}</text>
     <text color="#ff8800">open pulls</text>
   </col>
@@ -515,6 +552,20 @@ export const render = () => <>
             ("<box menuTrigger />", "a view has no 'menuTrigger'"),
             ("<box matched=\"x\" />", "a view has no 'matched'"),
             ("<box focusable />", "a view has no 'focusable'"),
+            ("<box layout />", "a view has no 'layout'"),
+            ("<box radius={8} />", "the corners in Kea are square"),
+            (
+                "<box corners={[8, 8, 0, 0]} />",
+                "the corners in Kea are square",
+            ),
+            (
+                "<rich>a<box onPress={() => {}}>b</box></rich>",
+                "view.tsx:3:3: <rich> takes only words",
+            ),
+            (
+                "<rich>{{ text: \"a\" }}<box /></rich>",
+                "view.tsx:3:3: <rich> takes only words",
+            ),
             (
                 "<box loop=\"slide:1:NaN:0\" />",
                 "'loop' is \"spin:<seconds>\"",
@@ -539,6 +590,73 @@ export const render = () => <>
             why.contains("needs 'export function render(state)'"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn each_field_has_a_name_of_its_own_that_the_view_can_ask_for() {
+        let of = |fields: &str| {
+            let code = format!(
+                "import {{ Field }} from \"@kea/view\";\nexport const render = () => <>\n  <Field name=\"a\" />\n  {fields}</>;"
+            );
+            drawn(&code, "null")
+        };
+        assert!(of("<Field name=\"b\" />").is_ok());
+        let two = of("<box><Field name=\"a\" /></box>").unwrap_err();
+        assert!(
+            two.starts_with("view.tsx:4:8: two <Field> have the name 'a'"),
+            "{two}"
+        );
+        let tab = of("<Field name={\"b\\tc\"} />").unwrap_err();
+        assert!(tab.contains("'name' of <Field> has a tab"), "{tab}");
+    }
+
+    /// Each of these held the window for seconds.
+    #[test]
+    fn a_view_that_takes_long_to_draw_is_refused() {
+        let of = |body: &str| {
+            let code = format!(
+                "import {{ Item, List, Text }} from \"@kea/view\";\nexport const render = () =>\n  <col>{body}</col>;"
+            );
+            drawn(&code, "null")
+        };
+        let rows = |count: usize, letters: usize| {
+            format!(
+                "{{Array.from({{ length: {count} }}, () => <text>{{\"w\".repeat({letters})}}</text>)}}"
+            )
+        };
+        assert!(of(&rows(10, 20_000)).is_ok());
+        let long = of(&rows(1, 20_001)).unwrap_err();
+        assert!(
+            long.starts_with("view.tsx:3") && long.contains("20,000 letters"),
+            "{long}"
+        );
+        let own = of("<List><Item><Text>{\"w\".repeat(20001)}</Text></Item></List>").unwrap_err();
+        assert!(own.contains("20,000 letters"), "{own}");
+        let rich = of("<rich items={[{ text: \"w\".repeat(20001) }]} />").unwrap_err();
+        assert!(rich.contains("20,000 letters"), "{rich}");
+        assert!(
+            of(&rows(11, 20_000))
+                .unwrap_err()
+                .contains("200,000 letters")
+        );
+        let shapes = |count: usize| {
+            format!(
+                "{{Array.from({{ length: {count} }}, () => <shape viewBox=\"0 0 9 9\" d={{\"M0 0\" + \"L5 5\".repeat(5000)}} />)}}"
+            )
+        };
+        assert!(of(&shapes(13)).is_ok());
+        let paths = of(&shapes(14)).unwrap_err();
+        assert!(
+            paths.starts_with("view.tsx:3") && paths.contains("256 KB"),
+            "{paths}"
+        );
+        let shows = |count: usize| {
+            format!(
+                "{{Array.from({{ length: {count} }}, (_, at) => <picture src={{`${{at % 101}}.png`}} />)}}"
+            )
+        };
+        assert!(of(&shows(100)).is_ok());
+        assert!(of(&shows(200)).unwrap_err().contains("100 pictures"));
     }
 
     #[test]
