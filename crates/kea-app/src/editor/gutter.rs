@@ -217,6 +217,11 @@ impl Gutter {
 }
 
 impl Drawn {
+    /// The column of the sign of a fault.
+    pub fn fault(&self) -> Option<usize> {
+        matches!(self.what, What::Diagnostic(_)).then_some(self.col)
+    }
+
     /// `w`, `h`: the size of a cell.
     pub fn draw(&self, shape: Shape, (w, h): (f32, f32)) -> Shape {
         let color = rgb(self.color);
