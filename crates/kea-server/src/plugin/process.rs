@@ -1,0 +1,244 @@
+//! The process of one plugin, and what it says. Nothing that comes out of it is believed.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use kea_protocol::client::Command;
+use kea_protocol::rpc::Reason;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdout};
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::{Instant, sleep_until, timeout};
+
+use super::{Call, LATE, STARTS_IN, aside, cage};
+use crate::core::Core;
+use crate::model::refuse;
+use crate::sys;
+
+/// How many calls one plugin works on.
+const MOST_CALLS: usize = 100;
+/// Of a line that comes out of a plugin. `host.js` has it too.
+const MOST_LINE: usize = 1 << 20;
+const ANSWERS_IN: Duration = Duration::from_secs(30);
+/// For the processes that do not run Node yet.
+static BEGINS: Semaphore = Semaphore::const_new(4);
+
+/// What `host.js` says.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Says {
+    /// Node runs, and nothing of the plugin yet.
+    Begun,
+    Ready,
+    Done {
+        id: u64,
+        text: String,
+    },
+    Failed {
+        id: u64,
+        error: String,
+    },
+}
+
+pub struct Process {
+    child: Child,
+    from: ChildStdout,
+    /// What came and was not read yet.
+    came: Vec<u8>,
+    seen: PathBuf,
+}
+
+/// The calls with the time that each has, by their numbers.
+pub type Waits = BTreeMap<u64, (Instant, Call)>;
+
+impl Process {
+    pub async fn start(
+        core: &Core,
+        folder: &Path,
+        commands: &[Command],
+    ) -> Result<Process, String> {
+        let around = core.starter.folder.join("node");
+        // Its real path, because a link leads nowhere in the sandbox.
+        let node = around.join("bin/node");
+        let node = aside(|| fs::canonicalize(node)).await.map_err(|_| {
+            let around = around.display();
+            format!(
+                "plugins need Node 26, and Kea has none. Unpack the download for this system from \
+                 https://nodejs.org so that {around}/bin/node is there"
+            )
+        })?;
+        let mut command = cage::node(&node, folder).await?;
+        command.args(["--input-type=module", "-e", include_str!("host.js"), "--"]);
+        command.arg(cage::seen(folder));
+        let names = commands.iter().filter_map(|c| c.name.split_once('.'));
+        command.args(names.map(|(_, name)| name));
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        sys::leave_no_core(command.as_std_mut());
+        let no = |e| format!("a plugin needs the sandbox {}: {e}", cage::PROGRAM);
+        // Or many loads one after the other would be many processes.
+        let turn = BEGINS.acquire().await.expect("nobody closes it");
+        let mut child = command.kill_on_drop(true).spawn().map_err(no)?;
+        let from = child.stdout.take().expect("it is a pipe");
+        let errors = child.stderr.take().expect("it is a pipe");
+        // At the same time, because one that nobody reads stops the plugin.
+        let said = tokio::spawn(async move {
+            let mut said = Vec::new();
+            let _ = errors.take(64 << 10).read_to_end(&mut said).await;
+            said
+        });
+        let mut process = Process {
+            child,
+            from,
+            came: Vec::new(),
+            seen: cage::seen(folder).to_owned(),
+        };
+        // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
+        // killed before it runs Node leaves a child that waits for it for ever.
+        let begins = tokio::spawn(async move {
+            let _turn = turn;
+            let begun = timeout(STARTS_IN, process.next()).await;
+            (process, begun)
+        });
+        let (mut process, begun) = begins.await.expect("it does not panic");
+        let first = match begun {
+            Ok(Ok(Says::Begun)) => process.next().await,
+            Ok(other) => other,
+            Err(_) => Err(LATE.to_owned()),
+        };
+        match first {
+            Ok(Says::Ready) => {
+                said.abort();
+                Ok(process)
+            }
+            Ok(_) => Err(GARBLED.to_owned()),
+            Err(why) => {
+                let said = timeout(Duration::from_secs(1), said).await;
+                let said = said.ok().and_then(Result::ok).unwrap_or_default();
+                Err(place(&String::from_utf8_lossy(&said), &process.seen).unwrap_or(why))
+            }
+        }
+    }
+
+    /// Can be dropped while it waits: nothing gets lost.
+    async fn next(&mut self) -> Result<Says, String> {
+        loop {
+            if let Some(end) = self.came.iter().position(|byte| *byte == b'\n') {
+                let line = self.came.drain(..=end);
+                return serde_json::from_slice(line.as_slice()).map_err(|_| GARBLED.to_owned());
+            }
+            if self.came.len() > MOST_LINE {
+                return Err("it wrote a line of more than 1 MB".to_owned());
+            }
+            if !matches!(self.from.read_buf(&mut self.came).await, Ok(1..)) {
+                let ended = timeout(Duration::from_secs(1), self.child.wait()).await;
+                return Err(match ended {
+                    // SIGABRT, or 128 and its number: how the sandbox on Linux tells it.
+                    Ok(Ok(status)) if status.signal() == Some(6) || status.code() == Some(134) => {
+                        "it ended by an abort, as Node does when 256 MB of memory are not enough"
+                            .to_owned()
+                    }
+                    Ok(Ok(status)) => format!("it ended ({status})"),
+                    _ => "it closed its output".to_owned(),
+                });
+            }
+        }
+    }
+
+    /// Answers calls until nobody can send one any more, or until something is wrong, which it gives.
+    pub async fn answer(
+        mut self,
+        mut calls: mpsc::UnboundedReceiver<Call>,
+        waits: &mut Waits,
+    ) -> Option<String> {
+        let mut to = self.child.stdin.take().expect("it is a pipe");
+        let (mut last, mut unsent) = (0, Vec::new());
+        loop {
+            // The numbers grow, so the first one is the oldest.
+            let oldest = waits.values().next().map(|(until, _)| *until);
+            tokio::select! {
+                // Also when there are too many, or it would not see that the plugin was removed.
+                call = calls.recv() => {
+                    let call = call?;
+                    if waits.len() >= MOST_CALLS {
+                        let why = "the plugin has too much to do. Try it again later";
+                        let _ = call.answer.send(refuse(Reason::NoRoom, why));
+                        continue;
+                    }
+                    last += 1;
+                    let line = json!({ "id": last, "command": call.command, "args": call.args });
+                    unsent.extend(format!("{line}\n").into_bytes());
+                    waits.insert(last, (Instant::now() + ANSWERS_IN, call));
+                }
+                said = self.next() => {
+                    let (id, text) = match said {
+                        Ok(Says::Done { id, text }) => (id, Ok(text)),
+                        Ok(Says::Failed { id, error }) => (id, Err(error)),
+                        Ok(Says::Begun | Says::Ready) => return Some(GARBLED.to_owned()),
+                        Err(why) => return Some(why),
+                    };
+                    let Some((_, call)) = waits.remove(&id) else {
+                        return Some(GARBLED.to_owned());
+                    };
+                    // Whoever asked can be gone.
+                    let _ = call.answer.send(text.or_else(|error: String| {
+                        let why = place(&error, &self.seen).unwrap_or_default();
+                        refuse(Reason::Plugin, format!("'{}' failed: {why}", call.command))
+                    }));
+                }
+                wrote = to.write(&unsent), if !unsent.is_empty() => match wrote {
+                    Ok(count) => drop(unsent.drain(..count)),
+                    // It ended, and then `next` says how.
+                    Err(_) => unsent.clear(),
+                },
+                () = sleep_until(oldest.unwrap_or_else(Instant::now)), if oldest.is_some() => {
+                    let command = waits.values().next().map_or("", |(_, call)| &call.command);
+                    let seconds = ANSWERS_IN.as_secs();
+                    return Some(format!("'{command}' gave no answer in {seconds} seconds"));
+                }
+            }
+        }
+    }
+}
+
+const GARBLED: &str =
+    "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
+
+/// The place and the message in what Node says about an error, such as `background.ts:7:12: Unexpected token`.
+fn place(error: &str, seen: &Path) -> Option<String> {
+    let folder = format!("{}/", seen.display());
+    let own = |text: &str| {
+        let (_, own) = text.split_once(&folder)?;
+        let own = own.trim_end_matches(')');
+        // Not the file that an import did not find.
+        own.ends_with(|c: char| c.is_ascii_digit())
+            .then(|| own.to_owned())
+    };
+    let (said, stack) = error.split_once("\n    at ").unwrap_or((error, ""));
+    let lines: Vec<&str> = said.lines().collect();
+    // Node can show the line, with a mark below the column. The message comes after that.
+    let mark = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with('^'));
+    let after = &lines[mark.map_or(0, |mark| mark + 1)..];
+    let message = after.iter().find(|line| !line.trim().is_empty())?;
+    let marked = mark.and_then(|mark| {
+        let file = lines[..mark].iter().rev().find_map(|line| own(line))?;
+        Some(format!("{file}:{}", lines[mark].find('^')? + 1))
+    });
+    let called = || stack.lines().find_map(own);
+    let message = message.replace(&folder, "");
+    let whole = match marked.or_else(called) {
+        Some(place) => format!("{place}: {message}"),
+        None => message,
+    };
+    Some(whole.chars().take(500).collect())
+}

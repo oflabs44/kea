@@ -230,6 +230,22 @@ pub fn lead_a_session(command: &mut Command) {
     unsafe { command.pre_exec(lead) };
 }
 
+/// The process that starts, and all that it starts, leaves no picture of its memory when it crashes. With 1,
+/// Linux also asks no program to take one (core(5)); a 0 is only for files.
+pub fn leave_no_core(command: &mut Command) {
+    let limit = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: It reads only `limit`, and may be called between fork and exec.
+    let set = move || match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    };
+    // SAFETY: `set` only calls `setrlimit`.
+    unsafe { command.pre_exec(set) };
+}
+
 fn setsid() -> i32 {
     // SAFETY: It takes nothing, and changes only this process.
     unsafe { libc::setsid() }

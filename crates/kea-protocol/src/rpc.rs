@@ -105,10 +105,12 @@ pub enum Reason {
     NoSuchQuestion = 123,
     /// No agent runs in the pane that Kea can hand a message to.
     NoLink = 124,
+    /// No such plugin, or it does not run, or its command failed.
+    Plugin = 125,
     /// Another pane gave the task, and another one does it.
-    NotYourTask = 125,
+    NotYourTask = 126,
     /// The task is in a state that has no such way.
-    TaskState = 126,
+    TaskState = 127,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -117,7 +119,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 45] = [
+    const ALL: [Reason; 46] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -161,6 +163,7 @@ impl Reason {
         Reason::NoWindow,
         Reason::NoSuchQuestion,
         Reason::NoLink,
+        Reason::Plugin,
         Reason::NotYourTask,
         Reason::TaskState,
     ];

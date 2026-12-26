@@ -509,6 +509,26 @@ pub enum PickState {
     Failed,
 }
 
+/// A plugin that somebody added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    pub folder: Text,
+    #[serde(flatten)]
+    pub state: PluginState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PluginState {
+    Starting,
+    Running,
+    /// Nothing of it runs.
+    Broken {
+        why: String,
+    },
+}
+
 /// Something to pick.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickRow {
@@ -717,6 +737,8 @@ pub enum Kind {
     Diagnosis,
     /// Places in files: [`crate::state::Places`].
     Places,
+    /// A plugin with its state: [`Plugin`].
+    Plugin,
     /// The colours of a preview: [`Colours`].
     Colours,
     /// Lines of a file, as one text. For a person, they are the whole result.

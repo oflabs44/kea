@@ -30,6 +30,7 @@ use crate::mark;
 use crate::messages::Messages;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::pick;
+use crate::plugin::Plugins;
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -82,6 +83,7 @@ pub struct Core {
     ends: broadcast::Sender<(Terminal, Exit)>,
     phase: watch::Sender<Phase>,
     registry: Registry,
+    pub plugins: Plugins,
     pub home: PathBuf,
     /// The file with the variables of the person.
     pub settings: PathBuf,
@@ -159,6 +161,7 @@ impl Core {
             saver,
             machine: starter.machine.clone(),
             registry: commands::all(),
+            plugins: Plugins::default(),
             begun: login.begun,
             home: login.home.clone(),
             settings,
@@ -206,11 +209,12 @@ impl Core {
     }
 
     pub fn commands(&self) -> Vec<Command> {
-        self.registry.list()
+        [self.registry.list(), self.plugins.commands()].concat()
     }
 
-    pub fn describe(&self, command: &str) -> Result<&Command, Refusal> {
-        self.registry.describe(command)
+    pub fn describe(&self, command: &str) -> Result<Command, Refusal> {
+        let own = self.registry.describe(command).cloned();
+        own.or_else(|no| self.plugins.describe(command).ok_or(no))
     }
 
     /// How long a command can take.
@@ -218,6 +222,7 @@ impl Core {
         match self.registry.handler(command) {
             Ok(Handler::Work(_)) => Takes::Long,
             Ok(Handler::Wait(_)) => Takes::AnyTime,
+            Err(_) if self.plugins.describe(command).is_some() => Takes::AnyTime,
             Ok(Handler::Change(_)) | Err(_) => Takes::NoTime,
         }
     }
@@ -256,7 +261,17 @@ impl Core {
     /// nothing waits for nothing. Do not drop it halfway when the command is slow.
     pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
         let args = self.with_numbers(command, args)?;
-        let (revision, effect, Answer { result, notices }) = match self.registry.handler(command)? {
+        let handler = match self.registry.handler(command) {
+            Ok(handler) => handler,
+            Err(no) => {
+                let own = self.plugins.describe(command).ok_or(no)?;
+                &Handler::Wait(Box::new(move |core, args| {
+                    let own = own.clone();
+                    Ok(Box::pin(async move { core.plugins.call(own, args).await }))
+                }))
+            }
+        };
+        let (revision, effect, Answer { result, notices }) = match handler {
             Handler::Change(run) => {
                 let (revision, effect, result) = self.change(|draft| run(draft, args))?;
                 (revision, effect, Answer::from(result))
