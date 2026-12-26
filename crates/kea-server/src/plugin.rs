@@ -713,11 +713,11 @@ impl Plugins {
         });
     }
 
-    /// Whether another version answers now.
+    /// Whether this version answers no more, also when the one after it is broken.
     fn is_old(&self, name: &str, turn: u64) -> bool {
         let all = self.all.borrow();
         let version = all.get(name).and_then(|plugin| plugin.state.answers());
-        version.is_some_and(|version| version.turn != turn)
+        version.is_none_or(|version| version.turn != turn)
     }
 
     fn runs_program(&self, process: u32, name: &str) {
