@@ -22,6 +22,8 @@ pub enum Input {
     Messages,
     /// `["show", buffer]`: shows the text of this buffer in the pane, as `:buffer` does.
     Show(u64),
+    /// `["colours", buffer]`: the person said yes to the finer colours for the language of this buffer.
+    Colours(u64),
     /// `["hover", row, column]`: the mouse rests on this cell of the pane. `["hover"]`: it left the word and its
     /// [`crate::card::Card`].
     Hover(Option<(u16, u16)>),
@@ -91,6 +93,7 @@ impl Input {
             Input::Page(what, args) => [&[what.name().into()], &args[..]].concat(),
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
+            Input::Colours(buffer) => vec!["colours".into(), (*buffer).into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
         };
         let mut bytes = Vec::new();
@@ -142,6 +145,7 @@ impl Input {
             },
             "messages" => Input::Messages,
             "restart" => Input::Restart,
+            "colours" => Input::Colours(parts.get(1)?.as_u64()?),
             "show" => Input::Show(parts.get(1)?.as_u64()?),
             name => {
                 let what = OfPage::ALL.into_iter().find(|what| what.name() == name)?;

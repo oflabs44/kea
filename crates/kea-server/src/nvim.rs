@@ -136,6 +136,8 @@ pub enum Quit {
     Calls(String, Object),
     /// All editors restart, after the text in these buffers is saved: those that the question named.
     Restart(Vec<(ProgramId, u64)>),
+    /// The person said yes to the finer colours of a language: its name, and its parsers.
+    Colours(String, Vec<String>),
 }
 
 /// The panes that such a command means.
@@ -800,6 +802,18 @@ impl Shared {
                     Some((ProgramId(program.as_u64()?), buffer.as_u64()?))
                 });
                 let _ = self.quits.send(Quit::Restart(saves.collect()));
+            }
+            Message::Notice { name, args } if name == "kea_colours" => {
+                let mut words = args.iter().filter_map(|one| Some(one.as_str()?.to_owned()));
+                if let Some(language) = words.next() {
+                    let _ = self.quits.send(Quit::Colours(language, words.collect()));
+                }
+            }
+            // Only somebody who is there gets an offer.
+            Message::Notice { name, args } if name == "kea_rests" => {
+                if self.person().is_some() {
+                    self.lua("colours_offer", args);
+                }
             }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
             Message::Notice { name, .. } if name == "kea_list" => {

@@ -9,6 +9,7 @@ mod call;
 mod card;
 mod claude;
 mod client;
+mod colours;
 mod command;
 mod crashes;
 mod editor;

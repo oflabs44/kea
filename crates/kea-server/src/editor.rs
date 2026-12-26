@@ -30,6 +30,7 @@ use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::colours;
 use crate::commands;
 use crate::core::Core;
 use crate::layers;
@@ -48,6 +49,8 @@ const SERVERS: &str = include_str!("servers.lua");
 const FILES: &str = include_str!("files.lua");
 /// A Markdown file as a page.
 const PAGE: &str = include_str!("page.lua");
+/// The finer colours that a person can get.
+const FINER: &str = include_str!("colours.lua");
 /// Whether the window is light.
 const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
@@ -254,6 +257,8 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
+    /// Get the finer colours for the language of this buffer. Only a window sends it.
+    Colours(u64),
     /// The mouse rests on this cell, or left the word and its card.
     Hover(Option<(u16, u16)>),
     /// What the window says of a page, for this function of `page.lua`.
@@ -353,6 +358,7 @@ impl Typed {
             | Typed::Answer { .. }
             | Typed::Messages
             | Typed::Show(_)
+            | Typed::Colours(_)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
             | Typed::Restart
@@ -371,6 +377,7 @@ impl Typed {
             Typed::Answer { .. } => true,
             Typed::Messages
             | Typed::Show(_)
+            | Typed::Colours(_)
             | Typed::Hover(_)
             | Typed::Page(..)
             | Typed::Fix { .. }
@@ -770,8 +777,10 @@ impl Editor {
             let code = vec![code.into(), Value::Array(vec![])];
             nvim.send("nvim_exec_lua", code).await?;
         }
-        let code = vec![PAGE.into(), Value::Array(vec![channel.into()])];
-        nvim.send("nvim_exec_lua", code).await?;
+        for code in [PAGE, FINER] {
+            let code = vec![code.into(), Value::Array(vec![channel.into()])];
+            nvim.send("nvim_exec_lua", code).await?;
+        }
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);
@@ -1178,6 +1187,12 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
+    /// Asks the person whether they want the finer colours for the file of the pane. Else it says why not.
+    pub async fn ask_colours(&self, pane: PaneId) -> Result<(), Refusal> {
+        let why = self.asks_only("colours_ask", vec![pane.0.into()]).await?;
+        text(&why).map_or(Ok(()), |why| refuse(Reason::Command, why))
+    }
+
     /// The list of `:messages`.
     pub async fn messages(&self) -> Result<String, Refusal> {
         let said = self
@@ -1413,6 +1428,11 @@ impl Editor {
             let (unsaved, named) = match quit {
                 Quit::Restart(saves) => {
                     self.restart_for_person(nvim, saves);
+                    continue;
+                }
+                Quit::Colours(language, parsers) => {
+                    let core = self.core.clone();
+                    tokio::spawn(colours::get(core, nvim.clone(), language, parsers));
                     continue;
                 }
                 Quit::Opens(opens) => {
@@ -1858,6 +1878,12 @@ impl Editor {
                 let args = vec![(nth as u64).into(), text.into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
             }
+            Typed::Colours(buffer) => {
+                nvim.tell(
+                    "nvim_exec_lua",
+                    nvim::lua("colours_get", vec![buffer.into()]),
+                );
+            }
             Typed::Show(buffer) => {
                 nvim.tell(
                     "nvim_exec_lua",
@@ -2044,6 +2070,7 @@ impl Shows {
             Some(Input::Page(what, args)) => Typed::Page(what, args),
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
+            Some(Input::Colours(buffer)) => Typed::Colours(buffer),
             Some(Input::Restart) => Typed::Restart,
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);

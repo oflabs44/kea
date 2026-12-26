@@ -34,6 +34,8 @@ const LONGEST: usize = 4 << 10;
 const OLD: Duration = Duration::from_secs(10);
 /// The begin of the ID that `editor.lua` gives a note about text that no pane shows. The number of its buffer follows.
 const HIDDEN: &str = "kea_hidden_";
+/// The same for the finer colours that Kea can get for the language of a buffer.
+const COLOURS: &str = "kea_colours_";
 /// The ID of the note that the setup changed.
 const SETUP: &str = "kea_setup";
 /// The name of [`Offer::Restart`] for a client.
@@ -90,6 +92,8 @@ pub struct Note {
 pub enum Offer {
     /// It is about the text in this buffer, which no pane shows. [`crate::input::Input::Show`] brings it back.
     Show(u64),
+    /// Finer colours for the language of this buffer. [`crate::input::Input::Colours`] gets them.
+    Colours(u64),
     /// The setup changed, and [`crate::input::Input::Restart`] makes it count.
     Restart,
 }
@@ -97,10 +101,10 @@ pub enum Offer {
 impl Offer {
     /// By the ID that `editor.lua` gives the note.
     fn of(id: &str) -> Option<Offer> {
-        match id.strip_prefix(HIDDEN) {
-            Some(buffer) => buffer.parse().ok().map(Offer::Show),
-            None => (id == SETUP).then_some(Offer::Restart),
-        }
+        let buffer = |of: &str| id.strip_prefix(of)?.parse().ok();
+        let shows = buffer(HIDDEN).map(Offer::Show);
+        let colours = buffer(COLOURS).map(Offer::Colours);
+        (shows.or(colours)).or((id == SETUP).then_some(Offer::Restart))
     }
 }
 
@@ -884,6 +888,7 @@ impl Notes {
                 match note.offer {
                     None => Value::Nil,
                     Some(Offer::Show(buffer)) => buffer.into(),
+                    Some(Offer::Colours(buffer)) => format!("{COLOURS}{buffer}").into(),
                     Some(Offer::Restart) => RESTART.into(),
                 },
             ])
@@ -903,7 +908,10 @@ impl Notes {
                 times: times.as_u64()?,
                 offer: more.first().and_then(|offer| match offer.as_u64() {
                     Some(buffer) => Some(Offer::Show(buffer)),
-                    None => (offer.as_str() == Some(RESTART)).then_some(Offer::Restart),
+                    None => match offer.as_str()? {
+                        RESTART => Some(Offer::Restart),
+                        id => Offer::of(id),
+                    },
                 }),
             })
         });

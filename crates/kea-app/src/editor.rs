@@ -720,6 +720,7 @@ impl Editor {
         self.said.get_mut().close();
         self.pane.send(match offer {
             Offer::Show(buffer) => Input::Show(buffer),
+            Offer::Colours(buffer) => Input::Colours(buffer),
             Offer::Restart => Input::Restart,
         });
     }

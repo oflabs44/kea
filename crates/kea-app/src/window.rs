@@ -2546,6 +2546,11 @@ impl Window {
                     drop(self.call("editor.page", pane.machine, focus, args));
                 }
             }
+            Action::Colours => {
+                if let Some(pane) = focus {
+                    drop(self.call("editor.colours", pane.machine, focus, about(pane.id)));
+                }
+            }
             Action::Copy => self.copy(tx),
             Action::Messages => {
                 if let Some(pane) = focus {

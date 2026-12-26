@@ -240,6 +240,12 @@ pub fn all() -> Registry {
          two. A key that changes the text goes back to the source",
         editor_page,
     );
+    all.add_work(
+        "editor.colours",
+        "Ask the person whether Kea may get the finer colours for the language of the file in an editor: a parser, from \
+         the network. Only they say yes. It does not wait for the answer. With a tool that is missing, it says which",
+        editor_colours,
+    );
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
@@ -748,6 +754,11 @@ fields! {
         pane: PaneRef,
         /// The page to read, or the source. Without it: the other one of the two
         to: Option<Reads>,
+    }
+
+    struct EditorColours {
+        /// The editor pane
+        pane: PaneRef,
     }
 
     struct IsPage {
@@ -1455,6 +1466,12 @@ async fn editor_page(core: Arc<Core>, args: EditorPage) -> Result<Answer<IsPage>
         .turn_page(pane, args.to.map(|to| to == Reads::Page))
         .await?;
     Ok(IsPage { page }.into())
+}
+
+async fn editor_colours(core: Arc<Core>, args: EditorColours) -> Result<Answer<Nothing>, Refusal> {
+    let (pane, editor) = the_editor_of(&core, &args.pane).await?;
+    editor.ask_colours(pane).await?;
+    Ok(Nothing {}.into())
 }
 
 async fn editor_messages(

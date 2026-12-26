@@ -54,6 +54,8 @@ pub enum Action {
     SettingsFile,
     /// Shows a Markdown file as a page, or its source.
     Page,
+    /// Asks whether to get the finer colours for the language of the file.
+    Colours,
     /// Opens the keys file.
     Keys,
 }
@@ -110,6 +112,11 @@ pub const COMMANDS: &[Command] = &[
         "editor.messages",
         "Messages of this editor",
         Action::Messages,
+    ),
+    command(
+        "editor.colours",
+        "Finer colours for this file",
+        Action::Colours,
     ),
     command("editor.setup", "Setup of the editor", Action::Setup),
     command("editor.restart", "Restart the editor", Action::Restart),
