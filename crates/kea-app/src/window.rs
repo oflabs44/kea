@@ -1114,9 +1114,8 @@ impl Window {
         let words = |words| vec![Says::Words(words)];
         let says = match (self.says_question(), self.agent(focus)) {
             (Some(question), _) => words(question),
-            (None, Some(agent)) => {
-                footer::failed(agent).map_or(Vec::new(), |word| words(word.to_owned()))
-            }
+            (None, Some(agent)) if agent.status == ProgramStatus::Error => vec![Says::Failed],
+            (None, Some(_)) => Vec::new(),
             (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
         };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
@@ -1328,11 +1327,19 @@ impl Window {
         self.hear(Hears::Panel(Box::new(panel)));
     }
 
-    /// Goes to the pane of a notification, and does its action with this number, or else opens its card there.
+    /// Goes to the pane of a notification, and does its action with this number, or else opens its card there. One about
+    /// a task opens the page there.
     fn go_to_notice(&mut self, id: On<u64>, action: Option<u64>, tx: &mut Tx) {
         let Some(one) = self.notification(id).cloned() else {
             return self.complain("This notification is gone.", tx.clock());
         };
+        if let Sender::Kea {
+            task: Some(task), ..
+        } = one.from
+            && self.show_task(id.machine.on(task), tx)
+        {
+            return self.mark(id.machine, &[id.id], None);
+        }
         let pane = notices::pane(id.machine, &one);
         let place = pane.and_then(|pane| Some(sidebar::find(&self.machines, pane)?.0));
         match place {
@@ -4591,6 +4598,30 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_notification_about_a_task_opens_the_task_as_long_as_it_is_there() {
+        let mut fake = Fake::new(1, pane(1));
+        let done = json!({ "state": "done" });
+        fake.has_tasks(&[(1, done.clone(), 1), (2, json!({ "state": "next" }), 2)]);
+        let about = |id: u64, task: u64| {
+            let from = json!({ "who": "kea", "task": task });
+            told(id, from, &format!("task/{task}"), "new", json!([]))
+        };
+        fake.says(vec![about(7, 1), about(8, 5)]);
+        let goes = |fake: &mut Fake, id: u64| {
+            let choice = Choice::Notice(HERE.on(id), None);
+            fake.window.update(|s, tx| s.pick(choice, tx));
+            fake.frame();
+        };
+        // Nobody has it any more.
+        goes(&mut fake, 8);
+        assert_eq!(fake.window.state.shown_page(), None);
+        // Also one that is done, in a group that is folded.
+        goes(&mut fake, 7);
+        assert_eq!(fake.window.state.shown_page(), Some(Which::Tasks));
+        assert_eq!(fake.window.state.chosen_id(), Some(1));
     }
 
     #[test]
