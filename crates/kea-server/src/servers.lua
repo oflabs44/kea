@@ -31,6 +31,8 @@ local QUIET = 300
 local NEVER = 10000
 -- The bytes of a text, and of a short one such as a code. A server can send anything.
 local LONG, SHORT = 2000, 200
+-- A message of a compiler can be longer, as long as all of a list together have room in one answer.
+local LONGEST, ROOM = 32768, 1048576
 -- The most files in `kept.named`. All of them are looked at for each question.
 local MOST_NAMED = 1000
 -- Files that are not loaded are read only for the columns in them.
@@ -730,7 +732,7 @@ local function list(bufs, most)
     end
     return a.one.col < b.one.col
   end)
-  local line_of, rows = lines_of_files(), {}
+  local line_of, rows, room = lines_of_files(), {}, ROOM
   for i = 1, math.min(#found, most) do
     local name, one = found[i].name, found[i].one
     local line, last = one.lnum + 1, (one.end_lnum or one.lnum) + 1
@@ -739,10 +741,11 @@ local function list(bufs, most)
       spot_in(line_of(name, line), line, one.col + 1),
       spot_in(line_of(name, last), last, (one.end_col or one.col) + 1),
       one.severity,
-      short(one.message, LONG),
+      short(one.message, math.max(LONG, math.min(LONGEST, room))),
       short(one.source, SHORT),
       short(one.code, SHORT),
     }
+    room = room - #tostring(one.message)
   end
   return rows, #found
 end

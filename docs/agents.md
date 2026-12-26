@@ -47,6 +47,8 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 **To comment on lines for an agent,** select them, or go to one line, and press the leader and then `w`. Write, and press Enter. The comment stands below the lines and follows them, also when an agent changes the file. It works on the page of a Markdown file too, for one sentence of a plan. The leader and `W` finds the comments of the project, and the leader and `S` shows the whole message, and pastes it into the prompt of the agent that you choose. Enter there is yours. A line of a file whose name begins with `.env` is not quoted there, but Kea keeps it with the comment in its state file, which only you can read. "Bring back the comments that you sent last" is in the panel. In your own `keys.toml` from before, add `"w" = "comment.add"`, `"W" = "pick.comments"`, and `"S" = "comment.send"`.
 
+**To give an error to an agent,** open its card with `K` or a click, and take "Give this to an agent", or run `kea editor give <pane>`. You see the message, with the file, the line, and all that is wrong there in full, and choose the agent. It comes into its prompt, and Enter there is yours. A line of a file whose name begins with `.env` is not quoted.
+
 **To point an agent at some lines,** select them and press the leader and then `m`, or run `kea editor mention`. The place comes into its prompt, such as `@/home/you/shop/src/cart.rs#L15-22`, and you write on. It works for every agent that knows `@file`. Kea takes the agent that you typed to last. Your own `keys.toml` from before does not have the key: add `"m" = "editor.mention"`.
 
 ## Claude Code hears it by itself

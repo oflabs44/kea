@@ -27,6 +27,8 @@ pub enum Input {
     /// `["hover", row, column]`: the mouse rests on this cell of the pane. `["hover"]`: it left the word and its
     /// [`crate::card::Card`].
     Hover(Option<(u16, u16)>),
+    /// `["faults", row]`: opens the card with all that is wrong in the line of this row, and the cursor goes there.
+    Faults(u16),
     /// `["fix", card, number]`: does what the card offers.
     Fix { card: u64, fix: usize },
     /// `["choose", number, text]`: takes this row of a [`crate::menu::Menu`], among all of them.
@@ -86,6 +88,7 @@ impl Input {
             ],
             Input::Hover(None) => vec!["hover".into()],
             Input::Hover(Some((row, col))) => vec!["hover".into(), (*row).into(), (*col).into()],
+            Input::Faults(row) => vec!["faults".into(), (*row).into()],
             Input::Fix { card, fix } => vec!["fix".into(), (*card).into(), (*fix as u64).into()],
             Input::Choose { nth, text } => {
                 vec!["choose".into(), (*nth as u64).into(), text.as_str().into()]
@@ -135,6 +138,7 @@ impl Input {
             },
             "hover" if parts.len() == 1 => Input::Hover(None),
             "hover" => Input::Hover(Some((cell(1)?, cell(2)?))),
+            "faults" => Input::Faults(cell(1)?),
             "fix" => Input::Fix {
                 card: parts.get(1)?.as_u64()?,
                 fix: usize::try_from(parts.get(2)?.as_u64()?).ok()?,

@@ -2872,8 +2872,8 @@ local function cell_of(win, line, byte)
   end
 end
 
--- The line and the byte that a cell shows, both from 1. nil: there is no text.
-local function under(win, row, col)
+-- The line that a row shows. nil: none.
+function M.line_at(win, row)
   local line
   for one = vim.fn.line('w0', win), vim.fn.line('w$', win) do
     local first = cell_of(win, one, 1)
@@ -2882,6 +2882,12 @@ local function under(win, row, col)
     end
     line = one
   end
+  return line
+end
+
+-- The line and the byte that a cell shows, both from 1. nil: there is no text.
+local function under(win, row, col)
+  local line = M.line_at(win, row)
   local text = line and vim.fn.getbufoneline(api.nvim_win_get_buf(win), line) or ''
   if #text > MOST_UNDER then
     return
@@ -2924,6 +2930,11 @@ local function diagnostics_at(own, by_line, options)
     return a.severity < b.severity or a.severity == b.severity and a.col < b.col
   end)
   return vim.list_slice(found, 1, MOST_FOUND), #found - MOST_FOUND
+end
+
+-- Who says it, and its code there.
+function M.source_of(one)
+  return vim.trim((one.source or '') .. ' ' .. tostring(one.code or ''))
 end
 
 -- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0. Then whether
@@ -3004,7 +3015,7 @@ local function show_card()
   pcall(vim.rpcnotify, channel, 'kea_card', own.number, own.is_entered, own.place, parts)
 end
 
--- `how`: `by_mouse`, `stays_out` when the same call again does not enter it, `by_line` for all that is wrong in the line, `asks` for the language servers too, `says` when
+-- `how`: `by_mouse`, `stays_out` when the same call again does not enter it, `by_line` for all that is wrong in the line, `or_line` for that only when the word has nothing, `asks` for the language servers too, `says` when
 -- somebody wants to hear that there is nothing, and what `vim.diagnostic.get()` takes.
 local function open_card(win, line, byte, how)
   local buf = api.nvim_win_get_buf(win)
@@ -3063,14 +3074,23 @@ local function open_card(win, line, byte, how)
   end
   local document = vim.lsp.util.make_text_document_params(buf)
 
-  local found, rest = diagnostics_at(own, how.by_line, how)
+  local by_line = how.by_line
+  local found, rest = diagnostics_at(own, by_line, how)
+  if #found == 0 and how.or_line then
+    by_line = true
+    found, rest = diagnostics_at(own, by_line, how)
+  end
+  own.found, own.rest = found, rest
   for _, one in ipairs(found) do
     local message = how.format and how.format(one) or one.message
-    local from_whom = vim.trim((one.source or '') .. ' ' .. tostring(one.code or ''))
     local wrong, is_long = cut(message, MOST_WRONG)
-    add(1, { 'found', one.severity, wrong .. (is_long and '…' or ''), from_whom })
+    add(1, { 'found', one.severity, wrong .. (is_long and '…' or ''), M.source_of(one) })
   end
   add_rest(1, rest)
+  if #found > 0 then
+    -- Below the fixes.
+    add(2.5, { 'give' })
+  end
   for _, client in ipairs(#found > 0 and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/codeAction' }) or {}) do
     local wrong = {}
     for _, one in ipairs(found) do
@@ -3082,7 +3102,7 @@ local function open_card(win, line, byte, how)
       end
     end
     local context = { diagnostics = wrong, only = { 'quickfix' }, triggerKind = 1 }
-    local range = how.by_line and wrong[1] and wrong[1].range or { start = place(client, from), ['end'] = place(client, to) }
+    local range = by_line and wrong[1] and wrong[1].range or { start = place(client, from), ['end'] = place(client, to) }
     local params = { textDocument = document, range = range, context = context }
     if #wrong > 0 then
       ask(client, 'textDocument/codeAction', params, function(actions)
@@ -3170,6 +3190,49 @@ function M.hover(pane, row, col)
   if not is_same then
     open_card(win, line, byte, { by_mouse = true, asks = true })
   end
+end
+
+-- Somebody clicked what Kea draws for the faults of the line in this row.
+function M.open_faults(pane, row)
+  local win = shown()[pane]
+  local line = win and M.line_at(win, row)
+  local mode = api.nvim_get_mode().mode
+  if not line or mode:find('^[ct]') then
+    return
+  end
+  local buf = api.nvim_win_get_buf(win)
+  local worst = diagnostics_at({ buf = buf, line = line }, true, {})[1]
+  if mode:find('^[vV\22]') then
+    vim.cmd.normal({ '\27', bang = true })
+  end
+  local byte = worst and worst.lnum == line - 1 and worst.col or 0
+  api.nvim_win_set_cursor(win, { line, math.min(byte, #vim.fn.getbufoneline(buf, line)) })
+  if worst then
+    -- One of a word has not all of them.
+    close_card()
+    open_card(win, line, byte + 1, { by_line = true })
+  end
+end
+
+-- For an agent: a line, its text, and in full what the card shows, or else what is wrong in the line with the cursor.
+function M.faults(pane)
+  local win = shown()[pane]
+  local own = card and card.win == win and card.found and card.found[1] and card
+  if win and not own then
+    own = { buf = api.nvim_win_get_buf(win), line = api.nvim_win_get_cursor(win)[1] }
+    own.found, own.rest = diagnostics_at(own, true, {})
+  end
+  if not own or not own.found[1] then
+    return
+  end
+  local says = vim.tbl_map(function(one)
+    local kind, from = ({ 'error', 'warning', 'info', 'hint' })[one.severity], M.source_of(one)
+    return ('%s: %s%s'):format(kind, cut(vim.trim(one.message), MOST_SAID), from ~= '' and (' [%s]'):format(from) or '')
+  end, own.found)
+  if own.rest > 0 then
+    says[#says + 1] = ('And %d more in this line'):format(own.rest)
+  end
+  return { own.line, vim.fn.getbufoneline(own.buf, own.line), table.concat(says, '\n') }
 end
 
 -- Does what the card with this number offers, from 0: as `vim.lsp.buf.code_action()`, and only to the text that it is for.
@@ -3568,7 +3631,7 @@ do
       return false
     end
     options = options or {}
-    open_card(win, line, byte, { asks = true, says = not options.silent, stays_out = stays_out(options) })
+    open_card(win, line, byte, { asks = true, or_line = true, says = not options.silent, stays_out = stays_out(options) })
   end
 
   function draws.signature_help(options)
