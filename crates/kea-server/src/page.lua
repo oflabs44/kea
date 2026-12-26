@@ -12,7 +12,7 @@ local MOST_TEXT, MOST_FOUND = 2097152, 2000
 -- By window and buffer: whoever turned it on wants to see this file so. It outlives the server.
 kept.pages = kept.pages or {}
 -- By window, what the server has of a page that shows:
--- - `buf`, and `tick`: of the text that the window has.
+-- - `buf`, and `tick`: of the text that the window has. It has none at 0.
 -- - `news`: the changes of the text that it does not have yet.
 -- - `ahead`: what the window said last.
 -- - `lines`: the text, and `shift`: how many lines came above the cursor when Neovim read the file again.
@@ -65,10 +65,6 @@ local function visible(page, was, row, col)
   local to
   if forward then
     to = after or not is_same and before
-    -- `w` goes to a word, and not to the space before it.
-    if to and is_same and col > was[2] + 1 and to > col and text:find('^ [^ ]', to + 1) then
-      to = to + 1
-    end
   else
     to = before or not is_same and after
   end
@@ -127,7 +123,8 @@ local function say(win)
   end
   if page.shift then
     -- Neovim keeps the number of the line when it reads a file again, and here the cursor keeps its words.
-    api.nvim_win_set_cursor(win, { page.was[1] + page.shift + 1, page.was[2] })
+    local row = math.max(1, math.min(page.was[1] + page.shift + 1, #page.lines))
+    api.nvim_win_set_cursor(win, { row, page.was[2] })
     page.shift = nil
   end
   local at = api.nvim_win_get_cursor(win)
@@ -337,7 +334,19 @@ local function follow(buf)
           while last > same and now > same and old[last] == new[now] do
             last, now = last - 1, now - 1
           end
-          page.shift = page.was[1] >= last and #new - #old or 0
+          local own = page.was[1] + 1
+          if own > last then
+            page.shift = #new - #old
+          else
+            -- Between the first and the last change, it is the nearest line with the same words.
+            page.shift = 0
+            for step = 0, math.max(#old, #new) do
+              if new[own + step] == old[own] or new[own - step] == old[own] then
+                page.shift = new[own + step] == old[own] and step or -step
+                break
+              end
+            end
+          end
         end
         table.insert(page.news, { first, last - first, vim.list_slice(new, first + 1, now) })
         say_soon(win)
@@ -371,9 +380,9 @@ local function look()
       if files[buf] and not pages[win] and api.nvim_buf_is_loaded(buf) and can_be(buf) then
         local row = api.nvim_win_call(win, vim.fn.winline) - 1
         local at, lines = api.nvim_win_get_cursor(win), api.nvim_buf_get_lines(buf, 0, -1, false)
-        pages[win] = { buf = buf, tick = 0, news = {}, was = { at[1] - 1, at[2] }, lines = lines }
+        pages[win] = { buf = buf, tick = 1, news = {}, was = { at[1] - 1, at[2] }, lines = lines }
         tell(win, 'on', row)
-        tell(win, 'text', 0, 0, 0, lines)
+        tell(win, 'text', 1, 0, 0, lines)
         follow(buf)
         M.colour_page(win)
         say(win)

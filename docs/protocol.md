@@ -653,6 +653,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor that this agent sees. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
 
+**`editor.page`** shows the Markdown file of the editor `pane` as a page to read, or its source again. `to` says which: `page` or `source`. Without it, it is the other one. It gives `page`: true when it is a page now. It is the same text with the same cursor, so `editor.show` says the same as in the source, but `in_view` is that of the source. A file that is not Markdown, or is larger than 2 MB, is refused.
+
 **`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
@@ -951,6 +953,12 @@ The output has the questions that a program asks its terminal, such as the place
   - `["call", form, about, argument, nth, of]`: alone in its card, the function that one calls. The place is then from the name of the function to the row that one types in. `form` is the text of the signature, and `about` has a part `said` for each argument, which can be empty. `argument` is `[number, from, to]` for the one at the cursor, from 0, with its bytes in the form, or `[]`. The form is number `nth` of `of`.
 - **The menu of a completion is `kea_menu`**, also for a client that draws `messages`: `[row, col, all, before, chosen, rows, typed, most, about]`, or `[]` when none is open. The place is the begin of the word in the grid of the pane. `rows` are at most 50 around the chosen one, each `[text, kind, from, is_old]`. `all` is how many there are, `before` how many come before these, and `chosen` a number among all of them, or nil. `typed` is what the person typed, without what a chosen row put there. `most` is `pumheight`: so many show at once, or 0. `about` is what one knows about the chosen row, as the parts of a card. It can come later than the row. The keys go to the pane as all others. **A client that draws no `messages` gets no menu**, as it gets no card.
 - **What can follow a half-typed command is `kea_hints`**, also for a client that draws `messages`: `[[keys, says, is_quiet], …]`, or `[]`. `says` ends with `+3` when three keys can follow that one. `is_quiet`: nobody wrote what it does, so `says` is its command. It comes at once, so wait a moment before you show it.
+- **A Markdown file as a page is `kea_page`:** `[window, part, …]`, one event for each part. Lines and bytes count from 0. The client draws the page from the text, and Neovim keeps the cursor.
+  - `"on", row`: a page begins, with the cursor in this row of the pane. `"off"`: the source is back. A key that changes the text does that too.
+  - `"text", tick, from, gone, lines`: from line `from` on, `gone` lines go and `lines` come. `tick` is the number of this text, from 1 on.
+  - `"at", [line, byte, selects, line, byte, jumps]`: the cursor. `selects` is `v`, `V`, or empty, and the other place is where the selection began. `jumps`: it went by half a page.
+  - `"found", [[line, byte, length], …]`: the matches of the search near the cursor.
+  - `"colours", tick, highlights, marks`: the code in it, as in `said` of a card.
 - **A command that writes several lines is a list:** a window over the pane with a text that one cannot change, where all keys of Neovim work. `q` or Esc closes it. Nothing waits for "Press ENTER".
 - **A highlight comes with its meaning** (`hl_attr_define`, its `info`, and `hl_group_set`), and the server decides no colour.
 - **The server takes the command line, its completion, and the messages as data** (`ext_cmdline`, `ext_wildmenu`, `ext_messages`), and the menu of a completion (`ext_popupmenu`).
@@ -976,6 +984,8 @@ The output has the questions that a program asks its terminal, such as the place
 | `["hover", row, column]` | The mouse rests on this cell of the pane, which opens the card of the word there. `["hover"]`: it left the word and its card |
 | `["fix", card, number]` | Does what this card offers, and only to the text that it was made for. A card that is gone does nothing |
 | `["choose", number, text]` | Takes this row of the menu, from 0 among all of them. Nothing happens when it has another text by now |
+| `["ahead", window, tick, half, has_start, has_end, first, last, lines, shown]` | Where the next lines of a page are, so that Neovim goes by them without a question to the client. A line is `[line, byte, line, byte, y]`: where it begins, where the cursor goes in it, and how far down it is. `shown` has a line, a first byte, and the byte after the last one, for each part of the source that one sees. `half` is half of the page. Of another `tick` than that of the text, it counts for nothing, and Neovim goes by the lines of the file |
+| `["place", window, line, byte, selects]` | Puts the cursor of a page there. `selects`: true selects from the old place, false ends that, and nil leaves the mode |
 | `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
 

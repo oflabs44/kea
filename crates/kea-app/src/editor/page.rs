@@ -40,6 +40,8 @@ const INDENT: f32 = 24.0;
 /// Around code, and between the cells of a table.
 const PAD: (f32, f32) = (16.0, 12.0);
 const CELL: (f32, f32) = (24.0, 8.0);
+/// More lines go to Neovim before the cursor is so near to the last ones that it has.
+const LEFT: usize = 30;
 /// The letters of prose are wider than those that `letters` counts with.
 const WIDER: f32 = 1.1;
 /// The box of a task, and the dot of a list.
@@ -289,15 +291,14 @@ fn columns(rows: &[Vec<Text>], room: f32, font: TextStyle, theme: &Theme) -> Vec
 }
 
 impl Laid {
-    /// `width`: at least and at most.
     pub fn table(
         rows: &[Vec<Text>],
         above: f32,
-        (width, wide): (f32, f32),
+        width: f32,
         font: TextStyle,
         theme: &Theme,
     ) -> Laid {
-        let widths = columns(rows, wide, font, theme);
+        let widths = columns(rows, width, font, theme);
         let (mut cells, mut lines, mut y) = (Vec::new(), Vec::new(), above);
         for (nth, row) in rows.iter().enumerate() {
             let (mut x, mut tall) = (0.0, font.line_height);
@@ -314,17 +315,16 @@ impl Laid {
             lines.push(y);
         }
         lines.pop();
-        let all = widths.iter().sum::<f32>() + CELL.0 * widths.len().saturating_sub(1) as f32;
         Laid {
             height: y,
             above,
-            width: width.max(all),
+            width,
             cells,
             around: Around::Rows(lines),
         }
     }
 
-    /// `above`: what is free there. `wide`: code and tables go on to the right until there, before their lines break.
+    /// `above`: what is free there. `wide`: code goes on to the right until there, before its lines break.
     fn new(
         block: &Block,
         above: f32,
@@ -391,7 +391,7 @@ impl Laid {
                     around: Around::Code(left),
                 }
             }
-            Block::Table(rows) => Laid::table(rows, above, (width, wide), fonts.table, theme),
+            Block::Table(rows) => Laid::table(rows, above, width, fonts.table, theme),
             Block::Picture(says) => {
                 let mut cell = Cell::new(
                     says,
@@ -736,9 +736,23 @@ impl Reading {
         let before = same(&mut old.bytes().zip(self.source.bytes()));
         let after = same(&mut old.bytes().rev().zip(self.source.bytes().rev()));
         let after = after.min(old.len().min(self.source.len()) - before);
-        let now = |at: usize| match at >= old.len() - after {
-            true => at + self.source.len() - old.len(),
-            false => at.min(before),
+        // Between the first and the last change, the same line is the nearest one with the same words.
+        let lines: Vec<_> = self.source.split('\n').collect();
+        let now = |at: usize| {
+            if at < before {
+                return at;
+            } else if at >= old.len() - after {
+                return at + self.source.len() - old.len();
+            }
+            let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
+            let byte = at - start;
+            let own = old[start..].split('\n').next();
+            let nth = old[..start].matches('\n').count();
+            let same = (0..lines.len()).filter(|nth| Some(lines[*nth]) == own);
+            let nth = same.min_by_key(|one| one.abs_diff(nth)).unwrap_or(nth);
+            let start: usize = lines.iter().take(nth).map(|line| line.len() + 1).sum();
+            self.source
+                .floor_char_boundary((start + byte).min(self.source.len()))
         };
         let top = match self.top {
             Top::Block(nth, y) => self.begins.get(nth).map(|at| (now(*at), y)),
@@ -913,7 +927,10 @@ impl Reading {
 
     /// The lines of the page from two views above the cursor to two below it, and what shows there.
     fn look_ahead(&mut self, fonts: &Fonts, theme: &Theme) -> Ahead {
-        let (own, far) = (self.block(self.cursor), 2.0 * self.size.1);
+        let (own, far) = (
+            self.block(self.cursor),
+            (2.0 * self.size.1).max(LEFT as f32 * 2.0 * ROW),
+        );
         let (mut first, mut last) = (own, own);
         let (mut above, mut below) = (0.0, self.laid(own, fonts, theme).height);
         while first > 0 && above < far {
@@ -957,19 +974,34 @@ impl Reading {
             y += laid.height;
         }
         shown.sort_by_key(|(line, at)| (*line, at.start));
-        let line = |nth: Option<&(usize, Range<usize>)>| nth.map_or(0, |(line, _)| *line);
-        let (has_start, has_end) = (first == 0, last + 1 == self.blocks.len());
+        let (mut has_start, mut has_end) = (first == 0, last + 1 == self.blocks.len());
+        // One block can be a whole file, so only what is near goes out.
+        let at = self.place(self.cursor);
+        let here = lines.iter().rfind(|line| line.starts <= at);
+        let near = here.map_or(0.0, |line| line.y);
+        let is_near = |line: &PageLine| (line.y - near).abs() <= far;
+        has_start &= lines.first().is_none_or(is_near);
+        has_end &= lines.last().is_none_or(is_near);
+        lines.retain(is_near);
+        let (first, last) = match (has_start, lines.first(), has_end, lines.last()) {
+            (_, None, ..) | (.., None) => ((0, 0), (0, 0)),
+            (has_start, Some(first), has_end, Some(last)) => (
+                if has_start { (0, 0) } else { first.starts },
+                if has_end {
+                    (self.starts.len(), 0)
+                } else {
+                    last.starts
+                },
+            ),
+        };
+        shown.retain(|(line, at)| first <= (*line, at.end) && (*line, at.start) <= last);
         Ahead {
             tick: self.tick,
             half: self.size.1 / 2.0,
             has_start,
             has_end,
-            first: if has_start { 0 } else { line(shown.first()) },
-            last: if has_end {
-                self.starts.len()
-            } else {
-                line(shown.last())
-            },
+            first: first.0,
+            last: last.0,
             lines,
             shown,
         }
@@ -977,8 +1009,6 @@ impl Reading {
 
     /// What Neovim must hear before the next key, if anything.
     fn tells(&mut self, fonts: &Fonts, theme: &Theme) -> Option<Vec<Value>> {
-        // More lines go out before one is at the last of these.
-        const LEFT: usize = 30;
         let place = self.place(self.cursor);
         let ahead = self.ahead.as_ref();
         let on = ahead
@@ -1249,5 +1279,84 @@ impl Reading {
             *y -= self.glide.behind() as f32 * ROW;
         }
         self.glide.land();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = "# A *b* c\n\nWords with `code`, a &amp; and\nmore.\n\n| a | b |\n|---|---|\n| c | d d d |\n\n```\nx\n\ny\n```\n";
+
+    fn cells(width: f32) -> Vec<Laid> {
+        let theme = Theme::default();
+        let fonts = Fonts::new(&theme);
+        let blocks = read(SOURCE, &[]);
+        let laid = blocks
+            .iter()
+            .map(|block| Laid::new(block, 0.0, (width, width), &[], &fonts, &theme));
+        laid.collect()
+    }
+
+    #[test]
+    fn each_letter_that_shows_is_at_its_byte_of_the_source_and_back() {
+        for cell in cells(300.0).iter().flat_map(|laid| &laid.cells) {
+            for (from, at) in &cell.from {
+                if cell.text[*at..].starts_with(&SOURCE[from.clone()]) {
+                    for (nth, _) in SOURCE[from.clone()].char_indices() {
+                        assert_eq!(
+                            cell.shown(from.start + nth),
+                            Some(at + nth),
+                            "{:?}",
+                            cell.text
+                        );
+                        assert_eq!(cell.source(at + nth), from.start + nth, "{:?}", cell.text);
+                    }
+                }
+            }
+        }
+        let amp = SOURCE.find("&amp;").unwrap();
+        let text = &cells(300.0)[1].cells[0];
+        let shown = text.shown(amp).unwrap();
+        assert_eq!((&text.text[shown..=shown], text.source(shown)), ("&", amp));
+    }
+
+    #[test]
+    fn a_line_of_the_page_finds_the_letter_under_a_place_and_an_empty_line_of_code_is_one() {
+        let laid = cells(120.0);
+        let text = &laid[1].cells[0];
+        assert!(text.lines.len() > 1, "{:?}", text.lines);
+        for line in 0..text.lines.len() {
+            let range = text.lines[line].range.clone();
+            for (nth, c) in text.text[range.clone()].char_indices() {
+                let x = text.x(line, range.start + nth);
+                assert_eq!(text.byte(line, x + 1.0), range.start + nth, "{c}");
+            }
+        }
+        let code = laid.last().unwrap();
+        let rows = code.rows(0.0).into_iter();
+        let rows: Vec<_> = rows
+            .map(|(cell, line)| code.cells[cell].source(code.cells[cell].lines[line].range.start))
+            .collect();
+        let x = SOURCE.find("x\n").unwrap();
+        assert_eq!(rows, [x, x + 2, x + 3]);
+    }
+
+    #[test]
+    fn a_file_that_nobody_wrote_by_hand_is_laid_out_at_once() {
+        let began = std::time::Instant::now();
+        let theme = Theme::default();
+        let fonts = Fonts::new(&theme);
+        for source in [
+            "*a* ".repeat(50_000),
+            "`x".repeat(100_000),
+            "> ".repeat(5000) + "a",
+            "[".repeat(100_000),
+        ] {
+            for block in read(&source, &[]) {
+                Laid::new(&block, 0.0, (500.0, 800.0), &[], &fonts, &theme);
+            }
+        }
+        assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
     }
 }

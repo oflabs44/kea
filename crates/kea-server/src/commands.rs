@@ -236,7 +236,7 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "editor.page",
-        "Show a Markdown file as a page to read, or its source again. Without `--on`, it goes to the other one of the \
+        "Show a Markdown file as a page to read, or its source again. Without `--to`, it goes to the other one of the \
          two. A key that changes the text goes back to the source",
         editor_page,
     );
@@ -374,6 +374,7 @@ enum ClaudeLink {
 }
 
 choices! {
+    Reads { Page = "page", Source = "source" }
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     Toward {
         Left = "left", Right = "right", Up = "up", Down = "down", Next = "next", Previous = "previous",
@@ -745,8 +746,8 @@ fields! {
     struct EditorPage {
         /// The editor pane
         pane: PaneRef,
-        /// `true` for the page, and `false` for the source
-        on: Option<bool>,
+        /// The page to read, or the source. Without it: the other one of the two
+        to: Option<Reads>,
     }
 
     struct IsPage {
@@ -881,6 +882,13 @@ fields! {
         /// What is not known. When this is there, an empty list does not mean that all is well
         says: Option<String>,
     }
+}
+
+/// How an editor shows a Markdown file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    Page,
+    Source,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1443,7 +1451,9 @@ async fn editor_answer(core: Arc<Core>, args: EditorAnswer) -> Result<Answer<Not
 
 async fn editor_page(core: Arc<Core>, args: EditorPage) -> Result<Answer<IsPage>, Refusal> {
     let (pane, editor) = the_editor_of(&core, &args.pane).await?;
-    let page = editor.turn_page(pane, args.on).await?;
+    let page = editor
+        .turn_page(pane, args.to.map(|to| to == Reads::Page))
+        .await?;
     Ok(IsPage { page }.into())
 }
 

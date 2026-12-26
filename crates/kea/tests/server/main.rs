@@ -22,6 +22,7 @@ mod looks;
 mod menu;
 mod names;
 mod own;
+mod page;
 mod pick;
 mod pictures;
 mod questions;
