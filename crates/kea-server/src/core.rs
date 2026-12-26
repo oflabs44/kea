@@ -30,6 +30,7 @@ use crate::mark;
 use crate::messages::Messages;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::pick;
+use crate::plugin::Plugins;
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -82,6 +83,7 @@ pub struct Core {
     ends: broadcast::Sender<(Terminal, Exit)>,
     phase: watch::Sender<Phase>,
     registry: Registry,
+    pub plugins: Plugins,
     pub home: PathBuf,
     /// The file with the variables of the person.
     pub settings: PathBuf,
@@ -98,6 +100,8 @@ struct Current {
     model: Model,
     /// The revision that changed each project last.
     changed: BTreeMap<ProjectId, u64>,
+    /// The revision that changed the tasks last, as clients see them.
+    tasks_changed: u64,
     /// The last revision that the disk gets. Later ones changed only what is not saved.
     to_save: u64,
     /// One for each worker of the model.
@@ -146,8 +150,9 @@ impl Core {
         let Loaded {
             revision,
             saved,
-            model,
+            mut model,
         } = loaded;
+        model.tasks = Arc::new(messages.tasks());
         let saver = Saver::start(&starter.folder, saved)?;
         if saved < revision {
             saver.save(revision, file::encode(revision, &model));
@@ -156,6 +161,7 @@ impl Core {
             saver,
             machine: starter.machine.clone(),
             registry: commands::all(),
+            plugins: Plugins::default(),
             begun: login.begun,
             home: login.home.clone(),
             settings,
@@ -180,6 +186,7 @@ impl Core {
             current: Mutex::new(Current {
                 revision,
                 changed: model.projects.iter().map(|p| (p.id, revision)).collect(),
+                tasks_changed: revision,
                 model,
                 to_save: revision,
                 links: BTreeMap::new(),
@@ -202,11 +209,12 @@ impl Core {
     }
 
     pub fn commands(&self) -> Vec<Command> {
-        self.registry.list()
+        [self.registry.list(), self.plugins.commands()].concat()
     }
 
-    pub fn describe(&self, command: &str) -> Result<&Command, Refusal> {
-        self.registry.describe(command)
+    pub fn describe(&self, command: &str) -> Result<Command, Refusal> {
+        let own = self.registry.describe(command).cloned();
+        own.or_else(|no| self.plugins.describe(command).ok_or(no))
     }
 
     /// How long a command can take.
@@ -214,6 +222,7 @@ impl Core {
         match self.registry.handler(command) {
             Ok(Handler::Work(_)) => Takes::Long,
             Ok(Handler::Wait(_)) => Takes::AnyTime,
+            Err(_) if self.plugins.describe(command).is_some() => Takes::AnyTime,
             Ok(Handler::Change(_)) | Err(_) => Takes::NoTime,
         }
     }
@@ -252,7 +261,17 @@ impl Core {
     /// nothing waits for nothing. Do not drop it halfway when the command is slow.
     pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
         let args = self.with_numbers(command, args)?;
-        let (revision, effect, Answer { result, notices }) = match self.registry.handler(command)? {
+        let handler = match self.registry.handler(command) {
+            Ok(handler) => handler,
+            Err(no) => {
+                let own = self.plugins.describe(command).ok_or(no)?;
+                &Handler::Wait(Box::new(move |core, args| {
+                    let own = own.clone();
+                    Ok(Box::pin(async move { core.plugins.call(own, args).await }))
+                }))
+            }
+        };
+        let (revision, effect, Answer { result, notices }) = match handler {
             Handler::Change(run) => {
                 let (revision, effect, result) = self.change(|draft| run(draft, args))?;
                 (revision, effect, Answer::from(result))
@@ -378,6 +397,7 @@ impl Core {
             && model.statuses == current.model.statuses
             && model.person == current.model.person
             && model.questions == current.model.questions
+            && model.tasks == current.model.tasks
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -409,6 +429,11 @@ impl Core {
             })
             .collect();
         current.changed = changed;
+        // A project tells which tasks have no agent.
+        let same_tasks = same_projects && model.tasks == current.model.tasks;
+        if !same_tasks && model.shown_tasks() != current.model.shown_tasks() {
+            current.tasks_changed = revision;
+        }
         current.revision = revision;
         current.model = model;
         self.link_workers(&mut current, revision);
@@ -621,6 +646,7 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
             questions: current.model.open_questions(),
+            tasks: current.model.shown_tasks(),
         }
     }
 
@@ -646,6 +672,9 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
             questions: current.model.open_questions(),
+            tasks: after
+                .is_none_or(|after| current.tasks_changed > after.revision)
+                .then(|| current.model.shown_tasks()),
         }
     }
 }
