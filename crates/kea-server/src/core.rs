@@ -264,7 +264,9 @@ impl Core {
                 &Handler::Wait(Box::new(move |core, args| {
                     let own = own.clone();
                     Ok(Box::pin(async move {
-                        core.plugins.call(own, args, plugin::caller(&core)).await
+                        let from = plugin::caller(&core);
+                        plugin::is_on(&core, &own, from)?;
+                        core.plugins.call(own, args, from).await
                     }))
                 }))
             }

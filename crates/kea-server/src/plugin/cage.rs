@@ -2,7 +2,8 @@
 //! for one that asks for it.
 //! There is no way around it here: without one, no plugin runs. Adapted from trial 1 (decision 1).
 //!
-//! One gap on Linux: a socket in the folder of a plugin can be reached, and only Node's own switch refuses it.
+//! Two gaps on Linux: a socket in the folder of a plugin can be reached, and only Node's own switch refuses it. With
+//! the network, that switch is open, and sockets with abstract names can be reached too, such as that of X11.
 
 use std::path::Path;
 

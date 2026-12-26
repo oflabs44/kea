@@ -32,7 +32,7 @@ const MOST_LINE: usize = 1 << 20;
 const ANSWERS_IN: Duration = Duration::from_secs(30);
 /// A program ends so long before its call, so that the plugin can still answer.
 const BEFORE_ITS_CALL: Duration = Duration::from_secs(2);
-/// While so much waits for a plugin that does not read, nobody listens to it.
+/// While so much waits for a plugin that does not read, nobody listens to it, and no result is added.
 const MOST_UNREAD: usize = 8 << 20;
 /// For the processes that do not run Node yet.
 static BEGINS: Semaphore = Semaphore::const_new(4);
@@ -207,7 +207,7 @@ impl Process {
                     let runs = JoinSet::new();
                     waits.insert(last, Wait { until, call, runs });
                 }
-                Some((run, done)) = ran.recv() => {
+                Some((run, done)) = ran.recv(), if unsent.len() < MOST_UNREAD => {
                     let line = match done {
                         Ok(done) => json!({ "ran": run, "done": done }),
                         Err(why) => json!({ "ran": run, "why": why }),

@@ -244,7 +244,7 @@ profile = "dev"
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
-| `kea plugin new hello`, `add`, `load`, `list`, `remove` | Makes a plugin, runs it again after a change, and says what is wrong with it: [Plugins](plugins.md) |
+| `kea plugin new hello`, `add`, `load`, `list`, `remove`, `off`, `on` | Makes a plugin, runs it again after a change, turns it off in a project, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.

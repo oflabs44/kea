@@ -8,7 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
-use kea_client::{Command, Layout, Profile, Project};
+use kea_client::{Command, Layout, Plugin, Profile, Project};
 use serde_json::json;
 
 use crate::cli::{Failure, clean};
@@ -37,6 +37,9 @@ above its input, and hears of it with each message. Run it again after an update
 'kea guide hello' prints the few words that an agent gets at its start. The
 plugin runs it, so they are always those of the Kea that is installed.
 ";
+
+/// Behind the words about a command of a plugin.
+pub const CHANGES: &str = " (changes something)";
 
 /// How an agent calls the `kea` of its pane, in the shell.
 const KEA: &str = "\"$KEA_BIN\"";
@@ -286,8 +289,36 @@ fn words(example: &Example) -> Vec<OsString> {
     words.collect()
 }
 
-/// `place`: where the agent is, from [`place`].
-pub fn text(commands: &[Command], place: Option<String>) -> String {
+/// So many plugins have their name in the guide.
+const NAMED: usize = 8;
+
+/// One line for all of them, because an agent reads the guide without asking for this.
+fn plugins(all: &[Plugin], commands: &[Command]) -> String {
+    let name = |plugin: &Plugin| {
+        let group = format!("{}.", plugin.name);
+        let mut own = commands.iter().filter(|c| c.name.starts_with(&group));
+        let changes = if own.any(|command| command.changes) {
+            CHANGES
+        } else {
+            ""
+        };
+        format!("{}{changes}", clean(&plugin.name))
+    };
+    let mut names: Vec<_> = all.iter().take(NAMED).map(name).collect();
+    if all.len() > NAMED {
+        names.push(format!("and {} more", all.len() - NAMED));
+    }
+    match names.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\nPlugins: {}. What for: 'plugin list', '<plugin> --help'\n",
+            names.join(", ")
+        ),
+    }
+}
+
+/// `place`: where the agent is, from [`place`]. `all`: the plugins that are on there.
+pub fn text(commands: &[Command], place: Option<String>, all: &[Plugin]) -> String {
     let place = place.map_or(String::new(), |place| format!("{place}\n"));
     let mut text = format!(
         "\
@@ -365,7 +396,11 @@ All commands. '{KEA} <command> --help' explains one, and '--json' after a comman
 gives its result as JSON:
 "
     );
-    let names: Vec<_> = (commands.iter())
+    let is_own = |command: &&Command| {
+        let group = command.name.split('.').next();
+        !all.iter().any(|plugin| Some(&*plugin.name) == group)
+    };
+    let names: Vec<_> = (commands.iter().filter(is_own))
         .map(|command| clean(&command.name.replace('.', " ")))
         .collect();
     let mut line = String::new();
@@ -376,16 +411,21 @@ gives its result as JSON:
         }
         line += &format!(" {name},");
     }
-    text + &format!(" {}\n", line.trim_end_matches(','))
+    text += &format!(" {}\n", line.trim_end_matches(','));
+    text + &plugins(all, commands)
+}
+
+pub fn project_of<'a>(projects: &'a [Project], own: &str) -> Option<&'a Project> {
+    let (_, worker) = own.split_once('@')?;
+    let is_own =
+        |project: &&Project| (project.worker.as_ref()).is_some_and(|w| w.as_str() == worker);
+    projects.iter().find(is_own)
 }
 
 /// Says where the pane of `KEA_PANE` is. Nothing when this server does not have it.
 pub fn place(projects: &[Project], own: &str) -> Option<String> {
-    let (id, worker) = own.split_once('@')?;
-    let id: u64 = id.parse().ok()?;
-    let is_own =
-        |project: &&Project| (project.worker.as_ref()).is_some_and(|w| w.as_str() == worker);
-    let project = projects.iter().find(is_own)?;
+    let id: u64 = own.split_once('@')?.0.parse().ok()?;
+    let project = project_of(projects, own)?;
     let name = clean(&project.name);
     if project.hidden.iter().any(|hidden| hidden.pane.id.0 == id) {
         return Some(format!(
@@ -434,7 +474,7 @@ mod tests {
                 panic!("'{}': {why}", example.words);
             }
         }
-        let guide = text(&commands, Some("You are here.".to_owned()));
+        let guide = text(&commands, Some("You are here.".to_owned()), &[]);
         assert!(guide.lines().count() < 96, "{guide}");
     }
 }

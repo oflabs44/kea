@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Home, Server, Way, eventually};
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -20,7 +20,10 @@ fn node() -> PathBuf {
 }
 
 fn home_with_node() -> Home {
-    let home = Home::new();
+    with_node(Home::new())
+}
+
+fn with_node(home: Home) -> Home {
     let state = home.folder();
     fs::create_dir_all(&state).unwrap();
     let private = Command::new("chmod").arg("700").arg(&state).status();
@@ -57,7 +60,7 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
     assert_eq!(String::from_utf8_lossy(&greeted.stdout), "Hello Ada\n");
     assert_eq!(home.fails(&["hello", "greet"]).1, "usage");
     let guide = home.call(&["guide"])["guide"].to_string();
-    assert!(guide.contains("hello greet"), "{guide}");
+    assert!(guide.contains("Plugins: hello. What for: "), "{guide}");
     let mut client = server.client();
     for args in [json!({}), json!({"who": 5}), json!({"who": "x", "more": 1})] {
         let refused = client.call("hello.greet", args).err();
@@ -125,7 +128,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `network`, `run`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -185,7 +188,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     // As when a later Kea gets a command with the name of a plugin.
     drop(server);
     manifest(&format!(r#"{{"name":"pane",{command}}}"#));
-    let list = json!({ "pane": { "folder": folder, "needs": { "network": false, "run": [] } } })
+    let list = json!({ "pane": { "folder": folder, "needs": { "network": false, "run": [] }, "off": [] } })
         .to_string();
     fs::write(home.folder().join("plugins.json"), list).unwrap();
     let _server = home.serve();
@@ -738,4 +741,79 @@ fn only_a_plugin_that_asks_for_the_network_has_it() {
     assert_eq!(home.call(&["net", "get"])["text"], "hi");
     // It could tell the server to run anything.
     assert_eq!(home.fails(&["net", "kea"]).1, "plugin");
+}
+
+#[test]
+fn a_plugin_can_be_off_in_one_project() {
+    let home = with_node(Home::with_workers(Way::Session));
+    let server = home.serve();
+    let folder = write(
+        &home,
+        "tool",
+        &["run"],
+        "export const run = async (_, { run }) =>\n\
+         /^KEA_PANE=[0-9]+@/m.test((await run('env')).output) ? 'fine' : 'no pane';",
+    );
+    ask_for(&home, "tool", "run", json!(["env"]));
+    let commands = json!([{"name": "run", "about": "Test", "changes": true}]);
+    ask_for(&home, "tool", "commands", commands);
+    ask_for(&home, "tool", "help", json!("First line.\nSecond line."));
+    home.call(&["plugin", "add", &folder]);
+    let help = home.kea(&["tool", "--help"]).stdout;
+    let help = String::from_utf8(help).unwrap();
+    assert!(
+        help.starts_with(
+            "Test\n\nFirst line.\nSecond line.\n\nIt may:\n  run as you: env\n\nCommands:\n"
+        ),
+        "{help}"
+    );
+    assert!(help.contains("Test (changes something)\n"), "{help}");
+
+    let kea = env!("CARGO_BIN_EXE_kea");
+    // The guide and a call, as an agent in a pane of the project has them.
+    let says = |project: &str, file: &str| {
+        let out = home.path.join(file);
+        let script = format!(
+            "{{ {kea} guide; {kea} tool run; }} > {0}.new 2>&1; mv {0}.new {0}",
+            out.display()
+        );
+        home.run(&[
+            "tab",
+            "new",
+            project,
+            "--",
+            "sh",
+            "-c",
+            &script,
+            &home.mark(),
+        ]);
+        eventually("the pane is done", || out.exists());
+        fs::read_to_string(out).unwrap()
+    };
+    for name in ["shop", "other"] {
+        home.call(&["project", "new", name, "--folder", &home.mark()]);
+    }
+    let line = "Plugins: tool (changes something). ";
+    let off = home.call(&["plugin", "off", "tool", "--project", "shop"]);
+    assert_eq!(off, json!({"off": ["shop"]}));
+    // Also after a load, and with a new server.
+    home.call(&["plugin", "load", "tool"]);
+    drop(server);
+    let _server = home.serve();
+    let shop = says("shop", "1");
+    assert!(
+        !shop.contains(line) && !shop.contains(" tool run"),
+        "{shop}"
+    );
+    assert!(
+        shop.contains(
+            "tool is off in the project 'shop'. To turn it on: kea plugin on tool --project "
+        ),
+        "{shop}"
+    );
+    let other = says("other", "2");
+    assert!(other.contains(line) && other.ends_with("fine\n"), "{other}");
+    home.call(&["plugin", "on", "tool", "--project", "shop"]);
+    let shop = says("shop", "3");
+    assert!(shop.contains(line) && shop.ends_with("fine\n"), "{shop}");
 }

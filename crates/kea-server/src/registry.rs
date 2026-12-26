@@ -105,6 +105,7 @@ impl Registry {
             name: name.to_owned(),
             short: None,
             about: about.to_owned(),
+            changes: false,
             args: A::describe(),
             result: R::describe(),
         };

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::iter::successors;
+use std::iter::from_fn;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::PaneId;
+use kea_protocol::state::{PaneId, ProjectId};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,8 +31,8 @@ use self::needs::Needs;
 use self::process::Process;
 use crate::core::Core;
 use crate::messages::CALLER;
-use crate::model::{Refusal, refuse};
-use crate::registry::{Answer, Object, Registry, fields};
+use crate::model::{ProjectRef, Refusal, refuse};
+use crate::registry::{Answer, Lines, Object, Registry, fields};
 use crate::{file, sys};
 
 /// Each one takes about 30 MB.
@@ -50,6 +50,8 @@ struct Added {
     folder: Text,
     /// Of the last `add` or `load`. Only these give it more.
     needs: Needs,
+    /// Where it is off. No other project gets the number of one that is gone.
+    off: Vec<ProjectId>,
 }
 
 #[derive(Default)]
@@ -66,7 +68,10 @@ struct Plugin {
     folder: Text,
     /// What it may do.
     needs: Needs,
-    /// Of the last manifest that was right.
+    off: Vec<ProjectId>,
+    /// These three are of the last manifest that was right.
+    about: String,
+    help: String,
     commands: Vec<Command>,
     /// Which load this is. What an older one still says does not count.
     turn: u64,
@@ -108,6 +113,20 @@ fields! {
         /// What it may do outside its folder, by its plugin.json
         may: Vec<String>,
     }
+    struct Switch {
+        /// The name of the plugin
+        name: String,
+        /// The project, by its name or number
+        project: ProjectRef,
+    }
+    struct Switched {
+        /// The projects where the plugin is off now
+        off: Vec<String>,
+    }
+    struct Help {
+        /// What the plugin says about itself
+        text: Lines,
+    }
     struct Removed {
         /// The folder that it was in. Its files stay
         folder: Text,
@@ -139,6 +158,21 @@ pub fn add_to(all: &mut Registry) {
         "plugin.remove",
         "Stop a plugin and forget it. Its files stay",
         remove,
+    );
+    all.add_work(
+        "plugin.off",
+        "Turn a plugin off in one project. A new one is on everywhere",
+        |core, args| switch(core, args, false),
+    );
+    all.add_work(
+        "plugin.on",
+        "Turn a plugin on again in one project",
+        |core, args| switch(core, args, true),
+    );
+    all.add_work(
+        "plugin.help",
+        "Show what a plugin says about itself. 'kea <plugin> --help' has its commands too",
+        help,
     );
     all.add_work(
         "plugin.list",
@@ -182,8 +216,8 @@ async fn add(core: Arc<Core>, Add { folder }: Add) -> Result<Answer<Runs>, Refus
             return refuse(Reason::NoRoom, why);
         }
         // `load` writes what it needs.
-        let needs = Needs::default();
-        list.entry(name).or_insert(Added { folder, needs });
+        let (needs, off) = (Needs::default(), Vec::new());
+        list.entry(name).or_insert(Added { folder, needs, off });
         Ok(())
     })
     .await?;
@@ -210,6 +244,70 @@ async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed
     }
 }
 
+async fn switch(
+    core: Arc<Core>,
+    Switch { name, project }: Switch,
+    on: bool,
+) -> Result<Answer<Switched>, Refusal> {
+    let project = core.look(|model| (model.position(&project)).map(|at| model.projects[at].id))?;
+    let own = name.clone();
+    let off = change_list(&core, move |list| {
+        let Some(added) = list.get_mut(&own) else {
+            return refuse(Reason::Plugin, NOT_ADDED);
+        };
+        added.off.retain(|other| *other != project);
+        if !on {
+            added.off.push(project);
+        }
+        Ok(added.off.clone())
+    })
+    .await?;
+    let names = names(&core, &off);
+    core.plugins.all.send_modify(|all| {
+        if let Some(plugin) = all.get_mut(&name) {
+            plugin.off = off;
+        }
+    });
+    Ok(Switched { off: names }.into())
+}
+
+/// For the list of all.
+fn shortened(name: &str, mut may: Vec<String>) -> Vec<String> {
+    const SHOWN: usize = 5;
+    if may.len() > SHOWN {
+        let more = may.split_off(SHOWN).len();
+        may.push(format!("and {more} more: kea plugin help {name}"));
+    }
+    may
+}
+
+/// Without those that are gone.
+fn names(core: &Core, projects: &[ProjectId]) -> Vec<String> {
+    core.look(|model| {
+        let all = model.projects.iter();
+        let these = all.filter(|project| projects.contains(&project.id));
+        these.map(|project| project.name.clone()).collect()
+    })
+}
+
+async fn help(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Help>, Refusal> {
+    let all = core.plugins.all.borrow();
+    let Some(plugin) = all.get(&name) else {
+        return refuse(Reason::Plugin, NOT_ADDED);
+    };
+    let may = may(&plugin.needs).join("\n  ");
+    let all = [
+        plugin.about.clone(),
+        plugin.help.clone(),
+        format!("It may:\n  {may}"),
+    ];
+    let parts: Vec<_> = (all.iter().map(|part| part.trim()))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let text = Lines(parts.join("\n\n"));
+    Ok(Help { text }.into())
+}
+
 async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     // Only to say when it cannot be read.
     let folder = core.starter.folder.clone();
@@ -219,7 +317,9 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     let plugins = all.iter().map(|(name, plugin)| Shown {
         name: name.clone(),
         folder: plugin.folder.clone(),
-        may: may(&plugin.needs),
+        about: plugin.about.clone(),
+        off: names(&core, &plugin.off),
+        may: shortened(name, may(&plugin.needs)),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
             State::Running(_) => PluginState::Running,
@@ -277,9 +377,13 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
 
 /// Runs what was added, when the server starts. Nothing waits for it but [`Plugins::known_commands`].
 pub fn start(core: &Arc<Core>) {
-    for (name, Added { folder, needs }) in read_list(&core.starter.folder).unwrap_or_default() {
+    for (name, added) in read_list(&core.starter.folder).unwrap_or_default() {
+        let Added { folder, needs, off } = added;
         let core = core.clone();
-        core.plugins.set(&name, &folder);
+        let turn = core.plugins.set(&name, &folder);
+        (core.plugins).when(&name, turn, |plugin| {
+            (plugin.needs, plugin.off) = (needs.clone(), off);
+        });
         tokio::spawn(async move { load(&core, &name, folder, Some(needs)).await.map(drop) });
     }
     let core = core.clone();
@@ -313,9 +417,6 @@ async fn load(
     kept: Option<Needs>,
 ) -> Result<Answer<Runs>, Refusal> {
     let turn = core.plugins.set(name, &folder);
-    if let Some(kept) = &kept {
-        (core.plugins).when(name, turn, |plugin| plugin.needs = kept.clone());
-    }
     let started = async {
         let (real, manifest) = read(core, folder.clone()).await?;
         if manifest.name != name {
@@ -327,8 +428,12 @@ async fn load(
             return Err(why.to_owned());
         }
         let needs = manifest.needs();
+        let (about, help) = (manifest.about.clone(), manifest.help.clone());
         let commands = described(manifest);
-        (core.plugins).when(name, turn, |plugin| plugin.commands = commands.clone());
+        (core.plugins).when(name, turn, |plugin| {
+            (plugin.about, plugin.help) = (about, help);
+            plugin.commands = commands.clone();
+        });
         match kept {
             Some(kept) => {
                 let new = needs.beyond(&kept).words();
@@ -394,16 +499,19 @@ impl Plugins {
     fn set(&self, name: &str, folder: &Text) -> u64 {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         self.all.send_modify(|all| {
-            let old = all.remove(name).map(|old| (old.needs, old.commands));
-            let (needs, commands) = old.unwrap_or_default();
             let new = Plugin {
                 folder: folder.clone(),
-                needs,
-                commands,
+                needs: Needs::default(),
+                off: Vec::new(),
+                about: String::new(),
+                help: String::new(),
+                commands: Vec::new(),
                 turn,
                 state: State::Starting,
             };
-            all.insert(name.to_owned(), new);
+            let plugin = all.entry(name.to_owned()).or_insert(new);
+            plugin.folder = folder.clone();
+            (plugin.turn, plugin.state) = (turn, State::Starting);
         });
         turn
     }
@@ -481,7 +589,32 @@ impl Plugins {
 /// The pane that a command comes from, as the system knows it: that of its process, or of one above it.
 pub fn caller(core: &Core) -> Option<PaneId> {
     let caller = CALLER.try_with(|caller| *caller).ok()??;
-    let above = |process: &u32| Some(sys::process(*process)?.parent);
-    let chain: Vec<_> = successors(Some(caller.process), above).take(64).collect();
+    let (mut next, mut latest) = (caller.process, caller.came);
+    // A parent is never younger than its child. Else the system gave its number away again.
+    let above = from_fn(|| {
+        let found = sys::process(next).filter(|found| found.started <= latest)?;
+        latest = found.started;
+        Some(std::mem::replace(&mut next, found.parent))
+    });
+    let chain: Vec<_> = above.take(64).collect();
     core.look(|model| chain.iter().find_map(|id| model.pane_of_process(*id)))
+}
+
+/// Refuses a command of a plugin that is off in the project of the caller.
+pub fn is_on(core: &Core, own: &Command, from: Option<PaneId>) -> Result<(), Refusal> {
+    let name = own.name.split('.').next().unwrap_or_default();
+    let project = from.and_then(|pane| {
+        core.look(|model| Some(model.projects[model.project_with(pane).ok()?].clone()))
+    });
+    let all = core.plugins.all.borrow();
+    match (project, all.get(name)) {
+        (Some(project), Some(plugin)) if plugin.off.contains(&project.id) => {
+            let (own, id) = (&project.name, project.id.0);
+            let why = format!(
+                "{name} is off in the project '{own}'. To turn it on: kea plugin on {name} --project {id}"
+            );
+            refuse(Reason::Plugin, why)
+        }
+        _ => Ok(()),
+    }
 }

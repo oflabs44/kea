@@ -11,6 +11,7 @@ kea plugin load hello           after each change of its files
 kea plugin list                 each one: starting, running, or broken and why
 kea plugin add ./tools/size     one from any other folder. The files stay there
 kea plugin remove hello         stops it and forgets it. The files stay
+kea plugin off hello --project shop     `on` is the way back. A new one is on everywhere
 ```
 
 `plugin new` says where it wrote the folder. It has two files.
@@ -48,7 +49,16 @@ export function greet({ who, times = 1, loud }: { who: string; times?: number; l
 - **An argument** is a `text`, a `number` (whole, from 0 on), or a `flag`. An optional one is given by its name: `kea hello greet Ada --times 2 --loud`. Kea checks them before your code runs.
 - **Names** have small letters, digits, and `_`, that of a plugin `-` in its place. A plugin cannot have the name of a command of Kea, such as `pane`. When a later Kea gets a command with the name of your plugin, Kea's wins, and `plugin list` says so.
 - **TypeScript** is what Node runs by itself: types, but no `enum`. An import of your own file ends in `.ts`. Packages must be in `node_modules` in the folder before you load. Kea installs nothing.
-- **An `about`** is one line of at most 200 characters, because `kea --help` and `kea guide` show it in full.
+- **An `about`** is one line of at most 200 characters, because `kea --help` shows it in full.
+
+## Help for agents
+
+`kea guide` has one line for all plugins that are on in the project of the pane: the names of the first 8, and how to see more. `kea plugin list` says what each is for, and `kea hello --help` shows all of one. For that, `plugin.json` can have two more things:
+
+- **`"help"`**, a longer text of at most 4 KiB, beside `"about"`.
+- **`"changes": true`** in a command that changes something, such as one that merges. Help and guide show the word. It is only information, and nothing checks it.
+
+A plugin that is off in a project still runs. Only a call from a pane of that project is refused, with the command that turns it on.
 
 ## Reach something outside
 
@@ -77,7 +87,7 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 - **It runs outside the sandbox, as you,** with your login and the variables of a new pane. It starts in the folder of the pane that called, or else in your home. The plugin itself sees none of the variables, but all that the program prints. So a line that prints them shows them to it.
 - **A line that begins with `kea`** uses Kea's own commands, such as for panes and messages. In a pane, a command that needs one takes the pane of the caller.
 - **It ends** with its call, with the plugin, and with the server, and all in its process group too. Only a child that starts a session of its own can live on. It prints at most 1 MB of output and 1 MB of errors, and has the 30 seconds of its call.
-- **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as those of some desktop programs.
+- **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as the one of X11, over which a program can read keys and type into windows of X11. The socket of Kea has no such name.
 - **A list grows only by `plugin add` and `plugin load`.** When the server starts and the file asks for more, such as after a `git pull`, the plugin does not start. The error says what is new.
 
 ## When it is broken
@@ -100,7 +110,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it keeps in memory is gone after each load.
 
 - **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons.
-- **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. So add no folder that has sockets, such as `~/.ssh`.
+- **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. With `"network": true`, nothing refuses. So add no folder that has sockets, such as `~/.ssh`.
 - **Only the folder that you added runs.** When it becomes a link to another one, the plugin does not load.
 - **Only what somebody added runs.** Kea never looks for plugins in a project, so a project that you clone starts none.
 - **An agent can add a plugin too.** Kea asks you nothing about it ([why](decisions/14-no-question-for-plugins.md)).

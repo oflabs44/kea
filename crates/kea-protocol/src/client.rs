@@ -512,6 +512,11 @@ pub enum PickState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plugin {
     pub name: String,
+    #[serde(default)]
+    pub about: String,
+    /// The names of the projects where it is off.
+    #[serde(default)]
+    pub off: Vec<String>,
     pub folder: Text,
     /// What it may do outside its folder, in words for a person.
     #[serde(default)]
@@ -660,6 +665,9 @@ pub struct Command {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<String>,
     pub about: String,
+    /// A plugin says that this one changes something. Kea's own commands do not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
     pub args: Vec<Field>,
     pub result: Vec<Field>,
 }
