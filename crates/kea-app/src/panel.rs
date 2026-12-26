@@ -1151,8 +1151,7 @@ mod tests {
                 status(3, "working"),
                 status(2, "done"),
             ],
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         }
     }
 

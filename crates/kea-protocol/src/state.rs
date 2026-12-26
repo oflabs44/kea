@@ -243,6 +243,9 @@ pub enum TaskState {
         on: WaitsFor,
     },
     Done {
+        /// The one that did it. `None`: it was done before Kea kept this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report: Option<String>,
     },

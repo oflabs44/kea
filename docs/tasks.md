@@ -28,4 +28,16 @@ kea task list --mine                              # those that my pane gave or d
 - **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
 - **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
 - **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
-- **A window gets the tasks with the state,** without their long texts. The view of them comes next.
+- **A window gets the tasks with the state,** without their long texts.
+
+## In the sidebar
+
+A pane that does a task of another pane stands below that one, with a line between them. Nobody sorts by hand.
+
+- **The newest open task counts,** or else the newest one that is done. So an agent stays there after `done`, until its pane is closed. One that was done before Kea kept its pane does not count.
+- **A task from the person** makes no connection, and in a circle the newest task makes none.
+- **When the pane of the orchestrator is closed,** its agents stand by themselves again.
+- **An agent in another project,** or one of a hidden orchestrator, stays where it is and says "for" and the name.
+- **A hidden agent** has its row there too, and a click brings it back. It still counts in "2 hidden".
+- **A task that waits for the person** gives its agent the orange dot, also when its program says that it is done. "Next waiting agent" goes there.
+- **The keys** for the next tab and the next waiting agent follow the order that one sees.

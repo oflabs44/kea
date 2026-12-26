@@ -3,6 +3,10 @@
 Oladayo accepted this direction as the starting point on 24 December 2026. `kea-design.html` is a clickable picture: the programs in it are acted. `python3 build.py` builds it from `app.css` and `app.js`.
 
 - **Sidebar:** a machine, its projects as quiet labels that fold, their tabs indented below. There is no tab bar on top.
+- **An orchestrator and its agents:** below the row of an orchestrator, a thin line goes down from its sign and branches out to each of its agents, with square corners. It is quieter than the text, and no ground of a row cuts it. It connects rows, so it is no left border.
+  - **Who belongs to whom comes only from [the tasks](../tasks.md#in-the-sidebar).** There is one level: an agent of an agent stands below the same orchestrator. Each agent is there once, with a row of its own, also when it shares its tab. A click gives its pane the keys.
+  - **Beside its name, quiet:** its task, what it waits for when that is the person, or "done". This is the first to give way when there is no room.
+  - **It folds** as a project does, with the arrow before the sign, or with the same key: first the agents, then the project. Then the row says "3 agents, 1 waits", or only "3 agents" where there is no room, and its dot is that of the most urgent one.
 - **Pane:** one title bar with icon, name, and a close button at the right end, shown on the active pane or under the mouse. No split buttons.
 - **Lines, not boxes:** one surface, thin lines between the parts, a square frame. Nothing is round but the signs: the dot of an agent, and the dot for text that is not saved. Cards, rows, fields, buttons, and the scroll bar are square, and nothing has a shadow (Oladayo, 26 December 2026). The active pane has a thin complete border.
 - **No coloured left border**, ever (Oladayo): no coloured bar and no thicker line at the left of a row, a card, a note, a quote, or a chosen thing. The bars for the changes of Git in the gutter are data.
