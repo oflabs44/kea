@@ -33,9 +33,8 @@ use crate::window::Window;
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
 const MACHINE_ROW: f32 = 30.0;
-/// The room above and below the rows of a machine, with the line at the end.
+/// The room above the rows of a machine. The last one touches the line, so that its ground does too when it is chosen.
 const ABOVE: f32 = 6.0;
-const BELOW: f32 = 8.0 + LINE;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
 
@@ -490,7 +489,7 @@ impl Sidebar<'_> {
             col()
                 .w_full()
                 .pt(ABOVE)
-                .pb(BELOW)
+                .pb(LINE)
                 .border_sides([0.0, 0.0, LINE, 0.0], line)
                 .children(machine)
                 .child(
@@ -535,9 +534,9 @@ impl Sidebar<'_> {
                 let space = space.map_or(0.0, |(above, below)| above + LINE + below);
                 space + row.is.height()
             });
-            ABOVE + machine + rows.sum::<f32>() + BELOW
+            ABOVE + machine + rows.sum::<f32>() + LINE
         });
-        let page = self.page.map_or(0.0, |_| ABOVE + Is::TAB + BELOW);
+        let page = self.page.map_or(0.0, |_| Is::TAB + LINE);
         TITLE + sections.sum::<f32>() + page <= self.height
     }
 }
@@ -590,7 +589,7 @@ impl Section<'_> {
         self.rows.iter().zip(before).map(|(row, before)| {
             let space = match (before, row.is) {
                 (None, _) | (_, Is::Tab(_) | Is::Hidden(_)) => None,
-                (Some(Is::Tab(_) | Is::Hidden(_)), _) => Some((7.0, 6.0)),
+                (Some(Is::Tab(_) | Is::Hidden(_)), _) => Some((0.0, 6.0)),
                 (Some(Is::Open(_) | Is::Folded(_)), _) => Some((5.0, 5.0)),
             };
             (space, row)
@@ -631,7 +630,7 @@ fn page_row(is_shown: bool, theme: &Theme) -> El {
     };
     let name = named(page::NAME, font, theme.ink);
     let line = line.child(sign_of_page(color)).child(name);
-    let part = col().w_full().pt(ABOVE).pb(BELOW).child(line);
+    let part = col().w_full().pb(LINE).child(line);
     part.border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
 }
 
