@@ -69,6 +69,7 @@ local function shown()
   end
   return found
 end
+M.shown = shown
 
 local function enter(win, pane)
   kept.turn = kept.turn + 1
@@ -2894,9 +2895,10 @@ local function diagnostics_at(own, by_line, options)
   return vim.list_slice(found, 1, MOST_FOUND), #found - MOST_FOUND
 end
 
--- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0.
-local function colours_of_code(text)
-  local highlights, marks = {}, {}
+-- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0. Then whether
+-- there was time for all of it. `known`: what it found before, by the language and the code.
+function M.colours_of_code(text, known)
+  local highlights, marks, is_all = {}, {}, true
   local ends = vim.uv.hrtime() + CODE_BUDGET
   local at, open = 0, nil
   for line in vim.gsplit(text, '\n', { plain = true }) do
@@ -2904,9 +2906,19 @@ local function colours_of_code(text)
     if open and fence and vim.startswith(fence, open.fence) and line:match('^%s*[`~]+%s*$') then
       local code = text:sub(open.from + 1, at - 1)
       local kind = vim.filetype.match({ filename = 'x.' .. open.language }) or open.language
-      if kind ~= '' and vim.uv.hrtime() < ends then
+      local name = kind .. '\n' .. code
+      local has = known and known[name]
+      if kind ~= '' and not has and vim.uv.hrtime() >= ends then
+        is_all = false
+      elseif kind ~= '' then
         local lines = vim.split(code, '\n', { plain = true })
-        local ok, own = pcall(colours_of, kind, nil, code, lines, 0, #lines)
+        local ok, own = true, has
+        if not has then
+          ok, own = pcall(colours_of, kind, nil, code, lines, 0, #lines)
+          if known then
+            known[name] = ok and own or {}
+          end
+        end
         local starts, sum = {}, open.from
         for nth, one in ipairs(lines) do
           starts[nth], sum = sum, sum + #one + 1
@@ -2923,7 +2935,7 @@ local function colours_of_code(text)
     end
     at = at + #line + 1
   end
-  return highlights, marks
+  return highlights, marks, is_all
 end
 
 -- A text of a language server as a part of a card. nil: it says nothing.
@@ -2931,7 +2943,7 @@ local function said(text, is_plain)
   local short, is_long = cut(vim.trim(text), MOST_SAID)
   local highlights, marks = {}, {}
   if not is_plain then
-    highlights, marks = colours_of_code(short)
+    highlights, marks = M.colours_of_code(short)
   end
   return short ~= '' and { 'said', short, is_plain, is_long, highlights, marks } or nil
 end

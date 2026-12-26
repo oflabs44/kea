@@ -14,6 +14,7 @@ use crate::command::{Command, CommandLine, Kind};
 use crate::field;
 use crate::hints::{HINTS, Hint, Hints, KEYS};
 use crate::menu::{MENU, Menu, Offers};
+use crate::page::{PAGE, Page};
 use crate::talk::{Foot, Level, Notes, Piece, Question, Talk};
 
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
@@ -181,6 +182,8 @@ pub struct Screen {
     options: BTreeMap<String, Value>,
     /// How many lines each closed fold has that a window shows, from top to bottom.
     folds: BTreeMap<u64, Vec<u64>>,
+    /// The windows that show a Markdown file as a page.
+    pages: BTreeMap<u64, Page>,
     is_busy: bool,
     pane: Pane,
 }
@@ -254,6 +257,12 @@ impl Screen {
     pub fn viewport(&self, id: u64) -> Option<&[Value]> {
         let args = self.viewports.get(&(id, "win_viewport"))?;
         Some(args)
+    }
+
+    /// The page that the pane shows in the place of its grid, and its window.
+    pub fn page(&self) -> Option<(u64, &Page)> {
+        let window = self.places.get(&self.pane.grid?)?.window();
+        Some((window, self.pages.get(&window)?))
     }
 
     /// How many lines each closed fold of a grid has, from top to bottom.
@@ -662,6 +671,7 @@ impl Screen {
             "win_close" => {
                 if let Some(place) = self.places.remove(&id) {
                     self.folds.remove(&place.window());
+                    self.pages.remove(&place.window());
                 }
             }
             "win_viewport" => {
@@ -684,6 +694,10 @@ impl Screen {
                 let folds = folds.into_iter().flatten().filter_map(Value::as_u64);
                 self.folds.insert(id, folds.collect());
             }
+            PAGE => match args.get(1).and_then(Value::as_str) {
+                Some("off") => drop(self.pages.remove(&id)),
+                _ => self.pages.entry(id).or_default().takes(&args[1..]),
+            },
             CARD => self.card = args.to_vec(),
             MENU => self.menu = args.to_vec(),
             HINTS => self.hints = args.to_vec(),
@@ -750,6 +764,9 @@ impl Screen {
         for (window, folds) in &self.folds {
             let folds = folds.iter().map(|lines| Value::from(*lines)).collect();
             events.push(event(FOLDS, vec![(*window).into(), Value::Array(folds)]));
+        }
+        for (window, page) in &self.pages {
+            events.extend(page.events(*window));
         }
         if let Some(whole) = self.grids.get(&WHOLE) {
             events.push(whole.size_event(WHOLE));

@@ -234,6 +234,12 @@ pub fn all() -> Registry {
          `@/srv/shop/cart.rs#L15-22`. It presses no Enter",
         editor_mention,
     );
+    all.add_work(
+        "editor.page",
+        "Show a Markdown file as a page to read, or its source again. Without `--on`, it goes to the other one of the \
+         two. A key that changes the text goes back to the source",
+        editor_page,
+    );
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
@@ -734,6 +740,18 @@ fields! {
         pane: PaneId,
         /// What is in its prompt now
         text: String,
+    }
+
+    struct EditorPage {
+        /// The editor pane
+        pane: PaneRef,
+        /// `true` for the page, and `false` for the source
+        on: Option<bool>,
+    }
+
+    struct IsPage {
+        /// Whether the pane shows the page now
+        page: bool,
     }
 
     struct EditorRead {
@@ -1421,6 +1439,12 @@ async fn editor_answer(core: Arc<Core>, args: EditorAnswer) -> Result<Answer<Not
     };
     editor.types(pane, answer).await?;
     Ok(Nothing {}.into())
+}
+
+async fn editor_page(core: Arc<Core>, args: EditorPage) -> Result<Answer<IsPage>, Refusal> {
+    let (pane, editor) = the_editor_of(&core, &args.pane).await?;
+    let page = editor.turn_page(pane, args.on).await?;
+    Ok(IsPage { page }.into())
 }
 
 async fn editor_messages(

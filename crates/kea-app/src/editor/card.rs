@@ -16,7 +16,8 @@ use rune::{
 
 use super::gutter;
 use super::look::{Look, Mark as Sign, readable};
-use super::markdown::{Block, Mark, Text, read};
+use super::markdown::{Block, Mark, Sign as Before, Text, read};
+use super::page::Laid;
 use crate::draw::{AROUND, floating, rgb};
 use crate::layout::{LINE, Rect};
 use crate::machine::On;
@@ -546,7 +547,7 @@ impl Drawn {
 
     /// Of all its lines, where none is cut.
     fn width(&self, theme: &Theme) -> f32 {
-        let most = letters(theme);
+        let most = letters(theme.font);
         let of = |says: &Text| {
             let (width, _) = measure(&says.text, &spans(says, theme), font(says, theme), None);
             width.min(most)
@@ -561,7 +562,10 @@ impl Drawn {
                         let (width, _) = measure(text, &[], code(theme), None);
                         *depth as f32 * INDENT + width
                     }
-                    Block::Line => 0.0,
+                    // It takes what there is.
+                    Block::Table(_) => most,
+                    Block::Picture(says) => of(says),
+                    Block::Line(_) => 0.0,
                 })
                 .fold(0.0, f32::max),
             Drawn::Call(call) => {
@@ -603,15 +607,22 @@ impl Drawn {
                         _ => GAP,
                     };
                     let (block, tall) = match block {
-                        Block::Text(says) => {
+                        Block::Table(rows) => {
+                            let table = Laid::table(rows, 0.0, (room, room), theme.font, theme);
+                            let tall = table.height;
+                            (row().px(PAD).child(table.view(&[], None, theme)), tall)
+                        }
+                        Block::Text(says) | Block::Picture(says) => {
                             let before = indent(says);
                             let (words, tall) = words(says, Vec::new(), room - before, theme);
                             let line = row().px(PAD).pl(PAD + says.depth as f32 * INDENT);
                             let line =
-                                line.children(says.sign.as_deref().map(|sign| item(sign, theme)));
+                                line.children(says.sign.as_ref().map(|sign| item(sign, theme)));
                             (line.child(words), tall)
                         }
-                        Block::Code { text, marks, depth } => {
+                        Block::Code {
+                            text, marks, depth, ..
+                        } => {
                             let before = *depth as f32 * INDENT;
                             let marks = marks.iter().filter_map(|(at, look)| {
                                 painted(looks.get(*look)?, at.start, at.end, theme)
@@ -621,7 +632,7 @@ impl Drawn {
                             let (code, tall) = laid(text, spans, code(theme), room - before);
                             (row().px(PAD).pl(PAD + before).child(code), tall)
                         }
-                        Block::Line => (line(theme), LINE),
+                        Block::Line(_) => (line(theme), LINE),
                     };
                     part = part.child(block.mt(gap));
                     height += gap + tall;
@@ -674,9 +685,9 @@ impl Call {
     }
 }
 
-fn letters(theme: &Theme) -> f32 {
+pub fn letters(font: TextStyle) -> f32 {
     const SOME: &str = "a line of a text that has many letters";
-    advance(SOME, theme.font) / SOME.len() as f32 * LETTERS
+    advance(SOME, font) / SOME.len() as f32 * LETTERS
 }
 
 /// As the text of an editor, with less room between the rows.
@@ -687,7 +698,7 @@ fn code(theme: &Theme) -> TextStyle {
 }
 
 fn font(says: &Text, theme: &Theme) -> TextStyle {
-    if says.is_heading {
+    if says.level > 0 {
         theme.strong
     } else {
         theme.font
@@ -713,19 +724,23 @@ fn tag(says: &Text) -> Option<&str> {
 }
 
 /// What stands before an item of a list, close to its words.
-fn item(sign: &str, theme: &Theme) -> El {
+fn item(sign: &Before, theme: &Theme) -> El {
     let quiet = rgb(theme.quiet);
     let place = row().size(INDENT, theme.font.line_height).pr(BEFORE);
     place.items_center().justify_end().child(match sign {
-        "\u{2022}" => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
-        number => text(number.to_owned())
+        Before::Dot => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
+        Before::Task(is_done) => {
+            let mark = el().size(9.0, 9.0).border(LINE, quiet);
+            if *is_done { mark.fill(quiet) } else { mark }
+        }
+        Before::Number(number) => text(format!("{number}."))
             .font(theme.font)
             .color(quiet)
             .nowrap(),
     })
 }
 
-fn painted(look: &Look, from: usize, to: usize, theme: &Theme) -> Option<Span> {
+pub fn painted(look: &Look, from: usize, to: usize, theme: &Theme) -> Option<Span> {
     let color = readable(look.color?, theme.floats, theme.ink);
     let span = Span::new(from, to).color(rgb(color));
     let span = if look.is_bold() { span.bold() } else { span };
@@ -743,6 +758,7 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
             Mark::Strong => span.bold(),
             Mark::Slanted if says.text[at.start..].starts_with('@') => span.color(rgb(theme.quiet)),
             Mark::Slanted => span.italic(),
+            Mark::Struck => span.color(rgb(theme.quiet)),
             Mark::Code => span.mono().size(theme.font.size * 0.95),
         }
     });
@@ -753,7 +769,7 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
 }
 
 fn words(says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
-    let width = room.min(letters(theme));
+    let width = room.min(letters(theme.font));
     let mut all = spans(says, theme);
     all.extend(more);
     let (mut words, tall) = laid(&says.text, all, font(says, theme), width);

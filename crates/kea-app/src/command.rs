@@ -52,6 +52,8 @@ pub enum Action {
     Settings,
     /// Opens the settings file of the window in an editor.
     SettingsFile,
+    /// Shows a Markdown file as a page, or its source.
+    Page,
     /// Opens the keys file.
     Keys,
 }
@@ -79,6 +81,11 @@ pub const COMMANDS: &[Command] = &[
         "editor.mention",
         "Mention the selection to the agent",
         Action::Mention,
+    ),
+    command(
+        "editor.page",
+        "Read as a page, or see the source",
+        Action::Page,
     ),
     command(
         "pane.split direction=right",

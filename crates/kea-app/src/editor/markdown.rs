@@ -1,4 +1,4 @@
-//! The Markdown of a language server, as the blocks that a card draws. Rune's parser reads it. That one is safe against
+//! Markdown as the blocks that a card and a page draw. Rune's parser reads it. That one is safe against
 //! what nobody wrote by hand, such as a thousand lists inside of each other.
 
 use std::ops::Range;
@@ -16,9 +16,19 @@ pub enum Block {
         text: String,
         marks: Vec<(Range<usize>, usize)>,
         depth: usize,
+        from: From,
     },
-    Line,
+    /// The rows, each with its cells. The first one is the head.
+    Table(Vec<Vec<Text>>),
+    /// What it shows, in words. Nothing loads it.
+    Picture(Text),
+    /// The byte of the source where it begins.
+    Line(usize),
 }
+
+/// The pieces of the source that show, in order, and where each begins in the text. One with another length than its text
+/// has other letters there, such as `&amp;`.
+pub type From = Vec<(Range<usize>, usize)>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Text {
@@ -29,8 +39,19 @@ pub struct Text {
     /// In so many lists and quotes.
     pub depth: usize,
     /// What stands before it in a list.
-    pub sign: Option<String>,
-    pub is_heading: bool,
+    pub sign: Option<Sign>,
+    pub is_quote: bool,
+    /// 1 for the largest heading. 0: it is none.
+    pub level: usize,
+    pub from: From,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sign {
+    Dot,
+    Number(u64),
+    /// A task, and whether it is done.
+    Task(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +59,7 @@ pub enum Mark {
     Strong,
     Slanted,
     Code,
+    Struck,
 }
 
 /// Whether a card opens it: only a page. Nothing else starts because somebody clicked in a text.
@@ -55,7 +77,12 @@ struct Reader {
     /// Each open list, with its next number.
     lists: Vec<Option<u64>>,
     quotes: usize,
-    sign: Option<String>,
+    sign: Option<Sign>,
+    /// The table that is open, and its last row.
+    rows: Vec<Vec<Text>>,
+    row: Vec<Text>,
+    /// Where the words of the picture that is open begin.
+    picture: Option<usize>,
     /// Where bold and slanted text and links began that are not over.
     open: Vec<usize>,
     links: Vec<(usize, String)>,
@@ -65,7 +92,10 @@ struct Reader {
 
 /// `marks`: the highlights of the code in it, by the bytes of the source.
 pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_AUTOLINKS;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_AUTOLINKS
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH;
     let mut reader = Reader::default();
     let mut is_code = false;
     for (event, from) in
@@ -76,12 +106,17 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
                 reader.end();
                 is_code = true;
                 let depth = reader.depth();
-                let (text, marks) = Default::default();
-                reader.blocks.push(Block::Code { text, marks, depth });
+                let (text, marks, from) = Default::default();
+                (reader.blocks).push(Block::Code {
+                    text,
+                    marks,
+                    depth,
+                    from,
+                });
             }
             Event::End(TagEnd::CodeBlock) => is_code = false,
             Event::Text(text) if is_code => reader.code(&text, from),
-            event => reader.takes(event),
+            event => reader.takes(event, from),
         }
     }
     reader.end();
@@ -97,9 +132,13 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
         }
     }
     for block in &mut reader.blocks {
-        if let Block::Code { text, marks, .. } = block {
+        if let Block::Code {
+            text, marks, from, ..
+        } = block
+        {
             text.truncate(text.trim_end().len());
             cut(marks, text.len());
+            from.retain(|(_, at)| *at < text.len());
         }
     }
     (reader.blocks).retain(|block| !matches!(block, Block::Code { text, .. } if text.is_empty()));
@@ -111,16 +150,29 @@ impl Reader {
         self.lists.len().saturating_sub(1) + self.quotes
     }
 
-    /// The text until here is a block.
-    fn end(&mut self) {
+    fn takes_text(&mut self) -> Text {
         let mut text = std::mem::take(&mut self.text);
         text.text.truncate(text.text.trim_end().len());
+        cut(&mut text.marks, text.text.len());
+        cut(&mut text.links, text.text.len());
+        text.from.retain(|(_, at)| *at < text.text.len());
+        text
+    }
+
+    /// Text that shows, and where it is in the source.
+    fn push(&mut self, text: &str, from: Range<usize>) {
+        self.text.from.push((from, self.text.text.len()));
+        self.text.text.push_str(text);
+    }
+
+    /// The text until here is a block.
+    fn end(&mut self) {
+        let mut text = self.takes_text();
         if text.text.is_empty() {
             return;
         }
-        cut(&mut text.marks, text.text.len());
-        cut(&mut text.links, text.text.len());
         text.sign = self.sign.take();
+        text.is_quote = self.quotes > 0;
         // What follows in an item stands below its words.
         text.depth = self.depth() + usize::from(text.sign.is_none() && !self.lists.is_empty());
         self.blocks.push(Block::Text(text));
@@ -128,7 +180,11 @@ impl Reader {
 
     fn code(&mut self, piece: &str, from: Range<usize>) {
         let block = self.blocks.len() - 1;
-        if let Some(Block::Code { text, .. }) = self.blocks.last_mut() {
+        if let Some(Block::Code {
+            text, from: all, ..
+        }) = self.blocks.last_mut()
+        {
+            all.push((from.clone(), text.len()));
             // Else some letters are other ones than in the source.
             if from.len() == piece.len() {
                 self.pieces.push((from, block, text.len()));
@@ -141,11 +197,11 @@ impl Reader {
         self.text.marks.push((from..self.text.text.len(), mark));
     }
 
-    fn takes(&mut self, event: Event) {
+    fn takes(&mut self, event: Event, from: Range<usize>) {
         let at = self.text.text.len();
         match event {
             Event::Start(tag) => match tag {
-                Tag::Heading { .. } => self.text.is_heading = true,
+                Tag::Heading { level, .. } => self.text.level = level as usize,
                 Tag::BlockQuote(_) => self.quotes += 1,
                 Tag::List(first) => {
                     self.end();
@@ -155,12 +211,13 @@ impl Reader {
                     self.sign = Some(match self.lists.last_mut() {
                         Some(Some(number)) => {
                             *number += 1;
-                            format!("{}.", *number - 1)
+                            Sign::Number(*number - 1)
                         }
-                        _ => "\u{2022}".to_owned(),
+                        _ => Sign::Dot,
                     });
                 }
-                Tag::Emphasis | Tag::Strong => self.open.push(at),
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough => self.open.push(at),
+                Tag::Image { .. } => self.picture = Some(at),
                 Tag::Link { dest_url, .. } => self.links.push((at, dest_url.into_owned())),
                 _ => {}
             },
@@ -176,13 +233,30 @@ impl Reader {
                     self.end();
                     self.lists.pop();
                 }
-                // A row of a table is a line.
-                TagEnd::TableCell => self.text.text.push_str("   "),
-                TagEnd::TableHead | TagEnd::TableRow => self.text.text.push('\n'),
-                TagEnd::Table => self.end(),
-                TagEnd::Emphasis | TagEnd::Strong => {
+                TagEnd::TableCell => {
+                    let cell = self.takes_text();
+                    self.row.push(cell);
+                }
+                TagEnd::TableHead | TagEnd::TableRow => {
+                    self.rows.push(std::mem::take(&mut self.row));
+                }
+                TagEnd::Table => {
+                    let rows = std::mem::take(&mut self.rows);
+                    self.blocks.push(Block::Table(rows));
+                }
+                TagEnd::Image => {
+                    // One between words is only its own words.
+                    if self.picture.take() == Some(0) && self.rows.is_empty() {
+                        self.text.from.insert(0, (from.start..from.start + 1, 0));
+                        let mut says = self.takes_text();
+                        says.from.truncate(1);
+                        self.blocks.push(Block::Picture(says));
+                    }
+                }
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                     let mark = match tag {
                         TagEnd::Strong => Mark::Strong,
+                        TagEnd::Strikethrough => Mark::Struck,
                         _ => Mark::Slanted,
                     };
                     if let Some(from) = self.open.pop() {
@@ -199,19 +273,22 @@ impl Reader {
                 _ => {}
             },
             Event::Code(code) => {
-                self.text.text.push_str(&code);
+                // Its marks and the spaces at its ends do not show.
+                let hidden = (from.len() - code.len().min(from.len())) / 2;
+                self.push(&code, from.start + hidden..from.end - hidden);
                 self.mark(at, Mark::Code);
             }
             Event::InlineHtml(tag) if tag.starts_with("<br") => self.text.text.push('\n'),
             // It can also be a type, such as `Vec<T>` without its marks.
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                self.text.text.push_str(&text);
+                self.push(&text, from);
             }
+            Event::TaskListMarker(is_done) => self.sign = Some(Sign::Task(is_done)),
             Event::SoftBreak => self.text.text.push(' '),
             Event::HardBreak => self.text.text.push('\n'),
             Event::Rule => {
                 self.end();
-                self.blocks.push(Block::Line);
+                self.blocks.push(Block::Line(from.start));
             }
             _ => {}
         }
@@ -230,7 +307,7 @@ fn cut<T>(marks: &mut Vec<(Range<usize>, T)>, end: usize) {
 mod tests {
     use super::*;
 
-    fn texts(source: &str) -> Vec<(usize, Option<String>, String)> {
+    fn texts(source: &str) -> Vec<(usize, Option<Sign>, String)> {
         let blocks = read(source, &[]).into_iter();
         let texts = blocks.filter_map(|block| match block {
             Block::Text(text) => Some((text.depth, text.sign, text.text)),
@@ -242,20 +319,25 @@ mod tests {
     #[test]
     fn nothing_of_the_markdown_itself_is_in_the_text() {
         let source = "## Price\nWhat **one** `line` [costs](https://a.test/x).\n\n- a\n  1. b\n\n  more\n- c\n\n---\n| a | b |\n|---|---|\n| long | d |";
-        let sign = |sign: &str| Some(sign.to_owned());
         assert_eq!(
             texts(source),
             [
                 (0, None, "Price".to_owned()),
                 (0, None, "What one line costs.".to_owned()),
-                (0, sign("\u{2022}"), "a".to_owned()),
-                (1, sign("1."), "b".to_owned()),
+                (0, Some(Sign::Dot), "a".to_owned()),
+                (1, Some(Sign::Number(1)), "b".to_owned()),
                 (1, None, "more".to_owned()),
-                (0, sign("\u{2022}"), "c".to_owned()),
-                (0, None, "a   b   \nlong   d".to_owned()),
+                (0, Some(Sign::Dot), "c".to_owned()),
             ]
         );
-        assert!(read(source, &[]).contains(&Block::Line));
+        let blocks = read(source, &[]);
+        assert!(matches!(blocks[6], Block::Line(_)));
+        let Block::Table(rows) = &blocks[7] else {
+            panic!("{blocks:?}");
+        };
+        let rows = rows.iter().map(|row| row.iter().map(|cell| &cell.text[..]));
+        let rows: Vec<Vec<_>> = rows.map(Iterator::collect).collect();
+        assert_eq!(rows, [["a", "b"], ["long", "d"]]);
     }
 
     #[test]
