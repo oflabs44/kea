@@ -48,7 +48,21 @@
 --   vim.notify('oil.nvim could not be installed. The next start tries again.', vim.log.levels.WARN)
 -- else
 --   local oil = require('oil')
+--   -- Opens what is under the cursor in a pane or a tab of Kea.
+--   local function open(how)
+--     return function()
+--       local entry = oil.get_cursor_entry()
+--       if entry then
+--         vim.cmd.Kea(how .. ' ' .. vim.fn.fnameescape(oil.get_current_dir() .. entry.name))
+--       end
+--     end
+--   end
 --   oil.setup({
+--     keymaps = {
+--       ['<C-s>'] = { callback = open('vsplit'), desc = 'Open in a pane at the side' },
+--       ['<C-h>'] = { callback = open('split'), desc = 'Open in a pane above or below' },
+--       ['<C-t>'] = { callback = open('tabedit'), desc = 'Open in a new tab' },
+--     },
 --     delete_to_trash = true,
 --     view_options = {
 --       show_hidden = true,

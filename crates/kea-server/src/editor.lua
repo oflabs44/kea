@@ -386,7 +386,8 @@ local function edit(file)
   vim.v.errmsg = ''
   plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { silent = false, emsg_silent = true } })
   local why = vim.v.errmsg
-  if api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
+  -- Without an error, a plugin took it over, such as oil.nvim a folder.
+  if why ~= '' and api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
     error(why, 0)
   end
   if why ~= '' then

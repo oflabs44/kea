@@ -865,6 +865,21 @@ fn a_pane_has_the_name_of_what_a_plugin_shows() {
     }
 }
 
+#[test]
+fn a_folder_opens_when_a_plugin_gives_it_another_name() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        // As oil.nvim does with a folder that nobody opened before.
+        let take = "vim.api.nvim_create_autocmd('BufAdd', { nested = true, callback = function(event) \
+                    if vim.fn.isdirectory(event.match) == 1 then \
+                    vim.api.nvim_buf_set_name(event.buf, 'oil://' .. event.match .. '/') end end })";
+        editors.lua(&pane, take);
+        fs::create_dir(editors.home.path.join("shop/src")).unwrap();
+        editors.edit("shop/src", &[]);
+    }
+}
+
 /// Counts what Neovim tells the server of its panes.
 const COUNTS: &str = "lua << E
 local notify = vim.rpcnotify
