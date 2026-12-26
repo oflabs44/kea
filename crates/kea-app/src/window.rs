@@ -4783,6 +4783,112 @@ export const render = (state) => <Button onPress={() => /^(a+)+$/.test("a".repea
         assert_eq!(told_words(&mut fake).unwrap()["words"], "0");
     }
 
+    /// What the mouse and keys do in a view, before it can answer.
+    fn happens(fake: &mut Fake, events: impl IntoIterator<Item = Value>) {
+        fake.window.update(|s, tx| {
+            let pane = s.views[0].id;
+            for arg in events {
+                s.view_event(pane, 0, arg, true, tx);
+            }
+        });
+    }
+
+    fn words_of(fake: &mut Fake) -> String {
+        let said = told_words(fake).unwrap();
+        said["words"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_drag_keeps_its_end_and_a_person_hears_of_presses_that_were_not_taken() {
+        let code = r#"let n = 0, last = "";
+export const render = () => <box h={50} onDrag={(d) => { n++; last = d?.phase + d?.dx; }}><text>{n} {last}</text></box>;"#;
+        let mut fake = shows_view(code, "1");
+        let at = |phase: &str, dx: u32| json!({ "phase": phase, "dx": dx });
+        let moves = (1..100).map(|dx| at("move", dx));
+        let drag = [at("down", 0)].into_iter().chain(moves);
+        happens(&mut fake, drag.chain([at("up", 200)]));
+        fake.frame();
+        assert_eq!(words_of(&mut fake), "3 up200");
+
+        happens(&mut fake, (0..60).map(|_| at("down", 0)));
+        fake.frame();
+        let says = words_of(&mut fake);
+        assert!(
+            says.starts_with("34 down0\n") && says.contains("too busy"),
+            "{says}"
+        );
+        assert!(
+            fake.window.state.views[0]
+                .notice()
+                .unwrap()
+                .contains("too busy")
+        );
+    }
+
+    #[test]
+    fn a_press_reads_what_the_press_before_it_wrote_in_a_field() {
+        let code = r#"import { Field, field, setField } from "@kea/view";
+export const render = () => <box h={50} onPress={() => setField("n", field("n") + "x")}><Field name="n" /></box>;"#;
+        let mut fake = shows_view(code, "1");
+        happens(&mut fake, [Value::Null, Value::Null]);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), "[n: [xx]]");
+    }
+
+    #[test]
+    fn a_press_on_the_picture_of_a_program_that_is_gone_leaves_the_error() {
+        let code = r#"export const render = (state) => {
+  if (state === 2) /^(a+)+$/.test("a".repeat(40) + "b");
+  if (state === 3) throw new Error("REAL ERROR");
+  return <box h={50} onPress={() => {}}><text>{state}</text></box>;
+};"#;
+        let mut fake = shows_view(code, "1");
+        gives_view(&mut fake, 7, 1, None, "2");
+        gives_view(&mut fake, 7, 2, None, "3");
+        happens(&mut fake, [Value::Null]);
+        fake.frame();
+        let notice = fake.window.state.views[0].notice().unwrap();
+        assert!(notice.contains("REAL ERROR"), "{notice}");
+    }
+
+    const COUNTS: &str = r#"let n = 0;
+export const save = () => n;
+export const restore = (old) => { n = old; };
+export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}</text></box>;"#;
+
+    #[test]
+    fn a_new_version_that_hangs_leaves_the_old_one_its_memory() {
+        let mut fake = shows_view(&COUNTS.replace("NAME", "one"), "1");
+        happens(&mut fake, [Value::Null]);
+        fake.frame();
+        let hangs =
+            r#"/^(a+)+$/.test("a".repeat(40) + "b"); export const render = () => <text />;"#;
+        gives_view(&mut fake, 8, 0, Some(hangs), "1");
+        let notice = fake.window.state.views[0].notice().unwrap();
+        assert!(notice.contains("did not answer"), "{notice}");
+        gives_view(&mut fake, 9, 0, Some(&COUNTS.replace("NAME", "three")), "1");
+        assert_eq!(words_of(&mut fake), "[three 1]");
+    }
+
+    #[test]
+    fn a_press_while_a_new_version_comes_is_not_forgotten() {
+        let mut fake = shows_view(&COUNTS.replace("NAME", "one"), "1");
+        has_view(&mut fake, 8, 0);
+        fake.called();
+        let new = json!({"plugin": "pulls", "load": 8, "kept": 0, "state": "1", "code": COUNTS.replace("NAME", "two")});
+        let Value::Object(new) = new else {
+            unreachable!()
+        };
+        fake.waits.pop().unwrap().send(Ok(new)).unwrap();
+        // The window has the new code, and the press comes before the new version drew.
+        fake.window.update(|s, tx| {
+            s.take_views(tx);
+        });
+        happens(&mut fake, [Value::Null]);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), "[two 1]");
+    }
+
     /// A pane with this view, which drew this state.
     fn shows_view(code: &str, state: &str) -> Fake {
         let mut fake = Fake::new(1, pane(1));

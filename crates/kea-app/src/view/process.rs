@@ -1,6 +1,7 @@
 //! The script lives in a child. Only raw answers cross this boundary. The window still reads
 //! and checks them exactly as the headless check does, on a thread of this pane's own.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::process::{ExitCode, Stdio};
 use std::sync::mpsc;
@@ -268,8 +269,14 @@ pub(super) enum Answer {
     Drawn {
         parts: Vec<Part>,
         memory: Option<String>,
+        /// Another program drew it, and the one of the picture before still lives.
+        replaces: bool,
     },
-    Wrong(String),
+    /// `ended`: a new program did not start or did not answer. The one before lives.
+    Wrong {
+        why: String,
+        ended: bool,
+    },
     Event {
         result: Result<Did, String>,
         texts: Texts,
@@ -278,16 +285,65 @@ pub(super) enum Answer {
     Ended(String),
 }
 
-/// The first draw starts the program. While it works, input can still join the queue.
-/// Nothing except a new state or load can start an ended one.
+/// What waits for the program. It is built when it is sent, from what the window has then.
+pub(super) enum Job {
+    Draw,
+    /// `at`: the number of the function, in the picture that was there when it happened.
+    Event {
+        at: u64,
+        arg: Value,
+        may: bool,
+    },
+    /// The window shows the last draw. What waits before this happened on the picture before.
+    Shown,
+}
+
+/// So many events wait at most.
+const MOST_WAITING: usize = 30;
+
+/// Adds a job behind the others. False: there is no room, and it is not taken.
+pub(super) fn add(waiting: &mut VecDeque<Job>, job: Job) -> bool {
+    let moves = |arg: &Value| arg["phase"] == "move";
+    match &job {
+        Job::Draw if waiting.iter().any(|one| matches!(one, Job::Draw)) => return true,
+        Job::Draw | Job::Shown => {}
+        Job::Event { at, arg, .. } => {
+            // Only the newest place of a drag counts. Never past a press or a new picture.
+            let last = waiting
+                .iter_mut()
+                .rev()
+                .find(|one| !matches!(one, Job::Draw));
+            if let Some(Job::Event {
+                at: old, arg: was, ..
+            }) = last
+                && old == at
+                && moves(was)
+                && moves(arg)
+            {
+                was.clone_from(arg);
+                return true;
+            }
+            let events = waiting
+                .iter()
+                .filter(|one| matches!(one, Job::Event { .. }));
+            if events.count() >= MOST_WAITING {
+                return false;
+            }
+        }
+    }
+    waiting.push_back(job);
+    true
+}
+
+/// The program has one job at a time. `Off` and `Ended` become `Busy` with a draw. `Busy` becomes `Idle` when nothing
+/// waits, and each of the two `Ended` when the program is gone.
 #[derive(Default)]
 pub(super) enum Runner {
     #[default]
     Off,
-    Starting(Link),
-    Ready(Link),
-    Asking(Link, usize),
-    Ended(String),
+    Idle(Link),
+    Busy(Link, VecDeque<Job>),
+    Ended,
 }
 
 pub(super) struct Link {
@@ -297,20 +353,18 @@ pub(super) struct Link {
 
 impl Runner {
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Starting(_) | Self::Asking(..))
+        matches!(self, Self::Busy(..))
     }
 
-    pub fn ask(&mut self, job: Ask, wake: &Wake) -> Result<(), String> {
-        // Leave room for Shown. Bound the total, not only what the child has yet to read.
-        if matches!(self, Self::Asking(_, 31..)) && matches!(job, Ask::Event { .. }) {
-            return Err("the view has too many presses waiting".to_owned());
-        }
-        match self {
-            Self::Off | Self::Ended(_) if matches!(job, Ask::Draw { .. }) => {
-                let (send, receive) = tokio::sync::mpsc::channel(32);
+    /// Only when the program has no job: at the start, when idle, or between two that waited.
+    pub fn send(&mut self, ask: Ask, wake: &Wake) -> Result<(), String> {
+        let (link, waiting) = match std::mem::take(self) {
+            Self::Idle(link) => (link, VecDeque::new()),
+            Self::Busy(link, waiting) => (link, waiting),
+            Self::Off | Self::Ended => {
+                let (send, receive) = tokio::sync::mpsc::channel(1);
                 let (give, replies) = mpsc::channel();
                 let wake = wake.clone();
-                send.try_send(job).map_err(|e| e.to_string())?;
                 thread::Builder::new()
                     .stack_size(8 << 20)
                     .spawn(move || {
@@ -321,40 +375,41 @@ impl Runner {
                         }
                     })
                     .map_err(|e| e.to_string())?;
-                *self = Self::Starting(Link { send, replies });
+                (Link { send, replies }, VecDeque::new())
             }
-            Self::Ready(link) | Self::Asking(link, _) => {
-                link.send.try_send(job).map_err(|e| e.to_string())?;
-                match std::mem::take(self) {
-                    Self::Ready(link) => *self = Self::Asking(link, 1),
-                    Self::Asking(link, n) => *self = Self::Asking(link, n + 1),
-                    _ => unreachable!(),
-                }
-            }
-            Self::Ended(why) => return Err(why.clone()),
-            // What the pane still shows is of a program that is gone.
-            Self::Starting(_) => return Err("the view was still starting again".to_owned()),
-            _ => {}
-        }
+        };
+        // It fails only when the thread is gone, and `take` says that.
+        let _ = link.send.try_send(ask);
+        *self = Self::Busy(link, waiting);
         Ok(())
     }
 
+    /// The next job that waits. When there is none, the program is idle.
+    pub fn next(&mut self) -> Option<Job> {
+        let Self::Busy(_, waiting) = self else {
+            return None;
+        };
+        let job = waiting.pop_front();
+        if job.is_none()
+            && let Self::Busy(link, _) = std::mem::take(self)
+        {
+            *self = Self::Idle(link);
+        }
+        job
+    }
+
     pub fn take(&mut self) -> Option<Answer> {
-        let link = match self {
-            Self::Off | Self::Ended(_) => return None,
-            Self::Ready(link) | Self::Starting(link) | Self::Asking(link, _) => link,
+        let (Self::Idle(link) | Self::Busy(link, _)) = self else {
+            return None;
         };
         let answer = match link.replies.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return None,
             result => result.ok(),
         };
         let answer = answer.unwrap_or_else(|| Answer::Ended("the view ended".to_owned()));
-        *self = match (&answer, std::mem::take(self)) {
-            (Answer::Ended(why), _) => Self::Ended(why.clone()),
-            (_, Self::Starting(link) | Self::Asking(link, 1)) => Self::Ready(link),
-            (_, Self::Asking(link, n)) => Self::Asking(link, n - 1),
-            _ => unreachable!(),
-        };
+        if matches!(answer, Answer::Ended(_)) {
+            *self = Self::Ended;
+        }
         Some(answer)
     }
 }
@@ -425,36 +480,43 @@ fn serve(
                         Ok(parts) => Answer::Drawn {
                             parts,
                             memory: None,
+                            replaces: false,
                         },
-                        Err(why) => Answer::Wrong(why),
+                        Err(why) => Answer::Wrong { why, ended: false },
                     }
                 } else {
-                    let kept = current
-                        .as_mut()
-                        .filter(|p| !p.engine.is_dead())
-                        .and_then(|p| p.engine.save().ok());
+                    let old_page = current.as_mut().filter(|p| !p.engine.is_dead());
+                    let replaces = old_page.is_some();
+                    let kept = old_page.and_then(|p| p.engine.save().ok());
                     let mut memory = None;
+                    // What goes wrong with the new program leaves the one before as it is.
                     loop {
-                        let mut page = match Pipe::start(&code)? {
-                            Ok(engine) => Page { load, engine },
-                            Err(why) => break Answer::Wrong(why),
+                        let mut page = match Pipe::start(&code) {
+                            Ok(Ok(engine)) => Page { load, engine },
+                            Ok(Err(why)) => break Answer::Wrong { why, ended: false },
+                            Err(why) => break Answer::Wrong { why, ended: true },
                         };
                         let old = kept.as_deref().filter(|_| memory.is_none());
                         let result = page.draw(&state, &texts, old);
-                        page.failed()?;
+                        if let Err(why) = page.failed() {
+                            break Answer::Wrong { why, ended: true };
+                        }
                         match result {
                             Ok(parts) => {
                                 next = Some(page);
-                                break Answer::Drawn { parts, memory };
+                                break Answer::Drawn {
+                                    parts,
+                                    memory,
+                                    replaces,
+                                };
                             }
                             Err(why) if old.is_some() => memory = Some(why),
-                            Err(why) => break Answer::Wrong(why),
+                            Err(why) => break Answer::Wrong { why, ended: false },
                         }
                     }
                 }
             }
             Ask::Shown => {
-                // All presses queued before this acknowledgement still belong to the old picture.
                 if let Some(page) = next.take() {
                     current = Some(page);
                 }
@@ -467,12 +529,15 @@ fn serve(
                 arg,
                 may,
                 texts,
-            } => {
-                let page = current.as_mut().ok_or("no view for this press")?;
-                let result = page.engine.event(at, arg, may, &texts);
-                page.failed()?;
-                Answer::Event { result, texts }
-            }
+            } => match current.as_mut() {
+                Some(page) => {
+                    let result = page.engine.event(at, arg, may, &texts);
+                    page.failed()?;
+                    Answer::Event { result, texts }
+                }
+                // The picture is of a program that is gone: a press on it changes nothing.
+                None => Answer::Shown,
+            },
         };
         if give.send(answer).is_err() {
             return Ok(());

@@ -9,7 +9,7 @@ mod parts;
 mod picture;
 mod process;
 pub use process::run;
-use process::{Answer as Reply, Ask, Runner};
+use process::{Answer as Reply, Ask, Job, Runner, add};
 mod still;
 
 use std::cell::Cell;
@@ -58,7 +58,6 @@ pub struct View {
     state: (u64, String),
     shows: Shows,
     runner: Runner,
-    redraw: Redraw,
     /// The programs that ended since the last draw.
     ends: u8,
     /// The spot that the keys are on, and its own key.
@@ -96,6 +95,9 @@ enum Failed {
     Press(String),
     /// It could not take what the version before remembered.
     Memory(String),
+    /// So much waited for the view that a press was not taken. An answer does not end this, only a press that is
+    /// taken when nothing waits.
+    Full,
 }
 
 impl Failed {
@@ -103,6 +105,7 @@ impl Failed {
     fn says(&self) -> String {
         match self {
             Failed::Press(why) => why.clone(),
+            Failed::Full => "The view is too busy, so it did not take every press.".to_owned(),
             Failed::Memory(why) => format!(
                 "The new version of the view cannot take what the old one remembered, so it began again without that: {why}"
             ),
@@ -143,11 +146,6 @@ struct Drawn {
     number: u64,
 }
 
-enum Redraw {
-    Current,
-    Needed,
-}
-
 impl View {
     pub fn new(id: On<PaneId>, plugin: String) -> View {
         View {
@@ -158,7 +156,6 @@ impl View {
             state: (0, "null".to_owned()),
             shows: Shows::Nothing,
             runner: Runner::Off,
-            redraw: Redraw::Current,
             ends: 0,
             at: (0, None),
             mark: Mark::Hidden,
@@ -217,25 +214,23 @@ impl View {
         let mut is_new = false;
         while let Some(answer) = self.runner.take() {
             self.answered(answer, numbers, calls, wake);
+            self.go_on(wake);
             is_new = true;
         }
-        if !self.runner.busy() {
-            if let Asks::Waits { answer, .. } = &mut self.asks
-                && let Some(ended) = answer.take()
-            {
-                self.received(ended);
-                is_new = true;
-            }
-            if matches!(self.redraw, Redraw::Needed)
-                || matches!(self.runner, Runner::Ready(_))
-                    && self
-                        .fields
-                        .iter()
-                        .any(|(name, typed)| self.texts.get(name) != Some(&typed.text))
-            {
-                self.draw(wake);
-                is_new = true;
-            }
+        if let Asks::Waits { answer, .. } = &mut self.asks
+            && let Some(ended) = answer.take()
+        {
+            self.received(ended, wake);
+            is_new = true;
+        }
+        // Each letter draws the view again.
+        if matches!(self.runner, Runner::Idle(_) | Runner::Busy(..))
+            && self
+                .fields
+                .iter()
+                .any(|(name, typed)| self.texts.get(name) != Some(&typed.text))
+        {
+            self.queue(Job::Draw, wake);
         }
         if picture::take(&mut self.pictures, has, wake) {
             *numbers += 1;
@@ -269,7 +264,7 @@ impl View {
         is_new
     }
 
-    fn received(&mut self, ended: Ended) {
+    fn received(&mut self, ended: Ended, wake: &Wake) {
         let Asks::Waits { of, .. } = &mut self.asks else {
             return;
         };
@@ -290,9 +285,9 @@ impl View {
                     return self.gone("This needs a newer Kea.".to_owned());
                 };
                 // An ended one starts again with a new state or load, not with the same again.
-                if matches!(self.runner, Runner::Ended(_))
+                if matches!(self.runner, Runner::Ended)
+                    && self.state.0 == kept
                     && self.code.as_ref().is_some_and(|(old, _)| *old == load)
-                    && (self.state.0 == kept || self.ends >= MOST_ENDS)
                 {
                     return;
                 }
@@ -303,7 +298,7 @@ impl View {
                     self.pictures.clear();
                 }
                 self.state = (kept, state);
-                self.redraw = Redraw::Needed;
+                self.queue(Job::Draw, wake);
             }
         }
     }
@@ -312,7 +307,6 @@ impl View {
         self.shows = Shows::Gone(why);
         self.code = None;
         self.runner = Runner::Off;
-        self.redraw = Redraw::Current;
     }
 
     fn typed(&self) -> Texts {
@@ -322,22 +316,69 @@ impl View {
             .collect()
     }
 
-    fn draw(&mut self, wake: &Wake) {
-        self.redraw = Redraw::Current;
-        let Some((load, code)) = &self.code else {
-            return;
+    /// Sends it now, or lets it wait behind what the program does.
+    fn queue(&mut self, job: Job, wake: &Wake) {
+        match &mut self.runner {
+            Runner::Busy(_, waiting) => {
+                if !add(waiting, job) {
+                    self.failed = Some(Failed::Full);
+                }
+            }
+            Runner::Idle(_) => {
+                if matches!(job, Job::Event { .. }) && matches!(self.failed, Some(Failed::Full)) {
+                    self.failed = None;
+                }
+                self.send(job, wake);
+            }
+            // Nothing has the functions of the picture: a press on it changes nothing.
+            Runner::Off | Runner::Ended => {
+                if matches!(job, Job::Draw) {
+                    self.send(job, wake);
+                }
+            }
+        }
+    }
+
+    /// Sends the next job that waits.
+    fn go_on(&mut self, wake: &Wake) {
+        while let Some(job) = self.runner.next() {
+            if self.send(job, wake) {
+                return;
+            }
+        }
+    }
+
+    /// Builds the job from what the window has now. False: there is nothing to send.
+    fn send(&mut self, job: Job, wake: &Wake) -> bool {
+        let ask = match job {
+            Job::Draw => {
+                let Some((load, code)) = &self.code else {
+                    return false;
+                };
+                if self.ends >= MOST_ENDS {
+                    return false;
+                }
+                self.texts = self.typed();
+                Ask::Draw {
+                    load: *load,
+                    code: code.clone(),
+                    state: self.state.1.clone(),
+                    texts: self.texts.clone(),
+                }
+            }
+            Job::Event { at, arg, may } => Ask::Event {
+                at,
+                arg,
+                may,
+                texts: self.typed(),
+            },
+            Job::Shown => Ask::Shown,
         };
-        self.texts = self.typed();
-        let ask = Ask::Draw {
-            load: *load,
-            code: code.clone(),
-            state: self.state.1.clone(),
-            texts: self.texts.clone(),
-        };
-        if let Err(why) = self.runner.ask(ask, wake) {
-            self.runner = Runner::Ended(why.clone());
+        if let Err(why) = self.runner.send(ask, wake) {
+            self.runner = Runner::Ended;
             self.wrong(why);
         }
+        true
     }
 
     fn wrong(&mut self, why: String) {
@@ -353,12 +394,26 @@ impl View {
         match reply {
             Reply::Ended(why) => {
                 self.ends = self.ends.saturating_add(1);
-                self.redraw = Redraw::Current;
                 self.wrong(why);
             }
-            Reply::Wrong(why) => self.wrong(why),
+            Reply::Wrong { why, ended } => {
+                self.ends = self.ends.saturating_add(u8::from(ended));
+                self.wrong(why);
+            }
             Reply::Shown => (),
-            Reply::Drawn { parts, memory } => {
+            Reply::Drawn {
+                parts,
+                memory,
+                replaces,
+            } => {
+                // What happened on the old picture meanwhile goes to the old program first. The new one is then drawn
+                // again, with what the old one remembers of it.
+                if replaces
+                    && let Runner::Busy(_, waiting) = &self.runner
+                    && waiting.iter().any(|one| matches!(one, Job::Event { .. }))
+                {
+                    return self.queue(Job::Draw, wake);
+                }
                 self.ends = 0;
                 *numbers += 1;
                 self.shows = Shows::Drawn(Drawn {
@@ -371,16 +426,15 @@ impl View {
                 self.keep_spot();
                 self.keep_fields();
                 self.keep_pictures();
-                if let Err(why) = self.runner.ask(Ask::Shown, wake) {
-                    self.runner = Runner::Ended(why.clone());
-                    self.wrong(why);
-                }
+                self.queue(Job::Shown, wake);
             }
             Reply::Event { result, texts } => {
-                self.redraw = Redraw::Needed;
+                self.queue(Job::Draw, wake);
                 match result {
                     Ok(did) => {
-                        self.failed = None;
+                        if !matches!(self.failed, Some(Failed::Full)) {
+                            self.failed = None;
+                        }
                         calls.extend(did.calls);
                         for (name, text) in did.set {
                             let typed = self
@@ -456,7 +510,7 @@ impl View {
 
     /// For `plugin.shows`, when it is something new.
     fn says(&mut self) -> Option<Map<String, Value>> {
-        if self.runner.busy() || matches!(self.redraw, Redraw::Needed) {
+        if self.runner.busy() {
             return None;
         }
         let (load, _) = self.code.as_ref()?;
@@ -472,7 +526,7 @@ impl View {
             says.truncate(says.floor_char_boundary(MOST_WORDS / 2));
             let why = match why {
                 Failed::Press(why) => format!("The last press did not work: {why}"),
-                Failed::Memory(_) => why.says(),
+                Failed::Memory(_) | Failed::Full => why.says(),
             };
             says = format!("{says}\n{}", safe(&why));
         }
@@ -831,15 +885,7 @@ impl Window {
     /// `at`: the number of the function in the view. `may`: a person pressed something, so it can run commands.
     pub fn view_event(&mut self, pane: On<PaneId>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
         if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
-            let job = Ask::Event {
-                at,
-                arg,
-                may,
-                texts: view.typed(),
-            };
-            if let Err(why) = view.runner.ask(job, &self.changes.wake) {
-                view.failed = Some(Failed::Press(why));
-            }
+            view.queue(Job::Event { at, arg, may }, &self.changes.wake);
         }
         tx.live_only();
     }
