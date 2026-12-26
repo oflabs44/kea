@@ -2854,7 +2854,8 @@ local function show_card()
       return close_card()
     end
     -- The word can go on in the next row.
-    own.place = { row, from, last == row and to or vim.fn.getwininfo(own.win)[1].width - 1 }
+    local ends = last == row and to or vim.fn.getwininfo(own.win)[1].width - 1
+    own.place = { row, from, ends, last or row }
     last_card = last_card + 1
     own.number = last_card
   end
@@ -2870,7 +2871,8 @@ local function open_card(win, line, byte, how)
   local buf = api.nvim_win_get_buf(win)
   local from, to, is_word = word_at(buf, line, byte)
   if card and card.win == win and card.line == line and card.from == from and not how.by_mouse then
-    card.is_entered = true
+    -- Now it is for the keys, wherever the mouse goes.
+    card.is_entered, card.by_mouse = true, false
     return card.number and show_card()
   end
   close_card()
@@ -2927,11 +2929,9 @@ local function open_card(win, line, byte, how)
     local wrong = {}
     for _, one in ipairs(found) do
       local theirs = one.user_data and one.user_data.lsp
-      local is_theirs = one.namespace == vim.lsp.diagnostic.get_namespace(client.id)
-      client:_provider_foreach('textDocument/diagnostic', function(cap)
-        is_theirs = is_theirs or one.namespace == vim.lsp.diagnostic.get_namespace(client.id, true, cap.identifier)
-      end)
-      if theirs and is_theirs then
+      -- Such as `nvim.lsp.vtsls.1`, and more after it for what a server is asked for.
+      local name = vim.diagnostic.get_namespace(one.namespace).name .. '.'
+      if theirs and name:find(('.%s.%d.'):format(client.name, client.id), 1, true) then
         wrong[#wrong + 1] = theirs
       end
     end

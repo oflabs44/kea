@@ -98,7 +98,7 @@ impl Pointer {
         let on_word = |(row, col): (u16, u16)| {
             card.is_some_and(|card| {
                 let (from, to) = card.cols;
-                card.row == usize::from(row) && (from..=to).contains(&usize::from(col))
+                card.rows.0 == usize::from(row) && (from..=to).contains(&usize::from(col))
             })
         };
         match (self, cell) {
@@ -556,7 +556,7 @@ mod tests {
         Card {
             number,
             is_entered: true,
-            row: 3,
+            rows: (3, 3),
             cols: (8, 12),
             parts,
         }

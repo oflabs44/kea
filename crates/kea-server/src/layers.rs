@@ -59,7 +59,7 @@ pub fn read(screen: &Screen) -> Json {
             ("kind".to_owned(), "card".into()),
             ("screen".to_owned(), rows.into()),
             ("over".to_owned(), "pane".into()),
-            ("row".to_owned(), card.row.into()),
+            ("row".to_owned(), card.rows.0.into()),
             ("col".to_owned(), card.cols.0.into()),
         ]));
     }

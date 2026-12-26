@@ -943,7 +943,7 @@ The output has the questions that a program asks its terminal, such as the place
   - `kea_foot`: `[keys, found]`, the keys of a command that is not whole, and nil or `[this, all]` for the match of a search.
   - **Such a client answers a question with choices only by `answer`.** The server drops its keys while one is open: somebody typed them before they saw it.
 - **Another client gets all of this as rows** in a grid of messages (`msg_set_pos`), with the cursor in it, until the next key.
-- **The card at a word is `kea_card`**, also for a client that draws `messages`: `[number, is_entered, [row, from, to], parts]`, or `[]` when none is open. The place is that of the word in the grid of the pane: its row, and its first and last column. The same number again has more parts, below those of before. Each part is one of:
+- **The card at a word is `kea_card`**, also for a client that draws `messages`: `[number, is_entered, [row, from, to, last], parts]`, or `[]` when none is open. The place is that of the word in the grid of the pane: its first row, the first and the last column there, and its last row. The same number again has more parts, below those of before. Each part is one of:
   - `["found", severity, text, from]`: a diagnostic. `severity` is 1 for an error to 4 for a hint, and `from` its source and code.
   - `["fixes", first, [title, …]]`: what one can do about it, with the number of the first one.
   - `["said", text, is_plain, is_long, highlights, marks]`: the text of a language server, in Markdown. `highlights` are `[name, bold, italic, underline]`, and `marks` are `[from, to, highlight]` for the code in it, in bytes of the text. **Nobody checked this text:** draw it, and start nothing for it.

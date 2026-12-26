@@ -14,8 +14,8 @@ pub struct Card {
     pub number: u64,
     /// Somebody pressed its key again, and scrolls in it.
     pub is_entered: bool,
-    /// The word in the grid of the pane: its row, and its first and last column.
-    pub row: usize,
+    /// The word in the grid of the pane: its first and last row, and its first and last column in the first one.
+    pub rows: (usize, usize),
     pub cols: (usize, usize),
     pub parts: Vec<Part>,
 }
@@ -105,7 +105,7 @@ impl Card {
         Some(Card {
             number: args.first()?.as_u64()?,
             is_entered: args.get(1)?.as_bool()?,
-            row: index(place.first())?,
+            rows: (index(place.first())?, index(place.get(3))?),
             cols: (index(place.get(1))?, index(place.get(2))?),
             parts: list(args.get(3)).iter().filter_map(Part::read).collect(),
         })
@@ -187,7 +187,7 @@ mod tests {
             Value::Array(Vec::new()),
             Value::Array(vec![mark]),
         ]);
-        let place = Value::Array(vec![1.into(), 2.into(), 3.into()]);
+        let place = Value::Array(vec![1.into(), 2.into(), 3.into(), 1.into()]);
         let args = [5.into(), false.into(), place, Value::Array(vec![said])];
         let card = Card::read(&args).unwrap();
         let [Part::Said(said)] = &card.parts[..] else {

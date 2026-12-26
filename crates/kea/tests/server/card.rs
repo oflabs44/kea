@@ -27,7 +27,7 @@ local function start(name)
       end,
       ['textDocument/hover'] = function(params)
         local at = params.position
-        local line = vim.api.nvim_buf_get_lines(vim.fn.bufnr(vim.uri_to_fname(params.textDocument.uri)), at.line, at.line + 1, false)[1]
+        local line = vim.api.nvim_buf_get_lines(0, at.line, at.line + 1, false)[1]
         local word = vim.fn.matchstr(line, '\\k*\\%' .. (at.character + 1) .. 'c\\k*')
         local value = '```lua\nlocal ' .. word .. '\n```\n**' .. name .. '**'
         return word ~= 'none' and { contents = { kind = 'markdown', value = value } } or nil, word == 'late' and 900
@@ -129,7 +129,7 @@ fn a_word_has_one_card_with_all_that_is_known_about_it() {
             window.press(&["K"]).await;
             let first = card(&mut window, "both answers", |card| card.parts.len() == 2).await;
             assert_eq!(texts(&first), [says("first", "one"), says("first", "two")]);
-            assert_eq!((first.row, first.cols.1 - first.cols.0), (0, 4));
+            assert_eq!((first.rows.0, first.cols.1 - first.cols.0), (0, 4));
             let Part::Said(said) = &first.parts[0] else {
                 panic!("{first:?}");
             };
@@ -240,8 +240,8 @@ fn a_mouse_that_rests_on_a_word_opens_its_card_and_moves_nothing() {
             let word = card(&mut window, "the word", |card| card.parts.len() == 2).await;
             assert_eq!(texts(&word)[0], says("word", "one"));
             assert_eq!(
-                (word.row, word.cols),
-                (1, (col as usize + 4, col as usize + 7))
+                (word.rows, word.cols),
+                ((1, 1), (col as usize + 4, col as usize + 7))
             );
             // The same word again is the same card.
             window.input.send_whole(hover(Some((1, col + 6)))).await;

@@ -572,7 +572,9 @@ impl Editor {
     pub fn card(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Option<El> {
         let shown = self.card.as_ref()?;
         let (from, to) = shown.card.cols;
-        let (top, bottom) = Self::band(own, shown.card.row, shows.cell.1);
+        let (first, last) = shown.card.rows;
+        let (top, _) = Self::band(own, first, shows.cell.1);
+        let (_, bottom) = Self::band(own, last, shows.cell.1);
         let word = Rect {
             x: own.x + ROOM[3] + from as f32 * shows.cell.0,
             y: top,
