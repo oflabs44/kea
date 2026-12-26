@@ -263,7 +263,7 @@ profile = "dev"
 
 Until access levels come, every program of the same user can use every command.
 
-**The server starts by itself** when a command needs it. It outlives the command and its terminal: it starts in the same way as a worker (section 3). `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.
+**The server starts by itself** when a command needs it, or when the window opens. It outlives the command and its terminal: it starts in the same way as a worker (section 3). `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.
 
 A known command wins over a file with that name. `kea ./split` opens the file. Every command has `--json`.
 
