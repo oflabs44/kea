@@ -646,7 +646,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
 
-**`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again.
+**`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again. When Neovim said an error until then, such as one in its setup, the answer is the error `setup` with its text, and the editors run on.
 
 - **All or nothing.** It is refused, and nothing ends, when one of them has text that is not saved (`unsaved`, and the message names the files), waits for a key or an answer, is not in Normal mode, or runs a program in a terminal of its own. A buffer whose file is gone from the disk counts as not saved. No argument goes around that.
 - **Neovim looks once more itself,** in the same step in which it ends. One that began to end and hangs is killed after 10 seconds. So is one at once that never showed a file, because its setup hangs: it has nothing to lose.
@@ -1097,6 +1097,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
 | 119 | `no_editor` | The pane has no editor, or no editor has the file |
 | 120 | `restarting` | The Neovim of this pane restarts. Ask for the pane again |
+| 121 | `setup` | The editor restarted and shows its files, and its setup has an error. The text has it, with its file and line |
 
 ### Choices that can grow
 

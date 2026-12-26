@@ -1315,7 +1315,13 @@ async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<N
         })?,
     };
     match restart(&core, programs, &[]).await {
-        Ok(()) => Ok(Nothing {}.into()),
+        Ok(errors) if errors.is_empty() => Ok(Nothing {}.into()),
+        Ok(errors) => {
+            let errors = errors.into_iter().collect::<Vec<_>>().join("\n");
+            let why =
+                format!("the editor restarted, and its files are open, but it says: {errors}");
+            refuse(Reason::Setup, why)
+        }
         Err(No::Refused(refusal)) => Err(refusal),
         Err(No::Unsaved(texts)) => {
             let files = texts.into_iter().map(|(_, _, file)| match &file[..] {
