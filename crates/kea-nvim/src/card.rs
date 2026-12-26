@@ -103,6 +103,29 @@ pub(crate) fn list(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
+/// As `colours_of_code` in `editor.lua` gives them.
+pub(crate) fn highlights(value: Option<&Value>) -> Vec<Highlight> {
+    let highlights = list(value).iter().map(|one| {
+        let one = list(Some(one));
+        let flag = |at: usize| one.get(at).and_then(Value::as_bool) == Some(true);
+        Highlight {
+            name: text(one.first()).unwrap_or_default(),
+            bold: flag(1),
+            italic: flag(2),
+            underline: flag(3),
+        }
+    });
+    highlights.collect()
+}
+
+pub(crate) fn marks(value: Option<&Value>) -> Vec<(Range<usize>, usize)> {
+    let marks = list(value).iter().filter_map(|mark| {
+        let [from, to, highlight] = [0, 1, 2].map(|at| index(list(Some(mark)).get(at)));
+        Some((from?..to?, highlight?))
+    });
+    marks.collect()
+}
+
 impl Card {
     pub(crate) fn read(args: &[Value]) -> Option<Card> {
         let place = list(args.get(2));
@@ -156,29 +179,13 @@ impl Part {
                     of: index(args.get(4))?,
                 }
             }
-            "said" => {
-                let highlights = list(args.get(3)).iter().map(|one| {
-                    let one = list(Some(one));
-                    let flag = |at: usize| one.get(at).and_then(Value::as_bool) == Some(true);
-                    Highlight {
-                        name: text(one.first()).unwrap_or_default(),
-                        bold: flag(1),
-                        italic: flag(2),
-                        underline: flag(3),
-                    }
-                });
-                let marks = list(args.get(4)).iter().filter_map(|mark| {
-                    let [from, to, highlight] = [0, 1, 2].map(|at| index(list(Some(mark)).get(at)));
-                    Some((from?..to?, highlight?))
-                });
-                Part::Said(Said {
-                    text: text(args.first())?,
-                    is_plain: flag(1),
-                    is_long: flag(2),
-                    highlights: highlights.collect(),
-                    marks: marks.collect(),
-                })
-            }
+            "said" => Part::Said(Said {
+                text: text(args.first())?,
+                is_plain: flag(1),
+                is_long: flag(2),
+                highlights: highlights(args.get(3)),
+                marks: marks(args.get(4)),
+            }),
             _ => return None,
         })
     }

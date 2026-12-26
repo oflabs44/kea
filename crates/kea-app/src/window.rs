@@ -2540,6 +2540,12 @@ impl Window {
                     drop(self.call("editor.mention", pane.machine, focus, Map::new()));
                 }
             }
+            Action::Page => {
+                if let Some(pane) = focus {
+                    let args = Map::from_iter([("pane".to_owned(), pane.id.0.into())]);
+                    drop(self.call("editor.page", pane.machine, focus, args));
+                }
+            }
             Action::Copy => self.copy(tx),
             Action::Messages => {
                 if let Some(pane) = focus {

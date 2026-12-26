@@ -9,6 +9,7 @@ pub mod gutter;
 pub mod look;
 pub mod markdown;
 pub mod menu;
+pub mod page;
 pub mod stream;
 pub mod talk;
 
@@ -49,6 +50,7 @@ use crate::window::cell;
 use card::{Pointer, Shown};
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
+use page::Reading;
 use stream::{Asks, Pane};
 use talk::{Asked, Heard, Said};
 
@@ -174,6 +176,8 @@ struct Drawn {
     at: Option<(u64, u64)>,
     /// Of the text of the pane.
     glide: Glide<Row>,
+    /// What stands in the place of the body, when somebody reads a Markdown file as a page.
+    page: Option<Reading>,
     bar: ScrollBar,
     kept: Kept,
 }
@@ -368,7 +372,10 @@ impl Editor {
         let Step {
             changed: landed,
             next: moves,
-        } = self.glide(now);
+        } = match &mut self.drawn.get_mut().page {
+            Some(page) => page.step(now),
+            None => self.glide(now),
+        };
         let points = self.points(now);
         let drawn = self.drawn.get_mut();
         let keys = &drawn.foot.keys;
@@ -407,6 +414,9 @@ impl Editor {
             let drawn = self.drawn.get_mut();
             drawn.scroll(screen, theme, &scrolled, self.under.is_some(), now);
             drawn.take(screen, theme);
+            let page = drawn.page.take();
+            drawn.page =
+                (screen.page()).map(|(window, new)| Reading::take(page, window, new, theme));
             let question = screen.question().filter(|_| screen.pane().is_current);
             let is_replace = matches!(&question, Some(question) if talk::is_replace(question));
             let row = match is_replace {
@@ -415,7 +425,8 @@ impl Editor {
             };
             self.asked = Asked::next(self.asked.take(), question, row, now);
             self.said.get_mut().take(screen.notes().clone(), now);
-            let card = screen.card();
+            // It stands at a word of the grid.
+            let card = screen.card().filter(|_| screen.page().is_none());
             if card.as_ref() != self.card.as_ref().map(|shown| &shown.card) {
                 let before = self.card.take();
                 self.card = card.map(|card| Shown::new(card, before));
@@ -437,6 +448,9 @@ impl Editor {
         let drawn = self.drawn.get_mut();
         drawn.glide.land();
         drawn.body = Body::Nothing;
+        if let Some(page) = &mut drawn.page {
+            page.renew();
+        }
         drawn.floats.clear();
         self.pane.shown().is_new = true;
     }
@@ -493,7 +507,10 @@ impl Editor {
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
             (self.half.stage >= Stage::Footer).then(|| self.half.keys.clone()),
-            Some(drawn.mode.word().to_owned()),
+            Some(match (&drawn.page, drawn.mode) {
+                (Some(_), Mode::Normal) => "Page".to_owned(),
+                (_, mode) => mode.word().to_owned(),
+            }),
             Some(place),
         ];
         Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
@@ -603,6 +620,8 @@ impl Editor {
 
     /// The mouse is here over the text, or nowhere, or a button is down.
     pub fn point(&mut self, at: Option<(Spot, (f32, f32))>, now: f64) -> Option<f64> {
+        // A page has no cells.
+        let at = at.filter(|_| self.drawn.get_mut().page.is_none());
         let cell = at.and_then(|(spot, (x, y))| {
             let (x, y) = (x - spot.from.0, y - spot.from.1);
             let (col, row) = (x / spot.cell.0, y / spot.cell.1);
@@ -759,6 +778,15 @@ impl Editor {
     /// The left button, or the middle one, with which Neovim pastes the selection. `is_there`: the press gave the
     /// keys to this pane, so Neovim gets it too.
     pub fn drag(&mut self, spot: Spot, drag: &Drag, button: PointerButton, is_there: bool) {
+        let is_own = self.own() == Some(spot.grid);
+        if let Some(page) = &mut self.drawn.get_mut().page
+            && is_own
+        {
+            if is_there && button == PointerButton::Primary {
+                page.press(drag);
+            }
+            return;
+        }
         let at = spot.at(drag.x, drag.y - self.shift - self.shifted(spot));
         let action = match (drag.phase, self.held) {
             (Phase::Down, _) if is_there => "press",
@@ -779,6 +807,12 @@ impl Editor {
 
     /// The wheel or the trackpad over this pane, or over what floats there.
     pub fn wheel(&mut self, spot: Spot, event: &WheelEvent, is_calm: bool, now: f64) -> Step {
+        let is_own = self.own() == Some(spot.grid);
+        if let Some(page) = &mut self.drawn.get_mut().page
+            && is_own
+        {
+            return page.wheel(event, is_calm, now);
+        }
         let at = spot.at(event.x, event.y - self.shifted(spot));
         let (w, h) = spot.cell;
         let ticks = |ticks: Option<f32>| ticks.filter(|_| !event.precise);
@@ -862,6 +896,9 @@ impl Editor {
 
     /// What is left of a gesture ends. Neovim goes back to the rows that one sees, before it gets what comes next.
     pub fn stop(&mut self) {
+        if let Some(page) = &mut self.drawn.get_mut().page {
+            return page.stop();
+        }
         let rows = self.drawn.get_mut().glide.stop();
         // In a diff, the pane under the wheel takes the other one along.
         if let (Some(at), Some(grid)) = (self.under, self.own()) {
@@ -900,7 +937,18 @@ impl Editor {
     pub fn view(&self, shows: &Shows) -> (El, Option<Spot>) {
         let shows = &self.beside_command(shows);
         let theme = shows.theme;
-        let mut drawn = self.drawn.borrow_mut();
+        let drawn = &mut *self.drawn.borrow_mut();
+        if let (Some(page), Body::Text(sheet)) = (&mut drawn.page, &drawn.body) {
+            let (w, h) = shows.cell;
+            let [top, right, bottom, left] = ROOM;
+            let width = f32::from(sheet.cols) * w + left + right;
+            let height = sheet.rows.len() as f32 * h + top + bottom;
+            let (view, tells) = page.view((width, height), shows);
+            for input in tells {
+                self.pane.send(input);
+            }
+            return (view, Some(sheet.spot((left, top), shows.cell)));
+        }
         let Drawn {
             body,
             cursor,
@@ -908,7 +956,7 @@ impl Editor {
             bar,
             kept,
             ..
-        } = &mut *drawn;
+        } = drawn;
         let all = el().w_full().h_full();
         let sheet = match body {
             Body::Nothing => return (all, None),

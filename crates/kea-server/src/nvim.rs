@@ -11,6 +11,7 @@ use kea_nvim::card::CARD;
 use kea_nvim::command::{FILES, HISTORY, MATCHES, TYPES};
 use kea_nvim::hints::KEYS;
 use kea_nvim::menu::ABOUT;
+use kea_nvim::page::PAGE;
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
@@ -719,6 +720,17 @@ impl Shared {
                 let mut drawn = lock(&self.drawn);
                 drawn.screen.redraw(&[event]);
                 if drawn.events.is_empty() && drawn.publish(&tell.borrow(), &[]) {
+                    self.late.notify_one();
+                }
+            }
+            // A client has the lines from before, so it gets what changed and not all of it.
+            Message::Notice { name, args } if name == PAGE => {
+                let event = Value::Array(vec![name.into(), args.into()]);
+                let mut drawn = lock(&self.drawn);
+                drawn.screen.redraw(std::slice::from_ref(&event));
+                if !drawn.events.is_empty() {
+                    drawn.events.push(event);
+                } else if drawn.publish(&tell.borrow(), &[event]) {
                     self.late.notify_one();
                 }
             }

@@ -5,7 +5,7 @@ use rmpv::Value;
 
 use crate::feed::Mouse;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     /// `["keys", [name, …]]`: by the names that Kea has for keys, such as `ctrl+w`, `enter`, or `é`.
     Keys(Vec<String>),
@@ -29,8 +29,33 @@ pub enum Input {
     Fix { card: u64, fix: usize },
     /// `["choose", number, text]`: takes this row of a [`crate::menu::Menu`], among all of them.
     Choose { nth: usize, text: String },
+    /// `["ahead", window, …]` and the others: what the client says of a page.
+    Page(OfPage, Vec<Value>),
     /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
     Restart,
+}
+
+/// What a client says of a page, by its name. `page.lua` has a function for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfPage {
+    /// Where its lines are ([`crate::page::Ahead`]).
+    Ahead,
+    /// `line, byte, selects`: puts the cursor there. `selects`: nil leaves the mode as it is.
+    Place,
+    /// `path`: opens the file that a link names.
+    Follow,
+}
+
+impl OfPage {
+    const ALL: [OfPage; 3] = [OfPage::Ahead, OfPage::Place, OfPage::Follow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OfPage::Ahead => "ahead",
+            OfPage::Place => "place",
+            OfPage::Follow => "follow",
+        }
+    }
 }
 
 impl Input {
@@ -63,6 +88,7 @@ impl Input {
             Input::Choose { nth, text } => {
                 vec!["choose".into(), (*nth as u64).into(), text.as_str().into()]
             }
+            Input::Page(what, args) => [&[what.name().into()], &args[..]].concat(),
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
@@ -117,7 +143,10 @@ impl Input {
             "messages" => Input::Messages,
             "restart" => Input::Restart,
             "show" => Input::Show(parts.get(1)?.as_u64()?),
-            _ => return None,
+            name => {
+                let what = OfPage::ALL.into_iter().find(|what| what.name() == name)?;
+                Input::Page(what, parts[1..].to_vec())
+            }
         })
     }
 }

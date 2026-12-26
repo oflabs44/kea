@@ -1,4 +1,4 @@
-//! The Markdown of a language server, as the blocks that a card draws. Rune's parser reads it. That one is safe against
+//! Markdown as the blocks that a card and a page draw. Rune's parser reads it. That one is safe against
 //! what nobody wrote by hand, such as a thousand lists inside of each other.
 
 use std::ops::Range;
@@ -16,9 +16,19 @@ pub enum Block {
         text: String,
         marks: Vec<(Range<usize>, usize)>,
         depth: usize,
+        from: From,
     },
-    Line,
+    /// The rows, each with its cells. The first one is the head.
+    Table(Vec<Vec<Text>>),
+    /// What it shows, in words. Nothing loads it.
+    Picture(Text),
+    /// The byte of the source where it begins.
+    Line(usize),
 }
+
+/// The pieces of the source that show, in order, and where each begins in the text. One with another length than its text
+/// has other letters there, such as `&amp;`.
+pub type From = Vec<(Range<usize>, usize)>;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Text {
@@ -26,11 +36,24 @@ pub struct Text {
     pub marks: Vec<(Range<usize>, Mark)>,
     /// Where they lead to.
     pub links: Vec<(Range<usize>, String)>,
+    /// Links to files: only a page has a folder that they are in.
+    pub files: Vec<(Range<usize>, String)>,
     /// In so many lists and quotes.
     pub depth: usize,
     /// What stands before it in a list.
-    pub sign: Option<String>,
-    pub is_heading: bool,
+    pub sign: Option<Sign>,
+    pub is_quote: bool,
+    /// 1 for the largest heading. 0: it is none.
+    pub level: usize,
+    pub from: From,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sign {
+    Dot,
+    Number(u64),
+    /// A task, and whether it is done.
+    Task(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +61,7 @@ pub enum Mark {
     Strong,
     Slanted,
     Code,
+    Struck,
 }
 
 /// Whether a card opens it: only a page. Nothing else starts because somebody clicked in a text.
@@ -48,6 +72,15 @@ pub fn is_link(url: &str) -> bool {
         .any(|start| url.starts_with(start))
 }
 
+/// A path. The server decides whether it opens.
+fn is_file(url: &str) -> bool {
+    let start = url.split(['/', '?', '#']).next().unwrap_or_default();
+    !start.contains(':')
+        && !url.starts_with(['#', '?'])
+        && !url.starts_with("//")
+        && !url.is_empty()
+}
+
 #[derive(Default)]
 struct Reader {
     blocks: Vec<Block>,
@@ -55,7 +88,12 @@ struct Reader {
     /// Each open list, with its next number.
     lists: Vec<Option<u64>>,
     quotes: usize,
-    sign: Option<String>,
+    sign: Option<Sign>,
+    /// The table that is open, and its last row.
+    rows: Vec<Vec<Text>>,
+    row: Vec<Text>,
+    /// Where the words of the picture that is open begin.
+    picture: Option<usize>,
     /// Where bold and slanted text and links began that are not over.
     open: Vec<usize>,
     links: Vec<(usize, String)>,
@@ -65,7 +103,17 @@ struct Reader {
 
 /// `marks`: the highlights of the code in it, by the bytes of the source.
 pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_AUTOLINKS;
+    let options = Options::ENABLE_TABLES
+        | Options::TABLES_INTERRUPT_PARAGRAPH
+        | Options::ENABLE_AUTOLINKS
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH;
+    // What some tools keep before the text is no heading. It has as many bytes as code.
+    let front = source
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"));
+    let front = front.map(|end| format!("```{}```{}", &source[3..end + 5], &source[end + 8..]));
+    let source = front.as_deref().unwrap_or(source);
     let mut reader = Reader::default();
     let mut is_code = false;
     for (event, from) in
@@ -76,12 +124,17 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
                 reader.end();
                 is_code = true;
                 let depth = reader.depth();
-                let (text, marks) = Default::default();
-                reader.blocks.push(Block::Code { text, marks, depth });
+                let (text, marks, from) = Default::default();
+                (reader.blocks).push(Block::Code {
+                    text,
+                    marks,
+                    depth,
+                    from,
+                });
             }
             Event::End(TagEnd::CodeBlock) => is_code = false,
             Event::Text(text) if is_code => reader.code(&text, from),
-            event => reader.takes(event),
+            event => reader.takes(event, from),
         }
     }
     reader.end();
@@ -97,9 +150,13 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
         }
     }
     for block in &mut reader.blocks {
-        if let Block::Code { text, marks, .. } = block {
+        if let Block::Code {
+            text, marks, from, ..
+        } = block
+        {
             text.truncate(text.trim_end().len());
             cut(marks, text.len());
+            from.retain(|(_, at)| *at < text.len());
         }
     }
     (reader.blocks).retain(|block| !matches!(block, Block::Code { text, .. } if text.is_empty()));
@@ -111,16 +168,30 @@ impl Reader {
         self.lists.len().saturating_sub(1) + self.quotes
     }
 
-    /// The text until here is a block.
-    fn end(&mut self) {
+    fn takes_text(&mut self) -> Text {
         let mut text = std::mem::take(&mut self.text);
         text.text.truncate(text.text.trim_end().len());
+        cut(&mut text.marks, text.text.len());
+        cut(&mut text.links, text.text.len());
+        cut(&mut text.files, text.text.len());
+        text.from.retain(|(_, at)| *at < text.text.len());
+        text
+    }
+
+    /// Text that shows, and where it is in the source.
+    fn push(&mut self, text: &str, from: Range<usize>) {
+        self.text.from.push((from, self.text.text.len()));
+        self.text.text.push_str(text);
+    }
+
+    /// The text until here is a block.
+    fn end(&mut self) {
+        let mut text = self.takes_text();
         if text.text.is_empty() {
             return;
         }
-        cut(&mut text.marks, text.text.len());
-        cut(&mut text.links, text.text.len());
         text.sign = self.sign.take();
+        text.is_quote = self.quotes > 0;
         // What follows in an item stands below its words.
         text.depth = self.depth() + usize::from(text.sign.is_none() && !self.lists.is_empty());
         self.blocks.push(Block::Text(text));
@@ -128,12 +199,32 @@ impl Reader {
 
     fn code(&mut self, piece: &str, from: Range<usize>) {
         let block = self.blocks.len() - 1;
-        if let Some(Block::Code { text, .. }) = self.blocks.last_mut() {
-            // Else some letters are other ones than in the source.
-            if from.len() == piece.len() {
-                self.pieces.push((from, block, text.len()));
+        if let Some(Block::Code {
+            text, from: all, ..
+        }) = self.blocks.last_mut()
+        {
+            if from.len() != piece.len() {
+                // Some letters are other ones than in the source.
+                all.push((from, text.len()));
+                text.push_str(piece);
+                return;
             }
-            text.push_str(piece);
+            // Only the font of the system has room for a tab.
+            let mut start = from.start;
+            for part in piece.split_inclusive('\t') {
+                let words = part.trim_end_matches('\t');
+                let end = start + words.len();
+                if !words.is_empty() {
+                    all.push((start..end, text.len()));
+                    self.pieces.push((start..end, block, text.len()));
+                    text.push_str(words);
+                }
+                if words.len() < part.len() {
+                    all.push((end..end + 1, text.len()));
+                    text.push_str("    ");
+                }
+                start += part.len();
+            }
         }
     }
 
@@ -141,12 +232,20 @@ impl Reader {
         self.text.marks.push((from..self.text.text.len(), mark));
     }
 
-    fn takes(&mut self, event: Event) {
+    fn takes(&mut self, event: Event, from: Range<usize>) {
         let at = self.text.text.len();
         match event {
+            // A block can follow the words of an item without an end between them.
+            Event::Start(Tag::HtmlBlock | Tag::Table(_)) => self.end(),
             Event::Start(tag) => match tag {
-                Tag::Heading { .. } => self.text.is_heading = true,
-                Tag::BlockQuote(_) => self.quotes += 1,
+                Tag::Heading { level, .. } => {
+                    self.end();
+                    self.text.level = level as usize;
+                }
+                Tag::BlockQuote(_) => {
+                    self.end();
+                    self.quotes += 1;
+                }
                 Tag::List(first) => {
                     self.end();
                     self.lists.push(first);
@@ -155,12 +254,13 @@ impl Reader {
                     self.sign = Some(match self.lists.last_mut() {
                         Some(Some(number)) => {
                             *number += 1;
-                            format!("{}.", *number - 1)
+                            Sign::Number(*number - 1)
                         }
-                        _ => "\u{2022}".to_owned(),
+                        _ => Sign::Dot,
                     });
                 }
-                Tag::Emphasis | Tag::Strong => self.open.push(at),
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough => self.open.push(at),
+                Tag::Image { .. } => self.picture = Some(at),
                 Tag::Link { dest_url, .. } => self.links.push((at, dest_url.into_owned())),
                 _ => {}
             },
@@ -176,42 +276,64 @@ impl Reader {
                     self.end();
                     self.lists.pop();
                 }
-                // A row of a table is a line.
-                TagEnd::TableCell => self.text.text.push_str("   "),
-                TagEnd::TableHead | TagEnd::TableRow => self.text.text.push('\n'),
-                TagEnd::Table => self.end(),
-                TagEnd::Emphasis | TagEnd::Strong => {
+                TagEnd::TableCell => {
+                    let cell = self.takes_text();
+                    self.row.push(cell);
+                }
+                TagEnd::TableHead | TagEnd::TableRow => {
+                    self.rows.push(std::mem::take(&mut self.row));
+                }
+                TagEnd::Table => {
+                    let rows = std::mem::take(&mut self.rows);
+                    self.blocks.push(Block::Table(rows));
+                }
+                TagEnd::Image => {
+                    // One between words is only its own words.
+                    if self.picture.take() == Some(0) && self.rows.is_empty() {
+                        self.text.from.insert(0, (from.start..from.start + 1, 0));
+                        let mut says = self.takes_text();
+                        says.from.truncate(1);
+                        self.blocks.push(Block::Picture(says));
+                    }
+                }
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                     let mark = match tag {
                         TagEnd::Strong => Mark::Strong,
+                        TagEnd::Strikethrough => Mark::Struck,
                         _ => Mark::Slanted,
                     };
                     if let Some(from) = self.open.pop() {
                         self.mark(from, mark);
                     }
                 }
-                TagEnd::Link => {
-                    if let Some((from, url)) = self.links.pop()
-                        && is_link(&url)
-                    {
+                TagEnd::Link => match self.links.pop() {
+                    Some((from, url)) if is_link(&url) => {
                         self.text.links.push((from..at, url));
                     }
-                }
+                    Some((from, url)) if is_file(&url) => {
+                        self.text.files.push((from..at, url));
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
             Event::Code(code) => {
-                self.text.text.push_str(&code);
+                // Its marks and the spaces at its ends do not show.
+                let hidden = (from.len() - code.len().min(from.len())) / 2;
+                self.push(&code, from.start + hidden..from.end - hidden);
                 self.mark(at, Mark::Code);
             }
             Event::InlineHtml(tag) if tag.starts_with("<br") => self.text.text.push('\n'),
             // It can also be a type, such as `Vec<T>` without its marks.
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                self.text.text.push_str(&text);
+                self.push(&text, from);
             }
+            Event::TaskListMarker(is_done) => self.sign = Some(Sign::Task(is_done)),
             Event::SoftBreak => self.text.text.push(' '),
             Event::HardBreak => self.text.text.push('\n'),
             Event::Rule => {
                 self.end();
-                self.blocks.push(Block::Line);
+                self.blocks.push(Block::Line(from.start));
             }
             _ => {}
         }
@@ -230,7 +352,7 @@ fn cut<T>(marks: &mut Vec<(Range<usize>, T)>, end: usize) {
 mod tests {
     use super::*;
 
-    fn texts(source: &str) -> Vec<(usize, Option<String>, String)> {
+    fn texts(source: &str) -> Vec<(usize, Option<Sign>, String)> {
         let blocks = read(source, &[]).into_iter();
         let texts = blocks.filter_map(|block| match block {
             Block::Text(text) => Some((text.depth, text.sign, text.text)),
@@ -242,44 +364,73 @@ mod tests {
     #[test]
     fn nothing_of_the_markdown_itself_is_in_the_text() {
         let source = "## Price\nWhat **one** `line` [costs](https://a.test/x).\n\n- a\n  1. b\n\n  more\n- c\n\n---\n| a | b |\n|---|---|\n| long | d |";
-        let sign = |sign: &str| Some(sign.to_owned());
         assert_eq!(
             texts(source),
             [
                 (0, None, "Price".to_owned()),
                 (0, None, "What one line costs.".to_owned()),
-                (0, sign("\u{2022}"), "a".to_owned()),
-                (1, sign("1."), "b".to_owned()),
+                (0, Some(Sign::Dot), "a".to_owned()),
+                (1, Some(Sign::Number(1)), "b".to_owned()),
                 (1, None, "more".to_owned()),
-                (0, sign("\u{2022}"), "c".to_owned()),
-                (0, None, "a   b   \nlong   d".to_owned()),
+                (0, Some(Sign::Dot), "c".to_owned()),
             ]
         );
-        assert!(read(source, &[]).contains(&Block::Line));
+        let blocks = read(source, &[]);
+        assert!(matches!(blocks[6], Block::Line(_)));
+        let Block::Table(rows) = &blocks[7] else {
+            panic!("{blocks:?}");
+        };
+        let rows = rows.iter().map(|row| row.iter().map(|cell| &cell.text[..]));
+        let rows: Vec<Vec<_>> = rows.map(Iterator::collect).collect();
+        assert_eq!(rows, [["a", "b"], ["long", "d"]]);
     }
 
     #[test]
     fn the_colours_of_code_are_at_its_letters_also_in_a_list() {
-        let source = "x\n- y\n  ```rust\n  let a;\n  let b;\n  ```\n";
+        let source = "x\n- y\n  ```rust\n  let a;\n  \tlet b;\n  ```\n";
         let lets = source.match_indices("let").map(|(at, _)| (at..at + 3, 7));
         let blocks = read(source, &lets.collect::<Vec<_>>());
         let code = blocks.iter().find_map(|block| match block {
             Block::Code { text, marks, .. } => Some((&text[..], marks.clone())),
             _ => None,
         });
-        assert_eq!(code, Some(("let a;\nlet b;", vec![(0..3, 7), (7..10, 7)])));
+        assert_eq!(
+            code,
+            Some(("let a;\n    let b;", vec![(0..3, 7), (11..14, 7)]))
+        );
     }
 
     #[test]
     fn a_link_never_starts_a_program_and_a_picture_is_only_its_words() {
-        let source =
-            "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) ![d](https://a.test/d.png)";
+        let source = "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) [e](docs/a.md#b) [f](//a.test/x) ![d](https://a.test/d.png)";
         let blocks = read(source, &[]);
         let Some(Block::Text(text)) = blocks.first() else {
             panic!("{blocks:?}");
         };
-        assert_eq!(text.text, "a b c d");
+        assert_eq!(text.text, "a b c e f d");
         assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
+        assert_eq!(text.files, [(6..7, "docs/a.md#b".to_owned())]);
+    }
+
+    #[test]
+    fn a_block_right_below_the_words_of_an_item_is_a_block_of_its_own() {
+        let source = "- a\n  > b\n- c\n  # d\n- e\n  | f |\n  |---|\n";
+        let words = texts(source).into_iter().map(|(.., words)| words);
+        assert_eq!(words.collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn what_stands_before_the_text_is_code_at_its_own_bytes() {
+        let source = "---\ntitle: a\n---\n# B\n";
+        let blocks = read(source, &[]);
+        let [Block::Code { text, from, .. }, Block::Text(title)] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(
+            (&text[..], &source[from[0].0.clone()]),
+            ("title: a", "title: a\n")
+        );
+        assert_eq!((title.level, &source[title.from[0].0.clone()]), (1, "B"));
     }
 
     #[test]
