@@ -32,7 +32,7 @@ use crate::messages::Messages;
 use crate::model::{HIGHEST, Model, Refusal, refuse};
 use crate::notify::{self, Notifications};
 use crate::pick;
-use crate::plugin::Plugins;
+use crate::plugin::{self, Plugins};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -280,7 +280,11 @@ impl Core {
                 let own = self.plugins.describe(command).ok_or(no)?;
                 &Handler::Wait(Box::new(move |core, args| {
                     let own = own.clone();
-                    Ok(Box::pin(async move { core.plugins.call(own, args).await }))
+                    Ok(Box::pin(async move {
+                        let from = plugin::caller(&core);
+                        plugin::is_on(&core, &own, from)?;
+                        core.plugins.call(own, args, from).await
+                    }))
                 }))
             }
         };

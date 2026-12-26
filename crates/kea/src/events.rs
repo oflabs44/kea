@@ -7,12 +7,13 @@ use std::os::fd::AsFd;
 
 use kea_client::{
     Changed, Connection, Content, Error, Layout, Notification, NotificationState, Pane, PaneId,
-    PaneStatus, Position, Project, Seen, StateCopy, TabId, Text, Worker, WorkerState,
+    PaneStatus, Position, Project, Seen, StateCopy, TabId, Task, Text, Worker, WorkerState,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
 use crate::cli::{Failure, Line, clean, editor, folder, program, selection, status};
+use crate::tasks;
 
 /// Goes on until the connection ends, or nobody reads the output any more. A reader that is slow
 /// stops only this: the server then sends several changes as one.
@@ -112,6 +113,7 @@ impl Follower {
         let statuses = copy.statuses().to_vec();
         let seen = copy.seen().cloned();
         let notifications = copy.notifications().to_vec();
+        let tasks = copy.tasks().to_vec();
         copy.apply(changed)?;
         let mut text = match is_first {
             true => format!("{revision}  projects now: {}\n", copy.projects().len()),
@@ -125,6 +127,10 @@ impl Follower {
             text += &new_seen(revision, copy.seen());
         }
         text += &notified(revision, &notifications, copy.notifications());
+        // Those that were there before are no news, as for the projects.
+        if !is_first {
+            text += &new_tasks(revision, &tasks, copy.tasks());
+        }
         Ok(text)
     }
 }
@@ -257,6 +263,22 @@ fn notified(revision: u64, before: &[Notification], now: &[Notification]) -> Str
         format!("{revision}  notification {}: {what}\n", one.id)
     };
     changed.map(line).collect()
+}
+
+/// A line for each task that is different, such as `task 28: done, Prices with tax`.
+fn new_tasks(revision: u64, before: &[Task], now: &[Task]) -> String {
+    let mut text = String::new();
+    for new in now.iter().filter(|new| !before.contains(new)) {
+        let (state, title) = (tasks::state(new), clean(&new.title));
+        text += &format!("{revision}  task {}: {state}, {title}\n", new.id);
+    }
+    for old in before
+        .iter()
+        .filter(|old| now.iter().all(|new| new.id != old.id))
+    {
+        text += &format!("{revision}  task {} is gone\n", old.id);
+    }
+    text
 }
 
 /// A line for each program that has another status, or none any more.

@@ -151,6 +151,14 @@ fn events_say_what_another_client_changes() {
         assert_eq!(copy.position(), Some(&state.position));
         assert_eq!(copy.projects(), state.projects);
     }
+    // A task is saved in a file of its own, so its answer does not say the revision.
+    let args = json!({"project": "shop", "title": "Write it"});
+    agent.call("task.new", args).unwrap();
+    let said = line(&mut lines);
+    assert!(said.ends_with("  task 1: next, Write it\n"), "{said}");
+    agent.call("task.cancel", json!({"task": 1})).unwrap();
+    let said = line(&mut lines);
+    assert!(said.ends_with("  task 1 is gone\n"), "{said}");
     // When the server goes, so do they, and say so.
     server.kill();
     for follower in [person, program] {
