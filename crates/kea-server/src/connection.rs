@@ -171,6 +171,9 @@ struct Shows {
     /// the output of all others, and so that it does not stop them either.
     typed: Option<StreamId>,
     typed_had_its_turn: bool,
+    /// The Neovim of these restarts. Until the client asks for the pane again, it may not know that, and what it
+    /// types is for the next Neovim.
+    restarting: Vec<Arc<Stream>>,
     /// Something changed for one of them.
     wake: Arc<Notify>,
 }
@@ -436,7 +439,12 @@ impl Connection {
                 Next::Nothing(until) => {
                     pause = [pause, until].into_iter().flatten().min();
                 }
-                Next::Over => self.detach(stream.id),
+                Next::Over(why) => {
+                    if why == Some(Reason::Restarting) {
+                        self.streams.restarting.push(stream.clone());
+                    }
+                    self.detach(stream.id);
+                }
             }
         }
         self.streams.typed_had_its_turn = false;
@@ -525,7 +533,9 @@ impl Connection {
     }
 
     fn input(&mut self, Piece { stream, bytes }: Piece) {
-        let Some(stream) = self.streams.find(stream).cloned() else {
+        let mut restarting = self.streams.restarting.iter();
+        let found = (self.streams.find(stream)).or_else(|| restarting.find(|one| one.id == stream));
+        let Some(stream) = found.cloned() else {
             return;
         };
         if !stream.types(bytes.len()) {
@@ -599,6 +609,10 @@ impl Connection {
         draws: &[Draws],
         (pane, editor, nvim): (PaneId, Editor, Nvim),
     ) -> Done {
+        (self.streams.restarting).retain(|one| match &one.source {
+            Source::Editor(shows) => shows.pane() != pane,
+            Source::Terminal(_) => false,
+        });
         let source = Source::Editor(editor.shows(&nvim, pane));
         let wake = self.streams.wake.clone();
         let stream = Arc::new(Stream::new(stream, source, None, wake));

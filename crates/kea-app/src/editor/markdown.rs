@@ -72,11 +72,12 @@ pub fn is_link(url: &str) -> bool {
         .any(|start| url.starts_with(start))
 }
 
-/// A path. The server decides whether it opens.
+/// A path, or a part of this page. The server decides whether it opens.
 fn is_file(url: &str) -> bool {
     let start = url.split(['/', '?', '#']).next().unwrap_or_default();
     !start.contains(':')
-        && !url.starts_with(['#', '?'])
+        && !url.starts_with('?')
+        && url != "#"
         && !url.starts_with("//")
         && !url.is_empty()
 }
@@ -402,14 +403,17 @@ mod tests {
 
     #[test]
     fn a_link_never_starts_a_program_and_a_picture_is_only_its_words() {
-        let source = "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) [e](docs/a.md#b) [f](//a.test/x) ![d](https://a.test/d.png)";
+        let source = "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) [e](docs/a.md#b) [f](//a.test/x) [g](#b) ![d](https://a.test/d.png)";
         let blocks = read(source, &[]);
         let Some(Block::Text(text)) = blocks.first() else {
             panic!("{blocks:?}");
         };
-        assert_eq!(text.text, "a b c e f d");
+        assert_eq!(text.text, "a b c e f g d");
         assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
-        assert_eq!(text.files, [(6..7, "docs/a.md#b".to_owned())]);
+        assert_eq!(
+            text.files,
+            [(6..7, "docs/a.md#b".to_owned()), (10..11, "#b".to_owned())]
+        );
     }
 
     #[test]
