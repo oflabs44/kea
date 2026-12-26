@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use kea_client::{PaneId, ProgramId};
 
 use crate::editor::Editor;
+use crate::editor::talk::Said;
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -22,7 +23,6 @@ pub struct Running {
     pub program: ProgramId,
     pub what: What,
     contact: Contact,
-    trouble: Option<String>,
     waits: Waits,
     /// Since when, on the clock of the window.
     since: f64,
@@ -55,7 +55,6 @@ impl Running {
             program,
             what,
             contact: Contact::Connecting,
-            trouble: None,
             waits: Waits::Screen,
             since: now,
             is_slow: false,
@@ -69,10 +68,21 @@ impl Running {
             What::Editor(editor) => editor.take(theme, now),
         };
         let is_new = new.is_some();
-        if let Some(new) = new {
-            (self.contact, self.trouble) = new;
+        if let Some((contact, trouble)) = new {
+            self.contact = contact;
+            if let Some(why) = trouble {
+                self.said().tell(why, now);
+            }
         }
         is_new
+    }
+
+    /// The notes, and what went wrong.
+    pub fn said(&mut self) -> &mut Said {
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.said.get_mut(),
+            What::Editor(editor) => editor.said.get_mut(),
+        }
     }
 
     /// The look is another one.
@@ -102,7 +112,9 @@ impl Running {
             What::Editor(editor) => editor.look(has_hints, now),
             What::Terminal(terminal) => {
                 let step = terminal.look(now);
-                (step.changed, step.next)
+                let (closed, until) = terminal.said.get_mut().look(has_hints, now);
+                let next = step.next.into_iter().chain(until).reduce(f64::min);
+                (step.changed || closed, next)
             }
         };
         let next = next.into_iter().chain(other).reduce(f64::min);
@@ -174,28 +186,17 @@ impl Running {
         }
     }
 
-    /// What went wrong last.
-    #[cfg(test)]
-    pub fn wrong(&self) -> Option<&str> {
-        self.trouble.as_deref()
-    }
-
-    /// What Kea says at the bottom of the pane. `has_keys`: they go to this pane.
+    /// How the pane is, at its bottom as long as it lasts. `has_keys`: they go to this pane.
     pub fn notice(&self, has_keys: bool) -> Option<Cow<'_, str>> {
         let says = match (&self.contact, self.waits) {
             // Nothing else: how its program ended would only flash before the pane goes.
             (_, Waits::End) => self.is_slow.then_some("Ending what runs here…"),
             (_, Waits::Screen) if self.is_slow => Some("Connecting…"),
-            (Contact::Lost(why) | Contact::Over(why), _) => {
-                return Some(match &self.trouble {
-                    Some(trouble) => format!("{}. {trouble}", why.trim_end_matches('.')).into(),
-                    None => why.into(),
-                });
-            }
-            (_, Waits::Elsewhere) if self.is_slow && has_keys && self.trouble.is_none() => {
+            (Contact::Lost(why) | Contact::Over(why), _) => Some(&why[..]),
+            (_, Waits::Elsewhere) if self.is_slow && has_keys => {
                 Some("What you type goes to a part of Neovim that Kea does not show yet.")
             }
-            _ => self.trouble.as_deref(),
+            _ => None,
         };
         says.map(Cow::from)
     }

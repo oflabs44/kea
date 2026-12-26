@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kea_client::Size;
+use kea_client::{PaneId, Size};
 use kea_term::{Cell, CursorShape, MouseAction, MouseButton, MouseEvent, Rgb, WheelTo};
 use rune::{
     Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, el,
@@ -11,8 +11,10 @@ use rune::{
 };
 
 use crate::draw::{self, Cursor, Look, Selected, rgb};
+use crate::editor::talk::Said;
 use crate::glide::{Glide, NOTCH, Step};
-use crate::layout::ROOM;
+use crate::layout::{ROOM, Rect, TITLE};
+use crate::machine::On;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Seen, Shown, Tell};
 use crate::scrollbar::{Part, ScrollBar};
@@ -33,6 +35,8 @@ const PULL: f64 = 15.0;
 const MOST_PULL: f64 = 240.0;
 
 pub struct Terminal {
+    /// What went wrong. A key takes it away.
+    pub said: RefCell<Said>,
     pane: Pane,
     /// That fits in its place.
     size: Option<Size>,
@@ -176,6 +180,7 @@ impl Drop for Terminal {
 impl Terminal {
     pub fn new(pane: Pane) -> Terminal {
         Terminal {
+            said: RefCell::default(),
             pane,
             size: None,
             folder: String::new(),
@@ -201,7 +206,7 @@ impl Terminal {
         if !std::mem::take(&mut shown.is_new) {
             return None;
         }
-        let new = (shown.contact.clone(), shown.trouble.clone());
+        let new = (shown.contact.clone(), shown.trouble.take());
         self.folder = shown.screen.folder().unwrap_or_default();
         let drawn = self.drawn.get_mut();
         let size = drawn.size;
@@ -250,6 +255,20 @@ impl Terminal {
         Some((cursor.row + 1, cursor.col + 1))
     }
 
+    /// What went wrong, inside a pane of this size.
+    pub fn notes(&self, id: On<PaneId>, size: (f32, f32), shows: &Shows) -> Option<El> {
+        let (w, h) = shows.cell;
+        let cursor = self.drawn.borrow().cursor.map(|at| Rect {
+            x: ROOM[3] + f32::from(at.col) * w,
+            y: TITLE + ROOM[0] + f32::from(at.row) * h,
+            w,
+            h,
+        });
+        self.said
+            .borrow_mut()
+            .view(Some(id), size, cursor, shows.theme)
+    }
+
     pub fn blinks(&mut self) -> bool {
         self.drawn.get_mut().cursor.is_some_and(|c| c.blinks)
     }
@@ -286,6 +305,7 @@ impl Terminal {
         shown.unselect();
         self.drawn.get_mut().glide.land();
         shown.trouble = None;
+        shown.is_new |= self.said.get_mut().typed();
         drop(shown);
         // Another client can have given the pane its size. Who types gets it back.
         let has = self.drawn.get_mut().size;

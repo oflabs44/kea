@@ -10,7 +10,7 @@ use super::card::EDGE;
 use super::gutter;
 use super::look::{Look, Mark};
 use crate::draw::{AROUND, floating, rgb};
-use crate::layout::{LINE, TITLE};
+use crate::layout::{LINE, Rect, TITLE};
 use crate::machine::On;
 use crate::order::Did;
 use crate::panel::{LINE_HEIGHT, PAD, step};
@@ -229,6 +229,8 @@ enum End {
 #[derive(Default)]
 pub struct Said {
     notes: Notes,
+    /// What Kea itself says. It is the last row.
+    own: Option<Note>,
     stay: Stay,
     end: End,
 }
@@ -250,40 +252,46 @@ impl Said {
         if let Some(from) = new.first().map(|note| note.number) {
             let last = new.iter().map(|note| now + stays(note.level));
             let last = last.fold(0.0, f64::max);
-            self.stay = match self.stay {
-                Stay::Closed => {
-                    self.end = End::Bottom;
-                    Stay::Open {
-                        first: from,
-                        until: last,
-                    }
-                }
-                Stay::Open { first, until } => Stay::Open {
-                    first,
-                    until: until.max(last),
-                },
-                held => held,
-            };
+            self.opens(from, last);
         }
         // The list of messages is open now, and has them all.
-        if notes.0.iter().all(|note| note.level == Level::Progress) {
+        if self.own.is_none() && notes.0.iter().all(|note| note.level == Level::Progress) {
             self.stay = Stay::Closed;
         }
         self.notes = notes;
     }
 
-    /// What the window says when no pane can. It takes the place of the one before.
+    /// `first`: the number of the first note that is new.
+    fn opens(&mut self, first: u64, last: f64) {
+        self.stay = match self.stay {
+            Stay::Closed => {
+                self.end = End::Bottom;
+                Stay::Open { first, until: last }
+            }
+            Stay::Open { first, until } => Stay::Open {
+                first,
+                until: until.max(last),
+            },
+            held => held,
+        };
+    }
+
+    /// What went wrong in Kea itself. It takes the place of the one before.
     pub fn tell(&mut self, text: String, now: f64) {
-        let number = self.notes.0.last().map_or(1, |note| note.number + 1);
-        self.close();
-        let note = Note {
-            number,
+        let after = self.notes.0.last().map_or(1, |note| note.number + 1);
+        self.own = Some(Note {
+            number: 0,
             level: Level::Error,
             text,
             times: 1,
             offer: None,
-        };
-        self.take(Notes(vec![note]), now);
+        });
+        self.opens(after, now + stays(Level::Error));
+    }
+
+    /// Somebody typed, so what went wrong is over. The notes stay. True: there was something.
+    pub fn typed(&mut self) -> bool {
+        self.own.take().is_some()
     }
 
     /// What a language server does now.
@@ -304,14 +312,14 @@ impl Said {
             return (false, None);
         }
         if now >= until {
-            self.stay = Stay::Closed;
+            self.close();
             return (true, None);
         }
         (false, Some(until))
     }
 
     pub fn close(&mut self) {
-        self.stay = Stay::Closed;
+        (self.stay, self.own) = (Stay::Closed, None);
     }
 
     pub fn hover(&mut self, is_there: bool, now: f64) {
@@ -331,9 +339,10 @@ impl Said {
         };
         let notes = self.notes.0.iter().filter(|note| note.number >= first);
         let notes: Vec<_> = notes.collect();
-        let last = notes.last()?.number;
-        let missed = (last + 1 - first).saturating_sub(notes.len() as u64);
-        Some((notes, missed))
+        let last = notes.last().map_or(first, |note| note.number + 1);
+        let missed = (last - first).saturating_sub(notes.len() as u64);
+        let all: Vec<_> = notes.into_iter().chain(&self.own).collect();
+        (!all.is_empty()).then_some((all, missed))
     }
 
     #[cfg(test)]
@@ -341,13 +350,13 @@ impl Said {
         self.shown().map(|(notes, _)| &notes[0].text[..])
     }
 
-    /// In a pane whose title and text have this size together, or in the window when there is no `id`. `line`: the top
-    /// and the bottom of the line with the cursor.
+    /// In a pane whose title and text have this size together, or in the window when there is no `id`. `line`: the place
+    /// of the line with the cursor, or of its cell.
     pub fn view(
         &mut self,
         id: Option<On<PaneId>>,
         (width, height): (f32, f32),
-        line: Option<(f32, f32)>,
+        line: Option<Rect>,
         theme: &Theme,
     ) -> Option<El> {
         let (mut notes, mut missed) = self.shown()?;
@@ -382,7 +391,10 @@ impl Said {
         };
         let top = TITLE + EDGE;
         let bottom = (height - EDGE - tall).max(top);
-        let covers = |y: f32| line.is_some_and(|(from, to)| y < to && from < y + tall);
+        let x = (width - EDGE - wide).round();
+        let covers = |y: f32| {
+            line.is_some_and(|line| y < line.y + line.h && line.y < y + tall && x < line.x + line.w)
+        };
         self.end = match self.end {
             End::Bottom if covers(bottom) && !covers(top) => End::Top,
             End::Top if covers(top) && !covers(bottom) => End::Bottom,
@@ -394,7 +406,7 @@ impl Said {
         };
         let card = col()
             .key("notes")
-            .absolute((width - EDGE - wide).round(), y.round())
+            .absolute(x, y.round())
             .size(wide, tall)
             .pt(LINE)
             .px(LINE)
@@ -678,6 +690,26 @@ mod tests {
         said.take(Notes(vec![note(0, Level::Progress)]), 72.0);
         said.take(Notes(vec![note(9, Level::Info)]), 72.5);
         assert_eq!(said.shown().unwrap().1, 0);
+    }
+
+    #[test]
+    fn what_kea_says_itself_goes_with_the_next_key_and_the_notes_stay() {
+        let mut said = Said::default();
+        said.tell("Dropped".to_owned(), 0.0);
+        // The next picture has no notes, and that is not the list of messages.
+        said.take(Notes::default(), 0.1);
+        assert_eq!(said.first(), Some("Dropped"));
+        said.take(Notes(vec![note(1, Level::Info)]), 0.2);
+        assert_eq!(said.shown().unwrap().0.len(), 2);
+        assert!(said.typed());
+        assert_eq!(said.first(), Some("Note 1"));
+        // The same one again opens the box again.
+        assert!(said.look(false, 10.1).0);
+        said.tell("Dropped".to_owned(), 11.0);
+        assert_eq!(
+            (said.first(), said.shown().unwrap().1),
+            (Some("Dropped"), 0)
+        );
     }
 
     #[test]

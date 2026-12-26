@@ -2382,18 +2382,26 @@ impl Window {
     /// `pane`: the one with the notes, or `None` for those of the window.
     pub fn hover_notes(&mut self, pane: Option<On<PaneId>>, is_there: bool, tx: &mut Tx) {
         let now = tx.clock();
-        match pane.map(|pane| self.what(pane)) {
-            Some(Some(What::Editor(editor))) => editor.hover_notes(is_there, now),
-            Some(_) => {}
-            None => self.said.get_mut().hover(is_there, now),
+        if let Some(said) = self.said(pane) {
+            said.hover(is_there, now);
         }
     }
 
-    /// Those of a pane open as a list, and the window has no more than its box shows.
+    fn said(&mut self, pane: Option<On<PaneId>>) -> Option<&mut Said> {
+        let Some(pane) = pane else {
+            return Some(self.said.get_mut());
+        };
+        let running = self.running.iter_mut().find(|running| running.id == pane);
+        running.map(Running::said)
+    }
+
+    /// Those of an editor open as a list, and the others have no more than their box shows.
     pub fn press_notes(&mut self, pane: Option<On<PaneId>>, tx: &mut Tx) {
         match pane {
-            Some(pane) => self.show_messages(pane, tx),
-            None => self.said.get_mut().close(),
+            Some(id) if matches!(self.what(id), Some(What::Editor(_))) => {
+                self.show_messages(id, tx)
+            }
+            _ => self.said(pane).into_iter().for_each(Said::close),
         }
     }
 
@@ -3348,11 +3356,11 @@ impl Window {
             None => 0.0,
         };
         let notes = terminal.filter(|_| !self.has_hints()).and_then(|running| {
-            let What::Editor(editor) = &running.what else {
-                return None;
-            };
             let shows = self.shows(running, is_active, shows);
-            editor.notes(id, size, below, &shows)
+            match &running.what {
+                What::Terminal(terminal) => terminal.notes(id, (size.0, size.1 - below), &shows),
+                What::Editor(editor) => editor.notes(id, size, below, &shows),
+            }
         });
         // Else the panel has it.
         let command = terminal.and_then(|running| {
@@ -4615,8 +4623,9 @@ pub mod tests {
         };
         let trouble = |fake: &mut Fake| {
             fake.frame();
-            let terminal = fake.window.state.focused().unwrap();
-            terminal.wrong().map(str::to_owned)
+            let focus = fake.window.state.focus();
+            let said = fake.window.state.said(focus).unwrap();
+            said.first().map(str::to_owned)
         };
         // The server refuses.
         let mut fake = fake_shop();

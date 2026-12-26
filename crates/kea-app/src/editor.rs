@@ -101,7 +101,7 @@ pub struct Editor {
     /// The question of Neovim in this pane. The window draws it, as it does with the command line.
     pub asked: Option<Asked>,
     /// The notes of Neovim.
-    said: RefCell<Said>,
+    pub said: RefCell<Said>,
     /// What stands at a word. The window draws it.
     card: Option<Shown>,
     /// The menu of a completion. The window draws it too.
@@ -461,7 +461,7 @@ impl Editor {
                 self.pointer = Pointer::Away;
             }
         }
-        Some((shown.contact.clone(), shown.trouble.clone()))
+        Some((shown.contact.clone(), shown.trouble.take()))
     }
 
     /// The look is another one, so the picture is taken again and nothing of the old one stays.
@@ -583,7 +583,7 @@ impl Editor {
             }
         }
         let mut shown = self.pane.shown();
-        shown.is_new |= shown.trouble.take().is_some();
+        shown.is_new |= shown.trouble.take().is_some() | self.said.get_mut().typed();
         drop(shown);
         self.stop();
         // It says nothing before the mouse moves again.
@@ -726,10 +726,6 @@ impl Editor {
         }
     }
 
-    pub fn hover_notes(&mut self, is_there: bool, now: f64) {
-        self.said.get_mut().hover(is_there, now);
-    }
-
     /// Shows all messages, as a list.
     pub fn show_messages(&mut self) {
         self.said.get_mut().close();
@@ -842,7 +838,12 @@ impl Editor {
             return None;
         }
         let here = Rect::default();
-        let line = drawn.row.map(|row| Self::band(here, row, shows.cell.1));
+        let line = drawn.row.map(|row| Rect {
+            y: Self::band(here, row, shows.cell.1).0,
+            w,
+            h: shows.cell.1,
+            ..here
+        });
         let mut said = self.said.borrow_mut();
         said.view(Some(id), (w, h - below), line, shows.theme)
     }
