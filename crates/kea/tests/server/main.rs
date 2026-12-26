@@ -40,6 +40,7 @@ mod split;
 mod strange;
 mod streams;
 mod talk;
+mod tasks;
 mod turns;
 mod typing;
 mod workers;

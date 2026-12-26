@@ -7,6 +7,7 @@ mod events;
 mod guide;
 mod machines;
 mod settings;
+mod tasks;
 mod theme;
 
 use std::ffi::OsString;
