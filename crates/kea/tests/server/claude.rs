@@ -215,7 +215,8 @@ fn knock(port: u16, headers: &str) -> (String, String) {
             Err(e) => panic!("{e}"),
         }
     }
-    let said = String::from_utf8(said).unwrap();
+    // The first ping can come with the greeting, and is no text.
+    let said = String::from_utf8_lossy(&said);
     let (first, rest) = said.split_once("\r\n").unwrap_or_default();
     (first.to_owned(), rest.to_owned())
 }
