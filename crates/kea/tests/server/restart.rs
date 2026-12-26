@@ -434,8 +434,20 @@ fn the_cursor_in_a_list_of_files_is_where_it_was() {
         editors.press(&list, &["4", "0", "j"]);
         assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
         editors.home.call(&["editor", "restart", &first]);
-        eventually("the list again, and the cursor", || {
-            is_there() && editors.lua(&list, "vim.fn.line('.')") == "41"
-        });
+        let mut at = String::new();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            at = editors.lua(&list, "vim.fn.line('.')");
+            if at == "41" && is_there() {
+                return;
+            }
+        }
+        let read = |name: String| fs::read_to_string(editors.home.path.join(name));
+        let number = list.trim_start_matches(|c: char| !c.is_ascii_digit());
+        panic!(
+            "line {at}\n{:?}\n{}",
+            read(format!("trace-{number}")),
+            read("trace".to_owned()).unwrap_or_default()
+        );
     });
 }

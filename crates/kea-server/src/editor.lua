@@ -2376,8 +2376,25 @@ function M.end_for_next()
 end
 
 -- The file of a pane is open again.
+local function trace(...)
+  local file = io.open(vim.env.HOME .. '/trace', 'a')
+  if file then
+    file:write(('%.0f '):format(vim.uv.hrtime() / 1e6), vim.inspect({ ... }, { newline = ' ', indent = '' }), '\n')
+    file:close()
+  end
+end
+api.nvim_create_autocmd({ 'BufReadCmd', 'BufEnter', 'BufWinEnter', 'BufAdd', 'BufFilePost', 'CursorMoved', 'WinNew', 'WinClosed' }, {
+  callback = function(event)
+    trace(event.event, event.buf, event.match, api.nvim_get_current_win(), api.nvim_win_get_cursor(0), api.nvim_buf_line_count(event.buf))
+  end,
+})
+api.nvim_create_autocmd('User', { callback = function(event)
+  trace('User', event.match, event.data, api.nvim_win_get_cursor(0))
+end })
 function M.go_back(pane, view)
   local win = shown()[pane]
+  trace('go_back', pane, win, view, win and api.nvim_buf_get_name(api.nvim_win_get_buf(win)), win and vim.b[api.nvim_win_get_buf(win)].oil_ready,
+    win and api.nvim_buf_line_count(api.nvim_win_get_buf(win)), api.nvim_get_mode())
   if not win then
     return
   end
@@ -2386,7 +2403,10 @@ function M.go_back(pane, view)
     if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
       api.nvim_win_call(win, function()
         vim.fn.winrestview(view)
+        trace('goes', win, api.nvim_win_get_cursor(win), api.nvim_buf_line_count(buf))
       end)
+    else
+      trace('goes not', win, buf, api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win))
     end
   end
   goes()

@@ -852,7 +852,9 @@ impl Editor {
     async fn go_back(&self, nvim: &Nvim) {
         let Places { views, current } = std::mem::take(&mut *lock(&self.places));
         for (pane, view) in views {
-            let _ = nvim.lua("go_back", vec![pane.0.into(), view]).await;
+            let went = nvim.lua("go_back", vec![pane.0.into(), view]).await;
+            let home = std::env::var("HOME").unwrap_or_default();
+            let _ = std::fs::write(format!("{home}/trace-{}", pane.0), format!("{:?}", went.err()));
         }
         if let Some(pane) = current {
             let _ = nvim.lua("focus", vec![pane.0.into()]).await;
