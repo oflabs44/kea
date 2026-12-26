@@ -19,6 +19,10 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
+mod still;
+
+pub use still::{Looks, still};
+
 use super::manifest::read_picture;
 use super::{ByItself, Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;

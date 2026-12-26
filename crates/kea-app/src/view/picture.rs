@@ -70,7 +70,7 @@ pub fn take(pictures: &mut Pictures, wake: &Wake) -> bool {
     is_new
 }
 
-fn read(sent: Option<&Value>, wake: &Wake) -> Picture {
+pub(super) fn read(sent: Option<&Value>, wake: &Wake) -> Picture {
     let sent = sent.and_then(Value::as_str);
     let Some(bytes) = sent.and_then(|sent| BASE64_STANDARD.decode(sent).ok()) else {
         return Picture::Not("this needs a newer Kea".to_owned());

@@ -66,13 +66,14 @@ The window writes that file when it is not there. A change works when you save i
 ";
 
 fn main() -> ExitCode {
-    // For the server: `kea plugin load` runs it, and `kea pane capture`.
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--check-view")
-    {
-        let says = view::check();
-        return ExitCode::from(std::io::stdout().write_all(says.as_bytes()).is_err() as u8);
+    // For the server: `kea plugin load` runs the check, and `kea pane capture` both.
+    let of_the_server = match std::env::args_os().nth(1) {
+        Some(arg) if arg == "--check-view" => Some(view::check as fn() -> String),
+        Some(arg) if arg == "--picture-view" => Some(view::still as fn() -> String),
+        _ => None,
+    };
+    if let Some(does) = of_the_server {
+        return ExitCode::from(std::io::stdout().write_all(does().as_bytes()).is_err() as u8);
     }
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "timing")]

@@ -153,7 +153,10 @@ export function start({ notify }: Kea) {
 kea plugin new hello --view     as `plugin new`, with a view
 kea split --view hello          a pane that shows it. Also for `kea tab new` and `kea pane start`
 kea pane capture 7              its words, as the pane has them now, or why it cannot be drawn
+kea capture 7 --picture p.png   how it looks, as a PNG
 ```
+
+**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
 
 `plugin.json` says `"view": "view.tsx"`, which is always the name of the file:
 

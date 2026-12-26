@@ -131,6 +131,7 @@ A view shows the state of the plugin in a pane, in any design. Kea draws it:
                                        In an empty pane: pane start 7 --view hello
   "$KEA_BIN" capture 7                 its words, or why it cannot be drawn. With no window open,
                                        as when somebody opens it
+  "$KEA_BIN" capture 7 --picture p.png how it looks, as a PNG. Also --theme light, --width 400
 It needs "view": "view.tsx" in plugin.json, and that file:
   import { call, Button, Item, List, Row, Section, Space, Text } from "@kea/view";
   let all = false;                     // what the view remembers by itself
@@ -234,6 +235,7 @@ EVENTS: a function that changes a variable of yours draws again. call() works in
 
 The view begins at the edge of the pane, as lists do: give a design of yours a pad, such as pad="edge".
 A pane is often narrow, 400 points or less. <row wrap> with a minW and grow on each card is good for both.
+Look at what you made: "$KEA_BIN" capture 7 --picture page.png, also with --theme light and --width 400.
 There is no absolute place outside the pane, no window over it, no timer, no keys of your own, no fonts of
 your own, no text with many lines to write in, and no video. An error says the line, and what it takes.
 "##;

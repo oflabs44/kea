@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The PNG of 'pane capture --picture' comes as text.
+base64.workspace = true
 kea-client.workspace = true
 kea-server.workspace = true
 kea-worker.workspace = true

@@ -1,0 +1,261 @@
+//! `kea-app --picture-view`: the view of a pane as a PNG, for `kea pane capture --picture`. The server runs it and
+//! gives it everything. The drawing code is that of the window. Rune paints on the CPU, so it needs no screen, no
+//! window, and no graphics card.
+
+use std::collections::BTreeMap;
+use std::fs::DirBuilder;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::DirBuilderExt;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use kea_client::theme::{self, Colours};
+use kea_client::{PaneId, Profile, Settings};
+use rune::{App, AppSpec, Cx, El, el};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::parts::pictures;
+use super::picture::{self, Picture};
+use super::{Shows, View, key};
+use crate::draw::rgb;
+use crate::link::Wake;
+use crate::machine::HERE;
+use crate::theme::{FONTS, Theme};
+
+/// The pane of a usual window, in points.
+const WIDTH: u32 = 640;
+const WIDTHS: std::ops::RangeInclusive<u32> = 100..=1600;
+/// Also where a page without a given height ends.
+const HEIGHTS: std::ops::RangeInclusive<u32> = 50..=3000;
+/// Pixels of a point.
+const SCALE: u32 = 2;
+
+#[derive(Deserialize)]
+struct Asks {
+    profile: String,
+    code: String,
+    state: String,
+    /// `light`, `dark`, or the name of a theme. Without it, that of the settings.
+    theme: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    /// What the server read for the view, by name: `picture` in base64, or `not` and why.
+    #[serde(default)]
+    pictures: BTreeMap<String, Value>,
+}
+
+/// Prints one of `png` (base64), `need` (the pictures to give it with the
+/// next run), `wrong` (the view cannot be drawn), or `not` (why there is no picture).
+pub fn still() -> String {
+    let mut asks = String::new();
+    let asks = std::io::stdin()
+        .read_to_string(&mut asks)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            serde_json::from_str::<Asks>(&asks).map_err(|e| format!("the input is wrong: {e}"))
+        });
+    let says = asks.and_then(of);
+    says.unwrap_or_else(|why| json!({ "not": why })).to_string()
+}
+
+fn of(asks: Asks) -> Result<Value, String> {
+    let theme = theme_of(&asks.profile, asks.theme.as_deref())?;
+    let within = |name: &str, asked: u32, limits: std::ops::RangeInclusive<u32>| {
+        if limits.contains(&asked) {
+            return Ok(asked);
+        }
+        Err(format!(
+            "the {name} of a picture is from {} to {} points",
+            limits.start(),
+            limits.end()
+        ))
+    };
+    let width = within("width", asks.width.unwrap_or(WIDTH), WIDTHS)?;
+    let height = asks
+        .height
+        .map(|h| within("height", h, HEIGHTS))
+        .transpose()?;
+
+    let pane = HERE.on(PaneId(0));
+    let mut view = View::new(pane, String::new());
+    view.code = Some((1, asks.code));
+    view.state = (0, asks.state);
+    let mut numbers = 0;
+    view.draw(&mut numbers);
+    if let Shows::Wrong { why, .. } = view.shows {
+        return Ok(json!({ "wrong": why }));
+    }
+    let shown: Vec<String> = pictures(view.parts())
+        .iter()
+        .map(|&n| n.to_owned())
+        .collect();
+    let need: Vec<_> = (shown.iter())
+        .filter(|name| !asks.pictures.contains_key(*name))
+        .collect();
+    if !need.is_empty() {
+        return Ok(json!({ "need": need }));
+    }
+    decode(&mut view, &asks.pictures)?;
+    let rows = format!("{}-rows", key(pane));
+    let png = paint(view, theme, width, height, rows)?;
+    // Nothing else: the server takes only one of these.
+    Ok(json!({ "png": BASE64_STANDARD.encode(png) }))
+}
+
+fn theme_of(profile: &str, asked: Option<&str>) -> Result<Theme, String> {
+    let profile = Profile::choose(Some(profile.into()))?;
+    // With wrong settings or a wrong theme, the window goes on with Kea's own look.
+    let settings = std::fs::read_to_string(profile.settings()?).unwrap_or_default();
+    let settings = Settings::read(&settings, &profile).unwrap_or_default();
+    let folder = profile.themes()?;
+    let own = || theme::read(&folder, &settings.theme).0;
+    let colours = match asked {
+        None => own().unwrap_or_else(|_| Colours::of_kea()),
+        Some(kind @ ("light" | "dark")) => match own() {
+            Ok(own) if own.is_light() == (kind == "light") => own,
+            _ => theme::read(&folder, &format!("kea-{kind}")).0?,
+        },
+        Some(name) => theme::read(&folder, name).0?,
+    };
+    Ok(Theme::new(&settings, colours))
+}
+
+/// Waits until the pictures are read. The window reads them between its frames.
+fn decode(view: &mut View, given: &BTreeMap<String, Value>) -> Result<(), String> {
+    let (says, told) = mpsc::channel();
+    let says = Mutex::new(says);
+    let wake: Wake = Arc::new(move || {
+        let _ = says.lock().unwrap_or_else(PoisonError::into_inner).send(());
+    });
+    for (name, sent) in given {
+        let one = match sent.get("not").and_then(Value::as_str) {
+            Some(why) => Picture::Not(why.to_owned()),
+            None => picture::read(sent.get("picture"), &wake),
+        };
+        view.pictures.insert(name.clone(), one);
+        // One at a time, so that the limit of memory holds.
+        loop {
+            picture::take(&mut view.pictures, &wake);
+            if !matches!(view.pictures.get(name), Some(Picture::Reads(_))) {
+                break;
+            }
+            told.recv_timeout(Duration::from_secs(5))
+                .map_err(|_| format!("the picture {name} was not read in 5 seconds"))?;
+        }
+    }
+    Ok(())
+}
+
+struct Still {
+    view: View,
+    theme: Theme,
+}
+
+fn draw(still: &Still, _: &mut Cx<Still>) -> El {
+    let pane = still.view.view(false, None, &still.theme);
+    el().w_full()
+        .h_full()
+        .fill(rgb(still.theme.surface))
+        .child(pane)
+}
+
+/// `rows`: the key of what a page without a given height is cut to.
+fn paint(
+    view: View,
+    theme: Theme,
+    width: u32,
+    height: Option<u32>,
+    rows: String,
+) -> Result<Vec<u8>, String> {
+    // Rune writes a picture to a file only. Nobody else can look into this folder.
+    let folder = std::env::temp_dir().join(format!("kea-picture-{}", std::process::id()));
+    let made = DirBuilder::new().mode(0o700).create(&folder);
+    match made {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+            return Err(format!("cannot make a folder for the picture: {e}"));
+        }
+        // One of a run that was killed. When it is not ours, nothing is written below.
+        _ => {}
+    }
+    let file = folder.join("view.png");
+    let mut args = vec![
+        "--snap".to_owned(),
+        file.display().to_string(),
+        "--size".to_owned(),
+        format!("{width}x{}", height.unwrap_or(*HEIGHTS.end())),
+        "--scale".to_owned(),
+        SCALE.to_string(),
+        "--theme".to_owned(),
+        if theme.is_light() { "light" } else { "dark" }.to_owned(),
+    ];
+    if height.is_none() {
+        args.extend(["--crop".to_owned(), rows]);
+    }
+    let mut spec = AppSpec::without_init("Kea", (width as f32, 600.0), draw);
+    spec.fonts = FONTS;
+    let ran = App::new(spec)
+        .args(args)
+        .with_state(Still { view, theme })
+        .try_run();
+    let png = ran.and_then(|()| std::fs::read(&file).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir(&folder);
+    png.map_err(|why| format!("Rune cannot make the picture: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::image::png_rgba_bytes;
+
+    use super::*;
+
+    /// Rune paints on the CPU when there is no graphics card, so this needs none.
+    #[test]
+    fn a_picture_has_the_colours_of_the_theme_and_is_as_high_as_the_page() {
+        let code = r##"export const render = () =>
+            <col><box fill="#ff0000" w={50} h={40} /><picture src="dot.png" label="A dot" w={20} h={20} /></col>;"##;
+        let green = rune::encode_png_rgba8(1, 1, &[0, 255, 0, 255]).unwrap();
+        let draws = |theme: &str, height: Option<u32>, pictures: Value| {
+            let asks = json!({
+                "profile": "dev", "code": code, "state": "null", "theme": theme,
+                "width": 100, "height": height, "pictures": pictures,
+            });
+            of(serde_json::from_value(asks).unwrap()).unwrap()
+        };
+        assert_eq!(
+            draws("kea-dark", None, json!({})),
+            json!({ "need": ["dot.png"] })
+        );
+
+        let given = json!({ "dot.png": { "picture": BASE64_STANDARD.encode(green) } });
+        let pixels = |says: Value| {
+            let png = BASE64_STANDARD
+                .decode(says["png"].as_str().unwrap())
+                .unwrap();
+            png_rgba_bytes(&png).unwrap()
+        };
+        let at = |(width, _, all): &(u32, u32, Vec<u8>), x: u32, y: u32| {
+            let from = ((y * width + x) * 4) as usize;
+            all[from..from + 3].to_vec()
+        };
+        let page = pixels(draws("kea-dark", None, given.clone()));
+        // Two pixels for each point, and no higher than the two parts.
+        assert_eq!((page.0, page.1), (200, 120));
+        assert_eq!(at(&page, 10, 10), [255, 0, 0]);
+        assert_eq!(at(&page, 10, 100), [0, 255, 0]);
+        let surface = |name: &str| {
+            theme::read(std::path::Path::new("/nothing"), name)
+                .0
+                .unwrap()
+                .surface
+        };
+        assert_eq!(at(&page, 190, 10), surface("kea-dark"));
+        let higher = pixels(draws("kea-light", Some(100), given));
+        assert_eq!((higher.0, higher.1), (200, 200));
+        assert_eq!(at(&higher, 100, 190), surface("kea-light"));
+    }
+}

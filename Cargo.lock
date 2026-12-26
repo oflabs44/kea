@@ -769,6 +769,7 @@ dependencies = [
 name = "kea"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "futures-util",
  "kea-client",
  "kea-nvim",

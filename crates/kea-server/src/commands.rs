@@ -860,6 +860,16 @@ fields! {
         unwrap: Option<bool>,
         /// Only for an editor: also all that its window draws from: each floating window and where it stands, the messages, the cursor, what gets the keys, and the meaning of each highlight
         layers: Option<bool>,
+        /// Only for a view: a file for a PNG of it, also when no window shows it. `kea` writes it where it runs, and replaces only a PNG. Else the answer has it in `png`
+        picture: Option<String>,
+        /// Of the picture: `light`, `dark`, or the name of a theme. Without it, that of the settings
+        theme: Option<String>,
+        /// Of the picture, in points: how wide the pane is. Without it, 640
+        width: Option<u64>,
+        /// Of the picture, in points. Without it, as high as the view is, at most 3000
+        height: Option<u64>,
+        /// For the picture, in the place of what the plugin keeps, as JSON
+        state: Option<String>,
     }
 
     struct Captured {
@@ -897,6 +907,8 @@ fields! {
         waits: Option<Rows>,
         /// All that a window draws an editor from, when `layers` asks for it
         layers: Option<EditorPicture>,
+        /// The PNG that `picture` asked for, in base64
+        png: Option<String>,
     }
 }
 
@@ -1347,11 +1359,42 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
                 "a view has no `lines`, no `unwrap`, and no `layers`: all of it is in the answer";
             return refuse(Reason::InvalidParams, why);
         }
+        if args.picture.is_some() {
+            let looks = plugin::view::Looks {
+                theme: args.theme,
+                width: args.width,
+                height: args.height,
+                state: args.state,
+            };
+            let mut result = view_captured(Vec::new());
+            result.png = Some(plugin::view::still(&core, id, looks).await?);
+            return Ok(result.into());
+        }
+        if args.theme.is_some()
+            || args.width.is_some()
+            || args.height.is_some()
+            || args.state.is_some()
+        {
+            let why = "`theme`, `width`, `height`, and `state` are of a picture: give `picture`";
+            return refuse(Reason::InvalidParams, why);
+        }
         let (rows, notices) = plugin::view::capture(&core, id).await?;
         return Ok(Answer {
             result: view_captured(rows),
             notices,
         });
+    }
+    let of_a_picture = [
+        args.picture.is_some(),
+        args.theme.is_some(),
+        args.width.is_some(),
+        args.height.is_some(),
+        args.state.is_some(),
+    ];
+    if of_a_picture.contains(&true) {
+        let why =
+            "only a view has a picture. The text of a terminal or an editor: kea capture <pane>";
+        return refuse(Reason::InvalidParams, why);
     }
     if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
         if args.lines.is_some() || args.unwrap.is_some() {
@@ -1417,6 +1460,7 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         question: None,
         waits: None,
         layers: None,
+        png: None,
     };
     Ok(Answer { result, notices })
 }
@@ -1441,6 +1485,7 @@ fn view_captured(rows: Vec<String>) -> Captured {
         question: None,
         waits: None,
         layers: None,
+        png: None,
     }
 }
 
@@ -1508,6 +1553,7 @@ fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
         question: picture.question,
         waits: picture.waits.map(Rows),
         layers: picture.layers.map(EditorPicture),
+        png: None,
     };
     Ok(Answer { result, notices })
 }

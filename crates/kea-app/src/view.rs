@@ -6,6 +6,7 @@ mod engine;
 mod look;
 mod parts;
 mod picture;
+mod still;
 
 use std::cell::Cell;
 
@@ -20,6 +21,7 @@ pub use engine::check;
 use engine::{Call, Engine};
 use parts::{Does, Part, Texts, spots, words};
 use picture::{Picture, Pictures};
+pub use still::still;
 
 use crate::draw::rgb;
 use crate::layout::{self, EDGE, place};

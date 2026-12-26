@@ -1523,6 +1523,10 @@ case "$1 $asks" in
 "--check-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
 "--check-view "*'"null"'*) echo '{"words":"Sum 0"}' ;;
 "--check-view "*) echo '{"words":"Sum 5"}' ;;
+# The picture that it gives is the one that the view shows, so the server read it.
+"--picture-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
+"--picture-view "*'"picture":"'*) p=${asks##*'"picture":"'}; echo "{\"png\":\"${p%%\"*}\"}" ;;
+"--picture-view "*) echo '{"need":["sun.png"]}' ;;
 esac
 "#;
     fs::write(&app, script).unwrap();
@@ -1543,6 +1547,28 @@ esac
     home.call(&["sums", "add", "5"]);
     assert_eq!(seen(), json!(["Sum 5"]));
 
+    // A picture of it.
+    let sun = b"\x89PNG\r\n\x1a\nthe sun";
+    fs::write(folder.join("sun.png"), sun).unwrap();
+    let file = home.path.join("page.png");
+    let picture = [
+        "pane",
+        "capture",
+        &pane,
+        "--picture",
+        file.to_str().unwrap(),
+    ];
+    fs::write(&file, "a letter").unwrap();
+    assert!(home.fails(&picture).2.contains("stays"));
+    assert_eq!(fs::read(&file).unwrap(), b"a letter");
+    fs::write(&file, b"\x89PNG\r\n\x1a\nan old one").unwrap();
+    home.call(&picture);
+    assert_eq!(fs::read(&file).unwrap(), sun);
+    let mut with_state = picture.to_vec();
+    with_state.extend(["--state", "\"BROKEN\""]);
+    let why = home.fails(&with_state).2;
+    assert!(why.contains("cannot be drawn: view.tsx:1:1: no"), "{why}");
+
     let new = home.call(&["plugin", "new", "names", "--view"])["folder"].clone();
     let new = Path::new(new.as_str().unwrap());
     assert!(new.join("view.tsx").exists());
@@ -1561,4 +1587,9 @@ esac
     fs::write(folder.join("view.tsx"), good).unwrap();
     home.call(&["plugin", "load", "sums"]);
     assert_eq!(state(&home, "sums")["state"], "running");
+    let other = home.run(&["tab", "new", "shop"])["pane"].to_string();
+    let why = home
+        .fails(&["pane", "capture", &other, "--picture", "page.png"])
+        .2;
+    assert!(why.contains("only a view"), "{why}");
 }

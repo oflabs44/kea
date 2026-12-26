@@ -6,6 +6,7 @@ mod connect;
 mod events;
 mod guide;
 mod machines;
+mod picture;
 mod settings;
 mod tasks;
 mod theme;
