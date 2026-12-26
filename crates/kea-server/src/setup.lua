@@ -11,6 +11,15 @@ if vim.fn.isdirectory(terminal) == 1 then
   vim.opt.directory:append((terminal:gsub('[\\, ]', '\\%0')) .. '//')
 end
 
+-- Neovim 0.12 writes its first history file in place, and another one that starts meanwhile reads half of it and says
+-- E576. When there is a file, also an empty one, the new one takes its place in one step.
+local history = vim.fn.stdpath('state') .. '/shada'
+pcall(vim.fn.mkdir, history, 'p', 448)
+local file = vim.uv.fs_open(history .. '/main.shada', 'a', 384)
+if file then
+  vim.uv.fs_close(file)
+end
+
 -- Neovim 0.13 looks at the files on the disk itself, and reads one also in the middle of a question. `editor.lua` does it.
 vim.g.loaded_autoread = 1
 
