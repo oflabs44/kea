@@ -1,5 +1,5 @@
-//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
-//! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
+//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or that
+//! its agent failed. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::cmp::Reverse;
 use std::path::Path;
@@ -82,14 +82,9 @@ pub enum Says {
     Mode(Mode, &'static str),
 }
 
-/// How the work of an agent ended. That it works or waits, one sees in its pane.
-pub fn ended(agent: &Reported) -> Option<&'static str> {
-    match agent.status {
-        // Else, in a tab with several panes, nobody sees which one it was.
-        ProgramStatus::Done => Some("Done"),
-        ProgramStatus::Error => Some("Failed"),
-        ProgramStatus::Working | ProgramStatus::Blocked { .. } | ProgramStatus::Idle => None,
-    }
+/// That an agent failed. Its dot in the sidebar and its pane say the rest.
+pub fn failed(agent: &Reported) -> Option<&'static str> {
+    (agent.status == ProgramStatus::Error).then_some("Failed")
 }
 
 /// The same, as short as it can be.
