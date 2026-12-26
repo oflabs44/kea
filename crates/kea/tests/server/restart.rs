@@ -399,3 +399,42 @@ fn what_one_types_before_the_news_of_a_restart_comes_reaches_the_next_neovim() {
         });
     });
 }
+
+/// As oil.nvim shows a folder: the list comes later, and then it says so.
+const LIST: &str = "
+autocmd BufReadCmd oil://* lua List(vim.api.nvim_get_current_buf())
+lua << E
+function List(buf)
+  vim.bo[buf].buftype = 'acwrite'
+  vim.defer_fn(function()
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(('name '):rep(60), ' '))
+    vim.bo[buf].modified = false
+    vim.b[buf].oil_ready = true
+    vim.api.nvim_exec_autocmds('User', { pattern = 'OilEnter', data = { buf = buf } })
+  end, 200)
+end
+vim.api.nvim_create_autocmd('BufAdd', { nested = true, callback = function(event)
+  if vim.fn.isdirectory(event.match) == 1 then
+    vim.api.nvim_buf_set_name(event.buf, 'oil://' .. event.match:gsub('/$', '') .. '/')
+  end
+end })
+E
+";
+
+#[test]
+fn the_cursor_in_a_list_of_files_is_where_it_was() {
+    on_each(|editors| {
+        let first = editors.edit("shop/a.txt", &[]);
+        fs::write(setup_folder(&editors.home).join("init.vim"), LIST).unwrap();
+        editors.home.call(&["editor", "restart"]);
+        fs::create_dir(editors.home.path.join("shop/src")).unwrap();
+        let list = editors.edit("shop/src", &[]);
+        let is_there = || editors.lua(&list, "vim.fn.line('$')") == "61";
+        eventually("the list", is_there);
+        editors.press(&list, &["4", "0", "j"]);
+        assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
+        editors.home.call(&["editor", "restart", &first]);
+        eventually("the list again", is_there);
+        assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
+    });
+}
