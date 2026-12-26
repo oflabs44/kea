@@ -73,7 +73,7 @@ fn without_long_texts(tasks: &[Task]) -> Vec<Task> {
     for task in &mut tasks {
         (task.about, task.output) = (None, None);
         match &mut task.state {
-            TaskState::Done { report } => *report = None,
+            TaskState::Done { report, .. } => *report = None,
             TaskState::Waits { on, .. } => match on {
                 WaitsFor::Person(what) | WaitsFor::Outside(what) => what.about = None,
                 WaitsFor::Task { .. } => {}
@@ -442,8 +442,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
         (TaskState::Working { pane } | TaskState::Waits { pane, .. }, Way::Wait(on)) => {
             TaskState::Waits { pane: *pane, on }
         }
-        (TaskState::Working { .. } | TaskState::Waits { .. }, Way::End { report }) => {
-            TaskState::Done { report }
+        (TaskState::Working { pane } | TaskState::Waits { pane, .. }, Way::End { report }) => {
+            let pane = Some(*pane);
+            TaskState::Done { pane, report }
         }
     };
     if task.state != next {

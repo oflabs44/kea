@@ -507,6 +507,8 @@ fields! {
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
+        /// The number of a task that the pane in it does. It has it before the program starts, which reads it with `kea task show`
+        task: Option<u64>,
     }
 
     struct NewTab {
@@ -2548,7 +2550,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         app: args.app,
         program: args.program,
         env: args.env,
-        task: None,
+        task: args.task,
     };
     open(core, opening, Model::remove, |draft, runs| {
         let folder = match args.folder {

@@ -95,7 +95,9 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     });
     let mine = asks(&home, lead, "mine", "task list --mine")();
     assert_eq!(mine["tasks"][0]["state"], "done");
-    assert_eq!(state(&home, task)["report"], report);
+    let done = state(&home, task);
+    assert_eq!(done["report"], report);
+    assert_eq!(done["pane"], worker, "who did it");
     eventually("a window hears of it", || {
         let tasks = window.changed().tasks;
         tasks.is_some_and(|tasks| serde_json::to_value(&tasks[0]).unwrap()["state"] == "done")
@@ -164,8 +166,11 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let shop = || home.run(&["project", "show", "shop"]).to_string();
     let panes = || shop().matches("\"folder\"").count();
     let before = panes();
-    let (_, reason, _) = home.fails(&["split", &lead.to_string(), "--task", &id.to_string()]);
-    assert_eq!((&*reason, panes()), ("task_state", before));
+    let (lead, id) = (lead.to_string(), id.to_string());
+    for open in [&["split", &lead][..], &["tab", "new", "shop"]] {
+        let (_, reason, _) = home.fails(&[open, &["--task", &id]].concat());
+        assert_eq!((&*reason, panes()), ("task_state", before));
+    }
 }
 
 #[test]

@@ -125,7 +125,7 @@ pub fn whole(task: Task, is_far: bool) -> String {
             WaitsFor::Person(what) | WaitsFor::Outside(what) => long("waits for", what.about),
             WaitsFor::Task { .. } => String::new(),
         },
-        TaskState::Done { report } => long("report", report),
+        TaskState::Done { report, .. } => long("report", report),
         TaskState::Next | TaskState::Working { .. } => String::new(),
     };
     said

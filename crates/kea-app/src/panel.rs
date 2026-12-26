@@ -443,11 +443,7 @@ impl Panel {
         });
         let line = |(On { machine, id: one }, who): (On<&Notification>, String)| {
             // Short, since the name and the action need the room.
-            let ago = match footer::minutes(one.since, time).0 {
-                0 => format!("{who}, now"),
-                min @ 1..60 => format!("{who}, {min} min"),
-                min => format!("{who}, {} h", min / 60),
-            };
+            let ago = format!("{who}, {}", footer::ago(one.since, time));
             let action = one.actions.first().filter(|_| notices::is_open(one));
             Line {
                 sign: Some(Sign::Note(notices::level(one.level))),
@@ -1151,8 +1147,7 @@ mod tests {
                 status(3, "working"),
                 status(2, "done"),
             ],
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         }
     }
 
