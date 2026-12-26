@@ -38,6 +38,8 @@ const MACHINE_ROW: f32 = 30.0;
 const ABOVE: f32 = 6.0;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
+/// The pages have rows at the bottom, in this order.
+const PAGES: [Which; 2] = [Which::Tasks, Which::Settings];
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -532,8 +534,10 @@ pub fn sections<'a>(
 /// What it draws, apart from the theme.
 pub struct Sidebar<'a> {
     pub sections: Vec<Section<'a>>,
-    /// The open pages of the window, and whether each one shows.
-    pub pages: Vec<(Which, bool)>,
+    /// The page that shows. The rows of all pages are always there.
+    pub page: Option<Which>,
+    /// So many tasks wait for the person.
+    pub needs_you: usize,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
     /// The room that it has.
@@ -571,7 +575,7 @@ impl Sidebar<'_> {
         let TextStyle { size, family, .. } = theme.font;
         let version = (
             sections,
-            &self.pages,
+            (self.page, self.needs_you),
             (size.to_bits(), family),
             &theme.colours,
             self.has_top,
@@ -623,9 +627,19 @@ impl Sidebar<'_> {
             true => rest,
             false => rest.scroll(ScrollSpec::default()),
         };
-        let pages = self.pages.iter();
-        let pages = pages.map(|(page, is_shown)| page_row(*page, *is_shown, theme));
-        let rest = rest.children(sections).children(pages).child(el().h(END));
+        let rest = rest.children(sections).child(el().h(END));
+        let pages = PAGES.map(|page| {
+            let needs_you = match page {
+                Which::Tasks => self.needs_you,
+                Which::Settings => 0,
+            };
+            page_row(page, self.page == Some(page), needs_you, theme)
+        });
+        // They do not scroll with the projects.
+        let pages = col()
+            .w_full()
+            .border_sides([LINE, 0.0, 0.0, 0.0], line)
+            .children(pages);
         col()
             .w(WIDTH)
             .h_full()
@@ -635,6 +649,7 @@ impl Sidebar<'_> {
             .pr(LINE)
             .child(top)
             .child(rest)
+            .child(pages)
     }
 
     /// The first machine can be at the top.
@@ -655,7 +670,7 @@ impl Sidebar<'_> {
             });
             ABOVE + machine + rows.sum::<f32>() + LINE
         });
-        let pages = self.pages.len() as f32 * (Is::TAB + LINE);
+        let pages = LINE + PAGES.len() as f32 * Is::TAB;
         TITLE + sections.sum::<f32>() + pages <= self.height
     }
 }
@@ -729,18 +744,24 @@ impl Section<'_> {
 }
 
 /// The page belongs to the window, so it is in no project.
-fn page_row(page: Which, is_shown: bool, theme: &Theme) -> El {
+fn page_row(page: Which, is_shown: bool, needs_you: usize, theme: &Theme) -> El {
     let (name, action) = match page {
         Which::Settings => (page::NAME, Action::Settings),
         Which::Tasks => (tasks::NAME, Action::Tasks),
     };
+    let label = match needs_you {
+        0 => name.to_owned(),
+        count => format!("{name}: {count} for you"),
+    };
     let line = row()
         .key(format!("page-{name}"))
-        .label(name)
+        .role("button")
+        .label(label)
         .w_full()
         .h(Is::TAB)
         // Level with the machines: it has all of them.
         .pl(14.0 - (SIGN - 16.0) / 2.0)
+        .pr(AFTER)
         .gap(9.0 - (SIGN - 16.0) / 2.0)
         .items_center()
         .hover_group()
@@ -751,9 +772,17 @@ fn page_row(page: Which, is_shown: bool, theme: &Theme) -> El {
         false => (line, theme.font, theme.quiet),
     };
     let name = named(name, font, theme.ink);
-    let line = line.child(sign_of_page(page, color)).child(name);
-    let part = col().w_full().pb(LINE).child(line);
-    part.border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
+    let count = (needs_you > 0).then(|| {
+        let count = text(needs_you.to_string()).font(theme.font);
+        let dot = el().size(agent::DOT, agent::DOT).radius(agent::DOT / 2.0);
+        let both = row().gap(GAP).items_center();
+        both.child(count.color(rgb(theme.quiet)))
+            .child(dot.fill(rgb(theme.needs_you)))
+    });
+    line.child(sign_of_page(page, color))
+        .child(name)
+        .child(spacer())
+        .children(count)
 }
 
 /// As wide as the sign of a tab.

@@ -57,6 +57,8 @@ pub enum Action {
     Fold,
     /// Shows the page with the tasks.
     Tasks,
+    /// Shows there all tasks, or only those of this project.
+    TurnTasks,
     /// Ends the chosen task of that page.
     EndTask,
     /// Takes the chosen task there back from its agent.
@@ -100,6 +102,11 @@ pub const COMMANDS: &[Command] = &[
         "tasks.show",
         "Tasks: who does what, and what waits for you",
         Action::Tasks,
+    ),
+    command(
+        "tasks.turn",
+        "Tasks of all projects, or of this one",
+        Action::TurnTasks,
     ),
     command("task.done", "End the chosen task", Action::EndTask),
     command(
