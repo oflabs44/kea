@@ -314,7 +314,7 @@ fn write_all(
 
 /// Puts a new file in the place of the old one. Adapted from Pi Roam's order: written, synced,
 /// renamed. The folder is synced too, or a power cut could undo the rename.
-fn swap(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub fn swap(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let new = folder.join(format!("{name}.new"));
     let mut file = OpenOptions::new()
         .write(true)

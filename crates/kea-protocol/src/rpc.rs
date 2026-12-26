@@ -103,6 +103,8 @@ pub enum Reason {
     NoWindow = 122,
     /// It was answered or taken back, or its pane or the server ended.
     NoSuchQuestion = 123,
+    /// No agent runs in the pane that Kea can hand a message to.
+    NoLink = 124,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -111,7 +113,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 42] = [
+    const ALL: [Reason; 43] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -154,6 +156,7 @@ impl Reason {
         Reason::Setup,
         Reason::NoWindow,
         Reason::NoSuchQuestion,
+        Reason::NoLink,
     ];
 
     fn from_code(code: i64) -> Reason {

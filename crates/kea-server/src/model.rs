@@ -1302,6 +1302,18 @@ impl Model {
         })
     }
 
+    /// The program that runs in the terminal of this pane.
+    pub fn program_in(&self, pane: PaneId) -> Option<ProgramId> {
+        match &self.find(pane).ok()?.1.content {
+            Content::Terminal(terminal) if has_status(terminal.state) => Some(terminal.program),
+            _ => None,
+        }
+    }
+
+    pub fn name_of(&self, pane: PaneId) -> Option<Label> {
+        self.find(pane).ok()?.1.name.clone()
+    }
+
     /// A status goes with its program.
     pub fn forget_statuses(&mut self) {
         let mut statuses = std::mem::take(&mut self.statuses);

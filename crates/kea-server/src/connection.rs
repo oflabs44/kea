@@ -30,12 +30,13 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 use crate::core::{Core, Phase, Takes};
 use crate::editor::Editor;
 use crate::engine::Terminal;
+use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
 use crate::streams::{Next, Source, Stream};
-use crate::{commands, comments};
+use crate::{commands, comments, sys};
 
 /// How long a client has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -76,6 +77,7 @@ struct Connection {
     core: Arc<Core>,
     /// Of this server only.
     id: u64,
+    caller: Option<Caller>,
     reader: OwnedReadHalf,
     /// What came and is not read yet.
     buffer: Vec<u8>,
@@ -223,6 +225,12 @@ struct Slow {
 /// next frame starts.
 pub async fn serve(core: Arc<Core>, stream: UnixStream) {
     let (tell, done) = mpsc::channel(SLOW);
+    let caller = (stream.peer_cred().ok())
+        .and_then(|peer| peer.pid()?.try_into().ok())
+        .map(|process| Caller {
+            process,
+            came: sys::starts_now(),
+        });
     let (reader, writer) = stream.into_split();
     let mut connection = Connection {
         slow: Slow {
@@ -234,6 +242,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         revisions: core.revisions(),
         tabs: core.tabs_to_show(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
+        caller,
         core,
         reader,
         buffer: Vec::new(),
@@ -761,17 +770,18 @@ impl Connection {
                     let why = "one client can wait at most 256 times at once";
                     return self.refuse(Some(id), Reason::NoRoom, why);
                 }
-                (self.waits).spawn(async move { (id, core.call(&command, args).await) });
+                let called = async move { (id, core.call(&command, args).await) };
+                self.waits.spawn(CALLER.scope(self.caller, called));
                 Ok(())
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
-                tokio::spawn(async move {
+                tokio::spawn(CALLER.scope(self.caller, async move {
                     let called = core.call(&command, args).await;
                     // The client can be gone.
                     let _ = tell.send(Finished::Command(id, called)).await;
-                });
+                }));
                 Ok(())
             }
             Ask::CallCommand { command, args } => {

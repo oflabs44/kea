@@ -1,5 +1,5 @@
 // Written by `kea guide claude`. It shows the file that the person looks at in Kea above the input of
-// Claude Code, and tells the model of it with each prompt.
+// Claude Code, tells the model of it with each prompt, and puts the messages of other agents in.
 // Adapted from Kea v1 (`claude-plugin/hooks/register.tsx`).
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -54,6 +54,44 @@ async function follow($: EngineInterface) {
   }
 }
 
+/** Asks Kea for the next message when Claude Code rests, puts it in, and says so: for as long as this module lives. */
+async function messages($: EngineInterface) {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined) return
+  const wanted = await $.process.run([kea, 'settings', 'get', 'claude.link'], { timeoutMs: 2_000 })
+  if (wanted.stdout.trim() !== 'true') return
+  /** It is in the conversation, and Kea can have missed that. */
+  let last: number | undefined
+  let wait = FIRST_WAIT
+  for (;;) {
+    try {
+      const now = (await $.session.info()).state
+      // A new Claude Code says `dialog open` until its first turn, also without a dialog.
+      if (now !== undefined && now.status !== 'idle' && now.waitingFor !== 'dialog open') {
+        await $.clock.sleep(FIRST_WAIT)
+        continue
+      }
+      const ran = await $.process.run([kea, 'message', 'next', '--json'], { timeoutMs: 90_000 })
+      if (ran.exitCode !== 0) throw new Error(ran.stderr)
+      wait = FIRST_WAIT
+      const { message, text } = JSON.parse(ran.stdout)
+      if (typeof message !== 'number') continue
+      if (message !== last) {
+        // It has a turn of its own, and leaves what is typed alone.
+        const entered = await $.prompt.submit({ text })
+        // The person stopped it before it was in. Kea still has it.
+        if (entered.drop !== undefined) throw new Error(entered.drop)
+        last = message
+      }
+      await $.process.run([kea, 'message', 'taken', `${message}`], { timeoutMs: 10_000 })
+    } catch (why) {
+      $.ui.log(`kea: ${why}`, { to: 'debug' })
+      await $.clock.sleep(wait)
+      wait = Math.min(wait * 2, LONGEST_WAIT)
+    }
+  }
+}
+
 /** Short from the left, so that the name of the file stays. */
 function short(text: string, columns: number): string {
   const all = [...text]
@@ -63,9 +101,15 @@ function short(text: string, columns: number): string {
 
 export const register: Register = on => {
   let folder = ''
+  let hears = false
 
   on('session.start', async ($, e, next) => {
     folder = `${e.cwd}/`
+    // Not in `claude -p`, which an agent in this pane can start.
+    if (e.isInteractive && !hears) {
+      hears = true
+      void messages($).catch(() => {})
+    }
     return next(e)
   })
 

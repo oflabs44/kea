@@ -1,5 +1,5 @@
-// Written by `kea guide pi`. It shows the file that the person looks at in Kea above the input of Pi, and tells
-// the model of it with each prompt. It asks Kea with its commands, and changes nothing there.
+// Written by `kea guide pi`. It shows the file that the person looks at in Kea above the input of Pi, tells the
+// model of it with each prompt, and puts the messages of other agents in. It asks Kea with its commands.
 import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
@@ -31,6 +31,8 @@ type Link =
 type On = Extract<Link, { kind: "on" }>;
 
 const LONGEST_ANSWER = 2_000;
+/** Kea waits a minute for the next message. */
+const LONGEST_NEXT = 90_000;
 const FIRST_WAIT = 1_000;
 const LONGEST_WAIT = 30_000;
 
@@ -39,11 +41,14 @@ export default function (pi: ExtensionAPI) {
 	if (!kea || !pane) return;
 
 	let link: Link = { kind: "off" };
+	/** The message of an agent that goes in now. */
+	let entering: { text: string; is_in: () => void } | undefined;
 
 	/** Killed hard, so that a Kea that hangs holds nobody up. */
-	const ask = (...args: string[]) =>
+	const ask = (...args: string[]) => run(args, LONGEST_ANSWER);
+	const run = (args: string[], timeout: number, signal?: AbortSignal) =>
 		new Promise<string>((done, failed) => {
-			const most = { timeout: LONGEST_ANSWER, killSignal: "SIGKILL", maxBuffer: 1 << 24 } as const;
+			const most = { timeout, signal, killSignal: "SIGKILL", maxBuffer: 1 << 24 } as const;
 			execFile(kea, args, most, (why, out) => (why ? failed(why) : done(out)));
 		});
 
@@ -100,6 +105,37 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	/** Asks for the next message when Pi rests, puts it in, and says so. For as long as this session lives. */
+	async function messages(ctx: ExtensionContext, { end: { signal } }: On) {
+		const rests = async () => {
+			while (!ctx.isIdle()) await sleep(FIRST_WAIT, undefined, { signal });
+		};
+		/** It is in the conversation, and Kea can have missed that. */
+		let last: number | undefined;
+		for (let wait = FIRST_WAIT; !signal.aborted; ) {
+			try {
+				await rests();
+				const { message, text } = JSON.parse(await run(["message", "next", "--json"], LONGEST_NEXT, signal));
+				wait = FIRST_WAIT;
+				if (typeof message !== "number") continue;
+				await rests();
+				if (message !== last) {
+					await new Promise<void>((is_in, stop) => {
+						entering = { text, is_in };
+						signal.addEventListener("abort", stop, { once: true });
+						// It has a run of its own, and leaves what is typed alone.
+						pi.sendUserMessage(text);
+					});
+					last = message;
+				}
+				await ask("message", "taken", `${message}`);
+			} catch {
+				await sleep(wait, undefined, { signal }).catch(() => {});
+				wait = Math.min(wait * 2, LONGEST_WAIT);
+			}
+		}
+	}
+
 	/** One line for the model, and the text of a selection that it does not have yet. */
 	function message(on: On) {
 		if (!on.view) return;
@@ -123,13 +159,22 @@ export default function (pi: ExtensionAPI) {
 		if (wanted.trim() !== "true") return;
 		link = { kind: "on", end: new AbortController() };
 		void follow(ctx, link).catch(() => {});
+		void messages(ctx, link);
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (link.kind === "off" || event.messageType !== "user") return;
+		// What the person sees belongs to what the person says.
+		if (event.prompt === entering?.text) return;
 		const on = link;
 		await look(ctx, on);
 		return { message: message(on) };
+	});
+
+	pi.on("message_start", ({ message }) => {
+		if (!entering || message.role !== "user" || !JSON.stringify(message.content).includes(JSON.stringify(entering.text))) return;
+		entering.is_in();
+		entering = undefined;
 	});
 
 	// What the language servers of the editors say of a file that Pi changed.
