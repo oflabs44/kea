@@ -142,6 +142,7 @@ impl Question {
         args: Vec<Value>,
     ) -> Result<Option<Vec<Value>>, Refusal> {
         let mut pause = LOOK.0;
+        let mut waits = Waits(Some((editor, self.number)));
         loop {
             let is_last = Instant::now() >= self.until;
             let args = [
@@ -150,10 +151,14 @@ impl Question {
                 vec![self.rows.into(), is_last.into()],
             ];
             match editor.asks_only(function, args.concat()).await {
-                Ok(Value::Nil) => return Ok(None),
+                Ok(Value::Nil) => {
+                    waits.0 = None;
+                    return Ok(None);
+                }
                 Ok(Value::Array(said)) => {
                     let can_change = said.first().and_then(Value::as_bool) == Some(true);
                     if !can_change || is_last {
+                        waits.0 = None;
                         return Ok(Some(said));
                     }
                 }
@@ -164,6 +169,17 @@ impl Question {
             }
             sleep(pause.min(self.until.saturating_duration_since(Instant::now()))).await;
             pause = (pause * 2).min(LOOK.1);
+        }
+    }
+}
+
+/// Tells Neovim when nobody waits for an answer any more.
+struct Waits<'a>(Option<(&'a Editor, u64)>);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        if let Some((editor, question)) = self.0 {
+            editor.tells("forget", vec![question.into()]);
         }
     }
 }
@@ -479,6 +495,67 @@ async fn at_place(core: Arc<Core>, kind: &str, args: AtPlace) -> Result<Answer<F
 async fn symbols(core: Arc<Core>, args: OfFile) -> Result<Answer<Found>, Refusal> {
     let question = Question::new(args.timeout, args.limit)?;
     places(core, question, "symbols", args.file, (1, 1)).await
+}
+
+/// For a picker: the symbols of the file, in its order, or those with nearly this name in the files of the project.
+/// Says also for the person what is not known.
+pub async fn symbols_for(
+    core: &Core,
+    worker: Option<WorkerId>,
+    of: Of,
+) -> Result<(Places, Option<String>), Refusal> {
+    let (kind, names) = match of {
+        Of::File(file) => ("symbols", paths(&names_of(file).await)),
+        Of::Project(name) => ("named", name.into()),
+    };
+    let question = Arc::new(Question::with(WAIT, MOST_PICKED));
+    let mut asked = JoinSet::new();
+    for editor in core.editors() {
+        if worker.as_ref().is_some_and(|worker| editor.is_of(worker)) {
+            let args = vec![kind.into(), names.clone(), 1.into(), 1.into()];
+            let question = question.clone();
+            asked.spawn(async move { question.ask(&editor, "places", args).await });
+        }
+    }
+    let mut all: Option<Places> = None;
+    while let Some(answer) = asked.join_next().await {
+        // `None`: another Neovim has the file.
+        let Some(said) = answer.unwrap_or(Ok(None))? else {
+            continue;
+        };
+        let Some((places, _)) = found(&said) else {
+            return makes_no_sense();
+        };
+        match &mut all {
+            None => all = Some(places),
+            Some(all) => {
+                all.list.extend(places.list);
+                all.servers.extend(places.servers);
+                all.cut |= places.cut;
+            }
+        }
+    }
+    let Some(places) = all else {
+        return refuse(
+            Reason::NoEditor,
+            "no editor of this project has a file open, so nobody knows its symbols",
+        );
+    };
+    let has = |reply| places.servers.iter().any(|server| server.reply == reply);
+    let late = |server: &&AskedServer| !matches!(server.reply, Reply::Answered | Reply::Cannot);
+    let says = match places.servers.iter().find(late) {
+        Some(late) => why_not(late.reply)
+            .map(|why| format!("{} {why}, so more can be missing.", harmless(&late.name))),
+        None if has(Reply::Answered) => None,
+        None => Some("No language server here knows symbols.".to_owned()),
+    };
+    Ok((places, says))
+}
+
+/// Whose symbols.
+pub enum Of {
+    File(Text),
+    Project(String),
 }
 
 async fn places(

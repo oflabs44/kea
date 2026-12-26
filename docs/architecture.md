@@ -223,6 +223,7 @@ profile = "dev"
 | `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
+| `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
 | `git branch \| kea pick show --title "Which one?"` | A question to the person: rows in, their choice out. Any program or agent in a pane can ask. In the window: the leader and `a` |

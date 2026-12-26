@@ -22,6 +22,8 @@ local kinds = {
   mute = {},
   -- It ends at the first change.
   ends = { sends = 20, ends = true },
+  -- It says that it knows symbols, and never answers.
+  dead = { dead = true },
   -- Asked, and it sends more by itself.
   both = { pulls = true, sends = 20 },
 }
@@ -107,6 +109,7 @@ local function start(kind)
             definitionProvider = kind.pulls,
             referencesProvider = kind.pulls,
             documentSymbolProvider = kind.pulls,
+            workspaceSymbolProvider = kind.pulls or kind.dead,
           },
         }
       end,
@@ -139,19 +142,35 @@ local function start(kind)
         return { { name = 'Outer', kind = 5, range = range, selectionRange = range, children = { child } } }
       end,
     }
+    -- 6000 names of 20 files that nobody opened. Those of `slow` come late.
+    answers['workspace/symbol'] = function(params)
+      local all = {}
+      for i = 1, params.query:find('many') and 6000 or 1 do
+        local range = { start = { line = i, character = 2 }, ['end'] = { line = i, character = 4 } }
+        local uri = vim.uri_from_fname(vim.fn.getcwd() .. '/lib' .. i % 20 .. '.pull')
+        table.insert(all, { name = params.query .. 'Name' .. i, kind = 12, location = { uri = uri, range = range } })
+      end
+      return all
+    end
     return {
       request = function(method, params, callback, replied)
         id = id + 1
         local this = id
+        if kind.dead and method == 'workspace/symbol' then
+          return true, this
+        end
         vim.defer_fn(function()
           if replied then
             replied(this)
           end
           callback(nil, answers[method] and answers[method](params) or vim.NIL, this)
-        end, 20)
+        end, method == 'workspace/symbol' and params.query:find('^slow') and 1500 or 20)
         return true, this
       end,
       notify = function(method, params)
+        if method == '$/cancelRequest' then
+          _G.cancelled = (_G.cancelled or 0) + 1
+        end
         if method:find('^textDocument/') then
           _G.heard = (_G.heard or '') .. method:sub(#'textDocument/did' + 1) .. ' '
         end

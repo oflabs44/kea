@@ -1449,6 +1449,8 @@ impl Window {
             action @ (Action::Find
             | Action::Files
             | Action::Text
+            | Action::Symbols
+            | Action::Outline
             | Action::Diagnostics
             | Action::Changed
             | Action::List
@@ -2474,6 +2476,8 @@ impl Window {
             Action::Find => self.find(Lists::Everything),
             Action::Files => self.search(PickSource::Files, tx),
             Action::Text => self.search(PickSource::Text, tx),
+            Action::Symbols => self.search(PickSource::Symbols, tx),
+            Action::Outline => self.search(PickSource::Outline, tx),
             Action::Diagnostics => self.search(PickSource::Diagnostics, tx),
             Action::Changed => self.search(PickSource::Changed, tx),
             Action::List => {
@@ -4140,7 +4144,7 @@ pub mod tests {
         fake.shows(3, nested());
         fake.refuses();
         // Not known, and then the leader for the program itself.
-        fake.presses("^qc^^");
+        fake.presses("^uc^^");
         assert_eq!(fake.called(), []);
         let typed: Vec<_> = fake
             .heard()

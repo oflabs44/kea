@@ -1207,6 +1207,13 @@ impl Editor {
         }
     }
 
+    /// Something that needs no answer, when Neovim is there.
+    pub fn tells(&self, name: &str, args: Vec<Value>) {
+        if let Some(nvim) = self.connected() {
+            nvim.tell("nvim_exec_lua", nvim::lua(name, args));
+        }
+    }
+
     /// The colours of some lines that no window has. `None`: there are none now. A person looks at the lines without
     /// them meanwhile, so nothing here waits for a Neovim that does something else.
     pub async fn colours(&self, file: Text, code: Code) -> Option<Colours> {

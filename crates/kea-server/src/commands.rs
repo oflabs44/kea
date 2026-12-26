@@ -192,6 +192,17 @@ pub fn all() -> Registry {
         pick_diagnostics,
     );
     all.add_wait(
+        "pick.symbols",
+        "Find functions, types, and the like of a project by a few letters of their names, with the language servers of \
+         its editors",
+        pick_symbols,
+    );
+    all.add_wait(
+        "pick.outline",
+        "Show the functions, types, and the like of the file that the person sees, in its order",
+        pick_outline,
+    );
+    all.add_wait(
         "pick.changed",
         "Show the files of a project that differ from the last commit of Git",
         pick_changed,
@@ -816,6 +827,17 @@ fields! {
         pane: Option<PaneRef>,
         /// Also hidden files, and those that `.gitignore` and its like name. Never `.git`
         all: Option<bool>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
+    struct NamedIn {
+        /// A few letters of the name
+        query: String,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
         /// The most rows, up to 1000. Without it: 50
         limit: Option<u64>,
     }
@@ -1495,6 +1517,23 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
 
 async fn pick_diagnostics(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
     known(&core, args, |_, _| Ok(What::Diagnostics)).await
+}
+
+async fn pick_symbols(core: Arc<Core>, args: NamedIn) -> Result<Answer<PickedRows>, Refusal> {
+    if args.query.trim().is_empty() {
+        return refuse(Reason::InvalidParams, "`query` is empty");
+    }
+    let args = KnownIn {
+        query: Some(args.query),
+        project: args.project,
+        pane: args.pane,
+        limit: args.limit,
+    };
+    known(&core, args, |_, _| Ok(What::Symbols)).await
+}
+
+async fn pick_outline(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, What::outline).await
 }
 
 async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {

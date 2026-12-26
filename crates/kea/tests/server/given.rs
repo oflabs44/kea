@@ -4,6 +4,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kea_client::Wish;
@@ -13,7 +14,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::editor::Editors;
 use crate::knows::editors;
-use crate::pick::{open as open_pick, pick, picked, query, shop, write};
+use crate::pick::{open as open_pick, pick, picked, query, result, shop, write};
 use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
 use crate::turns::on_each;
@@ -144,6 +145,9 @@ fn an_empty_list_of_errors_says_when_nobody_looked() {
         editors.edit("shop/a.pull", &[]);
         let known = editors.picks(&["diagnostics", &editors.first]);
         assert_eq!(known["says"], Value::Null, "{known:#}");
+        // By letters of its file and of its text.
+        let one = editors.picks(&["diagnostics", &editors.first, "--query", "a.pull bad"]);
+        assert_eq!(one["rows"][0]["marks"], json!([[8, 11]]));
         let row = &known["rows"][0];
         let place = ["kind", "detail", "line", "column", "text"].map(|field| row[field].clone());
         assert_eq!(
@@ -170,6 +174,51 @@ fn an_empty_list_of_errors_says_when_nobody_looked() {
             .unwrap();
         assert_eq!(first.state, PickState::Runs);
         assert!(first.says.unwrap().starts_with("Not known for a.mute"));
+    });
+}
+
+#[test]
+fn symbols_come_as_one_types_and_never_those_of_the_letters_before() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let none = editors.picks(&["symbols", "x", "--pane", &editors.first]);
+        assert!(
+            none["says"].as_str().unwrap().starts_with("No editor"),
+            "{none:#}"
+        );
+        editors.file("a.pull", "good\nü漢 bad\n");
+        let pane = editors.edit("shop/a.pull", &[]);
+        let found = editors.picks(&["symbols", "shop", "--pane", &pane]);
+        let row = &found["rows"][0];
+        let place = ["text", "kind", "detail", "line", "column"].map(|field| row[field].clone());
+        assert_eq!(
+            json!(place),
+            json!(["shopName1", "Function", "lib1.pull", 2, 3])
+        );
+        assert_eq!(found["says"], Value::Null);
+        let outline = editors.picks(&["outline", "--pane", &pane]);
+        assert_eq!(all(&outline, "text"), ["Outer", "inner"]);
+        let many = editors.picks(&["symbols", "many", "--pane", &pane]);
+        assert_eq!((&many["total"], &many["cut"]), (&json!(5000), &json!(true)));
+
+        let mut client = editors.server.as_ref().unwrap().client();
+        open_pick(&mut client, PickSource::Symbols).unwrap();
+        for (number, text) in ["slow", "slowe", "slower", "quick"].into_iter().enumerate() {
+            query(&mut client, number as u64, text, 0, 50);
+            thread::sleep(Duration::from_millis(150));
+        }
+        let last = result(&mut client, 3);
+        assert_eq!(last.rows[0].text, "quickName1");
+        assert_eq!(editors.lua(&pane, "_G.cancelled"), "3");
+        // One that never answers takes away nothing of the others.
+        editors.file("a.dead", "x\n");
+        editors.edit("shop/a.dead", &[]);
+        let found = editors.picks(&["symbols", "shop", "--pane", &pane]);
+        assert_eq!(found["total"], 1);
+        assert_eq!(
+            found["says"],
+            "dead did not answer in time, so more can be missing."
+        );
     });
 }
 

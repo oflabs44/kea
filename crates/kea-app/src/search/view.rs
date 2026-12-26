@@ -9,6 +9,7 @@ use kea_client::{PickRow, PickSource, Text};
 use kea_term::Rgb;
 
 use super::colours::Painted;
+use super::kinds;
 use super::{At, Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::editor::gutter;
@@ -71,10 +72,9 @@ impl Search {
             let is_over = matches!(self.far, Far::Failed(_));
             return if is_over { "" } else { "Esc says no" }.to_owned();
         }
-        let is_unasked = self
-            .of
-            .as_ref()
-            .is_none_or(|text| self.source == PickSource::Text && text.trim().is_empty());
+        let is_unasked = self.of.as_ref().is_none_or(|text| {
+            matches!(self.source, PickSource::Text | PickSource::Symbols) && text.trim().is_empty()
+        });
         if is_unasked || matches!(self.far, Far::Failed(_)) {
             return String::new();
         }
@@ -112,6 +112,19 @@ impl Search {
                         Some(machine) => format!("{machine} does not answer yet."),
                         None => "Kea does not answer yet.".to_owned(),
                     },
+                    Slow::No | Slow::Disk
+                        if !matches!(
+                            self.source,
+                            PickSource::Files | PickSource::Text | PickSource::Question(_)
+                        ) =>
+                    {
+                        let who = match self.source {
+                            PickSource::Changed => "Git does",
+                            PickSource::List(_) => "The editor does",
+                            _ => "The language servers do",
+                        };
+                        format!("{who} not answer yet.")
+                    }
                     Slow::No | Slow::Disk => {
                         let of = whose.map_or(String::new(), |machine| format!(" of {machine}"));
                         format!("The disk{of} does not answer yet. The files come when it does.")
@@ -137,6 +150,9 @@ impl Search {
             Far::Done | Far::Cut if is_empty => {
                 let has_text = self.of.as_ref().is_some_and(|text| !text.trim().is_empty());
                 match (self.source, has_text) {
+                    (PickSource::Symbols | PickSource::Outline, true) => "No symbol has this name.",
+                    (PickSource::Symbols, false) => "Type a few letters of the name.",
+                    (PickSource::Outline, false) => "This file has no symbols.",
                     (PickSource::Diagnostics, true) => "No error or warning has these letters.",
                     (PickSource::Diagnostics, false) => {
                         "No errors and no warnings in the open files."
@@ -248,8 +264,9 @@ impl Search {
                             return search.answer(at, is_chosen, s.theme());
                         }
                         let row = search.row(at)?;
-                        let opens = Choice::Edit(search.edit(row, false)?);
-                        Some(line(row, opens, at, is_chosen, width, s.theme()))
+                        let opens = search.edit(row, false).map(Choice::Edit);
+                        let is_here = search.source == PickSource::Outline;
+                        Some(line(row, opens, at, is_chosen, is_here, width, s.theme()))
                     });
                     // It comes in a moment.
                     found.unwrap_or_else(|| el().w_full().h(LINE_HEIGHT))
@@ -313,6 +330,14 @@ impl Search {
             // The chosen line does not cover the one between the list and this.
             .pl(LINE)
             .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
+        if self.picked().is_some_and(|row| self.at_of(row).is_none()) {
+            let why = match self.source {
+                PickSource::Changed => "This file is deleted.",
+                _ => "This line names no file.",
+            };
+            let why = text(why).font(theme.font).color(rgb(theme.quiet));
+            return card.child(el().px(PAD).pt(8.0).child(why));
+        }
         let Some((at, preview)) = &self.preview else {
             return card;
         };
@@ -401,11 +426,23 @@ impl Search {
     }
 }
 
-/// `width`: of the whole row.
-fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, theme: &Theme) -> El {
+/// `is_here`: all rows are of one file. `width`: of the whole row.
+fn line(
+    row: &PickRow,
+    opens: Option<Choice>,
+    at: usize,
+    is_chosen: bool,
+    is_here: bool,
+    width: f32,
+    theme: &Theme,
+) -> El {
     let name = row.detail.as_ref().unwrap_or(&row.text);
-    let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
+    // A line of a list can be only a text.
+    let is_file = row.file.is_some() || row.kind.as_deref() == Some("deleted");
+    let split = name.rsplit_once('/').filter(|_| is_file);
+    let (folder, name) = split.unwrap_or(("", name));
     let place = match row.line {
+        Some(line) if is_here => line.to_string(),
         Some(line) => format!("{name}:{line}"),
         None => folder.to_owned(),
     };
@@ -419,10 +456,18 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
                 .as_ref()
                 .map_or(String::new(), |kind| format!(", {kind}"))
         ))
-        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick(opens.clone(), tx));
-    let shown = match row.kind.as_deref().and_then(|kind| mark(kind, theme)) {
-        Some((mark, color)) => gutter::sign(mark, color),
-        None => icon(File::of(name).icon(), 16.0),
+        .on_press(move |s: &mut Window, tx: &mut Tx| {
+            if let Some(opens) = &opens {
+                s.pick(opens.clone(), tx);
+            }
+        });
+    let mark = row.kind.as_deref().and_then(|kind| mark(kind, theme));
+    // A language server writes the kind of a symbol so.
+    let symbol = (row.kind.as_deref()).filter(|kind| kind.starts_with(char::is_uppercase));
+    let shown = match (mark, symbol) {
+        (Some((mark, color)), _) => gutter::sign(mark, color),
+        (None, Some(kind)) => icon(kinds::sign(kind), 14.0).color(rgb(theme.quiet)),
+        (None, None) => icon(File::of(name).icon(), 16.0),
     };
     let whole = one_of(whole, is_chosen, theme).child(el().size(SIGN, SIGN).center().child(shown));
     let room = width - 2.0 * PAD - SIGN - GAP;
@@ -430,9 +475,15 @@ fn line(row: &PickRow, opens: Choice, at: usize, is_chosen: bool, width: f32, th
     if row.line.is_some() {
         let place = from_end(&place, room * 0.4, theme.font);
         let room = room - GAP - advance(&place, theme.font).ceil();
-        let (says, marks) = around(row, (room / advance("0", theme.mono)) as usize);
+        // A message is a sentence, and all others are code.
+        let font = if mark.is_some() {
+            theme.font
+        } else {
+            theme.mono
+        };
+        let (says, marks) = around(row, (room / advance("0", font)) as usize);
         let marks = spans(&says, &marks, theme.active);
-        let says = rich(says, marks).font(theme.mono).color(rgb(theme.ink));
+        let says = rich(says, marks).font(font).color(rgb(theme.ink));
         return whole
             .child(says.grow(1.0).min_w(0.0).truncate())
             .child(quiet(place));

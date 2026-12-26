@@ -12,8 +12,8 @@ use super::{Listing, changed, harmless};
 use crate::commands;
 use crate::core::Core;
 use crate::editor::{file, makes_no_sense, text};
-use crate::model::{PaneRef, ProjectRef, Refusal};
-use crate::servers;
+use crate::model::{Model, PaneRef, ProjectRef, Refusal};
+use crate::servers::{self, Of};
 
 /// The most rows that somebody is asked for.
 const MOST: u64 = 20_000;
@@ -32,10 +32,21 @@ pub struct Given {
 
 pub enum What {
     Diagnostics,
+    /// By a few letters of their names.
+    Symbols,
+    /// Of this file, in its order.
+    Outline(Text),
     /// By Git.
     Changed,
     /// The quickfix or location list of the editor in a pane.
     List(PaneId),
+}
+
+impl What {
+    /// `project`: its place.
+    pub fn outline(model: &Model, project: usize) -> Result<What, Refusal> {
+        Ok(What::Outline(model.seen_in(project)?.file))
+    }
 }
 
 /// What came.
@@ -60,16 +71,24 @@ impl Given {
         })
     }
 
-    /// Whether another text needs other rows.
-    pub fn asks_each(&self) -> bool {
-        match self.what {
-            What::Diagnostics | What::Changed | What::List(_) => false,
+    /// With the file at its end, for who looks for the errors of one file. Not for a symbol: its own name counts.
+    pub fn matched(&self, row: &PickRow) -> String {
+        match &row.detail {
+            Some(file) if !matches!(self.what, What::Symbols | What::Outline(_)) => {
+                format!("{} {file}", row.text)
+            }
+            _ => row.text.clone(),
         }
     }
 
+    /// Whether another text needs other rows.
+    pub fn asks_each(&self) -> bool {
+        matches!(self.what, What::Symbols)
+    }
+
     /// Asks for the rows, and gives them once or more. The last ones are not [`Listing::Runs`].
-    pub async fn rows(self: Arc<Self>, _text: String, gives: impl Fn(Loaded, Listing) + Send) {
-        let rows = match self.what {
+    pub async fn rows(self: Arc<Self>, text: String, gives: impl Fn(Loaded, Listing) + Send) {
+        let rows = match &self.what {
             What::Diagnostics => match self.diagnostics(true).await {
                 // The servers can still say more.
                 Ok((loaded, Listing::Runs)) => {
@@ -78,8 +97,12 @@ impl Given {
                 }
                 known => known,
             },
+            // Many servers would give all that they have.
+            What::Symbols if text.trim().is_empty() => Ok((Loaded::default(), Listing::Done)),
+            What::Symbols => self.symbols(Of::Project(text)).await,
+            What::Outline(file) => self.symbols(Of::File(file.clone())).await,
             What::Changed => self.changed().await,
-            What::List(pane) => self.list(pane).await,
+            What::List(pane) => self.list(*pane).await,
         };
         match rows {
             Ok((loaded, listing)) => gives(loaded, listing),
@@ -127,6 +150,33 @@ impl Given {
             ..PickRow::default()
         };
         let rows = known.list.into_iter().map(row).collect();
+        Ok((Loaded { rows, says }, listing))
+    }
+
+    async fn symbols(&self, of: Of) -> Result<(Loaded, Listing), Refusal> {
+        let is_outline = matches!(of, Of::File(_));
+        let (found, says) = servers::symbols_for(&self.core, self.worker.clone(), of).await?;
+        let listing = match found.cut {
+            true => Listing::Cut,
+            false => Listing::Done,
+        };
+        let rows = found.list.into_iter().filter_map(|place| {
+            let symbol = place.symbol?;
+            Some(PickRow {
+                text: one_line(&symbol.name),
+                detail: Some(self.name(&place.file)),
+                file: Some(place.file),
+                line: Some(place.start.line),
+                column: Some(place.start.column),
+                kind: symbol.kind,
+                ..PickRow::default()
+            })
+        });
+        let mut rows: Vec<_> = rows.collect();
+        // Some servers sort them by their names.
+        if is_outline {
+            rows.sort_by_key(|row| (row.line, row.column));
+        }
         Ok((Loaded { rows, says }, listing))
     }
 

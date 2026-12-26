@@ -638,7 +638,7 @@ pub fn picked(client: &mut Client) -> Picked {
 }
 
 /// The last rows of a query.
-fn result(client: &mut Client, number: u64) -> Picked {
+pub fn result(client: &mut Client, number: u64) -> Picked {
     let mut last = 0;
     loop {
         let picked = picked(client);

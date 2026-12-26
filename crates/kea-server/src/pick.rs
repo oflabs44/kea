@@ -319,6 +319,8 @@ fn search_rows(
         says: None,
     };
     let mut loaded = Loaded::default();
+    // What is matched of each row.
+    let mut names: Vec<_> = here.iter().map(|row| row.text.clone()).collect();
     // What was asked for. Without it, nobody waits for the answer any more.
     let mut asked: Option<(String, JoinSet<()>)> = None;
     let mut answered = None;
@@ -333,9 +335,11 @@ fn search_rows(
                 task.spawn_on(rows, runtime);
                 asked = Some((query.text.clone(), task));
                 (loaded, last, look) = (Loaded::default(), None, FIRST_LOOK);
+                names.clear();
                 listing = Listing::Runs;
             }
             if let Some(new) = lock(&desk.now).given.take() {
+                names = new.rows.iter().map(|row| given.matched(row)).collect();
                 (loaded, last) = (new, None);
             }
             show.says = loaded.says.clone();
@@ -352,14 +356,19 @@ fn search_rows(
         let same = last.take().filter(|(before, _)| *before == turn);
         let found = match same {
             Some((_, found)) => Some(found),
-            None => names::search(rows, &query.text, None, &stop),
+            None => names::search(&names, &query.text, None, &stop),
         };
         if let Some(found) = found {
             let mut marks = names::Marks::of(&query.text);
             show.rows(turn, state(listing), found.len(), &found, |found| {
-                let row = &rows[found.index as usize];
+                let at = found.index as usize;
+                let row = &rows[at];
+                let mut marks = marks.in_name(&names[at]);
+                // Those in its file are not in its text.
+                let end = row.text.chars().count() as u32;
+                marks.retain(|(_, to)| *to <= end);
                 PickRow {
-                    marks: marks.in_name(&row.text),
+                    marks,
                     value: None,
                     preview: None,
                     ..row.clone()

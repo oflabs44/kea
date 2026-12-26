@@ -508,6 +508,8 @@ mod tests {
             ("f", Action::Find),
             ("e", Action::Files),
             ("t", Action::Text),
+            ("y", Action::Symbols),
+            ("i", Action::Outline),
             ("d", Action::Diagnostics),
             ("g", Action::Changed),
             ("q", Action::List),

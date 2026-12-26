@@ -93,6 +93,10 @@ pub enum PickSource {
     Diagnostics,
     /// The files that differ from the last commit of Git.
     Changed,
+    /// The functions, types, and the like of a project, by its language servers.
+    Symbols,
+    /// Those of the file that the person sees, in its order.
+    Outline,
     /// The quickfix list of the editor in this pane, or its location list when it showed that one last.
     List(PaneId),
     /// From a newer client.

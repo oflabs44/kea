@@ -31,7 +31,7 @@ use crate::commands;
 use crate::core::{Core, Phase, Takes};
 use crate::editor::Editor;
 use crate::engine::Terminal;
-use crate::model::{ProjectRef, Refusal};
+use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
@@ -610,10 +610,16 @@ impl Connection {
         Done {}
     }
 
-    fn given(&self, what: What, project: Option<ProjectId>) -> Result<pick::Source, Refusal> {
+    fn given(
+        &self,
+        project: Option<ProjectId>,
+        what: impl FnOnce(&Model, usize) -> Result<What, Refusal>,
+    ) -> Result<pick::Source, Refusal> {
         let Some(project) = project else {
             return Err(Refusal::new(Reason::InvalidParams, "`project` is missing"));
         };
+        let id = ProjectRef::Id(project);
+        let what = self.core.look(|model| what(model, model.position(&id)?))?;
         let given = Given::new(self.core.clone(), what, project)?;
         Ok(pick::Source::Given(Arc::new(given)))
     }
@@ -632,9 +638,11 @@ impl Connection {
             PickSource::Question(id) => {
                 pick::Source::Question(self.core.look(|model| model.asks(id))?)
             }
-            PickSource::Diagnostics => self.given(What::Diagnostics, project)?,
-            PickSource::Changed => self.given(What::Changed, project)?,
-            PickSource::List(pane) => self.given(What::List(pane), project)?,
+            PickSource::Symbols => self.given(project, |_, _| Ok(What::Symbols))?,
+            PickSource::Outline => self.given(project, What::outline)?,
+            PickSource::Diagnostics => self.given(project, |_, _| Ok(What::Diagnostics))?,
+            PickSource::Changed => self.given(project, |_, _| Ok(What::Changed))?,
+            PickSource::List(pane) => self.given(project, |_, _| Ok(What::List(pane)))?,
             PickSource::Unknown => {
                 let why = "this server has no such source";
                 return Err(Refusal::new(Reason::InvalidParams, why));

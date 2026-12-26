@@ -27,7 +27,9 @@ pub enum Action {
     Files,
     /// Opens the panel with the lines in them that have a text.
     Text,
-    /// The same with the errors and warnings, with the files that Git says changed, and with the list of Neovim.
+    /// The same with the symbols of the project and of the file, with the errors and warnings, with the files that Git says changed, and with the list of Neovim.
+    Symbols,
+    Outline,
     Diagnostics,
     Changed,
     List,
@@ -118,6 +120,12 @@ pub const COMMANDS: &[Command] = &[
     command("panel.open", "Find anything", Action::Find),
     command("pick.files", "Find a file", Action::Files),
     command("pick.text", "Find text in all files", Action::Text),
+    command(
+        "pick.symbols",
+        "Find a symbol in the project",
+        Action::Symbols,
+    ),
+    command("pick.outline", "Symbols of this file", Action::Outline),
     command(
         "pick.diagnostics",
         "Errors and warnings",

@@ -3,6 +3,7 @@
 //! comes. The field is Kea's own, so a letter shows at once, also over a slow line.
 
 mod colours;
+mod kinds;
 mod view;
 
 use std::pin::Pin;
@@ -207,6 +208,8 @@ impl Search {
         let asks = match source {
             PickSource::Text => format!("Find text in the files of {place}"),
             PickSource::Files | PickSource::Unknown => format!("Find a file in {place}"),
+            PickSource::Symbols => format!("Find a function, a type, or the like in {place}"),
+            PickSource::Outline => "Find a symbol of this file".to_owned(),
             PickSource::Diagnostics => format!("Find an error or a warning in {place}"),
             PickSource::Changed => format!("Find a changed file in {place}"),
             PickSource::List(_) => format!("Find in the list of the editor in {place}"),

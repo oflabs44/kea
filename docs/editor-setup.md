@@ -89,7 +89,9 @@ After `Ctrl+W`, also with `Ctrl` held for a letter, and with the arrow keys:
 
 `r`, `R`, `T`, and a number before `_` or `|` only say that Kea does not have them. All other keys are Neovim's.
 
-**What a script or a plugin opens stays inside its pane**, as a window of Neovim that covers it. So does `:copen`, a terminal that a mapping or a plugin opens, and a line with more than one command, such as `:split | terminal`. Only help gets a pane of Kea also then.
+**What a script or a plugin opens stays inside its pane**, as a window of Neovim that covers it. So does a terminal that a mapping or a plugin opens, and a line with more than one command, such as `:split | terminal`. Only help gets a pane of Kea also then.
+
+**A quickfix or location list opens in Kea's picker,** also after `:grep`, `:make`, or `grr`. Enter jumps, and `:cnext` goes on from there. The leader and `q` shows it again. Neovim's own window of the list closes at once, so a plugin that works in that window (nvim-bqf, quicker.nvim) and your mappings for it have no effect in Kea. `:cdo` and `:cfdo` work as before.
 
 **Kea only says why it does nothing** when a number comes before `:close`, `:only`, or `:q`, when `:only` is in a line with another command, and when a macro would change the panes. The macro ends there.
 

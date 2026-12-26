@@ -1302,11 +1302,15 @@ fn agents(agents: Vec<Agent>) -> String {
 /// One line for each: the path of a file, or `path:line:column: text`.
 fn picked(rows: Vec<PickRow>) -> String {
     let line = |row: PickRow| {
-        let file = row.file.map_or(String::new(), folder);
-        match (row.line, row.column) {
-            (Some(line), Some(column)) => {
-                format!("{file}:{line}:{column}: {}\n", clean(&row.text))
+        let text = clean(&row.text);
+        // A deleted file, and a line of a list that names none.
+        let file = row.file.map_or(text.clone(), folder);
+        match (row.line, row.column, row.kind) {
+            (Some(line), Some(column), None) => format!("{file}:{line}:{column}: {text}\n"),
+            (Some(line), Some(column), Some(kind)) => {
+                format!("{file}:{line}:{column}: {}: {text}\n", clean(&kind))
             }
+            (_, _, Some(kind)) => format!("{} {file}\n", clean(&kind)),
             _ => format!("{file}\n"),
         }
     };

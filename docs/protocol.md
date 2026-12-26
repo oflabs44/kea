@@ -927,6 +927,7 @@ The output has the questions that a program asks its terminal, such as the place
 | --- | --- | --- |
 | `stream.screen` | | **An empty picture begins here**, in the place of all before |
 | `editor.copied` | `stream`, `register`, `text` | Neovim copied this |
+| `editor.list` | `stream` | Neovim opened a list: show [a picker](#the-other-sources) with it |
 | `editor.paste_wanted` | `stream`, `paste`, `register` | Neovim waits for the clipboard. Answer with `editor.pasted` and the same `paste`. |
 | `stream.taken`, `stream.input_dropped`, `stream.over` | | As for a terminal. `ended`: Neovim has ended. `no_answer`: Kea lost its connection to a Neovim that can still run, and tries again, so attach again. `no_such_pane`: the pane is gone. |
 
@@ -1030,7 +1031,7 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 
 The search behind one window to pick anything ([decision 11](decisions/11-the-picker.md)). It runs on the machine of the project, and a client gets only the rows that it shows.
 
-1. **`pick.open`** begins one. `source` is `files` (names of files) or `text` (lines in these files), and `project` its ID. Or it is `{"question": 7}`: the rows of [a question](#questions), without a `project`. A client has one picker: another `pick.open` takes its place, also one that is refused. The files are listed anew each time.
+1. **`pick.open`** begins one. `source` is `files` (names of files) or `text` (lines in these files), and `project` its ID. Or it is one of [the other sources](#the-other-sources). Or it is `{"question": 7}`: the rows of [a question](#questions), without a `project`. A client has one picker: another `pick.open` takes its place, also one that is refused. The files are listed anew each time.
 2. **`pick.query`** (no answer) says what the field has, on each letter and each scroll: `number`, `text`, `first` (a row, from 0), and `rows` (how many, at most 200). `number` is another one each time, and goes on over all pickers of the connection. Send the first one, with an empty `text`, right after `pick.open`.
 3. **`pick.rows`** comes from the server, with the fields below. Its rows take the place of all before. While `state` is `runs`, more events can come. **Skip one whose `number` is not the last that you sent.** The server never sends an older one after a newer one, and joins those that the client did not take yet.
 4. **Another `text` stops the search before it.** The same `text` with another `first` or `rows` only moves in what was found.
@@ -1042,6 +1043,7 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 | `state` | `runs`; `done`: this is all; `cut`: it stopped at a limit, so there can be more; `failed`: it broke, and only another `pick.open` helps |
 | `total` | How many there are, also those that are not in `rows` |
 | `rows` | From `first` on. Fewer than wanted at the end, or when they have more than about 64 KiB |
+| `says` | A sentence for the person: what is not known, such as that no language server runs for a file. Left out when there is nothing to say |
 | `missing` | Folders of the project that are not there, or that nobody may read. Left out when there is none. The others are searched |
 
 | Field of a row | What |
@@ -1050,6 +1052,7 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 | `marks` | The letters that matched, as pairs: from the first one to before the second, in characters of `text`, from 0 |
 | `detail` | Of a line: the name of its file |
 | `file` | The whole path, exact, to open it |
+| `kind` | Of a diagnostic: `error`, `warning`, `info`, or `hint`. Of a changed file: `new`, `changed`, `deleted`, or `conflict`. Of a symbol: its kind by the names of the protocol of language servers, such as `Function` |
 | `line`, `column` | Of a line: where the first match is, from 1, the column in characters |
 
 - **Files:** words with a space between them must all match, each with one typing error for every four letters. Large and small letters are the same, until the word has a large one. `'word` is exact, `^` and `$` are the start and the end, and `!word` leaves out. The best match is first. Between two that are as good, a file that an editor pane has comes first (the last one that somebody typed in before the others), and then the shorter name. With an empty `text`, that is the whole order.
@@ -1058,6 +1061,23 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 - **Limits:** 10 seconds for the list and for each search, 500,000 files, about 5,000 lines (the first ones, not the fastest), 256 bytes of `text` (the rest is cut off), and 32 pickers in one server, also those of commands: one more is refused with `no_room`. A project without a folder is refused with `folder`.
 
 **`pick.files` and `pick.text`** are the same search as one command, with the same rows in the same order. They wait until it is done. They take one of `project`, `folder`, and `pane`; the command line gives its own pane when none is there. When no folder is there, they are refused with `folder`.
+
+#### The other sources
+
+They have all their rows at once, and the letters are matched as for a file. Neovim's rows come from the editors of that project, and Kea starts none.
+
+| `source` | Rows |
+| --- | --- |
+| `diagnostics` | The errors and warnings, the worst first. What is known comes at once, and the state stays `runs` until no server can say more, at most 10 seconds |
+| `changed` | The files that differ from the last commit of Git, by their names. A `deleted` one has no `file` |
+| `symbols` | Names in the whole project by the language servers. Each other `text` asks them again, and takes the question before it back. Without a `text`, there are none |
+| `outline` | The symbols of the file that the person sees, in its order |
+| `{"list": 5}` | The quickfix list of the editor in pane 5, or its location list when that was opened last. Each row has its number as `row`, and the one where Neovim is has `recommended`. `pane.edit` with this `row` moves Neovim's place in the list too, so `:cnext` goes on from there |
+
+- **`editor.list`** (an event with `stream`) comes when Neovim opens such a list, by `:copen`, `:grep`, a plugin, or `grr`. The window of the list closes at once, and the client opens a picker with `{"list": …}`. One result of a language server opens at once, without a picker.
+- **The commands are `pick.diagnostics`, `pick.changed`, `pick.symbols`, `pick.outline`, and `pick.list`,** with `says` in the result, and as a notice. They wait until the rows are all there.
+- **Limits:** 20,000 rows of a list, 5,000 diagnostics and symbols, 300 characters of a text, and 10 seconds for the servers and for Git.
+- **Git starts no program that the repository names:** no hook, no file system monitor, no filter, and it fetches nothing. So a file of Git LFS can show as changed when only its time is new.
 
 **`pick.preview`** gives a `file` around a `line`, for the place beside the list: `is` (`lines` or `binary`), `first` (the number of the first line), and `rows`, at most 80 lines of 240 characters. It opens nothing in an editor. When the disk does not answer for 2 seconds, it is refused with `no_answer`.
 
