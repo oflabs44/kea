@@ -2024,6 +2024,10 @@ impl Editor {
 }
 
 impl Shows {
+    pub fn pane(&self) -> PaneId {
+        self.pane
+    }
+
     pub fn give_picture(&self, stream: &Arc<Stream>) {
         self.nvim.give_picture(stream, &self.said.borrow());
     }

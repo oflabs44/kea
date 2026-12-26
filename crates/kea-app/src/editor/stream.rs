@@ -209,6 +209,11 @@ impl Half for Reader {
             self.trouble(says);
             wake();
         }
+        // The rest of a paste that was too long to go at once.
+        if matches!(stop, Stop::Restarts) && holds.load(Ordering::Relaxed) {
+            self.trouble(INPUT_DROPPED);
+            wake();
+        }
         Ok(stop)
     }
 

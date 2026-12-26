@@ -5,13 +5,15 @@ use std::thread::{scope, sleep, spawn};
 use std::time::Duration;
 
 use kea_client::Reason;
-use kea_protocol::state::{Content, Life};
+use kea_nvim::input::Input;
+use kea_protocol::client::{Ask, Event, FromServer, PaneName, StreamId, encode_input};
+use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::json;
 
 use crate::client::eventually;
 use crate::editor::{Editors, neovims, rows, setup_folder};
-use crate::pictures::Window;
+use crate::pictures::{Window, room};
 use crate::screens::signal;
 use crate::streams::{block_on, open};
 
@@ -369,5 +371,31 @@ fn a_neovim_that_outlives_its_worker_gets_no_second_one_beside_it() {
         assert!(!restarts.wait().unwrap().success());
         let (_, _, why) = editors.home.fails(&["editor", "show", &pane]);
         assert!(why.contains("The Neovim still runs"), "{why}");
+    });
+}
+
+#[test]
+fn what_one_types_before_the_news_of_a_restart_comes_reaches_the_next_neovim() {
+    on_each(|editors| {
+        let pane = editors.edit("shop/b.txt", &[]);
+        let id = PaneId(pane.parse().unwrap());
+        let mut client = editors.home.client();
+        let attach = |stream| Ask::AttachEditor {
+            stream: StreamId(stream),
+            pane: PaneName::Id(id),
+            room: Some(room((80, 24), (80, 24))),
+            draws: Vec::new(),
+        };
+        client.ask(&attach(1)).unwrap();
+        scope(|all| {
+            all.spawn(|| editors.home.call(&["editor", "restart"]));
+            while !matches!(client.next(), Some(FromServer::Event(Event::Over { .. }))) {}
+            // Its line is slow: this was on its way.
+            let typed = Input::Keys(["i", "l", "a", "t", "e"].map(str::to_owned).to_vec());
+            client.send(&encode_input(StreamId(1), &typed.encode()).unwrap());
+        });
+        eventually("the next one has the letters", || {
+            rows(&editors.capture(&pane))[0].contains("late")
+        });
     });
 }

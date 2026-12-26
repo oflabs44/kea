@@ -196,6 +196,8 @@ struct Inner {
     beside: VecDeque<Event>,
     /// Not before this moment comes the next picture.
     rests: Instant,
+    /// Why the stream is over, once the client is told.
+    over: Option<Reason>,
 }
 
 impl Inner {
@@ -227,8 +229,8 @@ pub enum Next {
     Picture(Place),
     /// There is nothing until something wakes the connection, or until this moment.
     Nothing(Option<Instant>),
-    /// Nothing comes any more.
-    Over,
+    /// Nothing comes any more, for this reason.
+    Over(Option<Reason>),
 }
 
 impl Stream {
@@ -246,6 +248,7 @@ impl Stream {
             dropped: Vec::new(),
             beside: VecDeque::new(),
             rests: Instant::now(),
+            over: None,
         };
         Stream {
             id,
@@ -286,7 +289,7 @@ impl Stream {
         }
         let on_way = inner.sent - inner.taken;
         let kept = match &mut inner.view {
-            View::Over => return Next::Over,
+            View::Over => return Next::Over(inner.over),
             View::Waits { .. } => return Next::Nothing(None),
             View::Behind { rest, seen, ended } if rest.items.is_empty() => {
                 if on_way > TELL_AFTER {
@@ -305,9 +308,10 @@ impl Stream {
             }
             View::Ends(kept, _) if kept.items.is_empty() => {
                 let View::Ends(_, refusal) = std::mem::replace(&mut inner.view, View::Over) else {
-                    return Next::Over;
+                    return Next::Over(None);
                 };
                 let Refusal { reason, why, .. } = refusal;
+                inner.over = Some(reason);
                 return Next::Frame(
                     Event::Over {
                         stream,
