@@ -48,6 +48,7 @@ pub fn text_of(line: &CommandLine, cols: usize, most: usize, shows: &Shows) -> (
         cell: shows.cell,
         behind: theme.floats,
         block: theme.block,
+        on_named: None,
     };
     let (w, h) = look.cell;
     let is_lit = shows.is_lit || !shows.has_keys;

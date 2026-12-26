@@ -3541,6 +3541,8 @@ pub mod tests {
     #[test]
     fn the_window_has_the_theme_that_one_looks_at_in_the_panel_and_then_its_own_again() {
         let mut fake = Fake::new(1, pane(1));
+        // It fails when a part that is kept, such as the sidebar, is not what it would be now.
+        fake.window.verify_memos(rune::memo::MemoVerifyMode::STRICT);
         let own = Colours::of_kea();
         let shows = |fake: &mut Fake| {
             fake.frame();
