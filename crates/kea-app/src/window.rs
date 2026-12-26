@@ -4044,6 +4044,7 @@ pub mod tests {
     /// Without a screen and without a server. The panes have 1000 by 660 points.
     struct Fake {
         window: rune::Runtime<Window>,
+        woke: std::sync::mpsc::Receiver<()>,
         server: watch::Sender<Server>,
         wants: mpsc::UnboundedReceiver<Want>,
         /// The same for the second machine.
@@ -4093,6 +4094,7 @@ pub mod tests {
         fn with(count: usize) -> Fake {
             let (link, server, wants) = Link::fake();
             let (second, other, other_wants) = Link::fake();
+            let (wake, woke) = std::sync::mpsc::channel();
             let machines = [("mac", link), ("pc", second)];
             let machines = machines.map(|(name, link)| Machine::new(name.to_owned(), link));
             let machines = machines.into_iter().take(count).collect();
@@ -4107,7 +4109,9 @@ pub mod tests {
                 Changes {
                     // Nobody has files for it.
                     profile: Profile::choose(Some("no-such-window".into())).unwrap(),
-                    wake: Arc::new(|| {}),
+                    wake: Arc::new(move || {
+                        let _ = wake.send(());
+                    }),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
                     look: watch::channel(look(&Colours::of_kea())).0,
@@ -4119,6 +4123,7 @@ pub mod tests {
             );
             let env = rune::Env::new(true, 1.0);
             Fake {
+                woke,
                 window: rune::Runtime::new(
                     window,
                     view,
@@ -4230,8 +4235,26 @@ pub mod tests {
             let now = self.now;
             self.window.update(|s, tx| {
                 poll(s, now, tx);
+                // This window has no event loop. Carry replies from a view to the same frame.
+                while s.views.iter().any(crate::view::View::busy) {
+                    self.woke
+                        .recv_timeout(std::time::Duration::from_secs(12))
+                        .expect("view answer");
+                    s.take_views(tx);
+                }
             });
             self.window.frame(1.0 / 60.0);
+            // Rune dispatches some keys only when it draws the frame.
+            if self.window.state.views.iter().any(crate::view::View::busy) {
+                self.window.update(|s, tx| {
+                    while s.views.iter().any(crate::view::View::busy) {
+                        self.woke
+                            .recv_timeout(std::time::Duration::from_secs(12))
+                            .expect("view answer");
+                        s.take_views(tx);
+                    }
+                });
+            }
             self.now += 1.0 / 60.0;
         }
 
@@ -4711,6 +4734,53 @@ export const render = (state) => <>
         fake.called();
         fake.waits_for(2.0);
         assert!(fake.called().is_empty());
+    }
+
+    #[test]
+    fn a_stuck_view_keeps_its_picture_until_new_state() {
+        let code = r#"import { Button } from "@kea/view";
+export const render = (state) => <Button onPress={() => /^(a+)+$/.test("a".repeat(40) + "b")}>{state}</Button>;"#;
+        let mut stuck = shows_view(code, "1");
+        let press = |fake: &mut Fake| {
+            fake.window.update(|s, tx| {
+                let pane = s.views[0].id;
+                s.view_event(pane, 0, Value::Null, true, tx);
+            });
+        };
+        press(&mut stuck);
+        // No frame has taken the answer yet. A view beside it starts and draws all the same.
+        let mut other = shows_view(code, "2");
+        assert_eq!(told_words(&mut other).unwrap()["words"], "[2]");
+        stuck.frame();
+        let why = told_words(&mut stuck).unwrap()["wrong"].to_string();
+        assert!(why.contains("did not answer in"), "{why}");
+        let all = stuck.window.elements();
+        assert!(all.iter().any(|one| one.text.as_deref() == Some("1")));
+        // Nothing starts it again for the same state.
+        press(&mut stuck);
+        assert!(!stuck.window.state.views[0].busy());
+        gives_view(&mut stuck, 7, 1, None, "3");
+        let says = told_words(&mut stuck).unwrap()["words"].to_string();
+        assert!(says.starts_with("\"[3]"), "{says}");
+    }
+
+    #[test]
+    fn a_view_that_hangs_at_each_draw_stops_starting() {
+        let code = r#"export const render = (state) => {
+  if (state > 1) /^(a+)+$/.test("a".repeat(40) + "b");
+  return <text>{state}</text>;
+};"#;
+        let mut fake = shows_view(code, "1");
+        for kept in 1..=3 {
+            gives_view(&mut fake, 7, kept, None, "2");
+        }
+        // The fourth state starts nothing, also one that would draw.
+        gives_view(&mut fake, 7, 4, None, "0");
+        assert!(!fake.window.state.views[0].busy());
+        let notice = fake.window.state.views[0].notice().unwrap();
+        assert!(notice.contains("did not answer in"), "{notice}");
+        gives_view(&mut fake, 8, 0, Some(code), "0");
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "0");
     }
 
     /// A pane with this view, which drew this state.

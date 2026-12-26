@@ -68,6 +68,7 @@ The window writes that file when it is not there. A change works when you save i
 fn main() -> ExitCode {
     // For the server: `kea plugin load` runs the check, and `kea pane capture` both.
     let says = match std::env::args_os().nth(1) {
+        Some(arg) if arg == "--run-view" => return view::run(),
         Some(arg) if arg == "--check-view" => {
             // With less room than the window has, so that what is too deep ends here and not there.
             let checks = std::thread::Builder::new().stack_size(4 << 20);
