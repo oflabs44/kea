@@ -385,7 +385,11 @@ impl Search {
             }
         };
         let font = theme.mono;
-        let fits = ((height - tall) / font.line_height).floor().max(1.0) as usize;
+        let fits = match at {
+            At::File { .. } => ((height - tall) / font.line_height).floor().max(1.0) as usize,
+            // All of it, and it scrolls: it can be a message that goes out.
+            At::Row(..) => rows.len(),
+        };
         let chosen = at
             .line()
             .and_then(|line| usize::try_from(line.checked_sub(first)?).ok());
@@ -439,7 +443,11 @@ impl Search {
                 false => whole,
             }
         });
-        card.child(head).children(lines)
+        let lines = col().w_full().children(lines);
+        card.child(head).child(match at {
+            At::File { .. } => lines,
+            At::Row(..) => (lines.key("preview").h(height - tall)).scroll(ScrollSpec::default()),
+        })
     }
 }
 
