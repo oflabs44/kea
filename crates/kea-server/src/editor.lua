@@ -3113,7 +3113,8 @@ local function choose_row()
   end
   local function tell_about(found)
     local parts = {}
-    if (found.detail or '') ~= '' then
+    -- A keyword is only its own name there.
+    if (found.detail or '') ~= '' and found.detail ~= found.label then
       parts[1] = said(('```%s\n%s\n```'):format(vim.bo.filetype, found.detail), false)
     end
     local text = found.documentation or ''

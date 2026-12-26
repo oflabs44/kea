@@ -698,10 +698,11 @@ fn indent(says: &Text) -> f32 {
     (says.depth + usize::from(says.sign.is_some())) as f32 * INDENT
 }
 
-/// The items of a list, and rows with the same tag, such as `@param`.
+/// The items of a list, and rows with the same tag, such as `@param`, when each is one line.
 fn is_near(before: &Text, says: &Text) -> bool {
     let is_item = says.sign.is_some() && (before.sign.is_some() || before.depth > 0);
-    is_item || tag(says).is_some_and(|own| tag(before) == Some(own))
+    let is_short = !before.text.contains('\n');
+    is_item || is_short && tag(says).is_some_and(|own| tag(before) == Some(own))
 }
 
 /// The tag that it begins with, as TypeScript writes them: `*@param*`.

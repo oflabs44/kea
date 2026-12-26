@@ -23,6 +23,7 @@ local function rows()
   local all = {
     { label = 'count', kind = 3, sortText = '1', labelDetails = { description = 'shop' } },
     { label = 'cost', kind = 5, sortText = '1', tags = { 1 } },
+    { label = 'crayon', kind = 6, sortText = '0' },
     { label = 'code', kind = 15, sortText = '2', insertTextFormat = 2, insertText = 'code(${1:a})' },
   }
   for nth = 1, Many do
@@ -112,11 +113,14 @@ fn it_comes_with_a_letter_or_a_sign_that_means_something_and_never_else() {
             window.press(&["escape", "S"]).await;
         }
         types(window, "f.").await;
-        let first = menu(window, "after a dot", |menu| menu.all == 3).await;
+        let first = menu(window, "after a dot", |menu| menu.all == 4).await;
         assert_eq!((first.chosen, &first.typed[..]), (None, ""));
         types(window, "co").await;
         let more = menu(window, "two letters", |menu| menu.typed == "co").await;
         assert_eq!((more.row, more.col), (first.row, first.col));
+        // `crayon` was the first one of the server, and the others fit better now.
+        let rows: Vec<_> = more.rows.iter().map(|row| &row.text[..]).collect();
+        assert_eq!(rows, ["count", "code", "cost", "crayon"]);
         window.press(&["ctrl+n"]).await;
         let chosen = menu(window, "the first one", |menu| menu.chosen == Some(0)).await;
         assert_eq!(chosen.typed, "co");
@@ -133,37 +137,38 @@ fn it_comes_with_a_letter_or_a_sign_that_means_something_and_never_else() {
 fn a_window_gets_each_row_and_later_what_is_known_about_the_chosen_one() {
     typing("", async |editors, pane, window| {
         types(window, "c").await;
-        let first = menu(window, "the rows", |menu| menu.all == 3).await;
+        let first = menu(window, "the rows", |menu| menu.all == 4).await;
         let rows = first.rows.iter();
         let rows: Vec<_> = rows
             .map(|row| (&row.text[..], &row.kind[..], &row.from[..], row.is_old))
             .collect();
         let wanted = [
-            ("cost", "Field", "", true),
-            ("code", "Snippet", "", false),
+            ("crayon", "Variable", "", false),
             ("count", "Function", "shop", false),
+            ("code", "Snippet", "", false),
+            ("cost", "Field", "", true),
         ];
         assert_eq!(rows, wanted);
         let seen = editors.home.call(&["capture", pane, "--layers"]);
         let layers = seen["layers"]["layers"].as_array().unwrap();
         let layer = layers.iter().find(|layer| layer["kind"] == "menu").unwrap();
-        assert_eq!(layer["screen"][2], "count Function shop");
-        window.press(&["ctrl+n", "ctrl+n", "ctrl+n"]).await;
+        assert_eq!(layer["screen"][1], "count Function shop");
+        window.press(&["ctrl+n", "ctrl+n"]).await;
         let known = |menu: &Menu| {
             let says = menu.about.iter().map(Part::plain).collect::<String>();
             says.contains("function count()") && says.contains("About count")
         };
         let second = menu(window, "the text", known).await;
-        assert_eq!((second.chosen, &second.typed[..]), (Some(2), "c"));
-        // The second one is taken by a click, and one that is not there any more by none.
+        assert_eq!((second.chosen, &second.typed[..]), (Some(1), "c"));
+        // The third one is taken by a click, and one that is not there any more by none.
         let choose = |nth, text: &str| Typed::Choose {
             nth,
             text: text.to_owned(),
         };
-        window.input.send_whole(choose(1, "gone").encode()).await;
+        window.input.send_whole(choose(2, "gone").encode()).await;
         window.settle().await;
         assert!(window.screen().menu().is_some());
-        window.input.send_whole(choose(1, "code").encode()).await;
+        window.input.send_whole(choose(2, "code").encode()).await;
         sees(window, "the snippet", |s| line(s).ends_with("code(a)")).await;
         assert_eq!(window.screen().menu(), None);
     });
@@ -173,11 +178,11 @@ fn a_window_gets_each_row_and_later_what_is_known_about_the_chosen_one() {
 fn of_ten_thousand_rows_a_window_gets_those_around_the_chosen_one() {
     typing("Many = 10000", async |_, _, window| {
         types(window, "c").await;
-        let first = menu(window, "the rows", |menu| menu.all == 10003).await;
+        let first = menu(window, "the rows", |menu| menu.all == 10004).await;
         assert_eq!((first.before, first.rows.len()), (0, 50));
         window.press(&["ctrl+p"]).await;
-        let last = menu(window, "the last one", |menu| menu.chosen == Some(10002)).await;
-        assert_eq!((last.before, last.rows.len()), (9953, 50));
+        let last = menu(window, "the last one", |menu| menu.chosen == Some(10003)).await;
+        assert_eq!((last.before, last.rows.len()), (9954, 50));
     });
 }
 
