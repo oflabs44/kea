@@ -9,6 +9,14 @@
 -- For example:
 -- vim.o.relativenumber = true
 --
+-- Kea wraps long lines. To cut them, with a mark at the edge. `list` also shows what `listchars` names, such as tabs:
+-- vim.o.wrap = false
+-- vim.o.list = true
+-- vim.opt.listchars = { tab = '  ', extends = '…', precedes = '…' }
+--
+-- Types and names of arguments in the code, from the language server (`kea editor hints` switches them):
+-- vim.lsp.inlay_hint.enable()
+--
 -- A mapping can call a command of Kea too: docs/editor-setup.md has the lines for it.
 --
 -- Language servers run in the folders of a project, and can run code of the project. To turn all off:

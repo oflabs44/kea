@@ -242,7 +242,7 @@ fn a_fix_never_goes_into_a_text_that_changed_since() {
             .await;
             let rows = window.text();
             assert!(
-                rows[1].ends_with("2 xyz") && rows[2].ends_with("3 bad word"),
+                rows[1].ends_with("2 xyz") && rows[2].contains("3 bad word"),
                 "{rows:?}"
             );
         });
@@ -453,6 +453,49 @@ fn the_worst_one_of_a_line_has_the_sign_and_the_setup_of_the_person_wins() {
             });
         });
     }
+}
+
+/// The words behind the code, as they come to the app.
+#[test]
+fn a_line_says_its_worst_fault_and_keeps_it_while_somebody_types() {
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, "");
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window.command(THREE).await;
+            window.settle().await;
+            let ends = |window: &Window| window.text()[1].trim_end().ends_with("word   +1 bad");
+            assert!(ends(&window), "{:?}", window.text());
+            // A server that takes all back for a moment.
+            let none = "lua vim.defer_fn(function() \
+                vim.diagnostic.set(vim.api.nvim_create_namespace('three'), 0, {}) \
+                vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'sent' }) end, 500)";
+            window.command(none).await;
+            window.press(&["g", "g", "i", "x"]).await;
+            let sent = |screen: &Screen| {
+                let grid = screen.pane().grid.and_then(|id| screen.grid(id));
+                grid.is_some_and(|grid| grid.text().iter().any(|row| row.contains("sent")))
+            };
+            sees(&mut window, "the server sent it", sent).await;
+            assert_eq!(window.screen().mode(), "insert");
+            window.settle().await;
+            assert!(ends(&window), "{:?}", window.text());
+            window.press(&["esc"]).await;
+            let is_gone = |screen: &Screen| {
+                let grid = screen.pane().grid.and_then(|id| screen.grid(id));
+                grid.is_some_and(|grid| !grid.text()[1].contains("+1"))
+            };
+            sees(&mut window, "no fault", is_gone).await;
+        });
+        let hints = |more: &[&str]| {
+            let call = [&["editor", "hints", &pane], more].concat();
+            editors.home.call(&call)["hints"].clone()
+        };
+        assert_eq!(hints(&[]), true);
+        assert_eq!(hints(&["--to", "on"]), true);
+        assert_eq!(hints(&[]), false);
+    });
 }
 
 #[test]

@@ -59,6 +59,8 @@ pub enum Action {
     SettingsFile,
     /// Shows a Markdown file as a page, or its source.
     Page,
+    /// Shows what the language servers say in the middle of the code, or takes it away.
+    Hints,
     /// Opens the keys file.
     Keys,
 }
@@ -111,6 +113,11 @@ pub const COMMANDS: &[Command] = &[
         "editor.page",
         "Read as a page, or see the source",
         Action::Page,
+    ),
+    command(
+        "editor.hints",
+        "Hints in the code: show or hide",
+        Action::Hints,
     ),
     command(
         "pane.split direction=right",

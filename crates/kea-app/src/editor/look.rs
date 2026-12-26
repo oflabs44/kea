@@ -98,6 +98,18 @@ pub enum Mark {
     Good,
 }
 
+impl Mark {
+    pub fn color(self, theme: &Theme) -> Rgb {
+        match self {
+            Mark::Error => theme.failed,
+            Mark::Warning => theme.terminal[YELLOW],
+            Mark::Information => theme.terminal[BLUE],
+            Mark::Hint => theme.quiet,
+            Mark::Good => theme.done,
+        }
+    }
+}
+
 /// How the cells of a highlight look. What is not set comes from what is below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Look {
@@ -338,6 +350,11 @@ fn part(name: &str) -> Option<Part> {
         "FoldColumn" | "CursorLineFold" => Part::Fold,
         "NonText" => Part::Mark,
         "Folded" => Part::Folded,
+        "LspInlayHint" => Part::Hint,
+        "DiagnosticVirtualTextError" => Part::Words(Mark::Error),
+        "DiagnosticVirtualTextWarn" => Part::Words(Mark::Warning),
+        "DiagnosticVirtualTextInfo" => Part::Words(Mark::Information),
+        "DiagnosticVirtualTextHint" => Part::Words(Mark::Hint),
         "KeaComment" | "KeaCommentFirst" | "KeaCommentGone" | "KeaCommentGoneFirst" => {
             Part::Comment {
                 begins: name.ends_with("First"),
@@ -426,13 +443,7 @@ impl Role {
             Role::Hint => text(theme.quiet),
             Role::Good => text(theme.done),
             Role::Under(mark) => Look {
-                line_color: Some(match mark {
-                    Mark::Error => theme.failed,
-                    Mark::Warning => yellow,
-                    Mark::Information => blue,
-                    Mark::Hint => theme.quiet,
-                    Mark::Good => theme.done,
-                }),
+                line_color: Some(mark.color(theme)),
                 ..Look::default()
             },
             Role::Added => text(theme.done),

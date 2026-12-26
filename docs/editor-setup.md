@@ -35,7 +35,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 
 They run before your file, so your file wins. They are in `crates/kea-server/src/setup.lua`.
 
-- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`, and `breakat` with a space, a tab, `,`, and `;`, so that a long line does not break inside `->`. A page of the help has no line numbers, no signs, and no band on the line of the cursor; a `FileType help` command of yours wins.
+- **Seeing:** `number`, `cursorline`, `signcolumn=yes`, `scrolloff=8`, `linebreak`, `breakindent`, and `breakat` with a space, a tab, `,`, and `;`, so that a long line does not break inside `->`. Each further row of a long line begins with a faint hook (`showbreak`, and `breakindentopt=sbr`), which is never part of what you copy. The starting file has the lines to cut long lines instead. A page of the help has no line numbers, no signs, and no band on the line of the cursor; a `FileType help` command of yours wins.
 - **Scrolling is Kea's:** the text follows the hand by single rows, also inside a wrapped line. So Kea keeps `mousescroll=ver:1,hor:1` and `smoothscroll`, and your file cannot change these two.
 - **Writing:** `expandtab`, `shiftwidth=2`, `tabstop=2`, `undofile`. The indent of 2 is only a fallback: an `.editorconfig` of the project wins, and then the rule that Neovim has for the file type (Rust: 4 spaces, Go and Makefiles: tabs). Neovim has no such rule for PHP.
 - **Searching:** `ignorecase`, `smartcase`.
@@ -56,6 +56,10 @@ They run before your file, so your file wins. They are in `crates/kea-server/src
 - **Swap files:** the folder of the terminal's Neovim is the second one in `directory`. So Kea says when a file has text there that was not saved, and `:recover` finds it. When Neovim cannot write into Kea's own folder, it makes its swap files in that second one, which is better than none.
 
 Some things Kea sets after your file, because it draws them itself: `showmode` is off and `shortmess` has `q` (the footer has the mode, the register that keys are recorded into, the number of a match, and the keys of a half-typed command), `winbar` stays empty (the pane has a title), `foldtext` stays empty (a closed fold is its first line, and a chip says how many lines it has), and `fillchars` has a space for `fold` and `diff` (the lines that a diff leaves free are a tinted band). What Neovim says is a note in a corner of the pane, and "Press ENTER" never comes. Several lines are a list that `q` or Esc closes. The signs of diagnostics and Git, and the marks of folds, are Kea's shapes, also when your setup gives them another text.
+
+**What is wrong stands behind the code,** on each line with an error or a warning: the first line of the worst message, and `+1` when there is more. `K` or a resting mouse shows all of it. The words stay away from the line that you type in until you leave Insert mode, and when less than 12 letters fit. While you type, the marks of the other lines stay as they were. With two language servers and little room, the words can be those of the lesser fault. `vim.diagnostic.config({ virtual_text = false })` in your `init.lua` turns them off.
+
+**Hints in the code** (inlay hints: types, names of arguments) are off at the start, because they push the code to the side. "Hints in the code" in the command panel or `kea editor hints` switches them for all editors of the same Neovim. `vim.lsp.inlay_hint.enable()` in your `init.lua` has them on from the start.
 
 Diagnostics and colours are as Neovim has them, but the worst diagnostic of a line has the sign (`severity_sort`), and many at the same place share one line under it. Neovim 0.12 has no colours for Svelte.
 
