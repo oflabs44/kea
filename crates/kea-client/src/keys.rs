@@ -24,6 +24,8 @@ pub struct NewPane {
     pub name: Placed<String>,
     /// The program and its arguments. `None`: the shell of the person.
     pub command: Option<Placed<Vec<String>>>,
+    /// A command of the window in the place of a program.
+    pub action: Option<Placed<String>>,
 }
 
 pub struct Placed<T> {
@@ -60,6 +62,7 @@ struct Entry {
     key: Spanned<String>,
     name: Spanned<String>,
     command: Option<Spanned<Vec<String>>>,
+    action: Option<Spanned<String>>,
 }
 
 impl KeysFile {
@@ -98,6 +101,7 @@ impl KeysFile {
             key: placed(entry.key, line),
             name: placed(entry.name, line),
             command: entry.command.map(|command| placed(command, line)),
+            action: entry.action.map(|action| placed(action, line)),
         });
         Ok(KeysFile {
             leader: raw.leader.map(|key| placed(key, line)),

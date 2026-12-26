@@ -13,6 +13,7 @@ use tokio::time::{Instant, interval, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::label::Label;
 use crate::{Checked, Kea, Shared, words};
 
 pub type Socket = WebSocketStream<TcpStream>;
@@ -37,23 +38,36 @@ const WRONG_PARAMS: i64 = -32602;
 
 /// Keeps the notice of what the person sees in the project of this pane. A Claude Code that Kea finds in no pane
 /// hears of no editor, because nobody knows which project it is for.
-async fn follow<K: Kea>(kea: Arc<K>, pane: Option<PaneId>, tell: watch::Sender<Option<Arc<str>>>) {
-    let mut changes = kea.changes();
+async fn follow<K: Kea>(
+    shared: Arc<Shared<K>>,
+    pane: Option<PaneId>,
+    tell: watch::Sender<Option<Arc<str>>>,
+) {
+    let (kea, panes) = (&shared.kea, &shared.panes);
+    let _inside = pane.map(|pane| panes.connected(pane));
+    let (mut changes, mut others) = (kea.changes(), panes.changes());
     let mut last = None;
     loop {
         changes.borrow_and_update();
+        others.borrow_and_update();
         let seen = pane.and_then(|pane| kea.seen_from(pane));
-        if last.as_ref() != Some(&seen) {
-            let view = match &seen {
+        let label = pane.map_or(Label::Claude, |pane| panes.label(pane));
+        let now = Some((seen, label));
+        if last != now {
+            let seen = now.as_ref().and_then(|(seen, _)| seen.as_ref());
+            let view = match seen {
                 Some(seen) if seen.selection.is_some() => kea.clone().show(seen.pane).await,
                 _ => None,
             };
-            let notice = words::notice("selection_changed", words::shown(seen.as_ref(), view));
+            let notice = words::notice("selection_changed", words::shown(seen, view, label));
             tell.send_replace(Some(notice.to_string().into()));
-            last = Some(seen);
+            last = now;
         }
-        if changes.changed().await.is_err() {
-            return;
+        tokio::select! {
+            changed = changes.changed() => if changed.is_err() {
+                return;
+            },
+            _ = others.changed() => {}
         }
     }
 }
@@ -81,7 +95,7 @@ pub async fn talk<K: Kea>(mut socket: Socket, shared: Arc<Shared<K>>) {
                         pane = shared.kea.pane_of(process);
                         // The one of an earlier hello ends.
                         following.shutdown().await;
-                        following.spawn(follow(shared.kea.clone(), pane, tell.clone()));
+                        following.spawn(follow(shared.clone(), pane, tell.clone()));
                         continue;
                     }
                     Heard::Nothing => continue,

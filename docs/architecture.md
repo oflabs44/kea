@@ -28,7 +28,7 @@ Pull requests, diffs, task lists, inboxes, and orchestration are plugins, or the
 | **Machine** | A computer that runs a Kea server. |
 | **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. |
 | **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
-| **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. |
+| **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. It can have a name, which no other pane of its project has. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
 | **Command** | A named action with typed arguments. Every action is one. |
 | **Client** | Something connected to a server: the Kea app, the `kea` command line, another server. |
@@ -116,7 +116,7 @@ One Cargo workspace, in Rust.
 | `kea-term` | Terminal state on libghostty-vt, status and resume reports | nothing in Kea |
 | `kea-worker` | The worker | protocol |
 | `kea-nvim` | Neovim for both sides: the server attaches and keeps the grids, the app draws from them | protocol |
-| `kea-claude` | The way in for Claude Code: its port, its lock file, its words | protocol |
+| `kea-claude` | The way in for Claude Code: its port, its lock file, its words, who shows the file | protocol |
 | `kea-server` | The server and the command registry | protocol, term, nvim, claude |
 | `kea-client` | Connects, reconnects, keeps a copy of the state | protocol |
 | `kea` | The binary: command line, `serve`, `worker` | server, worker, client |
@@ -209,6 +209,7 @@ profile = "dev"
 | `kea split --app empty`, `kea pane start 5 -- claude` | An empty pane, and later a program in it |
 | `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit`. With `--reuse`, in the editor of the tab |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
+| `kea pane rename 3 server`, `kea capture server` | Gives pane 3 a name. Each command that takes a pane takes its name too. `--name` names a new one (`--pane-name` for `kea tab new`, whose `--name` is that of the tab) |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
@@ -229,13 +230,15 @@ profile = "dev"
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
-| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it |
+| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
+
+**A pane by its name** is first the one in the project of the caller, and else the only one that has the name. When several have it, the command is refused and says which. Capital letters do not count.
 
 **With `--on`, a pane and a path are of the other machine.** So a pane must be given, also in a pane of Kea, and a path must be a whole one. `--env NAME` still takes the value from here.
 
@@ -365,7 +368,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 **The links for agents (decision 12, 25 December 2026).** Claude Code and Pi each get a link of their own, so that they know what you select without asking. **What differs for each agent is only the way in. If a part of one link would have to be written again for another, it belongs in the core.** So a link only translates: it keeps nothing of its own, and decides nothing. What you see, what the language servers know, which pane an agent is in, and the mention are of the core, and every program gets them with a command.
 
-- **Claude Code** looks for an editor on a port of the same machine. So the server opens one port, only on 127.0.0.1, with a new random token for each start, in `crates/kea-claude`. The server and the link meet at one narrow trait (`Kea`). It is on by default, and `claude.link` in the settings switches it off.
+- **Claude Code** looks for an editor on a port of the same machine. So the server opens one port, only on 127.0.0.1, with a new random token for each start, in `crates/kea-claude`. The server and the link meet at one narrow trait (`Kea`). It is on by default, and `claude.link` in the settings switches it off. The plugin that `kea guide claude` writes draws the file above the input of Claude Code. Who draws it is one state in `kea-claude`, and the core does not know of it.
 - **Pi** needs no port: an extension of Pi runs `kea events` and `kea editor show`. It is not built yet.
 - **No link can run a command, write a file, or read the variables of `[env]`.**
 
@@ -440,7 +443,7 @@ command = ["claude"]
 
 - Any key can run any command of the window. A plugin can suggest keys. The person's keys win.
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
-- `new_pane` lists what a new pane can open. An entry without a command is the person's shell. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
+- `new_pane` lists what a new pane can open. An entry without a command is the person's shell. One with `action = "pick.files"` finds a file of the project and opens it in that pane. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.

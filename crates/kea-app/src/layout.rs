@@ -281,6 +281,7 @@ pub mod tests {
     pub fn pane(id: u64) -> Layout {
         Layout::Pane(Pane {
             id: PaneId(id),
+            name: None,
             folder: std::ffi::OsString::from("/").into(),
             content: Content::Empty,
         })

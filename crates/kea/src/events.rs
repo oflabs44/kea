@@ -337,6 +337,11 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
             (Some(_), Some(tab)) => Some(format!("shown in tab {}", tab.0)),
         };
         found.extend(what.map(|what| format!("pane {} {what}", id.0)));
+        match (old.and_then(|(_, old)| old.name.as_ref()), &pane.name) {
+            (old, new) if old == new.as_ref() => {}
+            (_, Some(name)) => found.push(format!("pane {} named {}", id.0, clean(name.as_str()))),
+            (_, None) => found.push(format!("pane {} has no name now", id.0)),
+        }
         if old.is_none_or(|(_, old)| old.content != pane.content) {
             match &pane.content {
                 Content::Terminal(terminal) => {
@@ -357,7 +362,7 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
 }
 
 /// Each pane, and its tab. `None`: it is hidden.
-fn places(project: &Project) -> BTreeMap<PaneId, (Option<TabId>, &Pane)> {
+pub fn places(project: &Project) -> BTreeMap<PaneId, (Option<TabId>, &Pane)> {
     fn add<'a>(
         places: &mut BTreeMap<PaneId, (Option<TabId>, &'a Pane)>,
         tab: TabId,

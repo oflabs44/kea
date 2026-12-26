@@ -11,6 +11,7 @@
 //! Adapted from Kea v1 (`src/ide.rs`, see `NOTICE.md`), which had one port for each pane.
 
 mod door;
+mod label;
 mod lock;
 mod talk;
 mod words;
@@ -25,6 +26,8 @@ use kea_protocol::text::Text;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
+use crate::label::Panes;
+pub use crate::label::Shown;
 use crate::lock::Lock;
 
 /// The variable that leads a Claude Code to the port of its Kea.
@@ -64,6 +67,7 @@ pub enum Checked {
 pub struct Link {
     lock: Lock,
     door: AbortHandle,
+    panes: Panes,
 }
 
 impl Link {
@@ -76,13 +80,15 @@ impl Link {
         token: String,
     ) -> io::Result<Link> {
         let (listener, lock) = Lock::take(home, folder, token)?;
+        let panes = Panes::default();
         let shared = Arc::new(Shared {
             kea,
+            panes: panes.clone(),
             port: lock.port,
             token: lock.token.clone(),
         });
         let door = tokio::spawn(door::open(listener, shared)).abort_handle();
-        Ok(Link { lock, door })
+        Ok(Link { lock, door, panes })
     }
 
     /// For each program that starts in a pane: the value of [`VARIABLE`]. Writes the lock file again when somebody
@@ -90,6 +96,13 @@ impl Link {
     pub fn port(&self) -> u16 {
         self.lock.keep();
         self.lock.port
+    }
+
+    /// For the plugin that `kea guide claude` writes: what it shows above the input of a Claude Code in this pane.
+    /// `known`: the label that it shows. Then this waits for another one, or for a minute, and Claude Code shows none
+    /// meanwhile.
+    pub async fn sees<K: Kea>(&self, kea: &K, pane: PaneId, known: Option<String>) -> Shown {
+        self.panes.sees(kea, pane, known).await
     }
 
     /// Nobody new comes in, and the lock file goes. Who is inside leaves with the server.
@@ -106,6 +119,7 @@ pub fn tidy(home: &Path, folder: &Path) {
 
 struct Shared<K> {
     kea: Arc<K>,
+    panes: Panes,
     port: u16,
     token: String,
 }

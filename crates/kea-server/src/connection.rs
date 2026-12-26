@@ -700,11 +700,12 @@ impl Connection {
                 size,
                 from,
             } => {
-                if let Err(refusal) =
-                    self.can_attach(stream, size.is_none_or(commands::is_possible))
+                let fits = size.is_none_or(commands::is_possible);
+                let pane = match (self.can_attach(stream, fits)).and_then(|()| core.numbered(pane))
                 {
-                    return self.done(id, Err::<Done, _>(refusal));
-                }
+                    Ok(pane) => pane,
+                    Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+                };
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
@@ -741,9 +742,11 @@ impl Connection {
                 draws,
             } => {
                 let fits = room.is_none_or(commands::is_possible_room);
-                if let Err(refusal) = self.can_attach(stream, fits) {
-                    return self.done(id, Err::<Done, _>(refusal));
-                }
+                let pane = match (self.can_attach(stream, fits)).and_then(|()| core.numbered(pane))
+                {
+                    Ok(pane) => pane,
+                    Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+                };
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
