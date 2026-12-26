@@ -530,6 +530,9 @@ pub struct PickRow {
     /// symbol, such as `Function`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// The symbol of the same list that has this one, such as the class of a method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
     // The rest is only in the rows that a program gives with a question, and in the lists of Neovim.
     /// Its place among them, from 1. The answer names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

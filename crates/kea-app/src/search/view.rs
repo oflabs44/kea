@@ -266,7 +266,12 @@ impl Search {
                         let row = search.row(at)?;
                         let opens = search.edit(row, false).map(Choice::Edit);
                         let is_here = search.source == PickSource::Outline;
-                        Some(line(row, opens, at, is_chosen, is_here, width, s.theme()))
+                        let line = line(row, opens, at, is_chosen, is_here, width, s.theme());
+                        // With letters, the best match is first, so what has it can be elsewhere.
+                        let is_in_order =
+                            search.of.as_ref().is_none_or(|text| text.trim().is_empty());
+                        let is_inside = is_here && is_in_order && row.within.is_some();
+                        Some(line.pl(if is_inside { PAD + SIGN } else { PAD }))
                     });
                     // It comes in a moment.
                     found.unwrap_or_else(|| el().w_full().h(LINE_HEIGHT))
@@ -343,7 +348,8 @@ impl Search {
         };
         // The rows are of the text from before for a moment, and so is the preview.
         let is_it = |row: &&PickRow| self.at_of(row).as_ref() == Some(at);
-        let row = self.rows.iter().chain(self.picked()).find(is_it);
+        // The chosen one first: two errors can be in one line.
+        let row = self.picked().into_iter().chain(&self.rows).find(is_it);
         let path = row.map(|row| match (self.question(), &row.file) {
             (Some(_), Some(file)) => written(file),
             (Some(_), None) => row.text.clone(),
@@ -360,6 +366,18 @@ impl Search {
             .px(PAD)
             .items_center()
             .child(head);
+        // The row has the name of the file already, but often not the end of a message.
+        let message = row.filter(|_| self.source == PickSource::Diagnostics);
+        let (head, tall) = match message {
+            Some(row) => {
+                let lines = wrapped(&row.text, width - 2.0 * PAD - LINE, theme);
+                let tall = lines.len() as f32 * theme.font.line_height + 2.0 * GAP;
+                let line = |line| text(line).font(theme.font).color(rgb(theme.ink)).truncate();
+                let lines = col().children(lines.into_iter().map(line));
+                (lines.h(tall).px(PAD).py(GAP), tall)
+            }
+            None => (head, LINE_HEIGHT),
+        };
         let (first, rows) = match preview {
             Preview::Lines { first, rows } => (*first, rows),
             Preview::Nothing(why) => {
@@ -368,7 +386,7 @@ impl Search {
             }
         };
         let font = theme.mono;
-        let fits = ((height - LINE_HEIGHT) / font.line_height).floor().max(1.0) as usize;
+        let fits = ((height - tall) / font.line_height).floor().max(1.0) as usize;
         let chosen = at
             .line()
             .and_then(|line| usize::try_from(line.checked_sub(first)?).ok());
@@ -536,6 +554,23 @@ fn mark(kind: &str, theme: &Theme) -> Option<(Mark, Rgb)> {
     };
     let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
     Some((mark, color))
+}
+
+/// A message in lines that fit, at most eight.
+fn wrapped(message: &str, width: f32, theme: &Theme) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in message.split_whitespace() {
+        let last = lines.last_mut().unwrap();
+        let longer = format!("{last} {word}");
+        if last.is_empty() {
+            word.clone_into(last);
+        } else if lines.len() == 8 || advance(&longer, theme.font) <= width {
+            *lines.last_mut().unwrap() = longer;
+        } else {
+            lines.push(word.to_owned());
+        }
+    }
+    lines
 }
 
 /// What Git says of a file, in the colour of a changed line in the editor.

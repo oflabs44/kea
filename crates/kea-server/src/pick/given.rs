@@ -1,5 +1,6 @@
 //! Rows for the picker that are in no list of files: Neovim and its language servers have them, or Git.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use crate::servers::{self, Of};
 /// The most rows that somebody is asked for.
 const MOST: u64 = 20_000;
 /// In characters. What is longer is cut.
-const LONGEST: usize = 300;
+const LONGEST: usize = 1000;
 
 /// Who has the rows.
 pub struct Given {
@@ -169,6 +170,7 @@ impl Given {
                 line: Some(place.start.line),
                 column: Some(place.start.column),
                 kind: symbol.kind,
+                within: symbol.within.map(|within| one_line(&within)),
                 ..PickRow::default()
             })
         });
@@ -176,6 +178,11 @@ impl Given {
         // Some servers sort them by their names.
         if is_outline {
             rows.sort_by_key(|row| (row.line, row.column));
+            // Some servers name the module there, which is in no row.
+            let names: HashSet<_> = rows.iter().map(|row| row.text.clone()).collect();
+            for row in &mut rows {
+                row.within = row.within.take().filter(|within| names.contains(within));
+            }
         }
         Ok((Loaded { rows, says }, listing))
     }

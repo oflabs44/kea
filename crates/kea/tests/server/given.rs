@@ -198,6 +198,8 @@ fn symbols_come_as_one_types_and_never_those_of_the_letters_before() {
         assert_eq!(found["says"], Value::Null);
         let outline = editors.picks(&["outline", "--pane", &pane]);
         assert_eq!(all(&outline, "text"), ["Outer", "inner"]);
+        let within = [0, 1].map(|at| outline["rows"][at]["within"].clone());
+        assert_eq!(json!(within), json!([null, "Outer"]));
         let many = editors.picks(&["symbols", "many", "--pane", &pane]);
         assert_eq!((&many["total"], &many["cut"]), (&json!(5000), &json!(true)));
 
