@@ -45,8 +45,8 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
 pub struct Marks {
     /// An offer, a warning, or an error went away before the person saw it.
     pub has_missed: bool,
-    /// A task waits for the person.
-    pub has_task: bool,
+    /// Whether a task waits for the person. `None`: the sidebar says it.
+    pub has_task: Option<bool>,
 }
 
 /// A part of the right end.
@@ -223,18 +223,14 @@ pub fn view(
         Action::Notices,
         theme,
     );
-    let tasks = match marks.has_task {
-        true => "Tasks: one waits for you",
-        false => "Tasks",
-    };
-    let tasks = sign(
-        "tasks",
-        &tasks::SIGN,
-        tasks,
-        marks.has_task,
-        Action::Tasks,
-        theme,
-    );
+    let tasks = marks.has_task.map(|has_task| {
+        let help = match has_task {
+            true => "Tasks: one waits for you",
+            false => "Tasks",
+        };
+        let action = Action::Tasks;
+        sign("tasks", &tasks::SIGN, help, has_task, action, theme)
+    });
     let says = says.into_iter().map(|says| match says {
         Says::Words(words) => text(words).font(numbers).color(ink),
         Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
@@ -252,7 +248,7 @@ pub fn view(
         .child(spacer())
         .child(row().gap(12.0).children(says))
         // In the corner, where a longer or shorter text does not move them.
-        .child(row().child(tasks).child(bell))
+        .child(row().children(tasks).child(bell))
 }
 
 /// A button in the corner. `is_marked`: with the orange dot.
