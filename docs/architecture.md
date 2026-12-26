@@ -346,7 +346,7 @@ The core stays small because everything else is a plugin. You describe what you 
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
-**Built so far:** commands, with no permission at all ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`. Without a sandbox, no plugin runs.
+**Built so far:** commands, with no permission at all ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
@@ -366,14 +366,14 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
 - Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
 
-**Loading.** Kea watches the plugin folders. It checks a changed plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it. Kea holds commands during the swap, so no change is lost.
+**Loading.** Only a plugin that somebody added runs, so a cloned project starts none. `kea plugin load` loads a changed one: Kea does not watch the folders ([decision 13](decisions/13-what-a-plugin-may-run.md)). It checks the plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it. Kea holds commands during the swap, so no change is lost.
 
 **Safety.**
 - Plugins never run in a worker or in the server's process. Each has a process of its own.
-- The manifest says what it needs: network, files, running programs, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
-- Network, files, and programs are enforced by the sandbox. Where there is no sandbox, Kea says that they are only a promise. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
+- The manifest says what it needs: network, files, command lines to run, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
+- Network and files are enforced by the sandbox, and no program runs in it. Without a sandbox, no plugin runs. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
 - **Open for milestone E:** the view engine runs in the app, so a view is checked by an app. With no app connected, the command says that the view is not checked yet. An agent that writes a view then gets no error to read.
-- **Open for milestone E:** an allowed program runs inside the sandbox too, so it cannot read its own sign-in, unless the person also allows that file, and then the plugin can read it too. A pull request watcher that runs `gh` would find no login there. The first idea: the person allows a named program "with its sign-in", Kea runs it outside the sandbox with the arguments the plugin gives, and shows this permission as full trust for that program.
+- **A program with the person's login, such as `gh`, runs by whole command lines.** The manifest has the line, such as `gh pr list --repo {repo}`, and the person allows exactly that. Kea runs it outside the sandbox, and the plugin only fills in the words in `{ }`. A changed line asks again. The line does all that it says, and the plugin sees all that comes back: the question must say so.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
