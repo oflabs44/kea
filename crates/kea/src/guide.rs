@@ -243,8 +243,10 @@ EVENTS: a function that changes a variable of yours draws again. call() works in
   onLink={(href) => …} on a <rich>. Without it, http and https open in the browser
 
 The view begins at the edge of the pane, as lists do: give a design of yours a pad, such as pad="edge".
-A pane is often narrow, 400 points or less. <row wrap> with a minW and grow on each card is good for both.
+A pane is often narrow, 400 points or less. <box minCol={220}> is good for both.
 Look at what you made: "$KEA_BIN" capture 7 --picture page.png, also with --theme light and --width 400.
+A page that has no data yet hides its errors, because the load draws only what is there: add
+--state '{"pulls": [{"number": 1, "title": "A"}]}' to draw it with data.
 There is no absolute place outside the pane, no window over it, no timer, no keys of your own, no fonts of
 your own, no text with many lines to write in, and no video. An error says the line, and what it takes.
 "##;
