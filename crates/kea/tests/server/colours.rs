@@ -117,7 +117,7 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
         for pane in [&pane, &other] {
             assert_eq!(editors.lua(pane, COLOURS), "true");
             assert_eq!(editors.lua(pane, "vim.bo.indentexpr"), indent);
-            assert_eq!(editors.lua(pane, "vim.b.current_syntax"), "rust");
+            assert_eq!(editors.lua(pane, "vim.fn.synID(2, 1, 1) > 0"), "true");
         }
     });
 }

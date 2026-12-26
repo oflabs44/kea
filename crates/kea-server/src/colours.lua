@@ -39,9 +39,11 @@ for name in pairs(lost) do
 end
 
 -- The person has a setup of their own for it.
-local function is_theirs(buf)
+local function has_plugin()
   return #api.nvim_get_runtime_file('lua/nvim-treesitter/*.lua', false) > 0
-    or vim.treesitter.highlighter.active[buf] ~= nil
+end
+local function is_theirs(buf)
+  return has_plugin() or vim.treesitter.highlighter.active[buf] ~= nil
 end
 
 local function is_there(kind)
@@ -57,14 +59,14 @@ local function start(buf)
   local kind = KINDS[vim.bo[buf].filetype]
   if kind and is_there(kind) and not is_theirs(buf) and not is_too_long(buf) then
     if pcall(vim.treesitter.start, buf, kind[2]) then
-      vim.bo[buf].syntax = 'on'
+      vim.bo[buf].syntax = 'ON'
     end
   end
 end
 
 -- New ones came. Neovim keeps in mind that there were none, until this option is set again.
 function M.colours_there()
-  if #api.nvim_get_runtime_file('lua/nvim-treesitter/*.lua', false) == 0 then
+  if not has_plugin() then
     vim.opt.rtp:remove(own)
     vim.opt.rtp:append(own)
   end
@@ -84,15 +86,13 @@ api.nvim_create_autocmd('FileType', {
 
 -- What this machine does not have of the tools, or nil.
 local function missing()
-  for _, tool in ipairs({ 'curl', 'tar', vim.env.CC or 'cc', 'tree-sitter' }) do
+  for _, tool in ipairs({ 'curl', 'tar', vim.env.CC or 'cc' }) do
     if vim.fn.executable(tool) == 0 then
-      return tool == (vim.env.CC or 'cc') and 'a C compiler (cc)' or tool
+      return tool
     end
   end
-  local ok, said = pcall(function()
-    return vim.system({ 'tree-sitter', '--version' }, { text = true }):wait(2000).stdout
-  end)
-  local version = ok and vim.version.parse(said or '', { strict = false })
+  local ok, done = pcall(vim.system, { 'tree-sitter', '--version' })
+  local version = ok and vim.version.parse(done:wait(2000).stdout or '')
   return not (version and vim.version.ge(version, '0.26.1')) and 'tree-sitter 0.26.1 or newer' or nil
 end
 
@@ -147,22 +147,16 @@ function M.colours_ask(pane)
 end
 
 -- One note for each language on this machine, when the hands rest in such a file. The server asks for it when a person is
--- at a window. The file says that it was there, and only one Neovim can make it.
-local function mark_of(kind)
-  return own .. '/offered/' .. kind[1]
-end
-local cannot -- Without a tool, there is no note until the next Neovim.
+-- at a window. The file `offered/<name>` says that it was there, and only one Neovim can make it.
+local cannot = false -- Without a tool, there is no note until the next Neovim.
 function M.colours_offer(buf)
   local kind = api.nvim_get_current_buf() == buf and KINDS[vim.bo[buf].filetype]
+  cannot = cannot or missing() ~= nil
   if not kind or cannot then
     return
   end
-  cannot = missing() ~= nil
-  if cannot then
-    return
-  end
   vim.fn.mkdir(own .. '/offered', 'p')
-  local mark = uv.fs_open(mark_of(kind), 'wx', 420)
+  local mark = uv.fs_open(own .. '/offered/' .. kind[1], 'wx', 420)
   if mark then
     uv.fs_close(mark)
     api.nvim_echo({ { about(kind) } }, true, { id = 'kea_colours_' .. buf })
@@ -173,7 +167,7 @@ api.nvim_create_autocmd('CursorHold', {
   callback = function(event)
     local kind = KINDS[vim.bo[event.buf].filetype]
     local is_new = kind and not cannot and not is_there(kind) and not kept.colours[kind[1]] and not is_theirs(event.buf)
-    if is_new and not is_too_long(event.buf) and not uv.fs_stat(mark_of(kind)) then
+    if is_new and not is_too_long(event.buf) and not uv.fs_stat(own .. '/offered/' .. kind[1]) then
       pcall(vim.rpcnotify, channel, 'kea_rests', event.buf)
     end
   end,
