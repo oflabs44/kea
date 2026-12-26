@@ -657,6 +657,8 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.page`** shows the Markdown file of the editor `pane` as a page to read, or its source again. `to` says which: `page` or `source`. Without it, it is the other one. It gives `page`: true when it is a page now. It is the same text with the same cursor, so `editor.show` says the same as in the source, but `in_view` is that of the source. A file that is not Markdown, or is larger than 2 MB, is refused.
 
+**`editor.hints`** shows what the language servers say in the middle of the code (inlay hints), or takes it away, for all editors of the Neovim of `pane`. `to` is `on` or `off`. Without it, it is the other one. It gives `hints`: true when they show now. A new Neovim starts without them.
+
 **`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.

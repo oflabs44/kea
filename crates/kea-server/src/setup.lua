@@ -20,6 +20,9 @@ vim.o.signcolumn = 'yes'
 vim.o.scrolloff = 8
 vim.o.linebreak = true
 vim.o.breakindent = true
+-- Each further row of a long line begins with a hook, before its indent.
+vim.o.showbreak = '↪ '
+vim.o.breakindentopt = 'sbr'
 -- After a space or a comma, and never inside `->`.
 vim.o.breakat = ' \t,;'
 -- Help is a page to read. Before your `init.lua`, so a `FileType` command of yours wins.
@@ -282,8 +285,20 @@ vim.api.nvim_create_autocmd({ 'BufEnter', 'FileType', 'LspAttach', 'CmdlineLeave
 })
 
 -- The worst one of a line has the sign, and its line under the word is on top. `]d` and `[d` say what is wrong there.
+-- Behind the code stand the first words of an error or a warning, and before them how many more the line has. Kea draws
+-- them (`words.rs` of the app).
 vim.diagnostic.config({
   severity_sort = true,
+  virtual_text = {
+    severity = { min = vim.diagnostic.severity.WARN },
+    spacing = 2,
+    prefix = function(_, nth, count)
+      return nth == count and count > 1 and ('+%d'):format(count - 1) or ''
+    end,
+    format = function(one)
+      return vim.trim(one.message):match('[^\r\n]*')
+    end,
+  },
   jump = {
     on_jump = function()
       vim.diagnostic.open_float({ scope = 'cursor' })
@@ -308,6 +323,32 @@ lines.show = function(namespace, buf, found, options)
   end, found)
   return show(namespace, buf, found, options)
 end
+
+-- With each answer of a language server in Insert mode, Neovim takes away what it shows, and brings the new ones only
+-- after Insert. The old ones stay until then, so that nothing flickers.
+local kept = {}
+for _, name in ipairs({ 'signs', 'underline', 'virtual_text' }) do
+  local handler = vim.diagnostic.handlers[name]
+  local hide = handler.hide
+  handler.hide = function(namespace, buf)
+    if vim.api.nvim_get_mode().mode:sub(1, 1) ~= 'i' or vim.diagnostic.config().update_in_insert then
+      return hide(namespace, buf)
+    end
+    kept[name .. namespace .. ' ' .. buf] = function()
+      hide(namespace, buf)
+    end
+  end
+end
+vim.api.nvim_create_autocmd('InsertLeave', {
+  group = vim.api.nvim_create_augroup('kea_setup_diagnostics', {}),
+  callback = function()
+    local now = kept
+    kept = {}
+    for _, hide in pairs(now) do
+      hide()
+    end
+  end,
+})
 
 -- The command line. What fits shows as one types, and nothing is inserted before a key chooses it: Tab, Shift+Tab, or
 -- an arrow into the list. Else the arrows go through the commands of before. `editor.lua` has these functions.

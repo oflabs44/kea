@@ -12,6 +12,7 @@ pub mod menu;
 pub mod page;
 pub mod stream;
 pub mod talk;
+mod words;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +56,7 @@ use look::{Look as Meaning, ThisLine};
 use page::Reading;
 use stream::{Asks, Pane};
 use talk::{Asked, Heard, Said};
+use words::Words;
 
 /// A piece of a paste, in bytes. One frame has room for twice as much.
 const PIECE: usize = 32 << 10;
@@ -293,6 +295,8 @@ struct Sheet {
     grid: u64,
     cols: u16,
     rows: Vec<Row>,
+    /// Somebody types in the line with the cursor. Its words would jump with each letter.
+    types: bool,
 }
 
 #[derive(Clone)]
@@ -309,6 +313,8 @@ struct Row {
     comment: Option<Noted>,
     /// The column where the name of a file begins, and the file.
     file: Option<(usize, File)>,
+    /// What is wrong in the line.
+    words: Option<Words>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
@@ -1331,7 +1337,10 @@ impl Drawn {
         };
 
         self.body = match own {
-            Some((id, grid)) => Body::Text(sheet(id, grid, grid.rows().len(), false)),
+            Some((id, grid)) => Body::Text(Sheet {
+                types: pane.is_current && matches!(mode, Mode::Insert | Mode::Replace),
+                ..sheet(id, grid, grid.rows().len(), false)
+            }),
             None if pane.waits => {
                 Body::Waits(screen.question().is_none() && screen.command_line().is_none())
             }
@@ -1493,6 +1502,7 @@ impl Sheet {
             grid: id,
             cols: u16::try_from(from.cols()).unwrap_or(u16::MAX),
             rows,
+            types: false,
         }
     }
 
@@ -1619,6 +1629,13 @@ impl Sheet {
             Some(place.size(size, size).child(icon(file.icon(), size)))
         });
         let files: Vec<El> = files.collect();
+        let words = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let words = row.words.as_ref()?;
+            let is_typed = self.types && row.line.is_this;
+            let place = (x, y + f32::from(at) * h);
+            (!is_typed).then(|| words.view(place, self.cols, (w, h), theme))?
+        });
+        let words: Vec<El> = words.collect();
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (rows.iter_mut().zip(0..)).map(|(row, at)| {
             let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
@@ -1654,6 +1671,7 @@ impl Sheet {
         all.push(cells.absolute(x, y));
         all.extend(composed);
         all.extend(folds);
+        all.extend(words);
         all.extend(noted);
         all.extend(files);
         all
@@ -1756,6 +1774,7 @@ impl Row {
                 from: from.to_vec(),
                 fold: None,
                 file: None,
+                words: None,
                 comment: Some(comment),
                 line,
                 gutter: Vec::new(),
@@ -1765,6 +1784,8 @@ impl Row {
         }
         let mut gutter = Gutter::read(from, line, looks);
         let cut = cut(from, looks);
+        let words = Words::read(from, looks, band, theme);
+        let ends = words.as_ref().map_or(from.len(), |words| words.col);
         let last = from.len().saturating_sub(1);
         let cells = from.iter().enumerate().map(|(at, cell)| {
             let look = look(cell);
@@ -1775,7 +1796,7 @@ impl Row {
                     .chars()
                     .all(|c| ('\u{2500}'..='\u{259f}').contains(&c));
             Cell {
-                text: if is_line || look.is_beyond || at >= cut {
+                text: if is_line || look.is_beyond || at >= cut.min(ends) {
                     String::new()
                 } else if let Some(text) = gutter.texts.remove(&at) {
                     text
@@ -1804,6 +1825,9 @@ impl Row {
                 },
                 background: match look.background {
                     Some(color) if band != Some(color) => color,
+                    _ if look.part == Some(Part::Hint) => {
+                        mix(theme.ink, band.unwrap_or(theme.surface), 0.06)
+                    }
                     _ => theme.surface,
                 },
                 line_color: look.line_color,
@@ -1816,7 +1840,9 @@ impl Row {
                 underline: look.underline.under,
             }
         });
-        let text = from.iter().rposition(|cell| !cell.text.trim().is_empty());
+        let text = from[..ends]
+            .iter()
+            .rposition(|cell| !cell.text.trim().is_empty());
         let fold = line.fold.map(|lines| (text.map_or(0, |at| at + 1), lines));
         // Not where the name goes out of view at the left, and the room with it.
         let file = from.iter().enumerate().find_map(|(at, cell)| {
@@ -1830,6 +1856,7 @@ impl Row {
             fold,
             comment: None,
             file,
+            words,
             line,
             gutter: gutter.drawn,
             band,

@@ -982,3 +982,12 @@ function M.forget(question)
     end
   end
 end
+
+-- Shows the hints of the language servers in the code, or takes them away. `on` is nil or `vim.NIL`: the other one.
+function M.turn_hints(on)
+  if on == nil or on == vim.NIL then
+    on = not vim.lsp.inlay_hint.is_enabled()
+  end
+  vim.lsp.inlay_hint.enable(on)
+  return on
+end
