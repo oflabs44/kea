@@ -43,7 +43,7 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
-use crate::footer::{self, Marks, Says};
+use crate::footer::{self, Marks, Says, Words};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
@@ -782,7 +782,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         })
         .children(sidebar)
         .children(
-            (footer.h > 0.0).then(|| at(footer).child(s.footer(area.x > 0.0).w_full().h_full())),
+            (footer.h > 0.0).then(|| at(footer).child(s.footer(area.x > 0.0, w).w_full().h_full())),
         );
     // What the window's own buttons take of a title here.
     let taken = |place: &Rect| {
@@ -1088,7 +1088,7 @@ impl Window {
     }
 
     /// Of the active pane.
-    fn footer(&self, has_sidebar: bool) -> El {
+    fn footer(&self, has_sidebar: bool, width: f32) -> El {
         let focus = self.focus();
         let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
         let panes = panes.map_or(Vec::new(), |places| places.panes);
@@ -1125,7 +1125,14 @@ impl Window {
             has_missed,
             has_task: (!has_sidebar).then(|| self.tasks_for_person() > 0),
         };
-        footer::view(other, folder, says, self.trouble(), marks, &self.theme)
+        // Those of the machine in front, as its folder. Without a connection, nobody knows whether they are still true.
+        let work = machine.server.now();
+        let words = Words {
+            all: work.map_or(&[], |work| &work.footer),
+            width,
+        };
+        let trouble = self.trouble();
+        footer::view(other, folder, says, trouble, words, marks, &self.theme)
     }
 
     // ---- The notifications ----
@@ -3933,7 +3940,7 @@ pub mod tests {
     use crate::link::Link;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
-    use kea_client::{Axis, Cause, HiddenPane, ProjectId, Reason, Refused};
+    use kea_client::{Axis, Cause, FooterWord, HiddenPane, Level, ProjectId, Reason, Refused};
     use tokio::sync::{mpsc, watch};
 
     fn no() -> Refused {
@@ -4993,6 +5000,64 @@ pub mod tests {
         assert!(window.trouble().unwrap().contains("open the window again"));
         window.take_settings(read(""));
         assert_eq!(window.trouble(), None);
+    }
+
+    #[test]
+    fn the_words_of_plugins_take_only_the_room_that_is_left() {
+        let mut fake = Fake::new(1, pane(1));
+        // Each part of the footer with its text, and where it begins and ends.
+        let parts = |fake: &Fake| {
+            let all = fake.window.elements().into_iter();
+            let all = all.filter(|one| one.rect[1] >= 660.0);
+            let part = |one: rune::ElementInfo| {
+                let [x, _, w, _] = one.rect;
+                (one.text.unwrap_or_default().to_string(), x, x + w)
+            };
+            all.map(part).collect::<Vec<_>>()
+        };
+        let says = |fake: &mut Fake, count: usize| {
+            let word = |at| FooterWord {
+                plugin: format!("p{at}"),
+                text: format!("The word number {at:02} of them all"),
+                level: if at == 19 {
+                    Level::Warning
+                } else {
+                    Level::Info
+                },
+            };
+            let work = fake.window.state.machines[0].server.now().unwrap();
+            let work = Work {
+                footer: (0..count).map(word).collect(),
+                ..Work::clone(work)
+            };
+            fake.server.send_replace(Server::Known(Arc::new(work)));
+            fake.frame();
+            fake.frame();
+        };
+        let before = parts(&fake);
+        let folder = before.iter().find(|(text, ..)| text.starts_with('/'));
+        let folder = folder.unwrap().clone();
+        says(&mut fake, 20);
+        let after = parts(&fake);
+        assert!(after.contains(&folder), "{after:?}");
+        let words: Vec<_> = (after.iter())
+            .filter(|(text, ..)| text.starts_with("The word"))
+            .collect();
+        assert!((2..20).contains(&words.len()), "{after:?}");
+        let mut end = folder.2;
+        for (at, (text, from, to)) in words.iter().enumerate() {
+            // The one that warns stays when others have to go.
+            let at = if at + 1 == words.len() { 19 } else { at };
+            assert_eq!(*text, format!("The word number {at:02} of them all"));
+            assert!(*from >= end + layout::EDGE, "{after:?}");
+            end = *to;
+        }
+        assert!(end <= SIDE + 1000.0 - 24.0, "{after:?}");
+        // One more would have had no room.
+        let (_, from, to) = words[0];
+        assert!(from - folder.2 < to - from + 4.0 * 18.0, "{after:?}");
+        says(&mut fake, 0);
+        assert_eq!(parts(&fake), before);
     }
 
     #[test]

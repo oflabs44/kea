@@ -13,18 +13,18 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, ProjectId};
+use kea_protocol::state::{FooterWord, Level, PaneId, ProjectId};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
@@ -33,7 +33,8 @@ use crate::core::Core;
 use crate::file;
 use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
-use crate::registry::{Answer, Lines, Object, Registry, fields};
+use crate::pick::harmless;
+use crate::registry::{Answer, Fields, Lines, Object, Registry, fields};
 use crate::sys;
 
 /// Each one takes about 30 MB.
@@ -48,6 +49,10 @@ type List = BTreeMap<String, Added>;
 /// What the plugins keep, beside it: one file for each.
 const KEPT: &str = "plugin-state";
 const MOST_KEPT: usize = 64 << 10;
+/// In the footer, in characters.
+const LONGEST_WORD: usize = 30;
+/// Windows hear of new words only so often, and then of the last ones.
+const WORDS_EACH: Duration = Duration::from_secs(1);
 
 #[derive(Serialize, Deserialize)]
 struct Added {
@@ -111,6 +116,8 @@ struct Version {
     turn: u64,
     calls: mpsc::UnboundedSender<Call>,
     by_itself: ByItself,
+    /// What it says in the footer. The next version goes on with it.
+    word: Option<FooterWord>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -130,15 +137,13 @@ impl State {
         }
     }
 
-    /// Only of the version that answers.
-    fn has_fault(&mut self, of: u64, why: String) {
+    /// The version of this load, if it is the one that answers.
+    fn version(&mut self, of: u64) -> Option<&mut Version> {
         match self {
-            State::Running(version) | State::Swapping(version) | State::LastGood(version, _)
-                if version.turn == of =>
-            {
-                version.by_itself = ByItself::Failed(why);
+            State::Running(version) | State::Swapping(version) | State::LastGood(version, _) => {
+                (version.turn == of).then_some(version)
             }
-            _ => {}
+            State::Starting | State::Broken(_) => None,
         }
     }
 
@@ -213,6 +218,12 @@ fields! {
         folder: Text,
     }
     struct Nothing {}
+    struct Word {
+        /// The words for the footer
+        text: String,
+        /// How much they matter
+        level: Option<Level>,
+    }
     struct All {
         /// Each plugin with its state: `starting`, `running`, `faulty` when its commands work but what it does by itself had an error, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last three have the reason
         plugins: Vec<Shown>,
@@ -415,6 +426,7 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         about: plugin.about.clone(),
         off: names(&core, &plugin.off),
         may: shortened(name, may(&plugin.needs)),
+        footer: (plugin.state.answers()).and_then(|version| version.word.clone()),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
             State::Running(version) | State::Swapping(version) => match &version.by_itself {
@@ -505,6 +517,51 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
     (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
 }
 
+/// Changes what a plugin says in the footer. `turn`: as in [`keep`].
+fn says(core: &Core, name: &str, turn: u64, word: Option<Object>) -> Result<Value, String> {
+    let word = match word.map(Word::read).transpose() {
+        Ok(word) => word,
+        Err(refusal) => return Err(refusal.why),
+    };
+    let word = word.map(|Word { text, level }| FooterWord {
+        plugin: name.to_owned(),
+        text: harmless(text.trim()),
+        level: level.unwrap_or(Level::Info),
+    });
+    // It is never cut: half of it could say something else.
+    let fits = |word: &FooterWord| (1..=LONGEST_WORD).contains(&word.text.chars().count());
+    if !word.as_ref().is_none_or(fits) {
+        return Err(format!(
+            "`text` has 1 to {LONGEST_WORD} characters. 'footer()' takes it away"
+        ));
+    }
+    let mut answers = false;
+    core.plugins.all.send_if_modified(|all| {
+        let plugin = all.get_mut(name);
+        let version = plugin.and_then(|plugin| plugin.state.version(turn));
+        answers = version.is_some();
+        version.is_some_and(|version| std::mem::replace(&mut version.word, word.clone()) != word)
+    });
+    match answers {
+        true => Ok(Value::Null),
+        false => Err(IS_OLD.to_owned()),
+    }
+}
+
+/// Gives the windows what the plugins say in the footer, as part of the state.
+async fn tell_words(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<String, Plugin>>) {
+    // An error: the server ends.
+    while all.changed().await.is_ok() {
+        let words = (all.borrow_and_update().values())
+            .filter_map(|plugin| plugin.state.answers()?.word.clone())
+            .collect();
+        let Some(core) = core.upgrade() else { return };
+        core.learn(|model| model.footer = words);
+        drop(core);
+        sleep(WORDS_EACH).await;
+    }
+}
+
 /// Whether a plugin was added, for a command line that finds no server. `folder`: of the profile.
 pub fn is_added(folder: &Path, name: &str) -> bool {
     read_list(folder).is_ok_and(|list| list.contains_key(name))
@@ -514,6 +571,10 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
 
 /// Runs what was added, when the server starts. Nothing waits for it but [`Plugins::known_commands`].
 pub fn start(core: &Arc<Core>) {
+    tokio::spawn(tell_words(
+        Arc::downgrade(core),
+        core.plugins.all.subscribe(),
+    ));
     for (name, added) in read_list(&core.starter.folder).unwrap_or_default() {
         let Added { folder, needs, off } = added;
         let core = core.clone();
@@ -639,8 +700,9 @@ async fn load(
         let fault = |why: String| {
             if let Some(core) = weak.upgrade() {
                 core.plugins.all.send_modify(|all| {
-                    if let Some(plugin) = all.get_mut(&own) {
-                        plugin.state.has_fault(turn, why);
+                    let version = all.get_mut(&own).and_then(|own| own.state.version(turn));
+                    if let Some(version) = version {
+                        version.by_itself = ByItself::Failed(why);
                     }
                 });
             }
@@ -664,10 +726,12 @@ async fn load(
         while plugin.versions.try_join_next().is_some() {}
         plugin.versions.spawn(answers);
         let by_itself = ByItself::Fine;
+        let word = (plugin.state.answers()).and_then(|before| before.word.clone());
         plugin.state = State::Running(Version {
             turn,
             calls,
             by_itself,
+            word,
         });
     });
     let name = name.to_owned();

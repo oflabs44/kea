@@ -82,7 +82,7 @@ A type is text, number, or flag. A name has small letters, digits, and _, but th
 plugin itself has - and not _.
 
 background.ts exports a function for each command, and 'start' if it works by itself:
-  export async function watch({ repo, number }, { run, state, notify }) { return "a text, or JSON"; }
+  export async function watch({ repo, number }, { run, state, notify, footer }) { return "a text, or JSON"; }
   export function start({ run, state, notify }) { setInterval(() => look(run).catch(tell), 60_000); }
 'start' runs when a version takes over: after a load, and with Kea. What the old one did by
 itself ends then. An error in it, also in a timer, comes after 'plugin load' is done: look
@@ -99,7 +99,9 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   tells the person. Only 'title' must be there. A level is info, warning, or error. An action
   is a command of this plugin, or a 'kea' line in "run", as words without 'kea'. Each word is
   a text, so String(number).
-- These three end with the call that got them. So a timer belongs in 'start'.
+- await footer({ text: "Week: 38% left", level }) shows it at the bottom of the window, in 30
+  characters at most, until the next one. footer() takes it away. 'plugin list' has it too.
+- These four end with the call that got them. So a timer belongs in 'start'.
 - It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
   in .ts. There are no other files, programs, or variables. console.log goes nowhere.
 "#;

@@ -1,16 +1,19 @@
 //! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
 //! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
 
+use std::cmp::Reverse;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{ProgramStatus, Reported};
+use kea_client::{FooterWord, Level, ProgramStatus, Reported};
+use rune::text::advance;
 use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 
 use crate::agent::DOT;
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::Mode;
+use crate::editor::look::Mark;
 use crate::layout::{EDGE, LINE};
 use crate::order::Did;
 use crate::panel::Choice;
@@ -23,6 +26,13 @@ pub const HEIGHT: f32 = 32.0 + LINE;
 
 /// The dot on the bell.
 const MARK: f32 = 6.0;
+/// The box of a sign in the corner.
+const SIGN: f32 = 24.0;
+/// The bell ends at the edge, and not its box.
+const END: f32 = EDGE - 6.0;
+/// Between things that have nothing to do with each other, and between the parts of one.
+const APART: f32 = 18.0;
+const NEAR: f32 = 12.0;
 
 static BELL: Icon = Icon::svg(
     "bell",
@@ -47,6 +57,12 @@ pub struct Marks {
     pub has_missed: bool,
     /// Whether a task waits for the person. `None`: the sidebar says it.
     pub has_task: Option<bool>,
+}
+
+/// What plugins say, by their names, and the width of the footer.
+pub struct Words<'a> {
+    pub all: &'a [FooterWord],
+    pub width: f32,
 }
 
 /// A part of the right end.
@@ -161,29 +177,37 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
+/// `words`: they get only the room that all the rest leaves, and go one by one, a warning after the others.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
     says: Vec<Says>,
     trouble: Option<String>,
+    words: Words,
     marks: Marks,
     theme: &Theme,
 ) -> El {
     // Each digit has the same width, so that nothing moves while they change.
     let numbers = theme.font.features("'tnum' 1");
     let ink = rgb(theme.ink);
+    let wide = |says: &str, font| advance(says, font).ceil();
+    let machine = machine.map(|(name, trouble)| match trouble {
+        Some(trouble) => format!("{name}: {trouble}"),
+        None => name.to_owned(),
+    });
+    // With their whole length.
+    let left: Vec<f32> = match &trouble {
+        Some(trouble) => vec![DOT, wide(trouble, theme.font)],
+        None => (machine.iter().chain(&folder))
+            .map(|says| wide(says, theme.font))
+            .collect(),
+    };
     let folder = folder.map(|folder| {
         let folder = text(folder).font(theme.font).color(ink);
         // The end of a folder says the most.
         folder.min_w(0.0).truncate_head()
     });
-    let machine = machine.map(|(name, trouble)| {
-        let name = match trouble {
-            Some(trouble) => format!("{name}: {trouble}"),
-            None => name.to_owned(),
-        };
-        text(name).font(theme.font).color(rgb(theme.quiet))
-    });
+    let machine = machine.map(|name| text(name).font(theme.font).color(rgb(theme.quiet)));
     let trouble = trouble.map(|trouble| {
         let dot = el()
             .size(DOT, DOT)
@@ -209,7 +233,7 @@ pub fn view(
     // The dot is close to its text. A machine and a folder stand further apart.
     let gap = match trouble {
         Some(_) => 8.0,
-        None => 18.0,
+        None => APART,
     };
     let bell = match marks.has_missed {
         true => "Notifications that you did not see",
@@ -231,14 +255,47 @@ pub fn view(
         let action = Action::Tasks;
         sign("tasks", &tasks::SIGN, help, has_task, action, theme)
     });
+    let signs = SIGN * (1.0 + marks.has_task.map_or(0.0, |_| 1.0));
+    let right: f32 = (says.iter())
+        .map(|says| match says {
+            Says::Words(words) => wide(words, numbers) + NEAR,
+            Says::Mode(_, word) => wide(word, theme.medium) + NEAR,
+        })
+        .sum();
+    // With a gap for each at the left, and for the space, what is said, and the signs.
+    let gaps = gap * (left.len() + 2) as f32;
+    let taken = EDGE + left.iter().sum::<f32>() + gaps + right + signs + END;
+    let mut room = words.width - taken;
+    let mut fit: Vec<_> = words.all.iter().enumerate().collect();
+    fit.sort_by_key(|(_, word)| Reverse(word.level));
+    let has_room = |(_, word): &(usize, &FooterWord)| {
+        room -= wide(&word.text, numbers) + APART;
+        room >= 0.0
+    };
+    let mut fit: Vec<_> = fit.into_iter().take_while(has_room).collect();
+    // By their names again, so that none changes its place when another one warns.
+    fit.sort_by_key(|(at, _)| *at);
+    let words = fit.into_iter().map(|(_, word)| {
+        let color = match word.level {
+            Level::Info => theme.quiet,
+            Level::Warning => Mark::Warning.color(theme),
+            Level::Error => Mark::Error.color(theme),
+        };
+        text(word.text.clone())
+            .key(format!("word-{}", word.plugin))
+            .font(numbers)
+            .color(rgb(color))
+            .nowrap()
+            .help(format!("From the plugin {}", word.plugin))
+    });
+    let words: Vec<El> = words.collect();
     let says = says.into_iter().map(|says| match says {
         Says::Words(words) => text(words).font(numbers).color(ink),
         Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
     });
     row()
         .pl(EDGE)
-        // The bell ends at the edge, and not its box.
-        .pr(EDGE - 6.0)
+        .pr(END)
         .gap(gap)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -247,7 +304,9 @@ pub fn view(
         .children(machine)
         .children(folder)
         .child(spacer())
-        .child(row().gap(12.0).children(says))
+        .child(row().gap(NEAR).children(says))
+        // Without one, there is no gap for them.
+        .children((!words.is_empty()).then(|| row().gap(APART).children(words)))
         // In the corner, where a longer or shorter text does not move them.
         .child(row().children(tasks).child(bell))
 }
@@ -271,7 +330,7 @@ fn sign(
         .label(help)
         .help(help)
         .cursor(Cursor::Pointer)
-        .size(24.0, 24.0)
+        .size(SIGN, SIGN)
         .center()
         .hover_group()
         .hover_fill(rgb(theme.selected))

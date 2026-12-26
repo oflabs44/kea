@@ -15,8 +15,8 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
-    Notification, PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen,
-    TabId, Task, Worker,
+    FooterWord, Notification, PaneId, PaneStatus, Position, Project, ProjectId, Question,
+    QuestionId, Seen, TabId, Task, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -526,6 +526,9 @@ pub struct Plugin {
     /// What it may do outside its folder, in words for a person.
     #[serde(default)]
     pub may: Vec<String>,
+    /// What it says in the footer of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer: Option<FooterWord>,
     #[serde(flatten)]
     pub state: PluginState,
 }
@@ -652,6 +655,9 @@ pub struct Changed {
     /// All of them, the oldest first, without their long texts. `None`: as before. They are many, and change seldom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Task>>,
+    /// What plugins say in the footer, always all of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footer: Vec<FooterWord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
