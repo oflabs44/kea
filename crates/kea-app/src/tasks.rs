@@ -31,6 +31,8 @@ pub static SIGN: Icon = Icon::svg(
 const LIST_KEY: &str = "tasks-list";
 const PAD: f32 = 20.0;
 const ROW: f32 = 48.0;
+/// Of one that nobody does yet: only its title.
+const LOW_ROW: f32 = 30.0;
 const HEAD: f32 = 36.0;
 /// The names of what one knows about a task.
 const FACT: f32 = 84.0;
@@ -463,7 +465,10 @@ impl Window {
             let head = row().w_full().h(HEAD).px(PAD).gap(8.0).items_center();
             let sign = match group {
                 Group::NeedsYou => Some(dot(theme)),
-                Group::Done => Some(chevron(page.shows_done, theme)),
+                // In the margin, before the word as in the sidebar.
+                Group::Done => {
+                    Some(chevron(page.shows_done, theme).absolute(2.0, (HEAD - 16.0) / 2.0))
+                }
                 Group::Working | Group::Waits | Group::Next => None,
             };
             let head = head
@@ -493,14 +498,23 @@ impl Window {
                     Group::NeedsYou => quiet(wanted).color(rgb(theme.ink)),
                     _ => quiet(format!("waits for “{wanted}”")),
                 });
-                let second = row().w_full().gap(8.0).child(quiet(who.clone()));
-                let second = second.children(wanted.map(|wanted| wanted.min_w(0.0).truncate()));
-                let line = col().w_full().h(ROW).px(PAD).justify_center();
+                let second = who.clone().map(|who| {
+                    let wanted = wanted.map(|wanted| wanted.min_w(0.0).truncate());
+                    row().w_full().gap(8.0).child(quiet(who)).children(wanted)
+                });
+                let height = if who.is_some() { ROW } else { LOW_ROW };
+                let line = col().w_full().h(height).px(PAD).justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
                     ground(line, page.at == Some(at), theme)
                         .key(key_of(at))
-                        .label(format!("{}, {name}, {who}", task.title))
+                        .label(
+                            [Some(&task.title[..]), Some(*name), who.as_deref()]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        )
                         .opacity(if is_away { 0.5 } else { 1.0 })
                         .on_press(move |s: &mut Window| {
                             if let Some(page) = &mut s.tasks {
@@ -509,7 +523,7 @@ impl Window {
                             s.take_tasks();
                         })
                         .child(first)
-                        .child(second),
+                        .children(second),
                 );
             }
         }
@@ -566,7 +580,7 @@ impl Window {
         let facts = [
             ("State", Some(state)),
             ("Waits for", self.wanted(id, task)),
-            ("Agent", Some(who(teams.as_ref(), task))),
+            ("Agent", who(teams.as_ref(), task)),
             ("From", Some(from)),
             ("Project", Some(self.project_of(id, task))),
         ];
@@ -710,14 +724,14 @@ fn called(teams: Option<&Teams>, pane: kea_client::PaneId) -> String {
     name.unwrap_or_else(|| "a closed pane".to_owned())
 }
 
-/// Who does it, or did it.
-fn who(teams: Option<&Teams>, task: &Task) -> String {
-    match crate::team::by(task) {
+/// Who does it, or did it. `None`: nobody yet.
+fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
+    Some(match crate::team::by(task) {
         Some(pane) if task.no_agent => format!("{}, no agent", called(teams, pane)),
         Some(pane) => called(teams, pane),
         None if Group::of(task) == Group::Done => "a closed pane".to_owned(),
-        None => "Nobody yet".to_owned(),
-    }
+        None => return None,
+    })
 }
 
 fn dot(theme: &Theme) -> El {
