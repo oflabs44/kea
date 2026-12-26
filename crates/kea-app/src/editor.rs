@@ -834,10 +834,11 @@ impl Editor {
         Some(Self::band(own, row?, height))
     }
 
-    /// The notes, inside a pane of this size. `below`: the height of what the pane says about itself.
+    /// The notes, inside a pane of this size. `who`: its name. `below`: the height of what the pane says about itself.
     pub fn notes(
         &self,
         id: On<PaneId>,
+        who: &str,
         (w, h): (f32, f32),
         below: f32,
         shows: &Shows,
@@ -854,7 +855,7 @@ impl Editor {
             ..here
         });
         let mut said = self.said.borrow_mut();
-        said.view(Some(id), (w, h - below), line, shows.theme)
+        said.view(Some(id), who, (w, h - below), line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place

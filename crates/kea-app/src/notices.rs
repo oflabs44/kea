@@ -11,7 +11,7 @@ use crate::machine::On;
 const MOST: usize = 50;
 
 /// What the person had of a note. A card shows it (`Shown`) until its time is over or another tab comes (`Away`), and
-/// then the list does (`Seen`). A click on the card shows all of it, so that is `Seen` too. An offer is `Shown` again
+/// then the list does (`Seen`). Who opens the card reads all of it, so that is `Seen` too. An offer is `Shown` again
 /// with its pane, until the person takes it or closes it (`Closed`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
@@ -42,7 +42,7 @@ impl Notices {
             // After a restart of the server, the numbers begin again.
             let known = self.0.iter_mut().find(|one| {
                 (one.pane.machine, one.program) == (pane.machine, program)
-                    && (one.note.number, &one.note.text) == (note.number, &note.text)
+                    && (one.note.number, &one.note.says) == (note.number, &note.says)
             });
             let Some(one) = known else {
                 self.0.push_back(Notice {
@@ -86,14 +86,15 @@ impl Notices {
         away.for_each(|one| one.state = State::Seen);
     }
 
-    /// The person clicked the card of this pane, and reads all of it. Its offers stay there.
-    pub fn read(&mut self, pane: On<PaneId>) {
+    /// The person reads the note with this number, or all of this pane. An offer stays there.
+    pub fn read(&mut self, pane: On<PaneId>, number: Option<u64>) {
         let own = self.0.iter_mut().filter(|one| one.pane == pane);
-        let shown = own.filter(|one| one.state == State::Shown && one.note.offer.is_none());
-        shown.for_each(|one| one.state = State::Seen);
+        let read = own.filter(|one| number.is_none_or(|number| number == one.note.number));
+        let read = read.filter(|one| one.note.offer.is_none());
+        read.for_each(|one| one.state = State::Seen);
     }
 
-    /// The person took the offer with this number, or closed it.
+    /// The person closed the note with this number, or took its offer.
     pub fn close(&mut self, pane: On<PaneId>, number: u64) {
         let own = self.0.iter_mut().filter(|one| one.pane == pane);
         let closed = own.filter(|one| one.note.number == number);

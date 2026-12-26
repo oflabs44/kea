@@ -1220,7 +1220,7 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
-    /// Its last notes, each with its pane and its offer. One that is not connected now has none.
+    /// Its last notes, each with its pane and its offer in the first line, and the rest of it below. One that is not connected now has none.
     pub fn said(&self) -> Vec<String> {
         let Some(nvim) = self.connected() else {
             return Vec::new();
@@ -1232,7 +1232,13 @@ impl Editor {
                     .offer
                     .map(|offer| format!(" [offers: {}]", offer.says()));
                 let (level, offer) = (note.level.name(), offer.unwrap_or_default());
-                format!("{pane}, {level}: {}{offer}", note.text)
+                let whole = note.says.whole();
+                let (title, rest) = whole.split_once('\n').unwrap_or((&whole, ""));
+                let rest = rest.lines().map(|row| format!("\n  {row}"));
+                format!(
+                    "{pane}, {level}: {title}{offer}{}",
+                    rest.collect::<String>()
+                )
             });
             notes.collect()
         })

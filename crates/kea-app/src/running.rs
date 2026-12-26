@@ -71,7 +71,7 @@ impl Running {
         if let Some((contact, trouble)) = new {
             self.contact = contact;
             if let Some(why) = trouble {
-                self.said().tell(why, now);
+                self.said().tell(&why, now);
             }
         }
         is_new

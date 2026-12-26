@@ -10,7 +10,7 @@ use kea_client::{
     Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
 };
 use kea_nvim::command::{CommandLine, Kind, List, Source};
-use kea_nvim::talk::{Answer, Offer};
+use kea_nvim::talk::Answer;
 use rune::text::measure;
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
@@ -111,8 +111,8 @@ pub enum Choice {
     Theme(String, Box<Colours>),
     /// Gives the setting with this name this font.
     Font(&'static str, String),
-    /// Goes to the pane that said something, and does what that offers, or else shows all of it.
-    Notice(On<PaneId>, Option<Offer>),
+    /// Goes to the pane that said the note with this number, and does what that offers, or else opens its card.
+    Notice(On<PaneId>, u64),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -426,7 +426,6 @@ impl Panel {
         let line = |(notice, pane): (&Notice, &Pane)| {
             let (note, title) = (&notice.note, agent::title(pane, None));
             let ago = format!("{title}, {} ago", footer::passed(notice.came, time));
-            let name = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
             Line {
                 sign: Some(Sign::Note(note.level)),
                 status: None,
@@ -434,9 +433,9 @@ impl Panel {
                     Some(offer) => format!("{}, {ago}", offer.says()),
                     None => ago,
                 },
-                finds: format!("{name} {title}"),
-                name,
-                does: Choice::Notice(notice.pane, note.offer),
+                finds: format!("{} {} {title}", note.says.title, note.says.text),
+                name: note.says.title.clone(),
+                does: Choice::Notice(notice.pane, note.number),
             }
         };
         let (lists, all) = (Lists::Notices, all.map(line).collect());

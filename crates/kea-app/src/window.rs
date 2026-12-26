@@ -126,7 +126,7 @@ pub struct Window {
     pub page: Option<Page>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
-    /// The same while no pane has the keys, in a box like the notes of a pane.
+    /// The same while no pane has the keys, in cards like the notes of a pane.
     said: RefCell<Said>,
     /// What the editors said last.
     notices: Notices,
@@ -751,7 +751,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let mut said = s.said.borrow_mut();
-    let said = said.view(None, (w, area.h), None, theme);
+    let said = said.view(None, "Kea", (w, area.h), None, theme);
     let said = said.filter(|_| !s.has_hints());
     let window = el()
         .w_full()
@@ -933,6 +933,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
             });
         }
         Some(Typed::Text(text)) => s.does(Did::Text(text), tx),
+        Some(Typed::Key(kea_term::Key::ESCAPE)) if s.escapes_note() => {}
         Some(Typed::Key(key)) => s.does(Did::Key(key), tx),
     }
     true
@@ -1114,33 +1115,68 @@ impl Window {
         self.hear(Hears::Panel(Box::new(panel)));
     }
 
-    /// Goes to the pane that said something, and does what that offers, or else shows all of it.
-    fn go_to_notice(&mut self, pane: On<PaneId>, offer: Option<Offer>, tx: &mut Tx) {
+    /// Goes to the pane that said the note with this number, and does what that offers, or else opens its card there.
+    fn go_to_notice(&mut self, pane: On<PaneId>, number: u64, tx: &mut Tx) {
+        let is_it = |one: &&Notice| (one.pane, one.note.number) == (pane, number);
+        let Some(note) = self.notices.all().find(is_it).map(|one| one.note.clone()) else {
+            return self.complain("This notification is gone.", tx.clock());
+        };
         match sidebar::find(&self.machines, pane).map(|(to, _)| to) {
             Some(Waiting::Shown(tab, _)) => {
                 self.go(tab, Some(pane), tx);
-                match offer {
+                match note.offer {
                     Some(offer) => self.take_offer(pane, offer, tx),
-                    None => self.show_messages(pane, tx),
+                    None => self
+                        .said(Some(pane))
+                        .into_iter()
+                        .for_each(|said| said.open(note.clone())),
                 }
             }
             // The rest waits until it is there.
             Some(Waiting::Hidden(_)) => {
                 self.bring_back(pane, tx);
                 if self.order.waits() {
-                    self.does(Did::Chose(Choice::Notice(pane, offer)), tx);
+                    self.does(Did::Chose(Choice::Notice(pane, number)), tx);
                 }
             }
             None => self.complain("The pane of this notification is closed.", tx.clock()),
         }
     }
 
-    /// The cross of a note that offers something.
-    pub fn close_note(&mut self, pane: On<PaneId>, number: u64) {
-        self.notices.close(pane, number);
-        if let Some(said) = self.said(Some(pane)) {
-            said.closed.push(number);
+    /// The cross of a folded card, or a click on a small one. `pane`: as for [`Window::hover_notes`].
+    pub fn close_note(&mut self, pane: Option<On<PaneId>>, number: u64) {
+        pane.into_iter()
+            .for_each(|pane| self.notices.close(pane, number));
+        self.said(pane)
+            .into_iter()
+            .for_each(|said| said.dismiss(number));
+    }
+
+    /// Shows all of a note in its card.
+    pub fn open_note(&mut self, pane: Option<On<PaneId>>, number: u64) {
+        pane.into_iter()
+            .for_each(|pane| self.notices.read(pane, Some(number)));
+        if let Some(said) = self.said(pane)
+            && let Some(note) = said.find(number).cloned()
+        {
+            said.open(note);
         }
+    }
+
+    pub fn fold_note(&mut self, pane: Option<On<PaneId>>) {
+        self.said(pane).into_iter().for_each(|said| {
+            said.fold();
+        });
+    }
+
+    /// Escape folds an open card. True: nobody else gets the key. Neovim does, because who writes there leaves Insert
+    /// with it, and what they type next would be text.
+    fn escapes_note(&mut self) -> bool {
+        let focus = self.focus();
+        let is_editor = focus
+            .and_then(|pane| self.what(pane))
+            .is_some_and(|what| matches!(what, What::Editor(_)));
+        self.said(focus).is_some_and(Said::fold) && !is_editor
     }
 
     /// What the window says in the place of a tab.
@@ -1655,7 +1691,7 @@ impl Window {
                 // They wait for nothing, so they are done above.
                 Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
-                Choice::Notice(pane, offer) => self.go_to_notice(pane, offer, tx),
+                Choice::Notice(pane, number) => self.go_to_notice(pane, number, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
             },
@@ -1780,7 +1816,7 @@ impl Window {
         } else if let Some(terminal) = self.focused() {
             terminal.trouble()(why.to_owned());
         } else {
-            self.said.get_mut().tell(why.to_owned(), now);
+            self.said.get_mut().tell(why, now);
         }
     }
 
@@ -2482,19 +2518,9 @@ impl Window {
         running.map(Running::said)
     }
 
-    /// Those of an editor open as a list, and the others have no more than their box shows.
-    pub fn press_notes(&mut self, pane: Option<On<PaneId>>, tx: &mut Tx) {
-        match pane {
-            Some(id) if matches!(self.what(id), Some(What::Editor(_))) => {
-                self.show_messages(id, tx)
-            }
-            _ => self.said(pane).into_iter().for_each(Said::close),
-        }
-    }
-
-    pub fn show_messages(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+    fn show_messages(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         self.click_pane(pane, tx);
-        self.notices.read(pane);
+        self.notices.read(pane, None);
         match self.what(pane) {
             Some(What::Editor(editor)) => editor.show_messages(),
             _ => self.complain("This pane has no editor.", tx.clock()),
@@ -2512,7 +2538,7 @@ impl Window {
         let is_it = |one: &&Notice| one.pane == pane && one.note.offer == Some(offer);
         let taken = self.notices.all().find(is_it).map(|one| one.note.number);
         if let Some(number) = taken {
-            self.close_note(pane, number);
+            self.close_note(Some(pane), number);
         }
     }
 
@@ -3358,7 +3384,7 @@ impl Window {
                 naming.field(runs, font, room_for_field, theme)
             }
             (_, Some(ProgramStatus::Working)) => shows.shimmer.over(&title, font, theme.ink, room),
-            _ => text(title).font(font).color(rgb(color)).truncate(),
+            _ => text(title.clone()).font(font).color(rgb(color)).truncate(),
         };
         let bar = bar(buttons, theme)
             .child(sign)
@@ -3459,8 +3485,10 @@ impl Window {
         let notes = terminal.filter(|_| !self.has_hints()).and_then(|running| {
             let shows = self.shows(running, is_active, shows);
             match &running.what {
-                What::Terminal(terminal) => terminal.notes(id, (size.0, size.1 - below), &shows),
-                What::Editor(editor) => editor.notes(id, size, below, &shows),
+                What::Terminal(terminal) => {
+                    terminal.notes(id, &title, (size.0, size.1 - below), &shows)
+                }
+                What::Editor(editor) => editor.notes(id, &title, size, below, &shows),
             }
         });
         // Else the panel has it.
@@ -5939,7 +5967,7 @@ pub mod tests {
     #[test]
     fn a_note_that_went_away_has_a_sign_until_the_list_opens_and_the_list_does_its_offer() {
         use kea_nvim::input::Input;
-        use kea_nvim::talk::{Level, Note, Notes};
+        use kea_nvim::talk::{Level, Note, Notes, Says};
         let mut fake = Fake::empty();
         let shop = || project(1, "shop", vec![tab(10, &[1]), tab(11, &[2])]);
         fake.has_editor(vec![shop()], 1);
@@ -5952,7 +5980,7 @@ pub mod tests {
             let notes = notes.iter().map(|&(number, level, offer)| Note {
                 number,
                 level,
-                text: format!("Note {number}"),
+                says: Says::of(&format!("Note {number}")),
                 times: 1,
                 offer,
             });
@@ -5978,8 +6006,30 @@ pub mod tests {
         fake.window
             .update(|s, tx| s.pick(Choice::Act(Action::Notices), tx));
         assert!(!has_sign(&fake));
+        // A row without an offer opens its card, although its time is over.
+        fake.editors[0].1.heard();
+        fake.gets(rune::Key::Down, false);
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.called();
+        fake.waits_for(60.0);
+        assert_eq!(
+            fake.window.state.said(Some(pane)).unwrap().first(),
+            Some("Note 2")
+        );
+        assert_eq!(fake.editors[0].1.heard(), []);
+        // Neovim gets this key too, for who writes there.
+        fake.gets(rune::Key::Escape, false);
+        fake.frame();
+        assert_eq!(
+            fake.window.state.said(Some(pane)).unwrap().first(),
+            Some("Note 3")
+        );
+        assert_eq!(
+            fake.editors[0].1.heard(),
+            [Input::Keys(vec!["escape".to_owned()])]
+        );
         // The offer is still there, and goes with its tab.
-        fake.window.update(|s, _| s.close_panel());
         fake.window
             .update(|s, tx| s.click(HERE.on(TabId(11)), None, tx));
         fake.frame();

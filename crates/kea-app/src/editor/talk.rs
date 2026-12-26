@@ -1,19 +1,21 @@
-//! What Neovim says and asks, as Kea draws it: notes in a box in the bottom right corner of the pane, and one form for every
-//! question. The form has the lines of the panel (`panel.rs`), so that all of them look the same. The window has such a box
+//! What Neovim says and asks, as Kea draws it: notes as cards in the bottom right corner of the pane, and one form for every
+//! question. The form has the lines of the panel (`panel.rs`), so that all of them look the same. The window has such cards
 //! too, for what no pane can say.
 
-use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question};
-use rune::text::measure;
-use rune::{Cursor, El, Tx, col, el, row, text};
+use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question, Says};
+use kea_term::Rgb;
+use rune::text::{RichLayoutOptions, advance, measure_with};
+use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, WheelEvent, col, el, row, text};
 
 use super::card::EDGE;
 use super::gutter;
 use super::look::{Look, Mark};
+use crate::command::Action;
 use crate::draw::{AROUND, floating, rgb};
 use crate::layout::{LINE, Rect, TITLE};
 use crate::machine::On;
 use crate::order::Did;
-use crate::panel::{LINE_HEIGHT, PAD, step};
+use crate::panel::{Choice, LINE_HEIGHT, step};
 use crate::shortcuts::InList;
 use crate::theme::Theme;
 use crate::window::{Window, cross};
@@ -190,7 +192,7 @@ impl Asked {
     }
 }
 
-/// How long the box stays after its last note, in seconds.
+/// How long the cards stay after the last note, in seconds.
 fn stays(level: Level) -> f64 {
     match level {
         Level::Progress => 0.0,
@@ -202,8 +204,8 @@ fn stays(level: Level) -> f64 {
 /// So long after the mouse left it, or after what covered it went.
 const AFTER: f64 = 2.0;
 
-/// The notes of a pane are rows of one box, so that nothing moves when one of them gets old. `Closed` becomes `Open` with
-/// a new note, `Open` becomes `Held` under the mouse, and its time closes it.
+/// The cards of a pane have one time, so that nothing moves when one of them gets old. `Closed` becomes `Open` with a new
+/// note, `Open` becomes `Held` under the mouse, and its time closes it. A card that somebody opened stops the time.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Stay {
     #[default]
@@ -218,7 +220,18 @@ enum Stay {
     },
 }
 
-/// Where at the right of the pane the box stands. It goes to the other end only when it would cover the line with the cursor.
+/// How a note looks. A click makes a `Folded` one `Open`, and only one of a pane is. The cross or Escape folds it again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Card {
+    /// It has only its title.
+    Small,
+    /// A head, a body, and the buttons.
+    Folded,
+    /// The same with its details.
+    Open,
+}
+
+/// Where at the right of the pane the cards stand. They go to the other end only when they would cover the line with the cursor.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum End {
     #[default]
@@ -229,23 +242,36 @@ enum End {
 #[derive(Default)]
 pub struct Said {
     notes: Notes,
-    /// What Kea itself says. It is the last row.
+    /// What Kea itself says. It is the last one.
     own: Option<Note>,
     stay: Stay,
     end: End,
-    /// The numbers of the offers that the person closed. All others stay, whatever [`Stay`] says.
+    /// The one that the person opened. It is there until they fold it, also when it is an old one from the list.
+    open: Option<Note>,
+    /// The numbers of those that the person closed.
     pub closed: Vec<u64>,
 }
 
-/// Of one note. A click shows all of it.
+/// So many are on the screen, and the list has the others.
+const MOST_CARDS: usize = 3;
 const MOST_LINES: usize = 3;
-/// The place of a sign. With the room after it, the words begin under the name in the title.
-const SIGN: f32 = 20.0;
-const GAP: f32 = 8.0;
-/// Above what stands below the words.
-const ABOVE: f32 = 6.0;
-/// The box is as wide as its words, up to this.
+/// A card with more than a title is as wide as this, and a small one at most.
 const WIDE: f32 = 420.0;
+/// Between two cards.
+const BETWEEN_CARDS: f32 = 6.0;
+/// From the edge of a card to its words, and above and below them.
+const SIDE: f32 = 14.0;
+const ABOVE: f32 = 12.0;
+/// The place of a sign, and the room after it.
+const SIGN: f32 = 16.0;
+const GAP: f32 = 10.0;
+/// Between the title and the text.
+const UNDER_TITLE: f32 = 4.0;
+/// The most room for the name of the one who says it.
+const WHO: f32 = 130.0;
+/// The row of the buttons, and around the words of one.
+const FOOT: f32 = 36.0;
+const BUTTON: f32 = 8.0;
 
 impl Said {
     pub fn take(&mut self, notes: Notes, now: f64) {
@@ -273,7 +299,9 @@ impl Said {
     fn opens(&mut self, first: u64, last: f64) {
         self.stay = match self.stay {
             Stay::Closed => {
-                self.end = End::Bottom;
+                if self.open.is_none() {
+                    self.end = End::Bottom;
+                }
                 Stay::Open { first, until: last }
             }
             Stay::Open { first, until } => Stay::Open {
@@ -285,12 +313,12 @@ impl Said {
     }
 
     /// What went wrong in Kea itself. It takes the place of the one before.
-    pub fn tell(&mut self, text: String, now: f64) {
+    pub fn tell(&mut self, text: &str, now: f64) {
         let after = self.notes.0.last().map_or(1, |note| note.number + 1);
         self.own = Some(Note {
             number: 0,
             level: Level::Error,
-            text,
+            says: Says::of(text),
             times: 1,
             offer: None,
         });
@@ -306,7 +334,7 @@ impl Said {
     pub fn progress(&self) -> Option<&str> {
         let mut notes = self.notes.0.iter();
         let note = notes.find(|note| note.level == Level::Progress);
-        note.map(|note| &note.text[..])
+        note.map(|note| &note.says.title[..])
     }
 
     /// Whether it closed, and when it does. `is_covered`: something else is open in the pane, and one does not see it.
@@ -314,7 +342,7 @@ impl Said {
         let Stay::Open { first, until } = self.stay else {
             return (false, None);
         };
-        if is_covered {
+        if is_covered || self.open.is_some() {
             let until = until.max(now + AFTER);
             self.stay = Stay::Open { first, until };
             return (false, None);
@@ -332,13 +360,37 @@ impl Said {
     }
 
     pub fn shows(&self, number: u64) -> bool {
-        let shown = self.shown();
-        shown.is_some_and(|(notes, _)| notes.iter().any(|note| note.number == number))
+        self.shown().0.iter().any(|note| note.number == number)
     }
 
     /// The offers stay.
     pub fn close(&mut self) {
-        (self.stay, self.own) = (Stay::Closed, None);
+        (self.stay, self.own, self.open) = (Stay::Closed, None, None);
+    }
+
+    /// The person closed the note with this number.
+    pub fn dismiss(&mut self, number: u64) {
+        self.open.take_if(|open| open.number == number);
+        match &self.own {
+            Some(own) if own.number == number => self.own = None,
+            _ => self.closed.push(number),
+        }
+    }
+
+    /// Shows all of this note, also of one that went away.
+    pub fn open(&mut self, note: Note) {
+        self.open = Some(note);
+    }
+
+    /// True: one was open.
+    pub fn fold(&mut self) -> bool {
+        self.open.take().is_some()
+    }
+
+    /// The one with this number that has a card now.
+    pub fn find(&self, number: u64) -> Option<&Note> {
+        let shown = self.shown().0;
+        shown.into_iter().find(|note| note.number == number)
     }
 
     pub fn hover(&mut self, is_there: bool, now: f64) {
@@ -352,7 +404,21 @@ impl Said {
         };
     }
 
-    fn shown(&self) -> Option<(Vec<&Note>, u64)> {
+    fn is_open(&self, note: &Note) -> bool {
+        let open = self.open.as_ref();
+        open.is_some_and(|open| open.number == note.number)
+    }
+
+    fn card(&self, note: &Note) -> Card {
+        match note.says.is_only_title() && note.offer.is_none() {
+            _ if self.is_open(note) => Card::Open,
+            true => Card::Small,
+            false => Card::Folded,
+        }
+    }
+
+    /// Those with a card, the newest at the end, and how many more there are.
+    fn shown(&self) -> (Vec<&Note>, usize) {
         let first = match self.stay {
             Stay::Open { first, .. } | Stay::Held { first } => first,
             Stay::Closed => u64::MAX,
@@ -362,63 +428,74 @@ impl Said {
             .clone()
             .next_back()
             .map_or(first, |note| note.number + 1);
-        let missed = (last - first).saturating_sub(new.count() as u64);
-        let notes = self.notes.0.iter().filter(|note| match note.offer {
-            Some(_) => !self.closed.contains(&note.number),
-            None => note.number >= first,
+        let missed = (last - first).saturating_sub(new.count() as u64) as usize;
+        let notes = self.notes.0.iter().filter(|note| {
+            let is_there = note.offer.is_some() || note.number >= first;
+            let is_closed = self.closed.contains(&note.number);
+            note.level > Level::Progress && (self.is_open(note) || is_there && !is_closed)
         });
-        let all: Vec<_> = notes.chain(&self.own).collect();
-        (!all.is_empty()).then_some((all, missed))
+        let mut all: Vec<_> = notes.chain(&self.own).collect();
+        if let Some(open) = &self.open
+            && !all.iter().any(|note| self.is_open(note))
+        {
+            let at = all.iter().position(|note| note.number > open.number);
+            all.insert(at.unwrap_or(all.len()), open);
+        }
+        let more = all.len().saturating_sub(MOST_CARDS);
+        (0..more).for_each(|_| self.leave_out(&mut all));
+        (all, missed + more)
+    }
+
+    /// The oldest that is not open.
+    fn leave_out(&self, notes: &mut Vec<&Note>) {
+        let oldest = notes.iter().position(|note| !self.is_open(note));
+        oldest.map(|at| notes.remove(at));
     }
 
     #[cfg(test)]
     pub fn first(&self) -> Option<&str> {
-        self.shown().map(|(notes, _)| &notes[0].text[..])
+        self.shown().0.first().map(|note| &note.says.title[..])
     }
 
-    /// In a pane whose title and text have this size together, or in the window when there is no `id`. `line`: the place
-    /// of the line with the cursor, or of its cell.
+    /// In a pane whose title and text have this size together, or in the window when there is no `id`. `who`: the name
+    /// of that. `line`: the place of the line with the cursor, or of its cell.
     pub fn view(
         &mut self,
         id: Option<On<PaneId>>,
+        who: &str,
         (width, height): (f32, f32),
         line: Option<Rect>,
         theme: &Theme,
     ) -> Option<El> {
-        let (mut notes, mut missed) = self.shown()?;
-        let has_signs = notes.iter().any(|note| sign(note.level, theme).is_some());
-        let around = 2.0 * (LINE + PAD) + if has_signs { SIGN + GAP } else { 0.0 };
+        let (mut notes, mut more) = self.shown();
+        if notes.is_empty() {
+            return None;
+        }
         let widest = WIDE.min(width - 2.0 * EDGE).floor();
-        // With half of the text at most, one end is always free for the line with the cursor.
-        let most = (height - TITLE) / 2.0 - EDGE;
-        let (rows, wide, tall) = loop {
-            let last = notes.len() - 1;
-            let besides = notes.iter().enumerate().map(|(at, note)| {
-                let missed = if at == last { missed } else { 0 };
-                beside(id, note, missed, theme)
+        // With half of the text at most, one end is always free for the line with the cursor. One that somebody opened
+        // to read it gets more.
+        let share = if self.open.is_some() { 0.75 } else { 0.5 };
+        let most = (height - TITLE) * share - EDGE;
+        let (mut cards, wide, tall) = loop {
+            let inside = widest - 2.0 * LINE;
+            let cards = notes.iter().map(|note| match self.card(note) {
+                Card::Small => small(id, note, inside, theme),
+                Card::Folded => full(id, who, note, None, inside, theme),
+                Card::Open => full(id, who, note, Some(most), inside, theme),
             });
-            let besides: Vec<_> = besides.collect();
-            let natural = notes.iter().zip(&besides).map(|(note, (_, beside))| {
-                // One point more, since a text that just fits can lose its end.
-                let closes = if note.offer.is_some() {
-                    GAP + SIGN
-                } else {
-                    0.0
-                };
-                measure(&note.text, &[], theme.font, None).0.ceil() + 1.0 + beside + closes
-            });
-            let wide = (natural.fold(0.0, f32::max) + around).min(widest);
-            let rows = notes.iter().zip(besides).map(|(note, beside)| {
-                let room = (wide - around, most - 2.0 * LINE);
-                one(id, note, beside, has_signs, room, theme)
-            });
-            let (rows, heights): (Vec<_>, Vec<_>) = rows.unzip();
-            let tall = 2.0 * LINE + heights.iter().sum::<f32>();
-            if last == 0 || tall <= most {
-                break (rows, wide, tall);
+            let rest = (more > 0).then(|| rest(more, theme));
+            let cards = rest.into_iter().chain(cards);
+            let cards =
+                cards.map(|(card, wide, tall)| (card, wide + 2.0 * LINE, tall + 2.0 * LINE));
+            let cards: Vec<_> = cards.collect();
+            let wide = cards.iter().map(|(_, wide, _)| *wide).fold(0.0, f32::max);
+            let tall = cards.iter().map(|(_, _, tall)| tall + BETWEEN_CARDS);
+            let tall = tall.sum::<f32>() - BETWEEN_CARDS;
+            if notes.len() == 1 || tall <= most {
+                break (cards, wide, tall);
             }
-            notes.remove(0);
-            missed += 1;
+            self.leave_out(&mut notes);
+            more += 1;
         };
         let top = TITLE + EDGE;
         let bottom = (height - EDGE - tall).max(top);
@@ -427,26 +504,37 @@ impl Said {
             line.is_some_and(|line| y < line.y + line.h && line.y < y + tall && x < line.x + line.w)
         };
         self.end = match self.end {
+            // It stays where somebody reads it.
+            end if self.open.is_some() => end,
             End::Bottom if covers(bottom) && !covers(top) => End::Top,
             End::Top if covers(top) && !covers(bottom) => End::Bottom,
             end => end,
         };
+        // The newest is the nearest to the corner.
         let y = match self.end {
             End::Bottom => bottom,
-            End::Top => top,
+            End::Top => {
+                cards.reverse();
+                top
+            }
         };
-        let card = col()
+        let cards = cards.into_iter().map(|(card, wide, tall)| {
+            let card = el()
+                .size(wide, tall)
+                .padding(LINE)
+                .child(card.w_full().h_full());
+            floating(card, AROUND, theme).focusable(false)
+        });
+        let all = col()
             .key("notes")
             .absolute(x, y.round())
             .size(wide, tall)
-            .pt(LINE)
-            .px(LINE)
-            .focusable(false)
+            .gap(BETWEEN_CARDS)
+            .items_end()
             .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
                 s.hover_notes(id, is_there, tx);
-            })
-            .on_press(move |s: &mut Window, tx: &mut Tx| s.press_notes(id, tx));
-        Some(floating(card.children(rows), AROUND, theme))
+            });
+        Some(all.children(cards))
     }
 }
 
@@ -455,109 +543,226 @@ pub fn sign(level: Level, theme: &Theme) -> Option<El> {
     let (mark, group) = match level {
         Level::Error => (Mark::Error, "DiagnosticError"),
         Level::Warning => (Mark::Warning, "DiagnosticWarn"),
-        Level::Info | Level::Progress => return None,
+        Level::Info => (Mark::Information, "DiagnosticInfo"),
+        Level::Progress => return None,
     };
     let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
     Some(gutter::sign(mark, color))
 }
 
-/// What stands at the right of a note, or below it: how often it came, how many more there are, and what one can do. And
-/// how wide that is.
-fn beside(id: Option<On<PaneId>>, note: &Note, missed: u64, theme: &Theme) -> (Vec<El>, f32) {
-    let mut more = Vec::new();
-    let mut beside = 0.0;
-    let mut add = |says: &str, font, color| {
-        beside += GAP + rune::text::advance(says, font).ceil();
-        text(says.to_owned()).font(font).color(rgb(color)).nowrap()
+/// A card, and its width and height inside of its lines.
+type Drawn = (El, f32, f32);
+
+/// Words that wrap, and their height.
+fn words(says: &str, font: TextStyle, color: Rgb, room: f32, lines: usize) -> (El, f32) {
+    let room = room.max(1.0).floor();
+    let wraps = RichLayoutOptions::new().wrap_anywhere();
+    let (_, tall) = measure_with(says, &[], font, Some(room), wraps);
+    let words = text(says.to_owned()).font(font).color(rgb(color)).w(room);
+    let words = words.wrap_anywhere().max_lines(lines);
+    (words, tall.min(lines as f32 * font.line_height))
+}
+
+fn quiet(says: String, theme: &Theme) -> El {
+    text(says).font(theme.font).color(rgb(theme.quiet)).nowrap()
+}
+
+/// How often it came.
+fn times(note: &Note) -> Option<String> {
+    (note.times > 1).then(|| format!("{}\u{d7}", note.times))
+}
+
+/// A few words, such as "3 lines yanked". A click takes them away.
+fn small(id: Option<On<PaneId>>, note: &Note, widest: f32, theme: &Theme) -> Drawn {
+    let font = theme.font;
+    let sign = (note.level > Level::Info)
+        .then(|| sign(note.level, theme))
+        .flatten();
+    let times = times(note);
+    let beside = times
+        .as_ref()
+        .map_or(0.0, |says| GAP + advance(says, font).ceil())
+        + sign.as_ref().map_or(0.0, |_| SIGN + GAP)
+        + 2.0 * SIDE;
+    // One point more, since a text that just fits can lose its end.
+    let natural = advance(&note.says.title, font).ceil() + 1.0;
+    let wide = (natural + beside).min(widest);
+    let (says, tall) = words(&note.says.title, font, theme.ink, wide - beside, MOST_LINES);
+    let around = LINE_HEIGHT - font.line_height;
+    let number = note.number;
+    let card = row()
+        .key(format!("note-{number}"))
+        .role("status")
+        .label(note.says.title.clone())
+        .px(SIDE)
+        .pt(around / 2.0)
+        .gap(GAP)
+        .items_start()
+        .on_press(move |s: &mut Window, _: &mut Tx| s.close_note(id, number))
+        .children(sign.map(|sign| el().size(SIGN, font.line_height).center().child(sign)))
+        .child(says)
+        .children(times.map(|says| quiet(says, theme)));
+    (card, wide, tall + around)
+}
+
+/// The way to those that have no card.
+fn rest(more: usize, theme: &Theme) -> Drawn {
+    let says = format!("{more} more");
+    let wide = advance(&says, theme.font).ceil() + 1.0 + 2.0 * SIDE;
+    let card = row()
+        .key("notes-more")
+        .role("button")
+        .label("Open the list of the notifications")
+        .cursor(Cursor::Pointer)
+        .center()
+        .hover_fill(rgb(theme.selected))
+        .on_press(|s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
+        });
+    (card.child(quiet(says, theme)), wide, LINE_HEIGHT)
+}
+
+/// One with a head, a body, and the buttons below. `open`: with its details, and at most as high as this.
+fn full(
+    id: Option<On<PaneId>>,
+    who: &str,
+    note: &Note,
+    open: Option<f32>,
+    wide: f32,
+    theme: &Theme,
+) -> Drawn {
+    let (number, says) = (note.number, &note.says);
+    let selects = |words: El| words.selectable(open.is_some());
+    let lines = if open.is_some() {
+        usize::MAX
+    } else {
+        MOST_LINES
     };
-    if note.times > 1 {
-        more.push(add(
-            &format!("{}\u{d7}", note.times),
-            theme.font,
-            theme.quiet,
-        ));
+    // ---- The head ----
+    let title = theme.medium.lh(theme.medium.line_height + 2.0);
+    let height = title.line_height;
+    let from = match times(note) {
+        Some(times) => format!("{times}  {who}"),
+        None => who.to_owned(),
+    };
+    let from_wide = (advance(&from, theme.font).ceil() + 1.0).min(WHO);
+    let inside = wide - 2.0 * SIDE;
+    let room = inside - (SIGN + GAP) - (GAP + from_wide) - (GAP + SIGN);
+    let (head, head_tall) = words(&says.title, title, theme.ink, room, lines);
+    let in_line = |wide: f32| row().size(wide, height).items_center();
+    let label = match open {
+        Some(_) => "Fold this notification",
+        None => "Close this notification",
+    };
+    let closes = cross(label.to_owned(), true, theme)
+        .role("button")
+        .size(SIGN + 8.0, height)
+        // Its sign ends where the words end.
+        .mr(-4.0)
+        .ml(-4.0)
+        .on_press(move |s: &mut Window, _: &mut Tx| match open {
+            Some(_) => s.fold_note(id),
+            None => s.close_note(id, number),
+        });
+    let head = row()
+        .gap(GAP)
+        .items_start()
+        .child(in_line(SIGN).children(sign(note.level, theme)))
+        .child(selects(head))
+        .child(in_line(from_wide).child(quiet(from, theme).truncate()))
+        .child(closes);
+    // ---- The body ----
+    let mut top = col().px(SIDE).pt(ABOVE).child(head);
+    let mut tall = ABOVE + head_tall + ABOVE;
+    if !says.text.is_empty() {
+        let font = theme.font.lh((theme.font.size * 1.6).round());
+        let room = inside - (SIGN + GAP);
+        let (body, body_tall) = words(&says.text, font, theme.quiet, room, lines);
+        top = top.child(selects(body).ml(SIGN + GAP).mt(UNDER_TITLE));
+        tall += UNDER_TITLE + body_tall;
     }
-    if missed > 0 {
-        more.push(add(&format!("and {missed} more"), theme.font, theme.quiet));
-    }
+    let mut card = col()
+        .key(format!("note-{number}"))
+        .role("status")
+        .label(says.whole())
+        .selection_group(true)
+        .child(top.h(tall));
+    let divides = || el().w_full().h(LINE).fill(rgb(theme.line));
+    // ---- The buttons ----
+    let mut buttons = Vec::new();
     if let (Some(offer), Some(id)) = (note.offer, id) {
         let key = match offer {
             Offer::Show(buffer) => format!("show-{buffer}"),
             Offer::Colours(buffer) => format!("colours-{buffer}"),
             Offer::Restart => "restart".to_owned(),
         };
-        let action = add(offer.says(), theme.medium, theme.active)
-            .key(key)
-            .role("button")
-            .cursor(Cursor::Pointer);
-        more.push(action.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx)));
+        let does = button(offer.says(), theme.active, theme).key(key);
+        buttons.push(does.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx)));
     }
-    (more, beside)
+    if !says.details.is_empty() {
+        let says = if open.is_some() {
+            "Hide details"
+        } else {
+            "Details"
+        };
+        let does = button(says, theme.ink, theme).key("details");
+        buttons.push(does.on_press(move |s: &mut Window, _: &mut Tx| match open {
+            Some(_) => s.fold_note(id),
+            None => s.open_note(id, number),
+        }));
+    }
+    let foot = if buttons.is_empty() { 0.0 } else { LINE + FOOT };
+    // ---- The details ----
+    if let Some(most) = open
+        && !says.details.is_empty()
+    {
+        // A tab has no width here. One before a long path would only leave an empty row.
+        let raw = says.details.replace("\n\t", "\n").replace('\t', "    ");
+        let (raw, raw_tall) = words(&raw, theme.mono, theme.ink, inside, usize::MAX);
+        let natural = raw_tall + 2.0 * GAP;
+        let room = natural.min(most - tall - LINE - foot);
+        let room = room.max(3.0 * theme.mono.line_height).floor();
+        let key = format!("details-{number}");
+        let raw = col()
+            .key(key.clone())
+            .w_full()
+            .h(room)
+            .child(col().px(SIDE).py(GAP).child(raw.selectable(true)));
+        let raw = match room < natural {
+            true => raw
+                .scroll(ScrollSpec::default())
+                .scroll_edge_fade(LINE_HEIGHT),
+            false => raw,
+        };
+        card = card.child(divides()).child(raw);
+        // It does not go to the text below the card.
+        card = card.on_wheel(move |_: &mut Window, _: WheelEvent, tx: &mut Tx| {
+            tx.forward_wheel_to(key.clone());
+            false
+        });
+        tall += LINE + room;
+    }
+    if !buttons.is_empty() {
+        // The words of the first button begin below those of the title.
+        let row = row().w_full().h(FOOT).pl(SIDE + SIGN + GAP - BUTTON);
+        card = card.child(divides()).child(row.children(buttons));
+        tall += foot;
+    }
+    let card = match open {
+        // A press on it is not one on the text below, and begins to select.
+        Some(_) => card.on_press(|_: &mut Window, _: &mut Tx| {}),
+        None => card
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut Window, _: &mut Tx| s.open_note(id, number)),
+    };
+    (card, wide, tall)
 }
 
-/// A row of the box, and its height: the sign, the words, and what is beside them. `has_signs`: some row has one, and
-/// the words of all begin at the same place. `room`: for the words and what is beside them.
-fn one(
-    id: Option<On<PaneId>>,
-    note: &Note,
-    (more, beside): (Vec<El>, f32),
-    has_signs: bool,
-    (room, most): (f32, f32),
-    theme: &Theme,
-) -> (El, f32) {
-    let line_height = theme.font.line_height;
-    // One that does not go by itself has a cross.
-    let closes = id.filter(|_| note.offer.is_some()).map(|id| {
-        let number = note.number;
-        let cross = cross("Close this notification".to_owned(), true, theme);
-        cross
-            .role("button")
-            .size(SIGN, line_height)
-            .on_press(move |s: &mut Window, _: &mut Tx| s.close_note(id, number))
-    });
-    let room = room - closes.as_ref().map_or(0.0, |_| GAP + SIGN);
-    // Words that need several lines get all of the width.
-    let (natural, _) = measure(&note.text, &[], theme.font, None);
-    let is_below = beside > 0.0 && natural + beside > room;
-    let (room, below) = match is_below {
-        true => (room, ABOVE + line_height),
-        false => (room - beside, 0.0),
-    };
-    // One line is as high as a row of a list.
-    let around = LINE_HEIGHT - line_height;
-    let lines = ((most - around - below) / line_height) as usize;
-    let lines = lines.clamp(1, MOST_LINES);
-    let (_, words) = measure(&note.text, &[], theme.font, Some(room.max(1.0)));
-    let words = words.min(lines as f32 * line_height);
-    let says = text(note.text.clone()).font(theme.font);
-    let says = says.color(rgb(theme.ink)).wrap().max_lines(lines).w_full();
-    let more = row().gap(GAP).children(more);
-    let says = col().grow(1.0).min_w(0.0).flex_basis(0.0).child(says);
-    let (says, more) = match is_below {
-        true => (says.child(more.pt(ABOVE)), None),
-        false => (says, (beside > 0.0).then_some(more)),
-    };
-    let sign = has_signs.then(|| {
-        // In the middle of the first line.
-        let place = el().size(SIGN, line_height).center();
-        place.children(sign(note.level, theme))
-    });
-    let height = (words + below + around).round();
-    let row = row()
-        .key(format!("note-{}", note.number))
-        .role("status")
-        .label(note.text.clone())
-        .w_full()
-        .h(height)
-        .px(PAD)
-        .pt(around / 2.0)
-        .gap(GAP)
-        .items_start()
-        .children(sign)
-        .child(says)
-        .children(more)
-        .children(closes);
-    (row, height)
+fn button(says: &'static str, color: Rgb, theme: &Theme) -> El {
+    let words = text(says).font(theme.medium).color(rgb(color)).nowrap();
+    let button = row().role("button").label(says).cursor(Cursor::Pointer);
+    let button = button.h_full().px(BUTTON).items_center();
+    button.hover_fill(rgb(theme.selected)).child(words)
 }
 
 #[cfg(test)]
@@ -701,7 +906,7 @@ mod tests {
         Note {
             number,
             level,
-            text: format!("Note {number}"),
+            says: Says::of(&format!("Note {number}")),
             times: 1,
             offer: None,
         }
@@ -724,15 +929,15 @@ mod tests {
             Notes(vec![note(1, Level::Info), note(2, Level::Error)]),
             70.0,
         );
-        let (notes, missed) = said.shown().unwrap();
+        let (notes, missed) = said.shown();
         assert_eq!((notes.len(), notes[0].number, missed), (1, 2, 0));
         // More came than the server keeps.
         said.take(Notes((5..8).map(|n| note(n, Level::Info)).collect()), 71.0);
-        assert_eq!(said.shown().unwrap().1, 3);
+        assert_eq!(said.shown().1, 3);
         // The list of messages opened, and what comes next is not "and 8 more".
         said.take(Notes(vec![note(0, Level::Progress)]), 72.0);
         said.take(Notes(vec![note(9, Level::Info)]), 72.5);
-        assert_eq!(said.shown().unwrap().1, 0);
+        assert_eq!(said.shown().1, 0);
     }
 
     #[test]
@@ -743,44 +948,65 @@ mod tests {
         };
         let mut said = Said::default();
         said.take(Notes(vec![offer(1), note(2, Level::Info)]), 0.0);
-        assert_eq!(said.shown().unwrap().0.len(), 2);
+        assert_eq!(said.shown().0.len(), 2);
         // The other one goes alone.
         assert!(said.look(false, 4.0).0);
         assert_eq!(said.first(), Some("Note 1"));
-        said.closed.push(1);
-        assert!(said.shown().is_none());
+        said.dismiss(1);
+        assert_eq!(said.first(), None);
         // A new one, and then the server takes it back.
         said.take(Notes(vec![offer(3)]), 10.0);
         assert_eq!(said.first(), Some("Note 3"));
         said.take(Notes::default(), 11.0);
-        assert!(said.shown().is_none());
+        assert_eq!(said.first(), None);
+    }
+
+    #[test]
+    fn an_open_card_stays_until_it_is_folded_and_an_old_one_comes_from_the_list() {
+        let mut said = Said::default();
+        let first = note(1, Level::Info);
+        said.take(Notes(vec![first.clone()]), 0.0);
+        said.open(first.clone());
+        assert_eq!(said.look(false, 60.0), (false, None));
+        // Neither what one types nor newer ones take it away, and the oldest of the others goes.
+        said.typed();
+        said.take(Notes((1..6).map(|n| note(n, Level::Info)).collect()), 61.0);
+        let (notes, more) = said.shown();
+        let numbers: Vec<_> = notes.iter().map(|note| note.number).collect();
+        assert_eq!((numbers, more), (vec![1, 4, 5], 2));
+        // It has its time again when it is folded.
+        assert!(said.fold());
+        assert!(!said.look(false, 61.5).0);
+        assert!(said.look(false, 65.0).0);
+        assert_eq!(said.first(), None);
+        said.open(first);
+        assert_eq!(said.first(), Some("Note 1"));
+        assert!(said.fold());
+        assert_eq!(said.first(), None);
     }
 
     #[test]
     fn what_kea_says_itself_goes_with_the_next_key_and_the_notes_stay() {
         let mut said = Said::default();
-        said.tell("Dropped".to_owned(), 0.0);
+        said.tell("Dropped", 0.0);
         // The next picture has no notes, and that is not the list of messages.
         said.take(Notes::default(), 0.1);
         assert_eq!(said.first(), Some("Dropped"));
         said.take(Notes(vec![note(1, Level::Info)]), 0.2);
-        assert_eq!(said.shown().unwrap().0.len(), 2);
+        assert_eq!(said.shown().0.len(), 2);
         assert!(said.typed());
         assert_eq!(said.first(), Some("Note 1"));
         // The same one again opens the box again.
         assert!(said.look(false, 10.1).0);
-        said.tell("Dropped".to_owned(), 11.0);
-        assert_eq!(
-            (said.first(), said.shown().unwrap().1),
-            (Some("Dropped"), 0)
-        );
+        said.tell("Dropped", 11.0);
+        assert_eq!((said.first(), said.shown().1), (Some("Dropped"), 0));
     }
 
     #[test]
     fn the_progress_of_a_server_opens_no_card() {
         let mut said = Said::default();
         said.take(Notes(vec![note(0, Level::Progress)]), 0.0);
-        assert!(said.shown().is_none());
+        assert_eq!(said.first(), None);
         assert_eq!(said.look(false, 0.0), (false, None));
         assert_eq!(said.progress(), Some("Note 0"));
     }
