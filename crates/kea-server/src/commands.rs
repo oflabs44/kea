@@ -34,6 +34,7 @@ use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
+use crate::messages::Caller;
 use crate::model::{
     Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
 };
@@ -250,6 +251,11 @@ pub fn all() -> Registry {
         editor_colours,
     );
     all.add_work(
+        "editor.bring",
+        "Show a text in an editor that is open in its Neovim, but in no pane, such as one that is not saved",
+        editor_bring,
+    );
+    all.add_work(
         "editor.hints",
         "Show what the language servers say in the middle of the code, such as types and names of arguments, or take \
          it away. It counts for all editors of the same Neovim. Without `--to`, it goes to the other one of the two",
@@ -269,8 +275,8 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "editor.messages",
-        "Print what an editor said: the list of `:messages`, the newest at the end. Without a pane: the last notes of all \
-         editors, each with its pane and with what it offers the person",
+        "Print what an editor said: the list of `:messages`, the newest at the end. \
+         `notify list` has the errors and warnings of all editors",
         editor_messages,
     );
     all.add_work(
@@ -773,6 +779,17 @@ fields! {
     struct EditorColours {
         /// The editor pane
         pane: PaneRef,
+        /// Get them now. Only for the window, when the person took the offer
+        get: Option<bool>,
+        /// The number of the text in its Neovim. Without it: the one that the pane shows
+        buffer: Option<u64>,
+    }
+
+    struct EditorBring {
+        /// The editor pane
+        pane: PaneRef,
+        /// The number of the text in its Neovim
+        buffer: u64,
     }
 
     struct EditorHints {
@@ -1469,8 +1486,10 @@ fields! {
     }
 
     struct EditorMessages {
-        /// The editor pane. Without it: all of them
+        /// The editor pane. Without it: the one of `editor show`
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
     }
 
     struct EditorSetup {
@@ -1481,6 +1500,8 @@ fields! {
     struct EditorRestart {
         /// The pane of the editor. Its Neovim can have others too. Without one: every editor of this server
         pane: Option<PaneRef>,
+        /// Every editor, after a question in this pane about text that is not saved. It does not wait for the answer
+        ask: Option<bool>,
     }
 
     struct Messages {
@@ -1509,7 +1530,22 @@ async fn editor_page(core: Arc<Core>, args: EditorPage) -> Result<Answer<IsPage>
 
 async fn editor_colours(core: Arc<Core>, args: EditorColours) -> Result<Answer<Nothing>, Refusal> {
     let (pane, editor) = the_editor_of(&core, &args.pane).await?;
-    editor.ask_colours(pane).await?;
+    let gets = args.get == Some(true);
+    let is_agent = || {
+        let mut chain = Caller::chain().into_iter();
+        core.look(|model| chain.any(|process| model.pane_of_process(process).is_some()))
+    };
+    if gets && is_agent() {
+        let why = "only the person takes them from the network. Without `--get`, it offers them";
+        return refuse(Reason::InvalidParams, why);
+    }
+    editor.ask_colours(pane, args.buffer, gets).await?;
+    Ok(Nothing {}.into())
+}
+
+async fn editor_bring(core: Arc<Core>, args: EditorBring) -> Result<Answer<Nothing>, Refusal> {
+    let (pane, editor) = the_editor_of(&core, &args.pane).await?;
+    editor.types(pane, editor::Typed::Show(args.buffer)).await?;
     Ok(Nothing {}.into())
 }
 
@@ -1524,14 +1560,11 @@ async fn editor_messages(
     core: Arc<Core>,
     args: EditorMessages,
 ) -> Result<Answer<Messages>, Refusal> {
-    let text = match args.pane {
-        Some(pane) => the_editor_of(&core, &pane).await?.1.messages().await?,
-        None => {
-            let all = core.editors().into_iter().flat_map(|editor| editor.said());
-            all.collect::<Vec<_>>().join("\n")
-        }
+    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
     };
-    let text = Lines(text);
+    let (_, editor) = the_editor_of(&core, &pane).await?;
+    let text = Lines(editor.messages().await?);
     Ok(Messages { text }.into())
 }
 
@@ -1555,6 +1588,14 @@ async fn editor_setup(core: Arc<Core>, args: EditorSetup) -> Result<Answer<NewPa
 }
 
 async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<Nothing>, Refusal> {
+    if args.ask == Some(true) {
+        let Some(pane) = args.pane else {
+            return refuse(Reason::InvalidParams, "`ask` needs the pane to ask in");
+        };
+        let (pane, editor) = the_editor_of(&core, &pane).await?;
+        editor.types(pane, editor::Typed::Restart).await?;
+        return Ok(Nothing {}.into());
+    }
     let programs = match args.pane {
         None => restart::running(&core),
         Some(pane) => core.look(|model| {

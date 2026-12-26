@@ -12,9 +12,11 @@ use kea_nvim::talk::Offer;
 
 use crate::client::eventually;
 use crate::editor::Editors;
+use crate::notify::{DOES, list, says as says_in, words};
 use crate::streams::{block_on, open};
 use crate::talk::{sees, window};
 use crate::turns::on_each;
+use crate::workers::tab;
 
 /// In place of nvim-treesitter. The parser of C, which Neovim has, takes the name of the one of Rust.
 const PLUGIN: &str = r#"
@@ -111,10 +113,21 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             assert!(!home.join("asked").exists(), "it asked the network");
 
             network("fails");
-            window
-                .input
-                .send_whole(Typed::Colours(buffer).encode())
-                .await;
+            // The second offer took the place of the first one.
+            let offers = list(&editors.home).into_iter();
+            let offers: Vec<_> = offers.filter(|one| one.get("actions").is_some()).collect();
+            assert_eq!(offers.len(), 1);
+            let get = words(&offers[0]);
+            assert!(
+                get.ends_with(&["--buffer".to_owned(), buffer.to_string()]),
+                "{get:?}"
+            );
+            let agent = tab(&editors.home, DOES);
+            let refused = says_in(&editors.home, agent, &get.join(" "));
+            assert_eq!(refused["error"]["reason"], "invalid_params");
+            editors
+                .home
+                .call(&get.iter().map(|word| &word[..]).collect::<Vec<_>>());
             sees(&mut window, "why", says("Rust did not come: curl: (6)")).await;
             network("works");
             // The row of the command panel, which knows no buffer.

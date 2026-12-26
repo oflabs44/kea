@@ -576,6 +576,10 @@ impl Talk {
         self.notes.iter().map(|kept| (kept.pane, &kept.note))
     }
 
+    pub(crate) fn count_from(&mut self, number: u64) {
+        self.last = number;
+    }
+
     /// The errors among the notes, the oldest first.
     pub(crate) fn errors(&self) -> impl Iterator<Item = &str> {
         let notes = self.notes.iter().map(|kept| &kept.note);

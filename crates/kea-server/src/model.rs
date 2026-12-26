@@ -1549,6 +1549,13 @@ impl Model {
             }
             Content::Editor(editor) => {
                 let program = editor.program;
+                let is_over = matches!(
+                    state,
+                    Life::StartingAgain | Life::Ending | Life::Ended(_) | Life::Lost
+                );
+                if is_over && self.notifications.offers(program) {
+                    Arc::make_mut(&mut self.notifications).ended(program);
+                }
                 for pane in panes_mut(Arc::make_mut(&mut self.projects[at])) {
                     if let Content::Editor(editor) = &mut pane.content
                         && editor.program == program

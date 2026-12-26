@@ -9,10 +9,10 @@ use crate::screens::home;
 use crate::workers::tab;
 
 /// Does each line that it reads.
-const DOES: &str = r#"while read -r line; do eval "$line"; done"#;
+pub const DOES: &str = r#"while read -r line; do eval "$line"; done"#;
 
 /// What a command of Kea says in this pane.
-fn says(home: &Home, pane: u64, command: &str) -> Value {
+pub fn says(home: &Home, pane: u64, command: &str) -> Value {
     let file = home.path.join("said");
     let _ = fs::remove_file(&file);
     let to = file.display();
@@ -22,9 +22,14 @@ fn says(home: &Home, pane: u64, command: &str) -> Value {
     serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
 }
 
-fn list(home: &Home) -> Vec<Value> {
-    let all = home.run(&["notify", "list"])["notifications"].clone();
+pub fn list(home: &Home) -> Vec<Value> {
+    let all = home.run(&["notify", "list", "--last", "100"])["notifications"].clone();
     serde_json::from_value(all).unwrap()
+}
+
+/// The command of its first action.
+pub fn words(one: &Value) -> Vec<String> {
+    serde_json::from_value(one["actions"][0]["command"].clone()).unwrap()
 }
 
 #[test]
@@ -45,19 +50,10 @@ fn the_server_knows_the_sender_and_keeps_the_list_over_a_restart() {
         (&action, &json!("new"))
     );
 
-    // Only the sender and the person close it, and only the window says what the person did.
-    assert_eq!(
-        says(&home, other, "notify dismiss 1")["error"]["reason"],
-        "invalid_params"
-    );
-    assert_eq!(
-        says(&home, build, "notify mark '[1]'")["error"]["reason"],
-        "invalid_params"
-    );
     home.run(&["notify", "mark", "[1,2]"]);
     home.run(&["notify", "mark", "[1]", "--action", "1"]);
     assert_eq!(home.fails(&["notify", "mark", "[2]", "--action", "1"]).0, 1);
-    says(&home, other, "notify dismiss 2");
+    home.run(&["notify", "dismiss", "2"]);
 
     server.kill();
     let _server = home.serve();
@@ -164,6 +160,14 @@ fn a_loud_sender_takes_nothing_of_another_one_away() {
         (titles.len(), &titles[0], &titles[1]),
         (21, &json!("quiet"), &json!("loud 5"))
     );
+    // Who does not ask for more gets the newest ones, and hears that there are others.
+    let out = home.kea(&["notify", "list"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("loud 24") && !text.contains("quiet"),
+        "{text}"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the last 20 of 21"));
 }
 
 #[test]

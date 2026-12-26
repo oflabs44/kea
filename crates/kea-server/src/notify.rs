@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Action, Level, Notification, NotificationState as State, Notified, PaneId, Sender,
+    Action, Level, Notification, NotificationState as State, Notified, PaneId, ProjectId, Sender,
 };
+use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
@@ -37,6 +38,8 @@ const LONGEST_TEXT: usize = 1000;
 const LONGEST_DETAILS: usize = 16 << 10;
 const LONGEST_LABEL: usize = 30;
 const LONGEST_COMMAND: usize = 300;
+/// So many rows does a list have when nobody asks for more: agents read it.
+const LISTED: u64 = 20;
 /// So long a sender waits for the disk.
 const DISK: Duration = Duration::from_secs(2);
 
@@ -126,6 +129,52 @@ fn is_same(one: &Sender, other: &Sender) -> bool {
     }
 }
 
+/// What an editor says: an error, a warning, or something that the person can do.
+pub struct Said {
+    pub program: ProgramId,
+    /// The one that shows it.
+    pub pane: PaneId,
+    /// Never the same for two of one program.
+    pub number: u64,
+    pub level: Level,
+    pub text: String,
+    pub times: u64,
+    pub action: Option<Action>,
+}
+
+/// Those of an editor have its program and the number of the note as their key, as the card in the window.
+fn keys_of(program: ProgramId) -> String {
+    format!("{}/", program.0)
+}
+
+fn is_offer(one: &Notification, keys: &str) -> bool {
+    let is_of = |key: &String| key.starts_with(keys);
+    matches!(one.from, Sender::Kea { .. })
+        && !one.actions.is_empty()
+        && one.key.as_ref().is_some_and(is_of)
+}
+
+/// In the step in which the card comes. It waits for no disk. `over`: the offers of this program that have no sense any
+/// more.
+pub fn hear(core: &Arc<Core>, program: ProgramId, all: &[Said], over: &[u64], last: u64) {
+    core.learn(|model| {
+        let mut list = model.notifications.clone();
+        for said in all {
+            let project = project_of(model, said.pane);
+            Arc::make_mut(&mut list).hear(said, said.number > last, project);
+        }
+        for number in over {
+            Arc::make_mut(&mut list).offers_nothing(&format!("{}{number}", keys_of(program)));
+        }
+        model.notifications = list;
+    });
+}
+
+fn project_of(model: &Model, pane: PaneId) -> Option<ProjectId> {
+    let at = model.project_with(pane).ok()?;
+    Some(model.projects[at].id)
+}
+
 impl Notifications {
     /// `new`: its number and how often it came do not count yet.
     fn add(&mut self, mut new: Notification, details: Option<Arc<str>>) -> u64 {
@@ -173,7 +222,7 @@ impl Notifications {
         }
     }
 
-    fn go(&mut self, id: u64, way: Way) -> Result<(), Refusal> {
+    fn go(&mut self, id: u64, way: Way) -> Result<Nothing, Refusal> {
         let one = self.list.iter_mut().find(|one| one.id == id);
         let gone = || {
             Refusal::new(
@@ -191,7 +240,55 @@ impl Notifications {
             one.state = next;
             self.revision += 1;
         }
-        Ok(())
+        Ok(Nothing {})
+    }
+
+    /// Takes over what an editor says. `is_new`: it is not in the list yet. Else the list can have lost it meanwhile.
+    fn hear(&mut self, said: &Said, is_new: bool, project: Option<ProjectId>) {
+        let key = format!("{}{}", keys_of(said.program), said.number);
+        if is_new {
+            let title = said.text.lines().next().unwrap_or_default();
+            let is_all = title.len() == said.text.len() && title.chars().count() <= LONGEST_TITLE;
+            let details = (!is_all).then(|| raw(&said.text).into());
+            let new = Notification {
+                key: Some(key),
+                title: cut(title, LONGEST_TITLE),
+                level: said.level,
+                from: Sender::Kea {
+                    pane: Some(said.pane),
+                },
+                project,
+                times: said.times,
+                actions: said.action.iter().cloned().collect(),
+                ..empty()
+            };
+            self.add(new, details);
+        } else if let Some(old) = self
+            .list
+            .iter_mut()
+            .find(|old| matches!(old.from, Sender::Kea { .. }) && old.key.as_ref() == Some(&key))
+        {
+            old.times = said.times;
+            self.revision += 1;
+        }
+    }
+
+    /// Whether this Neovim offers something.
+    pub fn offers(&self, program: ProgramId) -> bool {
+        let keys = keys_of(program);
+        self.list.iter().any(|one| is_offer(one, &keys))
+    }
+
+    /// It ended, so its buffers have other numbers in the next one.
+    pub fn ended(&mut self, program: ProgramId) {
+        self.offers_nothing(&keys_of(program));
+    }
+
+    fn offers_nothing(&mut self, keys: &str) {
+        for one in self.list.iter_mut().filter(|one| is_offer(one, keys)) {
+            one.actions.clear();
+        }
+        self.revision += 1;
     }
 }
 
@@ -211,7 +308,7 @@ pub fn add(all: &mut Registry) {
     all.add_wait("notify.show", "Print the details of a notification", show);
     all.add_work(
         "notify.dismiss",
-        "Take back a notification that your pane sent. The person can close each of them",
+        "Take back a notification, such as one that has no sense any more",
         dismiss,
     );
     all.add_work(
@@ -237,7 +334,7 @@ fields! {
         level: Option<Level>,
         /// Your own name for it, such as 'build'. The next one with this key takes its place
         key: Option<String>,
-        /// What the person can do, as a label, '=', and a command of Kea without 'kea', such as 'Show it = edit /srv/cart.rs --line 20'. Three times at most. Only the person starts it, and they see the command
+        /// What the person can do, as a label, '=', and a command of Kea without 'kea', such as 'Show it = edit /srv/cart.rs --line 20'. Three times at most. Only the person starts it
         action: Option<Vec<Action>>,
     }
 
@@ -246,7 +343,10 @@ fields! {
         notification: u64,
     }
 
-    struct List {}
+    struct List {
+        /// How many, the newest ones. Without it: 20
+        last: Option<u64>,
+    }
 
     struct Listed {
         /// Each with who sent it and its state. A question has the number for 'pick question' in place of its own
@@ -268,14 +368,26 @@ fields! {
     struct Nothing {}
 }
 
+fn empty() -> Notification {
+    Notification {
+        id: 0,
+        key: None,
+        title: String::new(),
+        text: None,
+        has_details: false,
+        level: Level::Info,
+        from: Sender::Unknown,
+        project: None,
+        since: now(),
+        times: 1,
+        actions: Vec::new(),
+        state: State::New,
+    }
+}
+
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs())
-}
-
-/// `None`: the person at the window, or a program in no pane.
-fn caller(chain: &[u32], model: &Model) -> Option<PaneId> {
-    chain.iter().find_map(|id| model.pane_of_process(*id))
 }
 
 /// Safe to show, with a sign where it is cut.
@@ -315,7 +427,6 @@ fn check(core: &Core, action: &Action) -> Result<(), Refusal> {
     if label.trim().is_empty() || label.chars().count() > LONGEST_LABEL || !is_safe(label) {
         return wrong("needs a label of 1 to 30 characters");
     }
-    // The person sees all of it, so it is never cut.
     let length: usize = command.iter().map(|word| word.chars().count()).sum();
     if length > LONGEST_COMMAND || !command.iter().all(is_safe) {
         return wrong("has a command with more than 300 characters, or with some that hide");
@@ -333,13 +444,11 @@ fn check(core: &Core, action: &Action) -> Result<(), Refusal> {
 /// Changes the list, and waits for the disk, but not for long. The change counts in any case.
 async fn change<R>(
     core: &Arc<Core>,
-    change: impl FnOnce(&mut Notifications, &Model, Option<PaneId>) -> Result<R, Refusal>,
+    change: impl FnOnce(&mut Notifications, &Model) -> Result<R, Refusal>,
 ) -> Result<Answer<R>, Refusal> {
-    let chain = Caller::chain();
     let (result, revision) = core.act(|draft| {
         let mut all = draft.model.notifications.clone();
-        let own = caller(&chain, &draft.model);
-        let result = change(Arc::make_mut(&mut all), &draft.model, own)?;
+        let result = change(Arc::make_mut(&mut all), &draft.model)?;
         let revision = all.revision;
         draft.model.notifications = all;
         Ok((result, revision))
@@ -373,18 +482,12 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
     let details = args.details.map(|details| raw(&details));
     let details = details.filter(|raw| !raw.is_empty()).map(Arc::from);
     let mut new = Notification {
-        id: 0,
         key: args.key.map(|key| cut(&key, LONGEST_TITLE)),
         title: cut(title, LONGEST_TITLE),
         text: text.filter(|text| !text.is_empty()),
-        has_details: false,
         level: args.level.unwrap_or(Level::Info),
-        from: Sender::Unknown,
-        project: None,
-        since: now(),
-        times: 1,
         actions,
-        state: State::New,
+        ..empty()
     };
     if let Some(text) = &mut new.text
         && let Some((end, _)) = text.char_indices().nth(LONGEST_TEXT - 1)
@@ -392,14 +495,12 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
         text.truncate(end);
         text.push('…');
     }
-    let sent = change(&core, |all, model, own| {
-        if let Some(pane) = own {
+    let chain = Caller::chain();
+    let sent = change(&core, |all, model| {
+        if let Some(pane) = chain.iter().find_map(|id| model.pane_of_process(*id)) {
             let name = model.name_of(pane);
             new.from = Sender::Pane { pane, name };
-            new.project = model
-                .project_with(pane)
-                .ok()
-                .map(|at| model.projects[at].id);
+            new.project = project_of(model, pane);
         }
         Ok(Number {
             notification: all.add(new, details),
@@ -408,14 +509,22 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
     sent.await
 }
 
-async fn list(core: Arc<Core>, _: List) -> Result<Answer<Listed>, Refusal> {
-    let notifications = core.look(|model| {
-        let all = model.notifications.list.iter().cloned();
-        all.map(Notified::Notification)
-            .chain(model.notified_questions())
-            .collect()
+async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
+    let last = args.last.unwrap_or(LISTED) as usize;
+    let (notifications, all) = core.look(|model| {
+        let all = &model.notifications.list;
+        let shown = all[all.len().saturating_sub(last)..].iter().cloned();
+        let shown = shown.map(Notified::Notification);
+        // Those wait, so all of them are there.
+        let shown: Vec<_> = shown.chain(model.notified_questions()).collect();
+        (shown, all.len())
     });
-    Ok(Listed { notifications }.into())
+    let notices = match all > last {
+        true => vec![format!("the last {last} of {all}. '--last' gives more")],
+        false => Vec::new(),
+    };
+    let result = Listed { notifications };
+    Ok(Answer { result, notices })
 }
 
 async fn show(core: Arc<Core>, args: Number) -> Result<Answer<Shown>, Refusal> {
@@ -435,33 +544,15 @@ async fn show(core: Arc<Core>, args: Number) -> Result<Answer<Shown>, Refusal> {
 
 async fn dismiss(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
     let id = args.notification;
-    let done = change(&core, move |all, _, own| {
-        let is_own =
-            |from: &Sender| matches!(from, Sender::Pane { pane, .. } if Some(*pane) == own);
-        let mut others = all.list.iter().filter(|one| one.id == id);
-        // This stops mistakes, and nobody who wants to cheat: all of them run as the same user.
-        if own.is_some() && others.any(|one| !is_own(&one.from)) {
-            return refuse(
-                Reason::InvalidParams,
-                "only its sender and the person can close it",
-            );
-        }
-        all.go(id, Way::Dismiss).map(|()| Nothing {})
-    });
+    let done = change(&core, |all, _| all.go(id, Way::Dismiss));
     done.await
 }
 
 async fn mark(core: Arc<Core>, args: Mark) -> Result<Answer<Nothing>, Refusal> {
     let way = args.action.map_or(Way::See, Way::Do);
-    let done = change(&core, move |all, _, own| {
-        if own.is_some() {
-            return refuse(
-                Reason::InvalidParams,
-                "only the window says what the person did",
-            );
-        }
-        let mut ids = args.notifications.into_iter();
-        ids.try_for_each(|id| all.go(id, way)).map(|()| Nothing {})
+    let mut ids = args.notifications.into_iter();
+    let done = change(&core, |all, _| {
+        ids.try_fold(Nothing {}, |_, id| all.go(id, way))
     });
     done.await
 }

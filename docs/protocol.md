@@ -661,17 +661,20 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 **`editor.hints`** shows what the language servers say in the middle of the code (inlay hints), or takes it away, for all editors of the Neovim of `pane`. `to` is `on` or `off`. Without it, it is the other one. It gives `hints`: true when they show now. A new Neovim starts without them.
 
-**`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` of `pane` as `text`. Without `pane`, it gives the last notes of all editors, each as `pane 3, warning: …`, with `[offers: Show it]` at the end when the person can do something about it.
+**`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`. The errors and warnings of all editors are [notifications](#notifications).
+
+**`editor.bring`** shows the text `buffer`, a number of its Neovim, in the editor `pane`, such as one that is not saved and in no pane. It is refused with `command` when the text is not there any more.
 
 **`editor.setup`** opens the `init.lua` of Kea's Neovim (or the `init.vim`, when there is one), as `pane.edit` with `reuse` does. It writes the first one when there is none. It gives `pane`.
 
-**`editor.colours`** offers the person at the editor `pane` the finer colours for the language of its file, in a note, and does not wait for the answer. When there is nothing to offer, it is refused with `command`, and the text says why, such as a tool that is missing.
+**`editor.colours`** offers the person at the editor `pane` the finer colours for the language of its file, in a note, and does not wait for the answer. When there is nothing to offer, it is refused with `command`, and the text says why, such as a tool that is missing. `get` gets them at once, when the person took the offer: from a program in a pane it is refused. `buffer` is another text of the Neovim than the one of the pane.
 
 **`editor.restart`** ends the Neovim of `pane`, and starts another one for the same panes. Without `pane`, it does that for all of the server. It answers when the files are open again. When Neovim said an error until then, such as one in its setup, the answer is the error `setup` with its text, and the editors run on.
 
 - **All or nothing.** It is refused, and nothing ends, when one of them has text that is not saved (`unsaved`, and the message names the files), waits for a key or an answer, is not in Normal mode, or runs a program in a terminal of its own. A buffer whose file is gone from the disk counts as not saved. No argument goes around that.
 - **Neovim looks once more itself,** in the same step in which it ends. One that began to end and hangs is killed after 10 seconds. So is one at once that never showed a file, because its setup hangs: it has nothing to lose.
 - **The Neovim keeps its ID** as a `program`, and its panes their numbers. A stream of an editor pane ends with the reason `restarting`: attach again, and the answer comes when there is a picture.
+- **`ask`** is for the person: in `pane`, Neovim asks whether to save the text of all editors, and then all of them restart. It does not wait for the answer.
 - **Two at the same time** are one restart for each Neovim.
 - **What somebody types while it ends** waits in the server, and goes to the next one. Keys that the old one has and did not run yet refuse the restart.
 - **When its worker goes away and the Neovim still runs,** no second one starts beside it. The panes are `lost`, and a command says how to save the text.
@@ -1162,9 +1165,10 @@ Something for the person that needs no answer, from anybody: one list on the ser
 - **`details`** in `notify.send` is long, raw output, 16 KiB at most. A notification then has `has_details`, and **`notify.show`** gives them: they are not in the state or in an event.
 - **The server finds the sender itself**, as for [messages](#messages-between-agents). `from` has `who`: `kea`, `pane`, `plugin`, or `unknown`. A client always shows it.
 - **`state`** is `new`, `seen`, `done` (with `action`, from 1), or `dismissed`. The next one with the same `key` from the same sender takes the place of the old one: it keeps the number and is `new` again. With the same words, `times` goes up.
-- **An action is a command of the server, and only the person starts it.** No shell reads it. When it is not from Kea itself, a client shows the whole command, because it runs with the rights of the person.
-- **`notify.dismiss`** is for the sender and the person, and **`notify.mark`** only for a window: it says that the person saw some, or did an action.
-- **`notify.list`** has them all, and the [questions](#questions) that wait, with `question` in place of `id`.
+- **An action is a command of the server, and only the person starts it.** No shell reads it.
+- **`notify.dismiss`** takes one back, and **`notify.mark`** is for a window: it says that the person saw some, or did an action.
+- **`notify.list`** has the last 20, or as many as `last` says, and all [questions](#questions) that wait, with `question` in place of `id`.
+- **The editors are in it too:** each error and warning, and what offers the person something. `from` is `kea` with the pane, and `key` is the program and the number of the note in `kea_notes`, such as `7/1766762400001`. When an offer has no sense any more, or its Neovim ends, the entry stays without `actions`.
 - Characters that hide are replaced. A title has at most 100 characters and a text 1000, and a longer one is cut with `…`. The list has at most 100, and 20 of one sender. Its own oldest goes first.
 - They are in `notifications.json`, beside `state.json`. A change counts before it is on the disk. When the disk does not take it within 2 seconds, the command says so, and has done it.
 

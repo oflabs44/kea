@@ -14,6 +14,7 @@ use tokio::time::sleep;
 
 use crate::client::eventually;
 use crate::editor::{Editors, setup_folder};
+use crate::notify::{list, words};
 use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
 use crate::turns::on_each;
@@ -784,26 +785,34 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
                 last(s).is_some_and(|(_, text, _)| text == "Note 4")
             })
             .await;
-            let all = editors.home.call(&["editor", "messages"]);
-            let mut all = all["text"].as_str().unwrap().lines();
-            let begin = format!("pane {pane}, warning: ");
-            assert!(all.any(|one| one.starts_with(&begin) && one.ends_with("[offers: Show it]")));
-            let hidden = window
-                .screen()
-                .notes()
-                .0
-                .iter()
-                .find_map(|note| match note.offer? {
-                    Offer::Show(buffer) => Some(buffer),
-                    Offer::Restart | Offer::Colours(_) => None,
-                });
-            let shows = Typed::Show(hidden.unwrap());
-            window.input.send_whole(shows.encode()).await;
+            let all = list(&editors.home);
+            let titles: Vec<_> = all.iter().map(|one| &one["title"]).collect();
+            assert!(titles.ends_with(&[&json!("Note 2"), &json!("Note 3"), &json!("Note 4")]));
+            assert_eq!(
+                all[0]["from"],
+                json!({"who": "kea", "pane": pane.parse::<u64>().unwrap()})
+            );
+            assert_eq!(all[0]["actions"][0]["label"], "Show it");
+            let shows = words(&all[0]);
+            editors
+                .home
+                .call(&shows.iter().map(|word| &word[..]).collect::<Vec<_>>());
             sees(&mut window, "the text", |s| first_row(s).contains("mine ")).await;
             sees(&mut window, "no offer any more", |s| {
                 s.notes().0.iter().all(|note| note.offer.is_none())
             })
             .await;
+            eventually("the list offers it no more", || {
+                list(&editors.home)[0].get("actions").is_none()
+            });
+            window.command("write").await;
+            window.settle().await;
+            // An error of a new Neovim in the same pane takes the place of no older one.
+            editors.home.call(&["editor", "restart", &pane]);
+            editors.lua(&pane, &format!("(function() {says} return 1 end)()"));
+            eventually("the new ones are there", || list(&editors.home).len() == 7);
+            let gone = ["editor", "bring", &pane, "999"];
+            assert_eq!(editors.home.fails(&gone).0, 1);
         });
     });
 }
@@ -860,7 +869,10 @@ fn a_change_of_the_setup_offers_a_restart_that_saves_first() {
             assert!(!offers(window.screen()));
             window.command("s/1/2/ | write").await;
             sees(&mut window, "the offer", offers).await;
-            window.input.send_whole(Typed::Restart.encode()).await;
+            let restart = words(&list(&editors.home)[0]);
+            editors
+                .home
+                .call(&restart.iter().map(|word| &word[..]).collect::<Vec<_>>());
             sees(&mut window, "the question", |s| {
                 s.question()
                     .is_some_and(|q| q.says.contains("Save a.txt before the editor restarts?"))

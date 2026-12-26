@@ -15,13 +15,13 @@ use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::{Input, OfPage};
-use kea_nvim::talk::{Answer, Question};
+use kea_nvim::talk::{Answer, Level, Offer, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    self, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText,
-    Selection, Spot, Window, WorkerId,
+    self, Action, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected,
+    SelectedText, Selection, Spot, Window, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
@@ -34,6 +34,7 @@ use crate::colours;
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
+use crate::notify;
 use crate::nvim::{self, Closes, Nvim, Quit, Rows, Trouble, Viewed};
 use crate::person;
 use crate::pick::preview::{self, Code};
@@ -719,6 +720,19 @@ pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left
     Kept { editor, tasks }
 }
 
+/// The same as a command, for the list of the notifications.
+fn action(PaneId(pane): PaneId, offer: Offer) -> Action {
+    let command = match offer {
+        Offer::Show(buffer) => format!("editor bring {pane} {buffer}"),
+        Offer::Colours(buffer) => format!("editor colours {pane} --get --buffer {buffer}"),
+        Offer::Restart => format!("editor restart {pane} --ask"),
+    };
+    Action {
+        label: offer.says().to_owned(),
+        command: command.split(' ').map(str::to_owned).collect(),
+    }
+}
+
 impl Editor {
     fn socket(&self) -> PathBuf {
         self.core.starter.neovim_socket(&self.worker, self.program)
@@ -734,6 +748,7 @@ impl Editor {
                     _ = self.talk(nvim.clone()) => {}
                     () = nvim.watch_waits() => {}
                     () = nvim.give_notes() => {}
+                    () = self.notifies(&nvim) => {}
                     () = self.close_for_person(&nvim, quits) => {}
                 }
                 nvim.give_up();
@@ -1207,9 +1222,17 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
-    /// Asks the person whether they want the finer colours for the file of the pane. Else it says why not.
-    pub async fn ask_colours(&self, pane: PaneId) -> Result<(), Refusal> {
-        let why = self.asks_only("colours_ask", vec![pane.0.into()]).await?;
+    /// Asks the person whether they want the finer colours for the file of the pane, or gets them. Else it says why not.
+    /// `buffer`: for another file than that.
+    pub async fn ask_colours(
+        &self,
+        pane: PaneId,
+        buffer: Option<u64>,
+        gets: bool,
+    ) -> Result<(), Refusal> {
+        let buffer = buffer.map_or(Value::Nil, Value::from);
+        let args = vec![pane.0.into(), buffer, gets.into()];
+        let why = self.asks_only("colours_ask", args).await?;
         text(&why).map_or(Ok(()), |why| refuse(Reason::Command, why))
     }
 
@@ -1220,22 +1243,48 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
-    /// Its last notes, each with its pane and its offer. One that is not connected now has none.
-    pub fn said(&self) -> Vec<String> {
-        let Some(nvim) = self.connected() else {
-            return Vec::new();
-        };
-        nvim.screen(|screen| {
-            let notes = screen.last_notes().map(|(pane, note)| {
-                let pane = pane.map_or("no pane".to_owned(), |pane| format!("pane {pane}"));
-                let offer = note
-                    .offer
-                    .map(|offer| format!(" [offers: {}]", offer.says()));
-                let (level, offer) = (note.level.name(), offer.unwrap_or_default());
-                format!("{pane}, {level}: {}{offer}", note.text)
+    /// Takes the notes of this Neovim that stay into the list of the server. It never ends.
+    async fn notifies(&self, nvim: &Nvim) {
+        let mut before: Vec<(u64, u64, bool)> = Vec::new();
+        let mut last = 0;
+        loop {
+            nvim.said_more().await;
+            let own = self.panes();
+            let said: Vec<_> = nvim.screen(|screen| {
+                let notes = screen.last_notes();
+                let stays = notes.filter(|(_, note)| {
+                    note.offer.is_some() || matches!(note.level, Level::Warning | Level::Error)
+                });
+                let said = stays.filter_map(|(pane, note)| {
+                    let pane = pane.map(PaneId).or(own.first().map(|(pane, _)| *pane))?;
+                    Some(notify::Said {
+                        program: self.program,
+                        pane,
+                        number: note.number,
+                        level: match note.level {
+                            Level::Error => state::Level::Error,
+                            Level::Warning => state::Level::Warning,
+                            Level::Info | Level::Progress => state::Level::Info,
+                        },
+                        text: note.text.clone(),
+                        times: note.times,
+                        action: note.offer.map(|offer| action(pane, offer)),
+                    })
+                });
+                said.collect()
             });
-            notes.collect()
-        })
+            let is = |one: &notify::Said| (one.number, one.times, one.action.is_some());
+            let now: Vec<_> = said.iter().map(is).collect();
+            if now != before {
+                let offered = before.iter().filter(|(.., offers)| *offers);
+                let is_there = |number| now.iter().any(|(there, ..)| *there == number);
+                let over = offered.map(|(number, ..)| *number);
+                let over: Vec<_> = over.filter(|number| !is_there(*number)).collect();
+                notify::hear(&self.core, self.program, &said, &over, last);
+                last = now.iter().map(|(number, ..)| *number).fold(last, u64::max);
+                before = now;
+            }
+        }
     }
 
     /// The list of `:messages`.
@@ -1934,10 +1983,10 @@ impl Editor {
                 );
             }
             Typed::Show(buffer) => {
-                nvim.tell(
-                    "nvim_exec_lua",
-                    nvim::lua("show_buffer", vec![buffer.into()]),
-                );
+                let shown = nvim.lua("show_buffer", vec![buffer.into()]).await;
+                if shown.or_else(refused)?.as_bool() != Some(true) {
+                    return refuse(Reason::Command, "this text is not there any more");
+                }
             }
             Typed::Restart => {
                 feed.keys("<C-\\><C-n><C-\\><C-n>");

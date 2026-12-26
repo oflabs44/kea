@@ -161,13 +161,14 @@ function M.colours_done(name, why)
   end
 end
 
--- Offers them to the person, or says why there is nothing to offer.
-function M.colours_ask(pane)
+-- Offers them to the person, or gets them, or says why there is nothing to get. `buf`: nil for the file of the pane.
+function M.colours_ask(pane, buf, gets)
   local win = assert(M.shown()[pane], 'the pane shows no file now')
-  local buf = api.nvim_win_get_buf(win)
+  buf = buf ~= vim.NIL and buf or api.nvim_win_get_buf(win)
+  assert(api.nvim_buf_is_valid(buf), 'this file is not open any more')
   local why = why_not(buf)
   if not why then
-    offer(buf)
+    (gets and M.colours_get or offer)(buf)
   end
   return why
 end

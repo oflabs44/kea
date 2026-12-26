@@ -274,8 +274,8 @@ const EXAMPLES: [Example; 18] = [
         "send 7 'Is it up?'",
     ),
     plain(
-        "Tell the person something that can wait, with what they can do about it. 'notify --help' has more",
-        "notify 'The build failed' --level error --key build --action 'Show it = edit src/main.rs --line 20'",
+        "Tell the person something that can wait. 'notify --help' has more",
+        "notify 'The build failed' --level error",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
