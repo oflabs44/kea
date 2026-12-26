@@ -5727,7 +5727,7 @@ pub mod tests {
             't' = { program = ['npm', 'test'] }\n'd' = { program = ['a b'], side = 'down' }\n'w' = 'pane renam x'\n'z' = 'pane.zoom'";
         fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
         // Nobody knows the commands yet.
-        assert_eq!(fake.window.state.said.borrow().first(), None);
+        assert_eq!(fake.window.state.trouble(), None);
         let (tell, commands) = watch::channel(None);
         fake.window.state.machines[0].link.commands = commands.clone();
         fake.window.state.machines[1].link.commands = commands;
@@ -5782,7 +5782,7 @@ pub mod tests {
             assert_eq!(fake.window.state.focus(), None);
             assert_eq!(fake.window.state.said.borrow().first(), Some(says));
             // The status bar is for what is wrong with a file.
-            assert_eq!(fake.window.state.said.borrow().first(), None);
+            assert_eq!(fake.window.state.trouble(), None);
             fake.waits_for(10.1);
             assert_eq!(fake.window.state.said.borrow().first(), None);
         }

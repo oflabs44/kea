@@ -8,6 +8,9 @@ use crate::layout::{EDGE, LINE};
 use crate::theme::Theme;
 
 pub const HEIGHT: f32 = 28.0;
+/// The least contrast between a strong colour at rest and under the mouse, in a dark theme and in a light one. The eye
+/// needs more of it where the colours are dark.
+const SEEN: (f32, f32) = (1.13, 1.25);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rank {
@@ -38,14 +41,22 @@ struct Fills {
 }
 
 fn fills(rank: Rank, theme: &Colours) -> Fills {
-    // The states are as far apart as the words allow.
-    let steps = [1.0, 0.75, 0.5, 0.25].map(|step| stepped(rank, theme, step));
+    // The states are as far apart as the words allow. The press gives way first.
+    let steps = [
+        (1.0, 1.0),
+        (1.0, 0.75),
+        (1.0, 0.5),
+        (1.0, 0.25),
+        (0.5, 0.5),
+        (0.25, 0.25),
+    ];
+    let steps = steps.map(|steps| stepped(rank, theme, steps));
     let [first, ..] = steps;
     let mut good = steps.into_iter().filter(|fills| fills.least() >= CONTRAST);
     good.next().unwrap_or(first)
 }
 
-fn stepped(rank: Rank, theme: &Colours, step: f32) -> Fills {
+fn stepped(rank: Rank, theme: &Colours, (up, down): (f32, f32)) -> Fills {
     let (ink, surface) = (theme.ink, theme.surface);
     let color = match rank {
         Rank::Main => theme.active,
@@ -53,15 +64,20 @@ fn stepped(rank: Rank, theme: &Colours, step: f32) -> Fills {
         Rank::Danger => theme.failed,
     };
     // Under the mouse it comes nearer, and a press puts it down.
-    let (nearer, down) = match rank {
-        Rank::Other => (0.1, 0.45),
-        Rank::Main | Rank::Danger => (0.18, 0.2),
+    let (under, pressed) = match rank {
+        Rank::Other => (mix(ink, color, 0.1 * up), mix(surface, color, 0.45 * down)),
+        Rank::Main | Rank::Danger => {
+            // A dark colour hardly changes with a little of a dark text, so it takes more, or some of the end.
+            let end = if theme.is_light() { [0; 3] } else { [255; 3] };
+            let least = if theme.is_light() { SEEN.1 } else { SEEN.0 };
+            let ways = [(ink, 0.18), (ink, 0.3), (ink, 0.4), (end, 0.2), (end, 0.3)];
+            let ways = ways.map(|(to, share)| mix(to, color, share * up));
+            let seen = ways.iter().find(|way| contrast(**way, color) >= least);
+            let under = *seen.unwrap_or(&ways[0]);
+            (under, mix(surface, color, 0.2 * down))
+        }
     };
-    let fills = [
-        color,
-        mix(ink, color, nearer * step),
-        mix(surface, color, down * step),
-    ];
+    let fills = [color, under, pressed];
     let words = if rank == Rank::Other { ink } else { surface };
     let all = [words, [0; 3], [255; 3]].map(|end| {
         let words = readable(words, end, &fills, CONTRAST).unwrap_or(end);
@@ -154,6 +170,11 @@ mod tests {
                     words,
                 } = fills(rank, &theme);
                 let seen = [rest, under, pressed].map(|fill| contrast(words, fill));
+                let is_shipped = SHIPPED.iter().any(|(shipped, _)| *shipped == name);
+                assert!(
+                    !is_shipped || contrast(rest, under) >= SEEN.0,
+                    "{name} {rank:?}"
+                );
                 assert!(
                     seen.iter().all(|seen| *seen >= CONTRAST),
                     "{name} {rank:?} {seen:?}"
