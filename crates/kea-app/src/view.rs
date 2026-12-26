@@ -1,15 +1,494 @@
-//! The view of a plugin. The window does not draw one yet: the server asks this program to check it.
+//! A pane with the view of a plugin. The server has the code and what the plugin keeps, and says when there is
+//! something new. The window draws it, and tells the server which words are there, for `kea pane capture`.
 
-#[allow(dead_code)]
+mod draw;
 mod engine;
-#[allow(dead_code)]
 mod parts;
 
+use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
+use rune::{El, ScrollSpec, Tx, col, memo, text};
+use serde_json::{Map, Value, json};
 
+use draw::{Drawing, key_of};
 pub use engine::check;
+use engine::{Call, Engine};
+use parts::{Part, spots, words};
+
+use crate::draw::rgb;
+use crate::layout::{self, EDGE, place};
+use crate::link::{Answer, Ended, about, clean};
+use crate::machine::On;
+use crate::order::Did;
+use crate::panel::step;
+use crate::shortcuts::InList;
+use crate::theme::Theme;
+use crate::window::Window;
+
+/// The server keeps no more words of a view, in bytes.
+const MOST_WORDS: usize = 256 << 10;
+
+pub struct View {
+    pub id: On<PaneId>,
+    plugin: String,
+    asks: Asks,
+    /// The newest code, and the load that it is from.
+    code: Option<(u64, String)>,
+    /// What the plugin keeps, and how many times it did.
+    state: (u64, String),
+    shows: Shows,
+    /// The spot that the keys are on, and its own key.
+    at: (usize, Option<String>),
+    /// What presses called.
+    calls: Vec<Answer>,
+    /// What a press did not do.
+    failed: Option<String>,
+}
+
+/// What the window asks the server about a view. `Never` and `Knows` become `Waits`, and that becomes `Knows`, or
+/// `Never` when the connection ends.
+enum Asks {
+    Never,
+    /// `of`: what the server had then. When that is another one, the window asks again.
+    Waits {
+        of: Option<PluginView>,
+        answer: Answer,
+    },
+    Knows {
+        of: Option<PluginView>,
+    },
+}
+
+/// Each can become each other one, with what the server answers or with a press.
+enum Shows {
+    Nothing,
+    /// There is no view, and the server says why.
+    Gone(String),
+    Drawn(Drawn),
+    /// The newest does not work. `before`: what the pane showed until then goes on.
+    Wrong {
+        why: String,
+        before: Option<Drawn>,
+    },
+}
+
+struct Drawn {
+    engine: Engine,
+    parts: Vec<Part>,
+    /// No other one has it, so Rune knows when to draw again.
+    number: u64,
+}
+
+impl View {
+    pub fn new(id: On<PaneId>, plugin: String) -> View {
+        View {
+            id,
+            plugin,
+            asks: Asks::Never,
+            code: None,
+            state: (0, "null".to_owned()),
+            shows: Shows::Nothing,
+            at: (0, None),
+            calls: Vec::new(),
+            failed: None,
+        }
+    }
+
+    fn parts(&self) -> &[Part] {
+        match &self.shows {
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } => &drawn.parts,
+            _ => &[],
+        }
+    }
+
+    /// `known`: what the server has now. What to ask it, if anything.
+    fn wants(&self, known: Option<&PluginView>) -> Option<Map<String, Value>> {
+        let is_known = match &self.asks {
+            Asks::Never => false,
+            Asks::Waits { .. } => true,
+            Asks::Knows { of } => of.as_ref() == known,
+        };
+        if is_known {
+            return None;
+        }
+        let mut args = about(self.id.id);
+        if let Some((load, _)) = &self.code {
+            args.insert("has".to_owned(), json!(load));
+        }
+        Some(args)
+    }
+
+    /// Takes what came. Whether there is something to draw, and what to tell the server.
+    fn take(&mut self, numbers: &mut u64) -> (bool, Option<Map<String, Value>>) {
+        let mut is_new = false;
+        let mut failed = None;
+        self.calls.retain_mut(|call| match call.take() {
+            None => true,
+            Some(Ended::Did(_)) => false,
+            Some(Ended::Refused(why)) => {
+                failed = Some(clean(&why.why));
+                false
+            }
+            Some(Ended::Lost) => {
+                failed = Some("The connection ended, so nobody knows if it was done.".to_owned());
+                false
+            }
+        });
+        if failed.is_some() {
+            (self.failed, is_new) = (failed, true);
+        }
+        let Asks::Waits { of, answer } = &mut self.asks else {
+            return (is_new, None);
+        };
+        let Some(ended) = answer.take() else {
+            return (is_new, None);
+        };
+        let of = of.take();
+        self.asks = match ended {
+            Ended::Lost => Asks::Never,
+            _ => Asks::Knows { of },
+        };
+        match ended {
+            Ended::Lost => (is_new, None),
+            Ended::Refused(why) => {
+                self.shows = Shows::Gone(clean(&why.why));
+                (true, None)
+            }
+            Ended::Did(result) => {
+                let text = |name: &str| Some(result.get(name)?.as_str()?.to_owned());
+                let number = |name: &str| result.get(name).and_then(Value::as_u64);
+                let (Some(load), Some(kept), Some(state)) =
+                    (number("load"), number("kept"), text("state"))
+                else {
+                    self.shows = Shows::Gone("This needs a newer Kea.".to_owned());
+                    return (true, None);
+                };
+                let is_other = self.code.as_ref().is_none_or(|(old, _)| *old != load);
+                if let Some(code) = text("code") {
+                    self.code = Some((load, code));
+                }
+                self.state = (kept, state);
+                self.draw(is_other, numbers);
+                (true, Some(self.says(load)))
+            }
+        }
+    }
+
+    /// Draws the newest state. `is_other`: with other code than before.
+    fn draw(&mut self, is_other: bool, numbers: &mut u64) {
+        let Some((_, code)) = &self.code else { return };
+        let mut before = match std::mem::replace(&mut self.shows, Shows::Nothing) {
+            Shows::Drawn(drawn) => Some(drawn),
+            Shows::Wrong { before, .. } => before,
+            Shows::Nothing | Shows::Gone(_) => None,
+        };
+        *numbers += 1;
+        let number = *numbers;
+        let goes_on = !is_other && before.as_ref().is_some_and(|old| !old.engine.is_dead());
+        if goes_on && let Some(mut old) = before.take() {
+            self.shows = match old.engine.draw(&self.state.1) {
+                Ok(parts) => Shows::Drawn(Drawn {
+                    parts,
+                    number,
+                    ..old
+                }),
+                Err(why) => Shows::Wrong {
+                    why,
+                    before: Some(old),
+                },
+            };
+        } else {
+            // One that cannot say what it had gives nothing to the new one.
+            let kept = before.as_mut().and_then(|old| old.engine.save().ok());
+            let drawn = Engine::start(code).and_then(|mut engine| {
+                if let Some(kept) = kept {
+                    engine.restore(&kept)?;
+                }
+                let parts = engine.draw(&self.state.1)?;
+                Ok(Drawn {
+                    engine,
+                    parts,
+                    number,
+                })
+            });
+            self.shows = match drawn {
+                Ok(drawn) => Shows::Drawn(drawn),
+                Err(why) => Shows::Wrong { why, before },
+            };
+        }
+        self.keep_spot();
+    }
+
+    /// The keys stay on the same item, also when others came before it.
+    fn keep_spot(&mut self) {
+        let (nth, key) = &self.at;
+        let spots = spots(self.parts());
+        let same = (key.as_deref()).and_then(|key| spots.iter().position(|s| s.key == Some(key)));
+        let nth = same.unwrap_or_else(|| (*nth).min(spots.len().saturating_sub(1)));
+        let key = spots.get(nth).and_then(|spot| spot.key).map(str::to_owned);
+        self.at = (nth, key);
+    }
+
+    fn choose(&mut self, nth: usize) {
+        self.at = (nth, None);
+        self.keep_spot();
+    }
+
+    /// Does what the chosen spot does.
+    fn press(&mut self, numbers: &mut u64) -> Vec<Call> {
+        self.failed = None;
+        let press = spots(self.parts()).get(self.at.0).and_then(|s| s.press);
+        let (
+            Some(press),
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            },
+        ) = (press, &mut self.shows)
+        else {
+            return Vec::new();
+        };
+        match drawn.engine.press(press) {
+            Ok(calls) => {
+                // It can have changed what the view remembers.
+                self.draw(false, numbers);
+                calls
+            }
+            Err(why) => {
+                self.failed = Some(why);
+                Vec::new()
+            }
+        }
+    }
+
+    /// For `plugin.shows`.
+    fn says(&self, load: u64) -> Map<String, Value> {
+        let mut args = about(self.id.id);
+        args.insert("load".to_owned(), json!(load));
+        args.insert("kept".to_owned(), json!(self.state.0));
+        let (name, mut says) = match &self.shows {
+            Shows::Wrong { why, .. } => ("wrong", why.clone()),
+            _ => ("words", words(self.parts())),
+        };
+        says.truncate(says.floor_char_boundary(MOST_WORDS));
+        args.insert(name.to_owned(), json!(says));
+        args
+    }
+
+    /// What stands at the bottom of the pane.
+    pub fn notice(&self) -> Option<String> {
+        match &self.shows {
+            Shows::Wrong { why, before } => {
+                let goes_on = match before {
+                    Some(_) => " This is what it showed before.",
+                    None => "",
+                };
+                let plugin = &self.plugin;
+                Some(safe(&format!(
+                    "The view does not work: {why}.{goes_on} When it is mended: kea plugin load {plugin}"
+                )))
+            }
+            _ => self.failed.as_deref().map(safe),
+        }
+    }
+
+    /// `is_active`: the keys go to this pane.
+    pub fn view(&self, is_active: bool, theme: &Theme) -> El {
+        let body = col().key(key(self.id)).w_full().h_full();
+        let drawn = match &self.shows {
+            Shows::Nothing => return body,
+            Shows::Gone(why) => {
+                let says = text(safe(why)).font(theme.font).color(rgb(theme.quiet));
+                return body.px(EDGE).py(EDGE).child(says.wrap().w_full());
+            }
+            Shows::Wrong { before: None, .. } => return body,
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } => drawn,
+        };
+        let at = is_active.then_some(self.at.0);
+        let font = (theme.font.size.to_bits(), theme.font.family);
+        let version = (drawn.number, at, font, &theme.colours);
+        let rows = memo(format!("{}-rows", key(self.id)), version, || {
+            let mut drawing = Drawing {
+                pane: self.id,
+                at,
+                theme,
+                count: 0,
+            };
+            col().w_full().children(drawing.all(&drawn.parts))
+        });
+        body.child(rows).scroll(ScrollSpec::default())
+    }
+}
+
+/// What scrolls.
+fn key(pane: On<PaneId>) -> String {
+    format!("view-{}-{}", pane.machine.0, pane.id.0)
+}
 
 /// A text of a plugin, on one line, that nothing obeys.
 fn safe(text: &str) -> String {
     harmless(&text.replace(['\n', '\t'], " "))
+}
+
+impl Window {
+    /// The view in this pane of the shown tab.
+    pub fn view_in(&self, pane: On<PaneId>) -> Option<&View> {
+        self.views.iter().find(|view| view.id == pane)
+    }
+
+    pub fn has_view(&self, pane: On<PaneId>) -> bool {
+        let pane = self.shown_pane(pane);
+        pane.is_some_and(|pane| matches!(pane.content, Content::View(_)))
+    }
+
+    /// Keeps the views of the shown tab up to date. One of another tab stays as it is, and asks when it shows again.
+    pub fn take_views(&mut self) -> bool {
+        let shown = self.shown_views();
+        let mut views = std::mem::take(&mut self.views);
+        views.retain(|view| self.still_has(view));
+        for (id, plugin) in &shown {
+            if !views.iter().any(|view| view.id == *id) {
+                views.push(View::new(*id, plugin.clone()));
+            }
+        }
+        let mut is_new = false;
+        for view in &mut views {
+            let (changed, says) = view.take(&mut self.view_numbers);
+            is_new |= changed;
+            if let Some(says) = says {
+                self.call("plugin.shows", view.id.machine, None, says);
+            }
+            if !shown.iter().any(|(id, _)| *id == view.id) {
+                continue;
+            }
+            // One that is away gives no answer. Its state comes again with the connection.
+            let Some(work) = self.machines[view.id.machine.0].server.now() else {
+                continue;
+            };
+            let known = work.views.iter().find(|known| known.plugin == view.plugin);
+            if let Some(args) = view.wants(known)
+                && let Some(answer) = self.call("plugin.view", view.id.machine, None, args)
+            {
+                let of = known.cloned();
+                view.asks = Asks::Waits { of, answer };
+            }
+        }
+        self.views = views;
+        is_new
+    }
+
+    fn shown_views(&self) -> Vec<(On<PaneId>, String)> {
+        let places = self
+            .tab()
+            .map(|tab| place(&tab.layout, layout::Rect::default()));
+        let panes = places.into_iter().flat_map(|places| places.panes);
+        let views = panes.filter_map(|(pane, _)| match &pane.content {
+            Content::View(view) => Some((self.on(pane), view.plugin.clone())),
+            _ => None,
+        });
+        views.collect()
+    }
+
+    /// What it remembers stays while a person looks at another tab.
+    fn still_has(&self, view: &View) -> bool {
+        fn has(layout: &Layout, view: &View) -> bool {
+            match layout {
+                Layout::Pane(pane) => {
+                    let is_it = |of: &kea_client::View| of.plugin == view.plugin;
+                    pane.id == view.id.id && matches!(&pane.content, Content::View(of) if is_it(of))
+                }
+                Layout::Split { parts, .. } => parts.iter().any(|part| has(&part.layout, view)),
+            }
+        }
+        let Some(work) = self.machines[view.id.machine.0].server.last() else {
+            return true;
+        };
+        let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
+        tabs.any(|tab| has(&tab.layout, view))
+    }
+
+    /// A key while such a pane has the keys.
+    pub fn view_hears(&mut self, pane: On<PaneId>, did: &Did, tx: &mut Tx) {
+        let does = match did {
+            Did::Key(key) => self.shortcuts.now.in_card(key),
+            Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+        };
+        let line = f64::from(self.theme.font.line_height);
+        let is_held = tx.key_repeat();
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        let last = spots(view.parts()).len().checked_sub(1);
+        let lines = match (does, last) {
+            (None | Some(InList::Close), _) => return,
+            (Some(InList::Take | InList::TakeBeside), _) => {
+                if !is_held {
+                    let nth = view.at.0;
+                    self.press_view(pane, nth, tx);
+                }
+                return;
+            }
+            (Some(InList::HalfDown), _) => 10.0,
+            (Some(InList::HalfUp), _) => -10.0,
+            (Some(InList::PageDown), _) => 20.0,
+            (Some(InList::PageUp), _) => -20.0,
+            (Some(does), Some(last)) => {
+                let Some(by) = does.steps() else { return };
+                let nth = step(view.at.0, by, last);
+                view.choose(nth);
+                // What is above the first one has no other way to come back.
+                return match nth {
+                    0 => tx.scroll_to_y(key(pane), 0.0),
+                    _ => tx.scroll_into_view(key_of(pane, nth)),
+                };
+            }
+            (Some(InList::First), None) => -1e6,
+            (Some(InList::Last), None) => 1e6,
+            (Some(InList::Previous), None) => -3.0,
+            (Some(InList::Next | InList::Into), None) => 3.0,
+        };
+        tx.scroll_by_f64(key(pane), None, Some(lines * line));
+    }
+
+    /// `nth`: the spot.
+    pub fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        let mut numbers = self.view_numbers;
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        view.choose(nth);
+        let calls = view.press(&mut numbers);
+        let says = view.code.as_ref().map(|(load, _)| view.says(*load));
+        self.view_numbers = numbers;
+        if let Some(says) = says {
+            self.call("plugin.shows", pane.machine, None, says);
+        }
+        let answers: Vec<_> = calls
+            .into_iter()
+            .map(|Call { command, args }| {
+                let mut asks = about(pane.id);
+                asks.insert("command".to_owned(), json!(command));
+                asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
+                self.call("plugin.press", pane.machine, None, asks)
+            })
+            .collect();
+        if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
+            for answer in answers {
+                match answer {
+                    Some(answer) => view.calls.push(answer),
+                    None => view.failed = Some("Not connected.".to_owned()),
+                }
+            }
+        }
+    }
 }

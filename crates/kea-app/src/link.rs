@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kea_client::{
     Command, Connection, Error, FooterWord, Look, Machine, Notification, PaneId, PaneName,
-    PaneStatus, Project, Question, Refused, Role, StateCopy, Status, TabId, Task, Text,
+    PaneStatus, PluginView, Project, Question, Refused, Role, StateCopy, Status, TabId, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -82,6 +82,8 @@ pub struct Work {
     pub notifications: Vec<Notification>,
     /// What plugins say in the footer.
     pub footer: Vec<FooterWord>,
+    /// What the plugins that run can show in a pane.
+    pub views: Vec<PluginView>,
 }
 
 impl Server {
@@ -443,6 +445,7 @@ impl Follower {
                         tasks: self.copy.tasks().to_vec(),
                         notifications: self.copy.notifications().to_vec(),
                         footer: self.copy.footer().to_vec(),
+                        views: self.copy.views().to_vec(),
                     })));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));
                 }

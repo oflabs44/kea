@@ -63,6 +63,7 @@ use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
+use crate::view::View;
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -145,6 +146,9 @@ pub struct Window {
     pub renamed: Renamed,
     /// The panes of the tab that have a terminal or an editor.
     running: Vec<Running>,
+    /// Those that this window showed, also in other tabs.
+    pub views: Vec<View>,
+    pub view_numbers: u64,
     /// The size of the window, and the pixels of a point. `None` until the first layout.
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
@@ -557,6 +561,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.take_notices(tx);
     is_new |= s.take_tasks();
+    is_new |= s.take_views();
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -1013,6 +1018,8 @@ impl Window {
             moving: Moving::No,
             renamed: Renamed::No,
             running: Vec::new(),
+            views: Vec::new(),
+            view_numbers: 0,
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
@@ -1029,7 +1036,7 @@ impl Window {
     }
 
     /// `None`: there is nothing to show, and [`Window::says`] has the reason.
-    fn tab(&self) -> Option<&Tab> {
+    pub fn tab(&self) -> Option<&Tab> {
         let Shown::Tab(shown) = self.shown else {
             return None;
         };
@@ -1049,7 +1056,7 @@ impl Window {
     }
 
     /// A pane of the shown tab.
-    fn on(&self, pane: &kea_client::Pane) -> On<PaneId> {
+    pub fn on(&self, pane: &kea_client::Pane) -> On<PaneId> {
         self.shown.machine().on(pane.id)
     }
 
@@ -2309,6 +2316,8 @@ impl Window {
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
             None if matches!(self.shown, Shown::Page(..)) => false,
+            // A view has no field.
+            None if self.focus().is_some_and(|pane| self.has_view(pane)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -3320,6 +3329,9 @@ impl Window {
     /// Sends what somebody typed.
     fn send(&mut self, mut did: Did, tx: &mut Tx) {
         self.stop();
+        if let Some(pane) = self.focus().filter(|pane| self.has_view(*pane)) {
+            return self.view_hears(pane, &did, tx);
+        }
         let does = match &did {
             Did::Key(key) => self.shortcuts.now.in_list(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
@@ -3804,19 +3816,28 @@ impl Window {
                 }
             }
         });
-        let notice = self.notice(terminal, is_active).map(|notice| {
+        let view = self.view_in(id).filter(|_| self.has_view(id));
+        let body = body.or_else(|| {
+            let body = el().w_full().grow(1.0).min_h(0.0).clip_x().clip_y();
+            Some(body.child(view?.view(is_active, theme)))
+        });
+        let notice = self.notice(terminal, is_active);
+        let notice = notice.or_else(|| view?.notice().map(Cow::from));
+        let notice = notice.map(|notice| {
+            let says = text(notice.into_owned())
+                .font(theme.font)
+                .color(rgb(theme.ink));
             row()
                 .w_full()
                 .px(EDGE)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
-                .child(
-                    text(notice.into_owned())
-                        .font(theme.font)
-                        .color(rgb(theme.ink))
-                        .truncate(),
-                )
+                .child(match view {
+                    // What helps stands at its end.
+                    Some(_) => says.wrap().w_full(),
+                    None => says.truncate(),
+                })
         });
         // Above what the pane says about itself, and never over it.
         let below = match notice {
@@ -4483,6 +4504,113 @@ pub mod tests {
                 .text()
                 .contains(says)
         }
+    }
+
+    /// The number of its load, and how many times its plugin kept something.
+    fn has_view(fake: &mut Fake, load: u64, kept: u64) {
+        let mut layout = pane(1);
+        let Layout::Pane(own) = &mut layout else {
+            unreachable!()
+        };
+        let plugin = "pulls".to_owned();
+        own.content = Content::View(kea_client::View {
+            plugin: plugin.clone(),
+        });
+        let tab = Tab {
+            layout,
+            ..tab(10, &[1])
+        };
+        let off = Vec::new();
+        let work = Work {
+            projects: vec![project(1, "shop", vec![tab])],
+            views: vec![kea_client::PluginView {
+                plugin,
+                load,
+                kept,
+                off,
+            }],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+    }
+
+    /// What the window told the server last of the view.
+    fn told_words(fake: &mut Fake) -> Option<Value> {
+        let called = fake.called();
+        let mut shows = called
+            .into_iter()
+            .filter(|(name, _)| *name == "plugin.shows");
+        shows.next_back().map(|(_, args)| args)
+    }
+
+    const PULLS: &str = r#"import { call } from "@kea/view";
+let open = false;
+export const save = () => ({ open });
+export const restore = (old) => { open = old.open; };
+export const render = (state) => <>
+  <row><text>VERSION</text><space /><button onPress={() => { open = true; }}>Open</button></row>
+  {open && <list>{state.map((n) => <item key={n} onPress={() => call("show", { n })}><text>Pull {n}</text></item>)}</list>}
+</>;"#;
+
+    #[test]
+    fn a_view_hears_keys_and_keeps_what_it_remembers_over_a_load() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = |version: &str| PULLS.replace("VERSION", version);
+        let gives = |load: u64, kept: u64, code: Option<String>, state: &str| json!({"plugin": "pulls", "load": load, "kept": kept, "state": state, "code": code});
+        fake.did(gives(7, 0, Some(code("one")), "[4, 5]"));
+        fake.frame();
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "one  [Open]");
+        let enter = rune::Key::Enter;
+        fake.gets(enter.clone(), false);
+        let opened = "one  [Open]\nPull 4\nPull 5";
+        assert_eq!(told_words(&mut fake).unwrap()["words"], opened);
+
+        // A new version has what the one before remembered, and a new state comes without the code.
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8, 0, Some(code("two")), "[4, 5]"));
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            opened.replace("one", "two")
+        );
+        fake.presses("jj");
+        has_view(&mut fake, 8, 1);
+        let asked = fake.called();
+        let asked = asked
+            .iter()
+            .find(|(name, _)| *name == "plugin.view")
+            .unwrap();
+        assert_eq!(asked.1["has"], 8);
+        fake.did(gives(8, 1, None, "[3, 4, 5]"));
+        fake.frame();
+        told_words(&mut fake);
+        // The keys were on number 5, which is a row further down now.
+        fake.gets(enter, false);
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        let expected = json!({"pane": 1, "command": "show", "args": "{\"n\":5}"});
+        assert_eq!(pressed.unwrap().1, expected);
+
+        // A broken one says so, and the pane goes on with the one before.
+        has_view(&mut fake, 9, 1);
+        fake.did(gives(
+            9,
+            1,
+            Some("export const render = () => <div />;".to_owned()),
+            "[]",
+        ));
+        fake.frame();
+        let wrong = told_words(&mut fake).unwrap()["wrong"].to_string();
+        assert!(wrong.contains("view.tsx:1:"), "{wrong}");
+        let all = fake.window.elements();
+        assert!(all.iter().any(|one| one.text.as_deref() == Some("Pull 5")));
+
+        // Nothing asks and nothing is told while nothing changes.
+        fake.called();
+        fake.waits_for(2.0);
+        assert!(fake.called().is_empty());
     }
 
     #[test]

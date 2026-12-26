@@ -970,7 +970,7 @@ fn dot(color: Rgb) -> El {
 }
 
 /// A row that one can choose.
-fn ground(line: El, is_chosen: bool, theme: &Theme) -> El {
+pub fn ground(line: El, is_chosen: bool, theme: &Theme) -> El {
     let line = line.hover_group().focusable(false).press_on_down();
     match is_chosen {
         true => line.fill(rgb(theme.selected)),

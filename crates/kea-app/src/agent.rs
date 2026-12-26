@@ -24,6 +24,10 @@ static TERMINAL: Icon = Icon::svg(
     "terminal",
     r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
 );
+static VIEW: Icon = Icon::svg(
+    "view",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.75h12.5v10.5H1.75zM1.75 6h12.5M4.5 9.75h7"/></svg>"#,
+);
 /// For a file that nobody chose yet. One that is open has the sign of its kind.
 static PAGE: Icon = Icon::svg(
     "page",
@@ -124,6 +128,8 @@ pub enum Sign {
     /// Nothing yet.
     Empty,
     Terminal,
+    /// Of a plugin.
+    View,
     Agent,
     Pi,
     Page,
@@ -139,7 +145,8 @@ impl Sign {
             None => match content {
                 Content::Empty => Self::Empty,
                 Content::Editor(editor) => Self::File(sign(editor)),
-                Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => Self::Terminal,
+                Content::View(_) => Self::View,
+                Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
             },
             Some("pi") => Self::Pi,
             Some(_) => Self::Agent,
@@ -177,6 +184,7 @@ impl Sign {
             Self::Note(level) => return place.children(talk::sign(level, theme)),
             Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
+            Self::View => icon(&VIEW, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
             Self::Page => icon(&PAGE, 16.0).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
