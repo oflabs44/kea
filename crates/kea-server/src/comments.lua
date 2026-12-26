@@ -9,7 +9,7 @@ local WIDEST = 100
 
 -- By buffer, and it outlives the server: `lines`, the text that the places are of, and `at`, by the ID of a comment: `first`
 -- and `last` (from 0), `from` and `to` (bytes, in the first and in the last line), `quote`, the words there, `whole`: it is
--- about whole lines, and `gone`: somebody deleted them.
+-- about whole lines, and `gone`: somebody deleted them. `was` is then its place before, in the text `lines`.
 kept.comments = kept.comments or {}
 local files = kept.comments
 -- What the server said last, by ID.
@@ -24,35 +24,111 @@ end
 names()
 api.nvim_create_autocmd('ColorScheme', { group = group, callback = names })
 
--- Where these words are, the nearest to a line. `hunks`: only where something new came.
-local function find(lines, one, near, hunks)
-  local want, best = vim.split(one.quote, '\n', { plain = true }), nil
-  local more = #want - 1
-  local function is_new(row)
-    for _, hunk in ipairs(hunks or {}) do
-      if hunk[4] > 0 and row <= hunk[3] + hunk[4] - 1 and row + more >= hunk[3] then
-        return true
-      end
-    end
-    return not hunks
-  end
-  for row = 1, vim.trim(one.quote) == '' and 0 or #lines - more do
-    local is_near = not best or math.abs(row - 1 - near) < math.abs(best.first - near)
-    if is_near and lines[row]:find(want[1], 1, true) and is_new(row) then
-      local text = table.concat(lines, '\n', row, row + more)
-      local a, b = text:find(one.quote, 1, true)
-      if a and a <= #lines[row] + 1 and (not one.whole or #text == #one.quote) then
-        local to = #lines[row + more] - (#text - b)
-        best = { first = row - 1, last = row - 1 + more, from = a - 1, to = to, whole = #text == #one.quote }
-      end
-    end
-  end
-  return best
+local function words(text)
+  return (vim.trim(text):gsub('%s+', ' '))
 end
 
--- The line that was `row`, both from 1. nil and a line: it is gone, and was there. `is_last`: of the new lines that took
--- its place, the last one.
-local function moved(hunks, row, is_last)
+-- The words of all lines as one text, which has one byte before the first line, and the byte in it where each line begins.
+local function joined(lines, sep)
+  local parts, starts, size = {}, {}, 1
+  for row, line in ipairs(lines) do
+    line = words(line)
+    starts[row] = size
+    if line ~= '' then
+      table.insert(parts, line)
+      size = size + #line + 1
+    end
+  end
+  return { sep .. table.concat(parts, sep) .. sep, starts }
+end
+
+-- Where the words of a quote are, no matter how the lines are indented or broken. Only when they are at `near`, or once in
+-- the file: the wrong lines are worse than none. `whole`: they fill their lines. `once`: what a look at
+-- this text needs only once. `hunks`: only where something new came.
+local function find(lines, one, near, whole, once, hunks)
+  local sep = whole and '\n' or ' '
+  once[sep] = once[sep] or joined(lines, sep)
+  local text, starts = unpack(once[sep])
+  local want = vim.tbl_filter(function(line)
+    return line ~= ''
+  end, vim.tbl_map(words, vim.split(one.quote, '\n', { plain = true })))
+  local quote = table.concat(want, sep)
+  if quote == '' then
+    return nil
+  end
+  local edge = whole and sep or ''
+  local function row_of(at)
+    local row = 1
+    while starts[row + 1] and starts[row + 1] <= at do
+      row = row + 1
+    end
+    return row
+  end
+  -- The byte in the line, from the one in the words of all lines.
+  local function byte_of(row, at)
+    local line, count = lines[row], starts[row] - 1
+    for byte = #line:match('^%s*') + 1, #line do
+      if not line:find('^%s%s', byte - 1) or byte == 1 then
+        count = count + 1
+      end
+      if count == at then
+        return byte
+      end
+    end
+    return #line
+  end
+  local a, b = text:find(edge .. quote .. edge, starts[near + 1] or size, true)
+  if not a or row_of(a + #edge - 1) ~= near + 1 then
+    a, b = text:find(edge .. quote .. edge, 1, true)
+    if not a or text:find(edge .. quote .. edge, a + 1, true) then
+      return nil
+    end
+  end
+  a, b = a + #edge - 1, b - #edge - 1
+  local first, last = row_of(a), row_of(b)
+  local is_new = not hunks
+  for _, hunk in ipairs(hunks or {}) do
+    is_new = is_new or hunk[4] > 0 and first <= hunk[3] + hunk[4] - 1 and last >= hunk[3]
+  end
+  if not is_new then
+    return nil
+  elseif whole then
+    return { first = first - 1, last = last - 1, from = 0, to = #lines[last], whole = true }
+  end
+  return { first = first - 1, last = last - 1, from = byte_of(first, a) - 1, to = byte_of(last, b), whole = false }
+end
+
+-- The new line that has the most words of an old one. nil: none has half of them, or two have as many. `same`: the line
+-- at the same place, when as many lines came as went.
+local function likest(old, new, from, to, same)
+  local best, most, is_tie, has = nil, 0, false, {}
+  for word in old:gmatch('[%w_\128-\255]+') do
+    has[word] = true
+  end
+  local all = vim.tbl_count(has)
+  for row = from, to do
+    local both, count, seen = 0, 0, {}
+    for word in new[row]:gmatch('[%w_\128-\255]+') do
+      if not seen[word] then
+        seen[word], count = true, count + 1
+        both = both + (has[word] and 1 or 0)
+      end
+    end
+    local least = math.min(all, count)
+    local score = words(old) == words(new[row]) and math.huge
+      or (both >= 2 or row == same and both > 0) and both * 2 >= least and both
+      or 0
+    if score > most or score == most and score > 0 and row == same then
+      best, most, is_tie = row, score, false
+    elseif score == most and row ~= same and best ~= same then
+      is_tie = true
+    end
+  end
+  return not is_tie and best or nil
+end
+
+-- The line that was `row`, both from 1. nil and a line: it is gone, and was there.
+local function moved(hunks, old, new, row)
   local now = row
   for _, hunk in ipairs(hunks) do
     -- Where nothing goes or comes, it names the line before.
@@ -60,12 +136,31 @@ local function moved(hunks, row, is_last)
     if row < a then
       break
     elseif row < a + hunk[2] then
-      local new = b + (is_last and math.max(hunk[4] - hunk[2], 0) or 0) + row - a
-      return new < b + hunk[4] and new or nil, b
+      -- Somebody typed in this line, whatever is left of it.
+      if hunk[2] == 1 and (hunk[4] == 1 or hunk[4] > 0 and words(old[row]) == '') then
+        return b, b
+      end
+      return likest(old[row], new, b, b + hunk[4] - 1, hunk[2] == hunk[4] and b + row - a), b
     end
     now = row + b + hunk[4] - a - hunk[2]
   end
   return now, now
+end
+
+-- Whether a line is still the one that it was. A bracket alone looks like each other one, so some line near it must be
+-- there too.
+local function is_known(hunks, old, new, row)
+  local is_alone = not old[row]:find('[%w\128-\255]') and words(old[row]) ~= ''
+  local is_known = true
+  for near = is_alone and math.max(row - 3, 1) or row, is_alone and math.min(row + 3, #old) or 0 do
+    if old[near]:find('%w') then
+      is_known = false
+      if moved(hunks, old, new, near) then
+        return true
+      end
+    end
+  end
+  return is_known
 end
 
 -- The byte that was `at` in a line. What somebody typed at the edge of the words is not theirs.
@@ -87,39 +182,62 @@ local function byte(old, new, at, is_end)
   return at < #new and at + (is_end and vim.str_utf_end or vim.str_utf_start)(new, at + 1) or at
 end
 
-local function follow(at, hunks, old, new)
-  local first, last, top = nil, nil, nil
-  for row = at.first + 1, at.last + 1 do
-    local a, there = moved(hunks, row)
-    first, last, top = first or a, moved(hunks, row, true) or last, top or there
+-- From the text `old`. One whose lines are gone keeps that text and its place there: undo, another branch, or an agent
+-- that writes the file in two steps can bring them back.
+local function follow(at, old, new, once)
+  once[old] = once[old] or vim.text.diff(
+    table.concat(old, '\n') .. '\n',
+    table.concat(new, '\n') .. '\n',
+    { result_type = 'indices', ignore_whitespace = true }
+  )
+  local hunks = once[old]
+  local first, there = moved(hunks, old, new, at.first + 1)
+  local last, is_same = nil, true
+  for row = at.first, at.last do
+    local now = moved(hunks, old, new, row + 1)
+    first, last = first or now, now or last
+    is_same = is_same and now and now == first + row - at.first and words(old[row + 1]) == words(new[now])
   end
-  local is_same = not at.gone and first and last - first == at.last - at.first
-  for row = 0, is_same and at.last - at.first or -1 do
-    is_same = is_same and old[at.first + 1 + row] == new[first + row]
+  if at.first == at.last and not is_known(hunks, old, new, at.first + 1) then
+    first, is_same = nil, false
   end
-  local found = not is_same and find(new, at, (first or top) - 1, hunks)
+  local found = not is_same and find(new, at, (first or there) - 1, at.whole, once, hunks)
   if found then
     return found
-  elseif at.gone or not first then
-    local row = math.min(first or top, #new) - 1
-    return { first = row, last = row, from = 0, to = 0, whole = at.whole, gone = true }
   end
-  local from = at.whole and 0 or byte(old[at.first + 1], new[first], at.from)
-  local to = at.whole and #new[last] or byte(old[at.last + 1], new[last], at.to, true)
-  local gone = not at.whole and first == last and from >= to
-  return { first = first - 1, last = last - 1, from = from, to = to, whole = at.whole, gone = gone }
+  local is_there = first and last >= first
+  if is_there and at.last > at.first and not is_same then
+    -- Of more lines, a bracket alone is not what somebody wrote about.
+    is_there = table.concat(new, '\n', first, last):find('%w') or not at.quote:find('%w')
+  end
+  if is_there then
+    local from = at.whole and 0 or byte(old[at.first + 1], new[first], at.from)
+    local to = at.whole and #new[last] or byte(old[at.last + 1], new[last], at.to, true)
+    if at.whole or first < last or from < to then
+      return { first = first - 1, last = last - 1, from = from, to = to, whole = at.whole }
+    end
+  end
+  -- A paragraph with other line breaks.
+  found = at.whole and find(new, at, there - 1, false, once, hunks)
+  local row = math.min(first or there, #new) - 1
+  return found or { first = row, last = row, from = 0, to = 0, whole = at.whole, gone = true, was = at, lines = old }
 end
 
 -- Where the server says that it is, as in a file that is open for the first time.
-local function placed(one, lines)
-  local found = find(lines, one, one.first - 1)
+local function placed(one, lines, once)
+  local first, last = math.min(math.max(one.first, 1), #lines), math.max(one.last, 1)
+  if vim.trim(one.quote) == '' and last <= #lines then
+    return { first = first - 1, last = last - 1, from = 0, to = #lines[last], whole = true }
+  end
+  local found = find(lines, one, first - 1, true, once) or find(lines, one, first - 1, false, once)
   if found then
+    -- The server does not keep all of a long quote.
+    local cut = one.last - one.first - select(2, one.quote:gsub('\n', ''))
+    found.last = math.min(found.last + math.max(cut, 0), #lines - 1)
+    found.to = cut > 0 and #lines[found.last + 1] or found.to
     return found
   end
-  local gone = vim.trim(one.quote) ~= '' or one.last > #lines
-  local first = math.min(one.first, #lines)
-  local last = gone and first or one.last
-  return { first = first - 1, last = last - 1, from = 0, to = #lines[last], whole = true, gone = gone }
+  return { first = first - 1, last = first - 1, from = 0, to = 0, whole = true, gone = true }
 end
 
 local function wrapped(text, width)
@@ -229,24 +347,18 @@ function look(buf)
     return
   end
   local real, file, at = vim.uv.fs_realpath(name) or name, files[buf], {}
-  local new, hunks = nil, nil
+  local new, once = nil, {}
   for id, one in pairs(all) do
     if one.real == real then
       new = new or api.nvim_buf_get_lines(buf, 0, -1, false)
       local old = file and file.at[id]
-      if old then
-        hunks = hunks
-          or vim.text.diff(
-            table.concat(file.lines, '\n') .. '\n',
-            table.concat(new, '\n') .. '\n',
-            { result_type = 'indices', linematch = 60 }
-          )
-        at[id] = follow(old, hunks, file.lines, new)
-      else
-        at[id] = placed(one, new)
+      if old and old.gone and not old.was then
+        old = nil
       end
+      local was = old and old.was or old
+      at[id] = was and follow(was, old.lines or file.lines, new, once) or placed(one, new, once)
       local is = at[id]
-      is.quote = is.gone and (old or one).quote
+      is.quote = is.gone and (was or one).quote
         or table.concat(api.nvim_buf_get_text(buf, is.first, is.from, is.last, is.to, {}), '\n')
     end
   end

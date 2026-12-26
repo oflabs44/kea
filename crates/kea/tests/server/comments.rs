@@ -214,3 +214,102 @@ fn an_agent_gets_the_message_that_the_person_saw() {
     home.run(&["comment", "restore", "--project", "shop"]);
     assert_eq!(waits(), 1);
 }
+
+/// The wrong lines are worse than none.
+#[test]
+fn a_comment_does_not_go_to_other_lines() {
+    std::thread::scope(|all| {
+        for folder in neovims() {
+            all.spawn(move || {
+                let editors = Editors::new(&folder);
+                let init = setup_folder(&editors.home).join("init.vim");
+                fs::write(init, format!("{SETUP}set autoread\n")).unwrap();
+                let file = editors.home.path.join(FILE);
+                let text = "fn a() {\n    one();\n}\n\nfn b() {\n    let y = two();\n    y\n}\n";
+                fs::write(&file, text).unwrap();
+                let pane = editors.edit(FILE, &[]);
+                add(&editors, &pane, &["6", "G"], "a line");
+                add(&editors, &pane, &["8", "G"], "a brace");
+                add(&editors, &pane, &["1", "G", "ctrl+v", "j", "l"], "a block");
+                let (line, block) = ("    let y = two();", "fn a() {\n    one();");
+                let first = [(1, 2, "open", block), (6, 6, "open", line), (8, 8, "open", "}")];
+                stands(&editors, "as they were written", &first);
+
+                let other = "struct Q;\n\nimpl Q {\n    const N: u8 = 9;\n    const M: u8 = 8;\n}\n\nenum E {\n    A,\n}\n";
+                fs::write(&file, other).unwrap();
+                let is_gone = || at(&editors).iter().all(|one| one.2 == "lines_gone");
+                eventually("other code has none of them", is_gone);
+                fs::write(&file, "").unwrap();
+                eventually("nor has an empty file", is_gone);
+                fs::write(&file, format!("// new\n{text}")).unwrap();
+                let back = [(2, 3, "open", block), (7, 7, "open", line), (9, 9, "open", "}")];
+                stands(&editors, "the code is there again", &back);
+            });
+        }
+    });
+}
+
+#[test]
+fn only_one_of_two_windows_sends() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    let says = r"\033]7501;state=idle:app=pi\033\\\033[?2004hready\n";
+    let agent = tab(home, &format!("printf '{says}'; exec cat -v"));
+    shows(home, agent, "ready");
+    fs::write(home.path.join(FILE), TEXT).unwrap();
+    let pane = editors.edit(FILE, &[]);
+    add(&editors, &pane, &["V"], "Why?");
+    let args = json!({ "pane": pane.parse::<u64>().unwrap() });
+    let args = args.as_object().unwrap();
+    block_on(async {
+        let connections = [open(home).await, open(home).await];
+        let [a, b] = connections.each_ref();
+        let answers = async {
+            while home.client().state().questions.len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            for question in home.client().state().questions {
+                let answer = json!({ "question": question.id, "row": 1 });
+                let answer = answer.as_object().unwrap().clone();
+                a.call("pick.answer".to_owned(), answer).await.unwrap();
+            }
+        };
+        let (one, two, ()) = tokio::join!(
+            a.call("comment.send".to_owned(), args.clone()),
+            b.call("comment.send".to_owned(), args.clone()),
+            answers
+        );
+        assert!(one.is_ok() != two.is_ok());
+    });
+    let got = home.run(&["capture", &agent.to_string()]).to_string();
+    assert_eq!(got.matches("^[[201~").count(), 1, "{got}");
+}
+
+#[test]
+fn sent_comments_take_no_room_and_a_broken_one_stops_nothing() {
+    let mut editors = Editors::new(&neovims()[0]);
+    fs::write(editors.home.path.join(FILE), TEXT).unwrap();
+    let pane = editors.edit(FILE, &[]);
+    add(&editors, &pane, &["V"], "Why?");
+    editors.kill_server();
+    let path = editors.home.folder().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let projects = state["projects"].as_array_mut().unwrap();
+    let all = projects
+        .iter_mut()
+        .find_map(|project| project["comments"].as_array_mut());
+    let all = all.unwrap();
+    let mut sent = all[0].clone();
+    sent["state"] = json!("sent");
+    all.push(json!({ "id": "broken" }));
+    all.extend((0..100).map(|nth| {
+        sent["id"] = json!(100_000 + nth);
+        sent.clone()
+    }));
+    state["next_id"] = json!(200_000);
+    fs::write(&path, state.to_string()).unwrap();
+    editors.serve(env!("CARGO_BIN_EXE_kea"));
+    assert_eq!(at(&editors).len(), 1);
+    add(&editors, &pane, &["j"], "And this?");
+    assert_eq!(at(&editors).len(), 2);
+}

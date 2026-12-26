@@ -493,8 +493,10 @@ impl Search {
     }
 
     fn wants_preview(&self, has_preview: bool) {
-        let row = self.picked().filter(|_| has_preview && self.previews());
+        let row = self.picked().filter(|_| self.previews());
         let at = row.and_then(|row| self.at_of(row));
+        // A text has its place in each window.
+        let at = at.filter(|at| has_preview || matches!(at, At::Row(..)));
         self.wants.send_if_modified(|wants| {
             let is_new = wants.preview != at;
             wants.preview = at;

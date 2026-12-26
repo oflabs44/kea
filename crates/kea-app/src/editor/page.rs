@@ -866,6 +866,11 @@ impl Reading {
         self.at.line as u64 + 1
     }
 
+    /// The text of that line.
+    pub fn under(&self) -> &str {
+        self.source.lines().nth(self.at.line).unwrap_or_default()
+    }
+
     /// Moves the view, and not over the ends of the page.
     fn shift(&mut self, by: f32) {
         let Top::Block(mut nth, y) = self.top else {

@@ -2079,7 +2079,7 @@ async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal
 }
 
 /// The program of a pane, when its screen can be there.
-fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+pub fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
     let (worker, program, screen) = program(model, pane)?;
     if screen == ScreenState::Off {
         let PaneId(pane) = model.resolve(pane)?;

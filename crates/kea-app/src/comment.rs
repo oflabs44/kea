@@ -9,7 +9,7 @@ use crate::draw::{AROUND, floating, rgb};
 use crate::editor::Noted;
 use crate::layout::{LINE, Rect, TITLE};
 use crate::leader::Leader;
-use crate::link::Ended;
+use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, On};
 use crate::panel::{ABOVE, PAD};
 use crate::running::What;
@@ -23,6 +23,9 @@ const MOST: usize = 10;
 /// Between the card and its lines, and around it.
 const BESIDE: f32 = 6.0;
 const GONE: &str = "Its lines are deleted";
+const LOST: &str = "Not saved: Not connected. Enter tries again.";
+const OTHER: &str =
+    "The lines changed while you wrote. Enter saves it at the place that is marked now.";
 
 /// Where a comment is written: the machine, the file, and the line.
 pub type Place = (At, Text, u64);
@@ -38,6 +41,18 @@ pub struct Writing {
     /// As it was saved.
     before: String,
     typed: TextEdit,
+    /// The line with the cursor, by which one knows that an agent changed the lines below the card.
+    under: String,
+    saves: Saves,
+}
+
+/// The card stays until the server has the text. `No` becomes `Sent` with Enter, and that ends the card, or becomes
+/// `Failed`, which Enter tries again.
+enum Saves {
+    No,
+    Sent(Answer),
+    /// And why.
+    Failed(String),
 }
 
 impl Writing {
@@ -56,7 +71,15 @@ impl Writing {
         };
         let (_, height) = measure(&self.typed.text, &[], font, Some(width - 2.0 * PAD));
         let line = font.line_px();
-        let height = height.clamp(line, MOST as f32 * line) + 2.0 * ABOVE;
+        let failed = match &self.saves {
+            Saves::Failed(why) => Some((
+                why,
+                measure(why, &[], theme.font, Some(width - 2.0 * PAD)).1,
+            )),
+            Saves::No | Saves::Sent(_) => None,
+        };
+        let says = failed.map_or(0.0, |(_, height)| height.ceil());
+        let height = height.clamp(line, MOST as f32 * line) + 2.0 * ABOVE + says;
         let (first, last) = (own.y + TITLE, own.y + own.h - BESIDE - height);
         let y = match () {
             () if bottom <= last => bottom,
@@ -74,7 +97,10 @@ impl Writing {
             .placeholder(&self.about, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
-                Hears::Comment(writing) => Some(&mut writing.typed),
+                // What comes after Enter is not for the card.
+                Hears::Comment(writing) if !matches!(writing.saves, Saves::Sent(_)) => {
+                    Some(&mut writing.typed)
+                }
                 _ => None,
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
@@ -93,7 +119,19 @@ impl Writing {
             .w(width + 2.0 * LINE)
             .padding(LINE);
         let inside = el().w_full().px(PAD).py(ABOVE);
-        floating(card, AROUND, theme).child(inside.child(auto_grow(field, 1, MOST)))
+        let why = failed.map(|(why, _)| {
+            text(why.clone())
+                .font(theme.font)
+                .color(rgb(theme.quiet))
+                .wrap()
+        });
+        let inside = inside.child(
+            col()
+                .w_full()
+                .child(auto_grow(field, 1, MOST))
+                .children(why),
+        );
+        floating(card, AROUND, theme).child(inside)
     }
 }
 
@@ -139,22 +177,27 @@ fn strip(says: El, is_gone: bool, (width, height): (f32, f32), theme: &Theme) ->
 
 impl Window {
     /// Opens the card for the selected lines, or for the line with the cursor. On one that has a comment, it changes that.
-    pub fn write_comment(&mut self) {
+    pub fn write_comment(&mut self, now: f64) {
         let Some(pane) = self.focus() else {
             return;
         };
         let Some(What::Editor(editor)) = self.what(pane) else {
             return;
         };
-        let (line, selects) = (editor.line(), editor.selects());
+        let (line, selects, under) = (editor.line(), editor.selects(), editor.under());
         let Some(shown) = self.shown_pane(pane) else {
             return;
         };
-        let (Content::Editor(kea_client::Editor { file, .. }), Some(line)) = (&shown.content, line)
+        let (Content::Editor(kea_client::Editor { file, help, .. }), Some(line)) =
+            (&shown.content, line)
         else {
             return;
         };
         let file = file.clone();
+        // A list of files has a name too, but no path.
+        if *help || !matches!(&file, Text::Utf8(path) if path.starts_with('/')) {
+            return self.complain("Only the lines of a file can have a comment.", now);
+        }
         let about = match selects {
             true => "Comment on the selected text".to_owned(),
             false => format!("Comment on line {line}"),
@@ -184,6 +227,8 @@ impl Window {
             edits: old.map(|old| old.id),
             before,
             typed,
+            under,
+            saves: Saves::No,
         })));
     }
 
@@ -213,30 +258,63 @@ impl Window {
     }
 
     /// Enter. An empty text takes the comment away.
-    fn save_comment(&mut self, tx: &mut Tx) {
+    fn save_comment(&mut self, _: &mut Tx) {
         let Hears::Comment(writing) = &self.hears else {
             return;
         };
-        let says = writing.typed.text.trim_end();
-        if says != writing.before.trim_end() {
-            let pane = writing.pane;
-            let args = [
-                ("text", json!(says)),
-                ("pane", json!(pane.id)),
-                ("replaces", json!(writing.edits)),
-            ];
-            let args = args.map(|(name, value)| (name.to_owned(), value));
-            let sent = self.call(
-                "comment.add",
-                pane.machine,
-                Some(pane),
-                Map::from_iter(args),
-            );
-            // The text stays in its card then.
-            if sent.is_none() {
-                return self.complain("The comment is not saved: Not connected.", tx.clock());
-            }
+        if matches!(writing.saves, Saves::Sent(_)) {
+            return;
         }
-        self.hears = Hears::Leader(Leader::Ended);
+        let says = writing.typed.text.trim_end().to_owned();
+        if says == writing.before.trim_end() {
+            return self.hears = Hears::Leader(Leader::Ended);
+        }
+        let (pane, edits) = (writing.pane, writing.edits);
+        let is_new = edits.is_none();
+        let under = match self.what(pane) {
+            Some(What::Editor(editor)) if is_new => Some(editor.under()),
+            _ => None,
+        };
+        if let (Hears::Comment(writing), Some(under)) = (&mut self.hears, under)
+            && writing.under != under
+        {
+            writing.under = under;
+            return writing.saves = Saves::Failed(OTHER.to_owned());
+        }
+        let args = [
+            ("text", json!(says)),
+            ("pane", json!(pane.id)),
+            ("replaces", json!(edits)),
+        ];
+        let args = Map::from_iter(args.map(|(name, value)| (name.to_owned(), value)));
+        // The card says itself what goes wrong, and not the pane.
+        let answer = self.call("comment.add", pane.machine, None, args);
+        let Hears::Comment(writing) = &mut self.hears else {
+            return;
+        };
+        writing.saves = answer.map_or_else(|| Saves::Failed(LOST.to_owned()), Saves::Sent);
+    }
+
+    /// Whether the server answered just now, or the card has no place any more.
+    pub fn is_comment_saved(&mut self) -> bool {
+        let Hears::Comment(writing) = &mut self.hears else {
+            return false;
+        };
+        let ended = match &mut writing.saves {
+            Saves::Sent(answer) => answer.take(),
+            Saves::No | Saves::Failed(_) => None,
+        };
+        let pane = writing.pane;
+        match ended {
+            Some(Ended::Did(_)) => self.hears = Hears::Leader(Leader::Ended),
+            Some(Ended::Refused(refused)) => {
+                writing.saves = Saves::Failed(format!("Not saved: {}.", clean(&refused.why)));
+            }
+            Some(Ended::Lost) => writing.saves = Saves::Failed(LOST.to_owned()),
+            // The text is a draft then.
+            None if self.shown_pane(pane).is_none() => self.hear(Hears::Leader(Leader::Off)),
+            None => return false,
+        }
+        true
     }
 }

@@ -1380,6 +1380,11 @@ impl Model {
         agents
     }
 
+    /// Whether the program of a pane says itself what it does.
+    pub fn says_status(&self, pane: PaneId) -> bool {
+        self.statuses.iter().any(|status| status.pane == pane)
+    }
+
     /// Every program that runs and has a screen.
     pub fn running(&self) -> Vec<(WorkerId, ProgramId)> {
         let mut running = Vec::new();

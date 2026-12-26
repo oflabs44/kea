@@ -501,6 +501,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.keep_empty(now);
     }
     is_new |= s.keep_naming();
+    is_new |= s.is_comment_saved();
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
@@ -2226,7 +2227,9 @@ impl Window {
                 && writing.pane == id
             {
                 let target = editor.target(*place, shows.cell, shows.theme);
-                cards.extend(target.map(|target| writing.view(*place, target, shows.theme)));
+                // Without a line that one sees, it is at the bottom.
+                let target = target.unwrap_or(*place);
+                cards.push(writing.view(*place, target, shows.theme));
             } else if is_active
                 && matches!(self.hears, Hears::Leader(_))
                 && let own = editor.cards(id, *place, size, &shows)
@@ -2564,7 +2567,7 @@ impl Window {
                     drop(self.call("editor.mention", pane.machine, focus, Map::new()));
                 }
             }
-            Action::Comment => self.write_comment(),
+            Action::Comment => self.write_comment(tx.clock()),
             // The question of the last time can still wait.
             Action::SendComments if self.sends.is_some() => self.act(Action::NextWaiting, tx),
             Action::SendComments => {

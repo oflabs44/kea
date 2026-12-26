@@ -1,7 +1,7 @@
 //! The model: what a server keeps and every client can read. `docs/architecture.md`, section 2,
 //! says what each word means. The rules are in `kea-server`, which makes every change.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::hello::MachineId;
@@ -43,6 +43,14 @@ pub struct Comment {
     pub quote: String,
     pub text: String,
     pub state: CommentState,
+}
+
+/// A broken comment, or one of a newer Kea, must not take the whole state with it.
+fn known<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Comment>, D::Error> {
+    let all = Vec::<Value>::deserialize(from)?.into_iter();
+    Ok(all
+        .filter_map(|one| serde_json::from_value(one).ok())
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +187,11 @@ pub struct Project {
     /// Panes that no tab shows. What runs in them goes on.
     pub hidden: Vec<HiddenPane>,
     /// An older Kea does not know them, and drops them when it saves.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "known"
+    )]
     pub comments: Vec<Comment>,
     /// The process that holds its programs. `None`: it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

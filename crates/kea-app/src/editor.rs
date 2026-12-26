@@ -789,6 +789,25 @@ impl Editor {
         }
     }
 
+    /// The text of the line with the cursor, as one sees it.
+    pub fn under(&self) -> String {
+        let drawn = self.drawn.borrow();
+        if let Some(page) = &drawn.page {
+            return page.under().to_owned();
+        }
+        let Body::Text(sheet) = &drawn.body else {
+            return String::new();
+        };
+        let own = (sheet.rows.iter()).filter(|row| row.line.is_this && row.comment.is_none());
+        let cells = own.flat_map(|row| &row.from);
+        let cells = cells.filter(|cell| !Part::is_before(drawn.looks[&cell.highlight].part));
+        cells
+            .map(|cell| cell.text.as_str())
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    }
+
     pub fn selects(&self) -> bool {
         matches!(self.drawn.borrow().mode, Mode::Visual | Mode::Select)
     }
