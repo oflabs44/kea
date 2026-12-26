@@ -1,0 +1,107 @@
+// Written by `kea guide claude`. It shows the file that the person looks at in Kea above the input of
+// Claude Code, and tells the model of it with each prompt.
+// Adapted from Kea v1 (`claude-plugin/hooks/register.tsx`).
+import type { EngineInterface, Register } from 'claude-code'
+
+/** What `kea claude sees` says. */
+type Sees = { label: string; file?: string; line?: number }
+
+/** Who shows the file. Kea takes Claude Code's own label away only while `kea claude sees --known` runs, so
+ *  each way out of `plugin`, also the end of this module, gives it back. */
+type Label =
+  /** Claude Code, and nobody asks Kea: this Claude Code did not draw the place above its input yet. */
+  | { kind: 'claude' }
+  /** Claude Code, because Kea did not answer. It is asked again. */
+  | { kind: 'asking' }
+  /** This plugin. An empty text: there is no file. */
+  | { kind: 'plugin'; text: string }
+
+let label: Label = { kind: 'claude' }
+
+const FIRST_WAIT = 1_000
+const LONGEST_WAIT = 30_000
+
+/** Without `known`: at once. With it, Kea answers when there is another label, or after a minute. */
+async function sees($: EngineInterface, known?: string): Promise<Sees> {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined) throw new Error('not in a pane of Kea')
+  const args = known === undefined ? [] : [`--known=${known}`]
+  const timeoutMs = known === undefined ? 2_000 : 90_000
+  const ran = await $.process.run([kea, 'claude', 'sees', ...args, '--json'], { timeoutMs })
+  if (ran.exitCode !== 0) throw new Error(ran.stderr)
+  const said: Partial<Sees> = JSON.parse(ran.stdout)
+  // A name with characters that nobody sees is no file to show or to tell of.
+  if (typeof said.label !== 'string' || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(said.label)) return { label: '' }
+  return { label: said.label, file: said.file, line: said.line }
+}
+
+/** For as long as this module lives. */
+async function follow($: EngineInterface) {
+  let wait = FIRST_WAIT
+  for (;;) {
+    try {
+      const text = (await sees($, label.kind === 'plugin' ? label.text : '')).label
+      label = { kind: 'plugin', text }
+      wait = FIRST_WAIT
+      $.ui.invalidate('ui.render')
+    } catch (why) {
+      label = { kind: 'asking' }
+      $.ui.invalidate('ui.render')
+      $.ui.log(`kea: ${why}`, { to: 'debug' })
+      await $.clock.sleep(wait)
+      wait = Math.min(wait * 2, LONGEST_WAIT)
+    }
+  }
+}
+
+/** Short from the left, so that the name of the file stays. */
+function short(text: string, columns: number): string {
+  const all = [...text]
+  if (all.length <= columns) return text
+  return columns < 2 ? '' : `…${all.slice(1 - columns).join('')}`
+}
+
+export const register: Register = on => {
+  let folder = ''
+
+  on('session.start', async ($, e, next) => {
+    folder = `${e.cwd}/`
+    return next(e)
+  })
+
+  // The place to the right of the input. A box of no width there takes no room, and what floats from it
+  // stands on the line above the input.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    if (label.kind === 'claude') {
+      label = { kind: 'asking' }
+      void follow($)
+    }
+    const whole = label.kind === 'plugin' ? label.text : ''
+    const path = whole.startsWith(folder) ? whole.slice(folder.length) : whole
+    const text = short(path, Math.min(60, e.props.floatColumns - 8))
+    if (text === '') return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box width={0}>
+        <Box position="absolute" anchor="above" bottom={-2} right={1}>
+          <Text dimColor>{`\u00a0${text}\u00a0`}</Text>
+        </Box>
+      </Box>
+    )
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    if (label.kind !== 'plugin' || e.command !== undefined || e.isMeta) return next(e)
+    const { label: shown, file, line } = await sees($)
+    if (file === undefined) return next(e)
+    // Claude Code keeps the name of a file back that it may not read, and so does this.
+    const { decision } = await $.tool.check({ tool: 'Read', input: { file_path: file } })
+    if (decision === 'deny') return next(e)
+    // Claude Code sends the text of a selection by itself, and only once.
+    const lines = shown.slice(file.length + 1)
+    const where = lines !== '' ? `, lines ${lines} selected` : line !== undefined ? `, with the cursor on line ${line}` : ''
+    const says = `The editor in Kea shows ${JSON.stringify(file)}${where}.`
+    return next({ ...e, context: [...(e.context ?? []), says] })
+  }).catch(($, e, next) => next(e))
+}
