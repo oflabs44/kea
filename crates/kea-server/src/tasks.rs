@@ -118,11 +118,12 @@ pub enum Event {
     CannotRun,
 }
 
-/// What no agent hears, so that the person must.
+/// What no agent hears, so that the person must. In words for a person: no number and no command.
 struct Unheard {
     task: u64,
     project: ProjectId,
     level: Level,
+    /// The title of the task
     title: String,
     text: String,
 }
@@ -225,13 +226,17 @@ fn hear(
     if line(saved, model, pane, id, &what).is_ok() {
         return Ok(None);
     }
-    let can = if goes_on { "can go on" } else { "still waits" };
+    let is = match event {
+        Event::Done(_) | Event::Time | Event::Command => "Its wait is over".to_owned(),
+        Event::Late => format!("It still waits{wanted}"),
+        Event::CannotRun => format!("It still waits{wanted}, and its command cannot run"),
+    };
     Ok(Some(Unheard {
         task: id,
         project,
         level: Level::Info,
-        title: format!("Task {id} {can}, and no agent knows it"),
-        text: format!("{what}. No agent that Kea can write to runs in its pane"),
+        title,
+        text: format!("{is}. Kea cannot tell its agent."),
     }))
 }
 
@@ -272,25 +277,24 @@ fn tell(
     let (what, card) = match news {
         News::Done => (
             "is done".to_owned(),
-            Some((Level::Info, format!("Task {id} is done"))),
+            Some((Level::Info, "It is done.".to_owned())),
         ),
         News::Person => {
             let what = for_person(&task.state).unwrap_or_default();
-            let card = format!("Task {id} waits for you");
             (
                 format!("waits for the person: {what:?}"),
-                Some((Level::Warning, card)),
+                Some((Level::Warning, format!("It waits for you: {what}"))),
             )
         }
         News::Free => {
-            let card = format!("Nobody does task {id} any more");
+            let card = "It is not done, and nobody does it any more.".to_owned();
             (
                 "is not done, and nobody does it any more".to_owned(),
                 Some((Level::Info, card)),
             )
         }
         News::Silent(Silence::Ended) => {
-            let card = format!("Task {id} has no agent any more");
+            let card = "It is not done, and its agent ended.".to_owned();
             (
                 "is not done, and its agent ended".to_owned(),
                 Some((Level::Warning, card)),
@@ -304,7 +308,8 @@ fn tell(
             (what.to_owned(), None)
         }
     };
-    let what = format!("task {id} {:?} {what}", task.title);
+    let title = task.title.clone();
+    let what = format!("task {id} {title:?} {what}");
     if let Some(from) = from
         && saved.agent_in(from, model).is_some()
         && saved.count(by, from, now()).is_ok()
@@ -312,12 +317,12 @@ fn tell(
     {
         return Ok(None);
     }
-    Ok(card.map(|(level, title)| Unheard {
+    Ok(card.map(|(level, text)| Unheard {
         task: id,
         project,
         level,
         title,
-        text: what,
+        text,
     }))
 }
 
@@ -444,8 +449,14 @@ pub async fn look_at_agents(core: &Arc<Core>, times: (u64, u64), gone: &[u64]) -
 /// In place of the agent, the person hears of it.
 async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
     for one in unheard {
-        let text = format!("{}. More: kea task show {}", one.text, one.task);
-        notify::of_task(core, (one.task, one.project), one.level, &one.title, text).await;
+        notify::of_task(
+            core,
+            (one.task, one.project),
+            one.level,
+            &one.title,
+            one.text,
+        )
+        .await;
     }
 }
 
