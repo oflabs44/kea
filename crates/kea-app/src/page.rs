@@ -48,8 +48,6 @@ const GROUP: f32 = 84.0;
 const ROW: f32 = 36.0;
 /// With a line of quiet text under the name.
 const HIGH_ROW: f32 = 52.0;
-/// Above and below the rows of a group.
-const ABOUT: f32 = 10.0;
 /// From the edge of a row to its words.
 const INSIDE: f32 = EDGE;
 /// The lines at the top and at the end, about the files.
@@ -382,12 +380,11 @@ impl Window {
                 row
             });
             let rows = col().w(width - GROUP).children(rows);
-            needs += 2.0 * ABOUT + LINE;
+            needs += LINE;
             groups.push(
                 row()
                     .w(width)
-                    .py(ABOUT)
-                    .pt(ABOUT + LINE)
+                    .pt(LINE)
                     .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
                     .child(name)
                     .child(rows),

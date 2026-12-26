@@ -6,7 +6,7 @@ They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), 
 - **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
 - **The keys** are in `keys.toml`, beside it. The other machines (`[machines]`, see `kea machine --help`) and [the variables for every pane](agents.md#variables-for-every-pane) (`[env]`) are in this file too. A change of the machines counts when the window opens again. The server of the machine reads the variables from the same file.
 
-**The page** shows all settings of the window with a card that has each change at once: press Cmd+comma, or Ctrl+comma on Linux, or choose "Open the settings" in the command panel (`settings.show`). It is a tab of this window alone: no server and no other window has it.
+**The page** shows all settings of the window with a card that has each change at once: press Cmd+comma, or Ctrl+comma on Linux, or choose "Settings" at the bottom of the sidebar, or "Open the settings" in the command panel (`settings.show`). It is a tab of this window alone: no server and no other window has it.
 
 - **With the mouse:** click what you want. A held plus or minus goes on. "Reset to ..." is there when a value is not the default.
 - **With the keys:** Up and Down go to a row, Left and Right change it, and Enter opens a list or takes the next word. Escape closes the page. More keys for the rows are in `[list_keys]`.
