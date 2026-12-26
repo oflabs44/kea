@@ -52,14 +52,46 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
--- `]d` and `[d` say what is wrong there.
+-- Kea draws these itself, see `kea_draws` in `editor.lua`. They are in place before your `init.lua`, so a mapping of yours
+-- that takes one gets Kea's, and what you or a plugin puts there instead stays.
+_G.kea_draws = {}
+for name, owner in pairs({ hover = vim.lsp.buf, open_float = vim.diagnostic, apply_workspace_edit = vim.lsp.util }) do
+  local neovims = owner[name]
+  owner[name] = function(...)
+    local own = kea_draws[name]
+    if not own or own(...) == false then
+      return neovims(...)
+    end
+  end
+end
+
+-- The worst one of a line has the sign, and its line under the word is on top. `]d` and `[d` say what is wrong there.
 vim.diagnostic.config({
+  severity_sort = true,
   jump = {
     on_jump = function()
       vim.diagnostic.open_float({ scope = 'cursor' })
     end,
   },
 })
+
+-- Many at the same place get one line under it. Neovim tells Kea of what each highlight is made, so 3,000 lines on top of
+-- each other are 225 MB, and no key goes through meanwhile.
+local lines = vim.diagnostic.handlers.underline
+local show = lines.show
+lines.show = function(namespace, buf, found, options)
+  local seen = {}
+  found = vim.tbl_filter(function(one)
+    local place = ('%s %s %s %s %s'):format(one.lnum, one.col, one.end_lnum, one.end_col, one.severity)
+    for tag in pairs(one._tags or {}) do
+      place = place .. ' ' .. tag
+    end
+    local is_new = not seen[place]
+    seen[place] = true
+    return is_new
+  end, found)
+  return show(namespace, buf, found, options)
+end
 
 -- The command line. What fits shows as one types, and nothing is inserted before a key chooses it: Tab, Shift+Tab, or
 -- an arrow into the list. Else the arrows go through the commands of before. `editor.lua` has these functions.

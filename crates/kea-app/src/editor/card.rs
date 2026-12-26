@@ -9,7 +9,8 @@ use kea_nvim::card::{Card, Part, Severity};
 use kea_nvim::input::Input;
 use rune::text::{Link, RichLayoutOptions, advance, measure, measure_with};
 use rune::{
-    Color, Cursor, El, ScrollSpec, Span, TextStyle, Tx, WheelEvent, col, el, rich, row, text,
+    Color, Cursor, El, ScrollSpec, Span, TextDecoration, TextStyle, Tx, WheelEvent, col, el, rich,
+    row, text,
 };
 
 use super::gutter;
@@ -547,7 +548,10 @@ fn words(says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
     let (mut words, tall) = laid(&says.text, all, font(says, theme), width);
     words = words.color(rgb(theme.ink));
     for (at, url) in &says.links {
-        words = words.link(Link::new(at.clone(), url.clone()).help(url.clone()));
+        // The colour alone is close to that of the text in some themes.
+        words = words
+            .link(Link::new(at.clone(), url.clone()).help(url.clone()))
+            .text_decoration(TextDecoration::underline(at.clone()).color(rgb(theme.active)));
     }
     let words = words.on_link(move |s: &mut Window, url, tx| s.open_link(url, tx));
     (words, tall)

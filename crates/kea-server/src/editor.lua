@@ -3052,6 +3052,9 @@ function M.fix(number, nth)
   end
   close_card()
   local client, given = fix.client, fix.action
+  if client:is_stopped() then
+    return vim.notify('The language server of this has ended')
+  end
   local function apply(action)
     if vim.fn.getbufvar(own.buf, 'changedtick') ~= own.tick then
       return vim.notify('The text changed, so this does not fit any more')
@@ -3069,34 +3072,38 @@ function M.fix(number, nth)
   if type(given.command) == 'string' or given.edit and given.command or not client:supports_method('codeAction/resolve') then
     return apply(given)
   end
-  local is_asked = client:request('codeAction/resolve', given, function(_, whole)
+  client:request('codeAction/resolve', given, function(_, whole)
     apply(whole or given)
   end, own.buf)
-  if not is_asked then
-    vim.notify('The language server of this has ended')
-  end
 end
 
--- Takes the place of a function of Neovim, and not of one that the person's setup or a plugin put there. `f` gives
--- false when Neovim has to do it.
-local function in_place_of(owner, name, f)
-  local source = debug.getinfo(owner[name], 'S').source
-  local is_neovims = source:find('^@vim/') or vim.startswith(source, '@' .. vim.env.VIMRUNTIME)
-  local own = kept[name]
-  if own and own.ours == owner[name] then
-    own.f = f
-  elseif is_neovims then
-    own = { f = f, neovims = owner[name] }
-    own.ours = function(...)
-      if own.f(...) == false then
-        return own.neovims(...)
+-- `setup.lua` calls these in place of Neovim's own, and `false` leaves it to Neovim.
+local draws = _G.kea_draws or {}
+
+-- A fix or a new name can change files that no pane shows.
+function draws.apply_workspace_edit()
+  local function unseen()
+    return vim.tbl_filter(function(buf)
+      return is_unsaved(buf) and #vim.fn.win_findbuf(buf) == 0
+    end, api.nvim_list_bufs())
+  end
+  local before = unseen()
+  vim.schedule(function()
+    local names = {}
+    for _, buf in ipairs(unseen()) do
+      if not vim.list_contains(before, buf) then
+        names[#names + 1] = vim.fn.fnamemodify(api.nvim_buf_get_name(buf), ':~:.')
       end
     end
-    kept[name], owner[name] = own, own.ours
-  end
+    if #names > 0 then
+      local more = #names > 3 and (' and %d more'):format(#names - 3) or ''
+      vim.notify(('Also changed, and not saved: %s%s. `:wall` saves all.'):format(table.concat(names, ', ', 1, math.min(#names, 3)), more))
+    end
+  end)
+  return false
 end
 
-local function draw_cards()
+do
   local function here()
     local win = api.nvim_get_current_win()
     local at = api.nvim_win_get_cursor(win)
@@ -3105,15 +3112,16 @@ local function draw_cards()
   local function stays_out(options)
     return options.focus == false or options.focusable == false
   end
-  in_place_of(vim.lsp.buf, 'hover', function(options)
+  function draws.hover(options)
     local is_ours, win, line, byte = here()
     if not is_ours then
       return false
     end
     options = options or {}
     open_card(win, line, byte, { asks = true, says = not options.silent, stays_out = stays_out(options) })
-  end)
-  in_place_of(vim.diagnostic, 'open_float', function(options, more)
+  end
+
+  function draws.open_float(options, more)
     local is_ours, win, line, byte = here()
     local usual = vim.diagnostic.config().float
     -- The old way: a buffer, or nil, and then the options.
@@ -3129,7 +3137,7 @@ local function draw_cards()
     local how = { by_line = scope == 'l', format = options.format, stays_out = stays_out(options) }
     how.namespace, how.severity = options.namespace, options.severity
     open_card(win, line, byte, how)
-  end)
+  end
 end
 
 -- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the
@@ -3215,7 +3223,6 @@ local function begin()
   vim.opt.shortmess:append('qsW')
   keep_names()
   no_text()
-  draw_cards()
   tell()
 end
 if vim.v.vim_did_enter == 1 then

@@ -18,13 +18,15 @@ use crate::turns::on_each;
 
 /// Two language servers. What they say about a word is in the word: `none`, `late`, or else its own name.
 const INIT: &str = r#"
+-- What `one` offers for it, when a test says so.
+Offers = nil
 local function start(name)
-  return function()
-    local id = 0
+  return function(dispatchers)
+    local id, has_ended = 0, false
     local answers = {
       initialize = function()
         local fixes = name == 'one' and { resolveProvider = true }
-        return { capabilities = { hoverProvider = true, codeActionProvider = fixes } }
+        return { capabilities = { hoverProvider = true, codeActionProvider = fixes, executeCommandProvider = { commands = { 'do' } } } }
       end,
       ['textDocument/hover'] = function(params)
         local at = params.position
@@ -35,15 +37,28 @@ local function start(name)
       end,
       ['textDocument/codeAction'] = function(params)
         local range = params.context.diagnostics[1].range
-        local edit = { changes = { [params.textDocument.uri] = { { range = range, newText = 'good' } } } }
+        local change = { { range = range, newText = 'good' } }
+        local uri = params.textDocument.uri
+        if Offers then
+          return { Offers({ changes = { [uri] = change, [(uri:gsub('a.txt', 'b.txt'))] = change } }) }
+        end
+        local edit = { changes = { [uri] = change } }
         return { { title = 'Make it good', kind = 'quickfix', data = edit } }
       end,
       ['codeAction/resolve'] = function(action)
         return vim.tbl_extend('force', action, { edit = action.data }), 300
       end,
+      ['workspace/executeCommand'] = function(params)
+        vim.schedule(function()
+          dispatchers.server_request('workspace/applyEdit', { edit = params.arguments[1] })
+        end)
+      end,
     }
     return {
       request = function(method, params, callback)
+        if has_ended then
+          return false
+        end
         id = id + 1
         local this, result, late = id, vim.NIL, nil
         if answers[method] then
@@ -58,9 +73,14 @@ local function start(name)
         return true
       end,
       is_closing = function()
-        return false
+        return has_ended
       end,
-      terminate = function() end,
+      terminate = function()
+        has_ended = true
+        vim.schedule(function()
+          dispatchers.on_exit(0, 0)
+        end)
+      end,
     }
   end
 end
@@ -80,6 +100,11 @@ end
 "#;
 
 const TEXT: &str = "first none late\nbad word\nlast\n";
+
+/// More than one at the word, and the worst one came first.
+const THREE: &str = "lua local all = {} for n = 1, 3 do \
+    all[n] = { lnum = 1, col = 0, end_col = 3, severity = n, message = 'bad' } end \
+    vim.diagnostic.set(vim.api.nvim_create_namespace('three'), 0, all)";
 
 fn editors(folder: &Path, more: &str) -> (Editors, String) {
     let editors = Editors::with_setup(folder, Some(&format!("{INIT}{more}")));
@@ -337,5 +362,134 @@ fn a_plugin_that_draws_its_own_window_keeps_it() {
             assert_eq!(window.screen().card(), None);
         });
         assert_eq!(editors.lua(&pane, "vim.g.own"), "1");
+    });
+}
+
+/// Takes the fix of the word that is wrong, after `wait`.
+async fn fixes(window: &mut Window, wait: Duration) {
+    window.command("lua Wrong(1, 0, 3)").await;
+    window.press(&["j", "K"]).await;
+    let wrong = card(window, "all of it", |card| card.parts.len() == 4).await;
+    sleep(wait).await;
+    let fix = Typed::Fix {
+        card: wrong.number,
+        fix: 0,
+    };
+    window.input.send_whole(fix.encode()).await;
+}
+
+async fn notes(window: &mut Window, text: &str) {
+    sees(window, text, |screen| {
+        screen
+            .notes()
+            .0
+            .iter()
+            .any(|note| note.text.starts_with(text))
+    })
+    .await;
+}
+
+#[test]
+fn a_fix_that_changes_another_file_says_so() {
+    let edit = "Offers = function(edit) return { title = 'All', edit = edit } end";
+    let command = "Offers = function(edit)
+      return { title = 'All', command = 'do', arguments = { edit } }
+    end";
+    for offers in [edit, command] {
+        on_each(|folder| {
+            let (editors, pane) = editors(folder, offers);
+            fs::write(editors.home.path.join("shop/b.txt"), TEXT).unwrap();
+            block_on(async {
+                let connection = open(&editors.home).await;
+                let mut window = window(&connection, &pane).await;
+                fixes(&mut window, Duration::ZERO).await;
+                notes(&mut window, "Also changed, and not saved: b.txt.").await;
+            });
+            assert_eq!(
+                editors.lua(&pane, "vim.fn.getbufline('b.txt', 2)[1]"),
+                "good word"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_fix_says_when_its_server_has_ended() {
+    let ends = "Offers = function(edit)
+      vim.defer_fn(function()
+        vim.lsp.get_clients({ name = 'one' })[1]:stop(true)
+      end, 400)
+      return { title = 'All', command = 'do', arguments = { edit } }
+    end";
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, ends);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            fixes(&mut window, Duration::from_millis(800)).await;
+            notes(&mut window, "The language server of this has ended").await;
+        });
+    });
+}
+
+#[test]
+fn the_worst_one_of_a_line_has_the_sign_and_the_setup_of_the_person_wins() {
+    for (own, sign) in [
+        ("", "E"),
+        (
+            "vim.diagnostic.config({ severity_sort = { reverse = true } })",
+            "I",
+        ),
+    ] {
+        on_each(|folder| {
+            let (editors, pane) = editors(folder, own);
+            block_on(async {
+                let connection = open(&editors.home).await;
+                let mut window = window(&connection, &pane).await;
+                window.command(THREE).await;
+                window.settle().await;
+                let rows = window.text();
+                assert!(rows[1].starts_with(sign), "{rows:?}");
+            });
+        });
+    }
+}
+
+#[test]
+fn thousands_at_one_place_do_not_hold_up_a_key() {
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, "");
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window
+                .command(
+                    &THREE
+                        .replace("1, 3 do", "1, 3000 do")
+                        .replace("severity = n", "severity = 1"),
+                )
+                .await;
+            window.press(&["j", "x"]).await;
+            let gone = |screen: &Screen| {
+                let own = screen.pane().grid.and_then(|own| screen.grid(own));
+                own.is_some_and(|grid| grid.text()[1].contains("2 ad word"))
+            };
+            let soon =
+                tokio::time::timeout(Duration::from_secs(3), sees(&mut window, "the key", gone));
+            soon.await.expect("the key waits");
+        });
+    });
+}
+
+#[test]
+fn a_key_of_the_person_from_before_kea_opens_the_same_card() {
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, "vim.keymap.set('n', 'X', vim.lsp.buf.hover)");
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window.press(&["X"]).await;
+            card(&mut window, "both answers", |card| card.parts.len() == 2).await;
+        });
     });
 }
