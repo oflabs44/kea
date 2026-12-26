@@ -1003,10 +1003,14 @@ export const outside = async (_, { run }) => {
 	return [await says("Go = tell own"), await says("Go = server stop")];
 };
 export const early = (_, { run }) => { run("kea notify {title} --action {action}", { title: "Early", action: "Go = server stop" }).catch(() => {}); };
-"#;
-    let names = ["own", "line", "other", "again", "outside", "early"];
+export const far = (_, { run }) => run("kea notify {title} --profile other", { title: "Far" });"#;
+    let names = ["own", "line", "other", "again", "outside", "early", "far"];
     let folder = write(&home, "tell", &names, code);
-    let lines = json!(["kea edit {file}", "kea notify {title} --action {action}"]);
+    let lines = json!([
+        "kea edit {file}",
+        "kea notify {title} --action {action}",
+        "kea notify {title} --profile other"
+    ]);
     ask_for(&home, "tell", "run", lines);
     home.call(&["plugin", "add", &folder]);
     home.call(&["tell", "own"]);
@@ -1023,6 +1027,8 @@ export const early = (_, { run }) => { run("kea notify {title} --action {action}
     for _ in 0..20 {
         home.call(&["tell", "early"]);
     }
+    let why = home.fails(&["tell", "far"]).2;
+    assert!(why.contains("only through the Kea that runs it"), "{why}");
     let all = home.call(&["notify", "list"])["notifications"].clone();
     let all: Vec<_> = (all.as_array().unwrap().iter())
         .map(|one| (one["title"].as_str().unwrap(), &one["from"]))

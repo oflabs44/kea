@@ -101,6 +101,13 @@ impl Needs {
             });
         }
         let words = filled(line, values)?;
+        // Another server does not know that a plugin asks.
+        let is_far =
+            |word: &String| ["--on", "--profile"].contains(&word.split('=').next().unwrap());
+        if words[0] == "kea" && words.iter().any(|word| is_notify(word)) && words.iter().any(is_far)
+        {
+            return Err("a plugin notifies only through the Kea that runs it".to_owned());
+        }
         let (login, _) = core.login.get().await;
         let pane = from.and_then(|id| {
             core.look(|model| {
