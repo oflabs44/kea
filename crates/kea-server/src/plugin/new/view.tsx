@@ -1,5 +1,5 @@
 // What 'kea split --view NAME' shows. Kea draws it, and gives it its look and its keys: kea guide plugin
-import { call } from "@kea/view";
+import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 
 // What the view remembers by itself. 'save' gives it to the next version, and 'restore' takes it there.
 let onlyLast = false;
@@ -14,23 +14,23 @@ export function render(names: string[] | null) {
 	const shown = onlyLast ? all.slice(-1) : all;
 	return (
 		<>
-			<row>
-				<text strong>{all.length} greeted</text>
-				<space />
-				<button onPress={() => { onlyLast = !onlyLast; }}>{onlyLast ? "Show all" : "Only the last"}</button>
-				<button main onPress={() => call("greet", { who: "World" })}>Greet the world</button>
-			</row>
-			<section title="Names">
-				<list>
+			<Row>
+				<Text strong>{all.length} greeted</Text>
+				<Space />
+				<Button onPress={() => { onlyLast = !onlyLast; }}>{onlyLast ? "Show all" : "Only the last"}</Button>
+				<Button main onPress={() => call("greet", { who: "World" })}>Greet the world</Button>
+			</Row>
+			<Section title="Names">
+				<List>
 					{shown.map((name, at) => (
-						<item key={at} onPress={() => call("greet", { who: name })}>
-							<text>{name}</text>
-							<space />
-							<text color="quiet">Enter greets again</text>
-						</item>
+						<Item key={at} onPress={() => call("greet", { who: name })}>
+							<Text>{name}</Text>
+							<Space />
+							<Text color="quiet">Enter greets again</Text>
+						</Item>
 					))}
-				</list>
-			</section>
+				</List>
+			</Section>
 		</>
 	);
 }

@@ -4,16 +4,20 @@
 use std::io::Read;
 use std::time::Duration;
 
+use kea_client::Settings;
+use kea_client::theme::Colours;
 use rune_psychoscript::{Data, ErrorKind, Script, ScriptError, ScriptOptions, Sources, Val};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::parts::{Part, count, words};
+use super::look::look;
+use super::parts::{self, Child, Own, Part, count, words};
+use crate::theme::Theme;
 
 /// For one call. The window draws nothing meanwhile. A debug build is many times slower.
 const MOST_TIME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 50 });
 const MOST_MEMORY: usize = 16 << 20;
-/// `kea.js` has these two also, and says it better. But the code of the view runs beside it, and can change what it uses.
+/// `kea.js` has these two also, with the line. But the code of the view runs beside it, and can change what it uses.
 const MOST_PARTS: usize = 5000;
 const MOST_CALLS: usize = 16;
 /// Of what one call gives, in bytes.
@@ -23,6 +27,8 @@ const MOST_KEPT: usize = 64 << 10;
 
 pub struct Engine {
     script: Script,
+    /// To find the place of an error.
+    code: String,
     /// It took too much time or memory, and cannot go on.
     is_dead: bool,
 }
@@ -60,15 +66,15 @@ impl Engine {
             });
         let sources = Sources::new()
             .with("kea.js", include_str!("kea.js"))
-            .with("parts.js", include_str!("parts.js"))
             .with("view.tsx", code)
             .entry("kea.js");
         let script = Script::with_options("view", sources, options);
         if let Some(error) = script.error() {
-            return Err(said(&error));
+            return Err(said(&error, code));
         }
         let mut engine = Engine {
             script,
+            code: code.to_owned(),
             is_dead: false,
         };
         engine.ask("load", None)?;
@@ -81,23 +87,40 @@ impl Engine {
 
     /// `state`: what the plugin keeps, as JSON.
     pub fn draw(&mut self, state: &str) -> Result<Vec<Part>, String> {
-        let drawn = self.ask("draw", Some(Data::from_json(&json!(state))))?;
-        let parts: Vec<Part> = serde_json::from_str(&drawn)
-            .map_err(|e| format!("Kea cannot read what it drew: {e}"))?;
-        match count(&parts) <= MOST_PARTS {
-            true => Ok(parts),
-            false => Err("a view has at most 5,000 elements".to_owned()),
+        let drawn = self.ask("draw", Some(json!({ "state": state })))?;
+        let all: Vec<Child> = serde_json::from_str(&drawn).map_err(|e| {
+            match e.to_string().contains("recursion") {
+                true => "it has too many elements in each other".to_owned(),
+                false => format!("Kea cannot read what it drew: {e}"),
+            }
+        })?;
+        if count(&all) > MOST_PARTS {
+            return Err("a view has at most 5,000 elements".to_owned());
         }
+        // Whether a property is right is the same with each theme.
+        let theme = Theme::new(&Settings::default(), Colours::of_kea());
+        let checks = |own: &Own| look(own, &theme).map(drop);
+        parts::read(all, &checks).map_err(|wrong| {
+            // Only the code of the view knows the place of an element. So it draws again, and stops there.
+            let asks = json!({ "state": state, "wrong": { "nth": wrong.nth, "why": wrong.why } });
+            match self.ask("draw", Some(asks)) {
+                Err(why) => why,
+                Ok(_) => wrong.why,
+            }
+        })
     }
 
-    /// `at`: the number that a part has for it.
-    pub fn press(&mut self, at: u64) -> Result<Vec<Call>, String> {
-        let calls = self.ask("press", Some(Data::from_json(&json!(at))))?;
+    /// `at`: the number that a part has for it. `may`: a person pressed something, so it can run commands.
+    pub fn event(&mut self, at: u64, arg: Value, may: bool) -> Result<Vec<Call>, String> {
+        let asks = json!({ "at": at, "arg": arg, "may": may });
+        let calls = self.ask("event", Some(asks))?;
         let calls: Vec<Call> = serde_json::from_str(&calls)
             .map_err(|_| "the arguments of call() are an object".to_owned())?;
-        match calls.len() <= MOST_CALLS {
-            true => Ok(calls),
-            false => Err("one press makes at most 16 calls".to_owned()),
+        match calls.len() {
+            0 => Ok(calls),
+            _ if !may => Err("call() works only when somebody presses something".to_owned()),
+            many if many > MOST_CALLS => Err("one press makes at most 16 calls".to_owned()),
+            _ => Ok(calls),
         }
     }
 
@@ -111,26 +134,35 @@ impl Engine {
     }
 
     pub fn restore(&mut self, kept: &str) -> Result<(), String> {
-        let kept = Data::from_json(&json!(kept));
-        self.ask("restore", Some(kept)).map(drop)
+        let answer = self
+            .script
+            .query("restore", Some(Data::from_json(&json!(kept))));
+        self.took(answer).map(drop)
     }
 
-    fn ask(&mut self, what: &str, arg: Option<Data>) -> Result<String, String> {
-        match self.script.query(what, arg) {
+    /// `asks` goes as JSON in a text, as the answer comes.
+    fn ask(&mut self, what: &str, asks: Option<Value>) -> Result<String, String> {
+        let asks = asks.map(|asks| Data::from_json(&json!(asks.to_string())));
+        let answer = self.script.query(what, asks);
+        self.took(answer)
+    }
+
+    fn took(&mut self, answer: Result<Data, ScriptError>) -> Result<String, String> {
+        match answer {
             Ok(answer) => match answer.as_str().unwrap_or("null") {
                 long if long.len() > MOST_SAID => Err("it has more than 2 MB of text".to_owned()),
                 answer => Ok(answer.to_owned()),
             },
             Err(error) => {
                 self.is_dead |= matches!(error.kind, ErrorKind::Timeout | ErrorKind::Memory);
-                Err(said(&error))
+                Err(said(&error, &self.code))
             }
         }
     }
 }
 
 /// The place in the view, and what is wrong there, such as `view.tsx:7:12: Kea has no <div>`.
-fn said(error: &ScriptError) -> String {
+fn said(error: &ScriptError, code: &str) -> String {
     let place = place(&error.message);
     let what = match error.kind {
         ErrorKind::Timeout => "it took more than 50 ms. Is there a loop without an end?",
@@ -153,9 +185,42 @@ fn said(error: &ScriptError) -> String {
         }
     };
     let what: String = what.chars().take(1000).collect();
+    let place = place.map(|place| match error.kind {
+        ErrorKind::Syntax => place,
+        _ => in_source(&place, &what, code),
+    });
     match place {
         Some(place) => format!("{place}: {what}"),
         None => what,
+    }
+}
+
+/// While the code runs, the engine knows the right line, but its column is that of the code that it made of the JSX. So
+/// the column is that of the element which the error is about, when the line has it once. Else there is none.
+fn in_source(place: &str, what: &str, code: &str) -> String {
+    let mut parts = place.split(':').skip(1);
+    let number = parts.next().and_then(|line| line.parse::<usize>().ok());
+    let Some((number, line)) =
+        number.and_then(|nth| Some((nth, code.lines().nth(nth.checked_sub(1)?)?)))
+    else {
+        return place.to_owned();
+    };
+    if !line.contains('<') {
+        return place.to_owned();
+    }
+    let tag = what
+        .split_once('<')
+        .and_then(|(_, rest)| Some(rest.split_once('>')?.0));
+    let mut found = tag.into_iter().flat_map(|tag| {
+        let at = line.match_indices('<').filter(move |(at, _)| {
+            let rest = line[at + 1..].strip_prefix(tag);
+            rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+        });
+        at.map(|(at, _)| line[..at].chars().count() + 1)
+    });
+    match (found.next(), found.next()) {
+        (Some(column), None) => format!("view.tsx:{number}:{column}"),
+        _ => format!("view.tsx:{number}"),
     }
 }
 
@@ -212,40 +277,40 @@ mod tests {
 
     #[test]
     fn a_view_draws_its_state_and_hears_presses() {
-        let code = r#"import { call } from "@kea/view";
+        let code = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 type State = { pulls: { number: number; title: string }[] };
 let open = false;
 export const save = () => ({ open });
 export const restore = (old: { open: boolean }) => { open = old.open; };
 const Pull = ({ number, title }: { number: number; title: string }) => (
-	<item key={number} onPress={() => call("show", { number })}>
-		<text color="quiet">#{number}</text><text>{title}</text>
-	</item>
+	<Item key={number} onPress={() => call("show", { number })}>
+		<Text color="quiet">#{number}</Text><Text>{title}</Text>
+	</Item>
 );
 export function render(state: State | null) {
 	const pulls = state?.pulls ?? [];
 	return <>
-		<row><text strong>{pulls.length} open</text><space /><button onPress={() => { open = !open; }}>{open ? "Fold" : "Unfold"}</button></row>
-		{open && <section title="Pulls"><list>{pulls.map((pull) => <Pull {...pull} />)}</list></section>}
+		<Row><Text strong>{pulls.length} open</Text><Space /><Button onPress={() => { open = !open; }}>{open ? "Fold" : "Unfold"}</Button></Row>
+		{open && <Section title="Pulls"><List>{pulls.map((pull) => <Pull {...pull} />)}</List></Section>}
 	</>;
 }"#;
         let state = r#"{"pulls":[{"number":7,"title":"Fix it"}]}"#;
         let mut view = Engine::start(code).unwrap();
         assert_eq!(words(&view.draw("null").unwrap()), "0 open  [Unfold]");
         assert_eq!(words(&view.draw(state).unwrap()), "1 open  [Unfold]");
-        assert_eq!(view.press(0), Ok(Vec::new()));
+        assert_eq!(view.event(0, Value::Null, true), Ok(Vec::new()));
         let open = "1 open  [Fold]\nPulls\n#7  Fix it";
         assert_eq!(words(&view.draw(state).unwrap()), open);
         let kept = view.save().unwrap();
         let mut next = Engine::start(code).unwrap();
         next.restore(&kept).unwrap();
         assert_eq!(words(&next.draw(state).unwrap()), open);
-        let calls = next.press(1).unwrap();
+        let calls = next.event(1, Value::Null, true).unwrap();
         assert_eq!(calls[0].command, "show");
         assert_eq!(calls[0].args["number"], 7);
         // One that fails leaves the presses of what the pane still shows.
         assert!(next.draw(r#"{"pulls":5}"#).is_err());
-        assert_eq!(next.press(1).unwrap(), calls);
+        assert_eq!(next.event(1, Value::Null, true).unwrap(), calls);
     }
 
     /// An agent begins with these, so they must work.
@@ -255,48 +320,109 @@ export function render(state: State | null) {
         let greeted = drawn(new, r#"["Ada"]"#).unwrap();
         assert!(greeted.contains("1 greeted") && greeted.ends_with("Ada  Enter greets again"));
         let guide = include_str!("../../../kea/src/guide.rs");
-        let begin = guide.find("  import { call }").unwrap();
+        let begin = guide.find("  import { call, Button").unwrap();
         let example = &guide[begin..guide.find("- 'state' is what").unwrap()];
         let state = r#"{"pulls": [{"number": 7, "title": "Fix it"}]}"#;
         assert!(drawn(example, state).unwrap().ends_with("#7  Fix it"));
         assert!(drawn(example, "null").unwrap().contains("0 open"));
     }
 
+    /// The words are those of what somebody would read: beside each other on one line, below each other on two.
+    #[test]
+    fn a_free_design_has_words_and_keys_as_the_parts_of_kea() {
+        let code = r##"import { call, Item, List, Text } from "@kea/view";
+export const render = () => <row pad={16} gap="edge" align="start">
+  <col w="50%" fill="floats" radius={12} border="line" pad="edge" onPress={() => call("first")}>
+    <text size={32} weight="bold" color="done" tabular>{42}</text>
+    <text color="#ff8800">open pulls</text>
+  </col>
+  <box grow={1} fill="done/15"><row hover="selected" onPress={() => call("second")}><text>Go</text></row></box>
+  <col><List><Item key="a" onPress={() => call("third")}><Text>Ada</Text></Item></List></col>
+  <rich size={13}>See {{ text: "the page", href: "https://a.test/x", bold: true }}</rich>
+</row>;"##;
+        let mut view = Engine::start(code).unwrap();
+        let parts = view.draw("null").unwrap();
+        assert_eq!(words(&parts), "42\nopen pulls\n[Go]\nAda\nSee the page");
+        let presses = parts::spots(&parts)
+            .iter()
+            .map(|spot| spot.press.unwrap())
+            .collect::<Vec<_>>();
+        let pressed = presses.iter().map(|at| {
+            view.event(*at, Value::Null, true)
+                .unwrap()
+                .remove(0)
+                .command
+        });
+        assert_eq!(pressed.collect::<Vec<_>>(), ["first", "second", "third"]);
+        // A mouse that only passes runs no command.
+        assert!(
+            view.event(presses[0], Value::Null, false)
+                .unwrap_err()
+                .contains("call() works only")
+        );
+    }
+
     #[test]
     fn an_error_says_the_place_and_what_helps() {
         let of = |body: &str| {
             let code = format!(
-                "import {{ call }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
+                "import {{ call, Row, List, Text, Button }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
             );
             drawn(&code, "null").unwrap_err()
         };
         let wrong = [
             (
                 "<div>x</div>",
-                "view.tsx:3:3: Kea has no <div>. It has <text>, <row>",
+                "view.tsx:3:3: Kea has no <div>. It has <row>, <col>",
             ),
             (
-                "<text className=\"a\">x</text>",
-                "view.tsx:3:3: <text> has no 'className'. It has color, strong, key",
+                "<button>x</button>",
+                "view.tsx:3:3: Kea has no <button>. It has <Button>, from \"@kea/view\"",
             ),
             (
-                "<text color=\"red\">x</text>",
-                "'color' of <text> is one of quiet, active",
+                "<Text fill=\"line\">x</Text>",
+                "view.tsx:3:3: <Text> has no 'fill'. It has color, strong, key",
             ),
             (
-                "<list><row /></list>",
-                "<list> cannot have <row> in it. It takes only <item>",
+                "<Text color=\"red\">x</Text>",
+                "'color' of <Text> is one of quiet, active",
             ),
-            ("<button>x</button>", "<button> needs 'onPress'"),
-            (
-                "\"words\"",
-                "'render' cannot have words in it. It takes only <text>",
-            ),
+            ("<Button>x</Button>", "<Button> needs 'onPress'"),
+            ("<text><row /></text>", "<text> takes only words"),
             ("<text>{{}}</text>", "<text> has an object in it"),
             ("<text>{state.title}</text>", "view.tsx:3:"),
             ("<text>x</row>", "view.tsx:3:"),
             ("call(\"show\")", "call() works only in an 'onPress'"),
             ("setTimeout(() => {}, 1)", "view.tsx:3:"),
+            (
+                "<row><box><col gap=\"big\" /></box></row>",
+                "view.tsx:3:13: <col>: 'gap' is a number of points",
+            ),
+            (
+                "<box w={0 / 0} />",
+                "'w' is a number of points, \"full\", or a part such as \"40%\", not NaN",
+            ),
+            ("<box fill=\"red\" />", "'fill' is a colour: ink, quiet"),
+            ("<box corner={1} />", "it has no 'corner'. 'kea guide view'"),
+            ("<box size={1} />", "it has no 'size'"),
+            (
+                "<box onPress=\"show\" />",
+                "'onPress' of <box> is a function",
+            ),
+            (
+                "<rich>{{ text: \"x\", href: \"file:///etc\" }}</rich>",
+                "'href' is an address with http",
+            ),
+            // What would get out of the pane, or take the keys.
+            (
+                "<box raise />",
+                "a view has no 'raise': it would paint over",
+            ),
+            ("<box help=\"x\" />", "a view has no 'help'"),
+            ("<box helpOpen />", "a view has no 'helpOpen'"),
+            ("<box menuTrigger />", "a view has no 'menuTrigger'"),
+            ("<box matched=\"x\" />", "a view has no 'matched'"),
+            ("<box focusable />", "a view has no 'focusable'"),
         ];
         for (body, says) in wrong {
             let why = of(body);
@@ -316,7 +442,8 @@ export function render(state: State | null) {
         assert!(view.is_dead());
         let more = "export const render = () => { const a = []; for (;;) a.push(new Array(1000).fill(1)); };";
         assert!(drawn(more, "null").unwrap_err().contains("16 MB"));
-        let many = "export const render = () => <list>{Array.from({ length: 6000 }, () => <item />)}</list>;";
+        let many =
+            "export const render = () => <col>{Array.from({ length: 6000 }, () => <box />)}</col>;";
         assert!(drawn(many, "null").unwrap_err().contains("5,000 elements"));
         // Also when it changes what `kea.js` works with.
         let around = |gives: &str| {
@@ -324,9 +451,15 @@ export function render(state: State | null) {
                 format!("JSON.stringify = () => {gives};\nexport const render = () => null;");
             Engine::start(&code).unwrap()
         };
-        let mut many = around(r#"`[${Array(6000).fill('{"tag":"space"}').join()}]`"#);
+        let mut many = around(r#"`[${Array(6000).fill('{"tag":"box","nth":0}').join()}]`"#);
         assert!(many.draw("null").unwrap_err().contains("5,000 elements"));
-        let mut long = around(r#"`[{"tag":"words","words":"${"x".repeat(3 << 20)}"}]`"#);
+        let mut long = around(r#"`["${"x".repeat(3 << 20)}"]`"#);
         assert!(long.draw("null").unwrap_err().contains("2 MB"));
+        let mut deep = around(
+            r#"'[{"tag":"box","nth":0,"children":'.repeat(9000) + "[]" + "}]".repeat(9000)"#,
+        );
+        assert!(deep.draw("null").unwrap_err().contains("in each other"));
+        let mut raised = around(r#"'[{"tag":"box","nth":0,"props":{"raise":true}}]'"#);
+        assert!(raised.draw("null").unwrap_err().contains("no 'raise'"));
     }
 }

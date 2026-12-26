@@ -4551,13 +4551,13 @@ pub mod tests {
         shows.next_back().map(|(_, args)| args)
     }
 
-    const PULLS: &str = r#"import { call } from "@kea/view";
+    const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 let open = false;
 export const save = () => ({ open });
 export const restore = (old) => { open = old.open; };
 export const render = (state) => <>
-  <row><text>VERSION</text><space /><button onPress={() => { open = true; }}>Open</button></row>
-  {open && <list>{state.map((n) => <item key={n} onPress={() => call("show", { n })}><text>Pull {n}</text></item>)}</list>}
+  <Row><Text>VERSION</Text><Space /><Button onPress={() => { open = true; }}>Open</Button></Row>
+  {open && <List>{state.map((n) => <Item key={n} onPress={() => call("show", { n })}><Text>Pull {n}</Text></Item>)}</List>}
 </>;"#;
 
     #[test]

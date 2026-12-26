@@ -125,20 +125,20 @@ A view shows the state of the plugin in a pane, with rows, lists, and buttons. K
   "$KEA_BIN" capture 7                 its words, or why it cannot be drawn. With no window open,
                                        as when somebody opens it
 It needs "view": "view.tsx" in plugin.json, and that file:
-  import { call } from "@kea/view";
+  import { call, Button, Item, List, Row, Section, Space, Text } from "@kea/view";
   let all = false;                     // what the view remembers by itself
   export const save = () => ({ all }); // goes to 'restore' of the next version. Both can be missing
   export const restore = (old: { all: boolean }) => { all = old.all; };
   export function render(state: { pulls: { number: number; title: string }[] } | null) {
     const pulls = state?.pulls ?? [];
     return <>
-      <row><text strong>{pulls.length} open</text><space />
-        <button onPress={() => { all = !all; }}>{all ? "Fewer" : "All"}</button></row>
-      <section title="Pull requests"><list>
+      <Row><Text strong>{pulls.length} open</Text><Space />
+        <Button onPress={() => { all = !all; }}>{all ? "Fewer" : "All"}</Button></Row>
+      <Section title="Pull requests"><List>
         {(all ? pulls : pulls.slice(0, 5)).map((pull) =>
-          <item key={pull.number} onPress={() => call("show", { number: pull.number })}>
-            <text color="quiet">#{pull.number}</text><text>{pull.title}</text></item>)}
-      </list></section></>;
+          <Item key={pull.number} onPress={() => call("show", { number: pull.number })}>
+            <Text color="quiet">#{pull.number}</Text><Text>{pull.title}</Text></Item>)}
+      </List></Section></>;
   }
 - 'state' is what state.get() gives in background.ts: null before the first change. 'render' runs
   again after each state.change and each press. So background.ts reads and works, and the view shows.

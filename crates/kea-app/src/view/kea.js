@@ -1,6 +1,8 @@
-// Between Kea and the code of a view. It makes the elements of the view plain data, so that drawing them, reading their
-// words, and checking them are three uses of one thing. All that goes in and out is JSON.
-const { WORDS, top, parts, key } = require("./parts.js");
+// Between Kea and the code of a view. It makes the elements of the view plain data. Rust says what is right (`parts.rs`,
+// `look.rs`), so that no code of a view gets around it. What is here is for good errors. All that goes in and out is JSON.
+const runes = ["row", "col", "box", "spacer", "text", "rich"];
+const keas = ["Section", "List", "Item", "Button", "Row", "Text", "Space"];
+const known = new Set([...runes, ...keas]);
 
 const MOST = 5000;
 const MOST_CALLS = 16;
@@ -10,6 +12,12 @@ let view;
 let handlers = [];
 /** What a press wants to run. `null`: nobody presses anything now. */
 let calls = null;
+/** Elements are counted, so that Rust can say which one is wrong: `fault` is `{ nth, why }`. */
+let count = 0;
+let loaded = 0;
+let fault = null;
+
+const list = (names) => names.map((name) => `<${name}>`).join(", ");
 
 const flat = (all, into = []) => {
 	for (const one of all) {
@@ -19,22 +27,16 @@ const flat = (all, into = []) => {
 	return into;
 };
 
-const list = (names) => names.map((name) => (name === WORDS ? "words" : `<${name}>`)).join(", ");
-const nameOf = (child) => (typeof child === "object" ? child.tag : WORDS);
-
-const check = (where, holds, children) => {
+const check = (where, children) => {
 	for (const child of children) {
-		const isWords = typeof child === "string" || typeof child === "number";
-		if (!isWords && !(typeof child === "object" && Object.hasOwn(parts, child.tag))) {
-			const what = typeof child === "function" ? "a function" : child instanceof Promise ? "a promise" : "an object";
-			throw new TypeError(`${where} has ${what} in it, and Kea draws only elements, texts, and numbers`);
-		}
-		if (!holds.includes(nameOf(child))) {
-			const can = holds.length === 0 ? "nothing" : `only ${list(holds)}`;
-			throw new TypeError(`${where} cannot have ${list([nameOf(child)])} in it. It takes ${can}`);
-		}
+		if (typeof child === "string" || typeof child === "number" || (typeof child === "object" && known.has(child.tag))) continue;
+		const what = typeof child === "function" ? "a function" : child instanceof Promise ? "a promise" : "an object";
+		throw new TypeError(`${where} has ${what} in it, and Kea draws only elements, texts, and numbers`);
 	}
 };
+
+/** `<rich>` takes `{ text, color, … }` beside words. Rust reads them. */
+const isRich = (child) => typeof child === "object" && typeof child.text === "string" && child.tag === undefined;
 
 const jsx = (tag, given, ...rest) => {
 	const { children: own = [], ...props } = given ?? {};
@@ -42,51 +44,45 @@ const jsx = (tag, given, ...rest) => {
 	if (typeof tag === "function") return tag({ ...props, children });
 	// <>…</>
 	if (tag === null) return children;
-	if (!Object.hasOwn(parts, tag)) throw new TypeError(`Kea has no <${tag}>. It has ${list(Object.keys(parts))}`);
-	const { has, needs, holds } = parts[tag];
-	for (const [name, value] of Object.entries(props)) {
-		if (value === undefined) delete props[name];
-		else if (name === "key" ? !key.is(value) : !Object.hasOwn(has, name)) {
-			const names = Object.keys(has);
-			throw new TypeError(
-				name === "key"
-					? `the 'key' of <${tag}> is ${key.want}`
-					: `<${tag}> has no '${name}'. It has ${[...names, "key"].join(", ")}. Kea gives it its look`,
-			);
-		} else if (name !== "key" && !has[name].is(value)) throw new TypeError(`'${name}' of <${tag}> is ${has[name].want}`);
+	if (!known.has(tag)) {
+		const kea = keas.find((name) => name.toLowerCase() === tag);
+		const has = kea ? `<${kea}>, from "@kea/view"` : `${list(runes)}, and from "@kea/view" ${list(keas)}`;
+		throw new TypeError(`Kea has no <${tag}>. It has ${has}`);
 	}
-	for (const name of needs) {
-		if (props[name] === undefined) throw new TypeError(`<${tag}> needs '${name}'`);
+	const nth = count++;
+	if (fault?.nth === nth) throw new TypeError(fault.why);
+	if (tag === "rich") {
+		props.items = children.filter(isRich).length ? children.map((child) => (isRich(child) ? child : { text: String(child) })) : undefined;
+		if (props.items) return { tag, nth, props, children: props.items.map(({ text }) => text) };
 	}
-	check(`<${tag}>`, holds, children);
-	return { tag, props, children };
+	check(`<${tag}>`, children);
+	return { tag, nth, props, children };
 };
 
 /** Words beside each other become one text, so only elements count. */
 const plainAll = (nodes, into) => {
 	const all = [];
 	for (const node of nodes) {
-		const last = all.at(-1);
 		if (typeof node === "object") all.push(plain(node, into));
-		else if (last?.tag === WORDS) last.words += node;
-		else all.push({ tag: WORDS, words: String(node) });
+		else if (typeof all.at(-1) === "string") all.push(all.pop() + node);
+		else all.push(String(node));
 	}
 	return all;
 };
 
-const plain = (node, into) => {
+const plain = ({ tag, nth, props, children }, into) => {
 	if (into.count++ >= MOST) throw new RangeError("a view has at most 5,000 elements. Show fewer rows");
-	const { onPress, key, ...props } = node.props;
-	return {
-		tag: node.tag,
-		...props,
-		...(key === undefined ? {} : { key: String(key) }),
-		...(onPress === undefined ? {} : { press: into.handlers.push(onPress) - 1 }),
-		children: plainAll(node.children, into),
-	};
+	const own = {};
+	for (const [name, value] of Object.entries(props)) {
+		if (value === undefined || value === null) continue;
+		own[name] = typeof value === "function" ? { handler: into.handlers.push(value) - 1 } : value;
+	}
+	return { tag, nth, props: own, children: plainAll(children, into) };
 };
 
-require("@kea/view").call = (command, args = {}) => {
+const module_ = require("@kea/view");
+for (const name of keas) module_[name] = name;
+module_.call = (command, args = {}) => {
 	if (calls === null) throw new Error("call() works only in an 'onPress', before any 'await'");
 	if (typeof command !== "string") throw new TypeError("call() needs the name of a command of this plugin, as a text");
 	if (calls.length >= MOST_CALLS) throw new RangeError("one press makes at most 16 calls");
@@ -99,20 +95,27 @@ module.exports = {
 	load() {
 		view = require("./view.tsx");
 		if (typeof view.render !== "function") throw new TypeError("view.tsx needs 'export function render(state)'");
+		loaded = count;
 	},
-	draw(state) {
+	draw(asks) {
+		const { state, wrong } = JSON.parse(asks);
+		count = loaded;
+		fault = wrong;
 		const drawn = flat([view.render(JSON.parse(state))]);
-		check("'render'", top, drawn);
+		check("'render'", drawn);
 		const into = { handlers: [], count: 0 };
 		const all = plainAll(drawn, into);
+		const says = JSON.stringify(all);
 		handlers = into.handlers;
-		return JSON.stringify(all);
+		return says;
 	},
-	press(at) {
-		calls = [];
+	/** `may`: a person pressed something, so it can run commands. */
+	event(asks) {
+		const { at, arg, may } = JSON.parse(asks);
+		calls = may ? [] : null;
 		try {
-			if (handlers[at]() instanceof Promise) throw new TypeError("'onPress' is not async: nobody waits for it");
-			return JSON.stringify(calls);
+			if (handlers[at](arg) instanceof Promise) throw new TypeError("a function for an event is not async: nobody waits for it");
+			return JSON.stringify(calls ?? []);
 		} finally {
 			calls = null;
 		}

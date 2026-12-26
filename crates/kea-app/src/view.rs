@@ -3,6 +3,7 @@
 
 mod draw;
 mod engine;
+mod look;
 mod parts;
 
 use kea_client::{Content, Layout, PaneId, PluginView};
@@ -43,6 +44,8 @@ pub struct View {
     calls: Vec<Answer>,
     /// What a press did not do.
     failed: Option<String>,
+    /// What the server knows of it.
+    told: Map<String, Value>,
 }
 
 /// What the window asks the server about a view. `Never` and `Knows` become `Waits`, and that becomes `Knows`, or
@@ -93,6 +96,7 @@ impl View {
             at: (0, None),
             calls: Vec::new(),
             failed: None,
+            told: Map::new(),
         }
     }
 
@@ -174,7 +178,7 @@ impl View {
                 }
                 self.state = (kept, state);
                 self.draw(numbers);
-                (true, Some(self.says(load)))
+                (true, self.says())
             }
         }
     }
@@ -232,9 +236,9 @@ impl View {
     fn keep_spot(&mut self) {
         let (nth, key) = &self.at;
         let spots = spots(self.parts());
-        let same = (key.as_deref()).and_then(|key| spots.iter().position(|s| s.key == Some(key)));
+        let same = (key.as_deref()).and_then(|key| spots.iter().position(|s| s.id == Some(key)));
         let nth = same.unwrap_or_else(|| (*nth).min(spots.len().saturating_sub(1)));
-        let key = spots.get(nth).and_then(|spot| spot.key).map(str::to_owned);
+        let key = spots.get(nth).and_then(|spot| spot.id).map(str::to_owned);
         self.at = (nth, key);
     }
 
@@ -243,22 +247,18 @@ impl View {
         self.keep_spot();
     }
 
-    /// Does what the chosen spot does.
-    fn press(&mut self, numbers: &mut u64) -> Vec<Call> {
+    /// Runs a function of the view. `may`: a person pressed something, so it can run commands.
+    fn event(&mut self, at: u64, arg: Value, may: bool, numbers: &mut u64) -> Vec<Call> {
         self.failed = None;
-        let press = spots(self.parts()).get(self.at.0).and_then(|s| s.press);
-        let (
-            Some(press),
-            Shows::Drawn(drawn)
-            | Shows::Wrong {
-                before: Some(drawn),
-                ..
-            },
-        ) = (press, &mut self.shows)
+        let (Shows::Drawn(drawn)
+        | Shows::Wrong {
+            before: Some(drawn),
+            ..
+        }) = &mut self.shows
         else {
             return Vec::new();
         };
-        match drawn.engine.press(press) {
+        match drawn.engine.event(at, arg, may) {
             Ok(calls) => {
                 // It can have changed what the view remembers.
                 self.draw(numbers);
@@ -271,8 +271,9 @@ impl View {
         }
     }
 
-    /// For `plugin.shows`.
-    fn says(&self, load: u64) -> Map<String, Value> {
+    /// For `plugin.shows`, when it is something new.
+    fn says(&mut self) -> Option<Map<String, Value>> {
+        let (load, _) = self.code.as_ref()?;
         let mut args = about(self.id.id);
         args.insert("load".to_owned(), json!(load));
         args.insert("kept".to_owned(), json!(self.state.0));
@@ -280,9 +281,18 @@ impl View {
             Shows::Wrong { why, .. } => ("wrong", why.clone()),
             _ => ("words", words(self.parts())),
         };
+        // Else the agent that wrote it hears nothing of it.
+        if let Some(why) = self.failed.as_ref().filter(|_| name == "words") {
+            says.truncate(says.floor_char_boundary(MOST_WORDS / 2));
+            says = format!("{says}\nThe last press did not work: {}", safe(why));
+        }
         says.truncate(says.floor_char_boundary(MOST_WORDS));
         args.insert(name.to_owned(), json!(says));
-        args
+        if args == self.told {
+            return None;
+        }
+        self.told.clone_from(&args);
+        Some(args)
     }
 
     /// What stands at the bottom of the pane.
@@ -367,8 +377,11 @@ impl Window {
         }
         let mut is_new = false;
         for view in &mut views {
-            let (changed, says) = view.take(&mut self.view_numbers);
+            let (changed, mut says) = view.take(&mut self.view_numbers);
             is_new |= changed;
+            if changed && says.is_none() {
+                says = view.says();
+            }
             if let Some(says) = says {
                 self.call("plugin.shows", view.id.machine, None, says);
             }
@@ -451,9 +464,10 @@ impl Window {
                 let nth = step(view.at.0, by, last);
                 view.choose(nth);
                 // What is above the first one has no other way to come back.
+                let to = key_of(pane, nth, view.at.1.as_deref());
                 return match nth {
                     0 => tx.scroll_to_y(key(pane), 0.0),
-                    _ => tx.scroll_into_view(key_of(pane, nth)),
+                    _ => tx.scroll_into_view(to),
                 };
             }
             (Some(InList::First), None) => -1e6,
@@ -466,14 +480,29 @@ impl Window {
 
     /// `nth`: the spot.
     pub fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
-        self.click_pane(pane, tx);
-        let mut numbers = self.view_numbers;
         let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
             return;
         };
         view.choose(nth);
-        let calls = view.press(&mut numbers);
-        let says = view.code.as_ref().map(|(load, _)| view.says(*load));
+        let press = spots(view.parts()).get(view.at.0).and_then(|s| s.press);
+        match press {
+            Some(press) => self.view_event(pane, press, Value::Null, true, tx),
+            None => self.click_pane(pane, tx),
+        }
+    }
+
+    /// `at`: the number of the function in the view. `may`: a person pressed something, so it can run commands.
+    pub fn view_event(&mut self, pane: On<PaneId>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
+        // The mouse can pass over a pane that has no keys.
+        if may {
+            self.click_pane(pane, tx);
+        }
+        let mut numbers = self.view_numbers;
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        let calls = view.event(at, arg, may, &mut numbers);
+        let says = view.says();
         self.view_numbers = numbers;
         if let Some(says) = says {
             self.call("plugin.shows", pane.machine, None, says);
