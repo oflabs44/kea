@@ -18,7 +18,7 @@ The editor ran the setup of the terminal's Neovim, with its plugins. Whose setup
 2. `init.lua` there is the person's, as `keys.toml` is: Kea writes it once, with comments only.
 3. Kea's defaults are in its start code and run before that file. So an update of Kea can make them better, and the person's file wins.
 4. Kea has a short list of language servers. Neovim starts each one when its program is on the `PATH`.
-5. Kea itself brings no plugin and no plugin manager, and downloads nothing without a yes of the person. What they add in their file is theirs.
+5. Kea itself brings no plugin and no plugin manager. Kea can download what it needs to function (Oladayo, 26 December 2026: "Change it to kea can download what it needs to function"). For the finer colours it asks first. What they add in their file is theirs.
 
 [The setup of the editor](../editor-setup.md) has the folders and the lists.
 

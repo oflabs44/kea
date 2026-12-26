@@ -1,6 +1,6 @@
 # The setup of the editor
 
-Kea's Neovim has its own setup, apart from the Neovim of your terminal. Kea needs no plugin, and downloads nothing without a yes of the person.
+Kea's Neovim has its own setup, apart from the Neovim of your terminal. Kea can download what it needs to function. Its editor starts and works without a plugin.
 
 ## Where it is
 
