@@ -911,7 +911,12 @@ fn changes_at_the_same_time_all_count() {
     let code = r#"
 const add = (state, what) => state.change((old) => ({ ...old, [what]: (old?.[what] ?? 0) + 1 }));
 let made = 0;
-export const start = ({ state }) => { setInterval(() => add(state, "timer").then(() => made++), 20); };
+export const start = async ({ state }) => {
+	for (;; made++) {
+		await add(state, "timer");
+		await new Promise((yes) => setTimeout(yes, 10));
+	}
+};
 export const hit = (_, { state }) => void add(state, "hit");
 export const see = async (_, { state }) => [(await state.get()).hit, made > 0];
 export const waits = (_, { state }) => state.change(async (old) => old);"#;
