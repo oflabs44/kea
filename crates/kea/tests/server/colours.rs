@@ -173,8 +173,9 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         });
 
         program(&home, "tree-sitter", "#!/bin/sh\necho tree-sitter 0.25.9\n");
-        let out = editors.home.kea(&["editor", "colours", &pane]);
-        let why = String::from_utf8_lossy(&out.stderr);
-        assert!(why.contains("need tree-sitter 0.26.1 or newer"), "{why}");
+        eventually("it says what is too old", || {
+            let out = editors.home.kea(&["editor", "colours", &pane]);
+            String::from_utf8_lossy(&out.stderr).contains("need tree-sitter 0.26.1 or newer")
+        });
     });
 }

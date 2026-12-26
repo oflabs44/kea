@@ -400,7 +400,8 @@ fn what_one_types_before_the_news_of_a_restart_comes_reaches_the_next_neovim() {
     });
 }
 
-/// As oil.nvim shows a folder: the list comes later, and then it says so.
+/// As oil.nvim shows a folder: the list comes later, and then it says so. It keeps a swap file, so it fails when the last
+/// Neovim left one.
 const LIST: &str = "
 autocmd BufReadCmd oil://* lua List(vim.api.nvim_get_current_buf())
 lua << E
