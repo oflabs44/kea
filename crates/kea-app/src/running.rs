@@ -7,6 +7,7 @@ use kea_client::{PaneId, ProgramId};
 
 use crate::editor::Editor;
 use crate::editor::talk::Said;
+use crate::footer::Says;
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -165,14 +166,14 @@ impl Running {
     }
 
     /// For the right end of the footer: where the cursor is.
-    pub fn says(&self) -> Option<String> {
+    pub fn says(&self) -> Option<Vec<Says>> {
         if self.contact != Contact::Showing {
             return None;
         }
         match &self.what {
             What::Terminal(terminal) => {
                 let (row, col) = terminal.cursor()?;
-                Some(format!("{row}:{col}"))
+                Some(vec![Says::Words(format!("{row}:{col}"))])
             }
             What::Editor(editor) => editor.says(),
         }

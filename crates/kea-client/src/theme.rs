@@ -27,9 +27,21 @@ pub struct Colours {
     pub done: Rgb,
     pub failed: Rgb,
     pub cursor: Rgb,
+    pub mode: Mode,
     pub code: Code,
     /// The 16 colours that programs name, in their order.
     pub terminal: [Rgb; 16],
+}
+
+/// The word in the footer for the mode of an editor.
+#[derive(Debug, Clone, PartialEq, Hash, Serialize)]
+pub struct Mode {
+    pub normal: Rgb,
+    pub insert: Rgb,
+    pub visual: Rgb,
+    pub replace: Rgb,
+    pub command: Rgb,
+    pub terminal: Rgb,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Serialize)]
@@ -48,7 +60,7 @@ pub const YELLOW: usize = 3;
 pub const BLUE: usize = 4;
 
 /// Each colour as a file has it, and what it is for. The first three must be there.
-pub const ROLES: [(&str, &str); 34] = [
+pub const ROLES: [(&str, &str); 40] = [
     ("surface", "behind everything"),
     ("ink", "text"),
     ("active", "the line around the active pane, and keys"),
@@ -63,6 +75,12 @@ pub const ROLES: [(&str, &str); 34] = [
     ("done", "good, and what is added"),
     ("failed", "errors, and what is removed"),
     ("cursor", "the cursor"),
+    ("mode.normal", "the mode of an editor, in the footer"),
+    ("mode.insert", ""),
+    ("mode.visual", "also select"),
+    ("mode.replace", ""),
+    ("mode.command", ""),
+    ("mode.terminal", ""),
     ("code.comment", ""),
     ("code.variable", ""),
     ("code.keyword", ""),
@@ -222,7 +240,7 @@ fn written(text: &str) -> Result<Written, String> {
                     )
                 })?);
             }
-            (table @ ("code" | "terminal"), DeValue::Table(colours)) => {
+            (table @ ("mode" | "code" | "terminal"), DeValue::Table(colours)) => {
                 for (key, value) in colours {
                     take(format!("{table}.{}", key.get_ref()), value)?;
                 }
@@ -256,6 +274,7 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
     let floats = or("floats", floats);
     // One can read it on each ground of the window.
     let clear = |color| readable(color, ink, &[surface, floats, selected], CONTRAST).unwrap_or(ink);
+    let in_footer = |color| readable(color, ink, &[surface], CONTRAST).unwrap_or(ink);
     let quiet = or("quiet", clear(mix(ink, surface, 0.6)));
 
     // The hues are those of Kea's own theme of the same kind.
@@ -284,6 +303,15 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
         done: or("done", green),
         failed: or("failed", red),
         cursor: or("cursor", ink),
+        mode: Mode {
+            // It is there most of the time, so it is the quiet one.
+            normal: or("mode.normal", quiet),
+            insert: or("mode.insert", in_footer(green)),
+            visual: or("mode.visual", in_footer(magenta)),
+            replace: or("mode.replace", in_footer(red)),
+            command: or("mode.command", in_footer(yellow)),
+            terminal: or("mode.terminal", in_footer(cyan)),
+        },
         code: Code {
             comment,
             variable: or("code.variable", ink),
@@ -369,7 +397,7 @@ impl Colours {
 
     /// Each colour, in the order of [`ROLES`].
     pub fn all(&self) -> impl Iterator<Item = Rgb> {
-        let code = &self.code;
+        let (mode, code) = (&self.mode, &self.code);
         let window = [
             self.surface,
             self.ink,
@@ -382,6 +410,12 @@ impl Colours {
             self.done,
             self.failed,
             self.cursor,
+            mode.normal,
+            mode.insert,
+            mode.visual,
+            mode.replace,
+            mode.command,
+            mode.terminal,
             code.comment,
             code.variable,
             code.keyword,
@@ -442,7 +476,8 @@ impl Colours {
                     // Programs have black behind their text.
                     _ => {
                         let is_terminal = role.starts_with("terminal.") && role != "terminal.black";
-                        is_word(role) || is_code(role) || is_terminal
+                        let is_mode = role.starts_with("mode.");
+                        is_word(role) || is_code(role) || is_terminal || is_mode
                     }
                 };
                 if stands {

@@ -43,7 +43,7 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
-use crate::footer;
+use crate::footer::{self, Says};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
@@ -1032,7 +1032,6 @@ impl Window {
 
     /// The moments from which the window counts the minutes.
     fn counts_from(&self) -> Vec<u64> {
-        let agent = self.agent(self.focus()).and_then(footer::counts_from);
         let away = self
             .machines
             .iter()
@@ -1040,7 +1039,7 @@ impl Window {
                 Server::Away { since, .. } => Some(since),
                 _ => None,
             });
-        agent.into_iter().chain(away).collect()
+        away.collect()
     }
 
     /// What the program of this pane says that it does.
@@ -1089,9 +1088,14 @@ impl Window {
                 home.as_deref(),
             )
         });
-        let cursor = terminal.and_then(Running::says);
-        let says = footer::says(self.agent(focus), cursor, self.time);
-        let says = self.says_question().or(says);
+        let words = |words| vec![Says::Words(words)];
+        let says = match (self.says_question(), self.agent(focus)) {
+            (Some(question), _) => words(question),
+            (None, Some(agent)) => {
+                footer::ended(agent).map_or(Vec::new(), |word| words(word.to_owned()))
+            }
+            (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
+        };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         let has_missed = self.notices().any(|(notice, ..)| notice.is_missed());
         footer::view(other, folder, says, self.trouble(), has_missed, &self.theme)
