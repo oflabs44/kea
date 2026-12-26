@@ -25,6 +25,8 @@ pub struct Keys {
     after: Vec<(Vec<Combo>, Bound)>,
     direct: Vec<(Combo, Bound)>,
     lists: Vec<(Combo, InList)>,
+    /// These come before those of the lists, where one only reads.
+    cards: Vec<(Combo, InList)>,
     pub opens: Vec<Opens>,
 }
 
@@ -43,13 +45,17 @@ struct Combo {
     written: String,
 }
 
-/// What a key does in a list: in the panel, a picker, the folders, and a question of an editor.
+/// What a key does in a list: in the panel, a picker, the folders, a question of an editor, and a card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InList {
     Next,
     Previous,
     PageDown,
     PageUp,
+    HalfDown,
+    HalfUp,
+    First,
+    Last,
     /// Looks into the chosen folder. In a list without folders, it is `Next`.
     Into,
     Take,
@@ -59,11 +65,15 @@ pub enum InList {
 }
 
 /// Their names in the file.
-const IN_LIST: [(&str, InList); 8] = [
+const IN_LIST: [(&str, InList); 12] = [
     ("next", InList::Next),
     ("previous", InList::Previous),
     ("page-down", InList::PageDown),
     ("page-up", InList::PageUp),
+    ("half-page-down", InList::HalfDown),
+    ("half-page-up", InList::HalfUp),
+    ("first", InList::First),
+    ("last", InList::Last),
     ("look-into", InList::Into),
     ("take", InList::Take),
     ("take-beside", InList::TakeBeside),
@@ -78,6 +88,10 @@ impl InList {
             InList::Previous => Some(-1),
             InList::PageDown => Some(MOST as isize),
             InList::PageUp => Some(-(MOST as isize)),
+            InList::HalfDown => Some(MOST as isize / 2),
+            InList::HalfUp => Some(-(MOST as isize) / 2),
+            InList::First => Some(isize::MIN),
+            InList::Last => Some(isize::MAX),
             InList::Take | InList::TakeBeside | InList::Close => None,
         }
     }
@@ -178,7 +192,19 @@ impl Keys {
             let leader = key == &anywhere.key;
             leader || direct.iter().any(|(combo, _)| combo.key == *key)
         };
-        let lists = lists(&file.list_keys, taken)?;
+        let start = KeysFile::read(START).expect("a test reads the starting file");
+        let mut lists = in_table(&file.list_keys, taken)?;
+        let own = lists.len();
+        for (combo, does) in in_table(&start.list_keys, |_| false)? {
+            let mut mine = lists[..own].iter();
+            if !mine.any(|(other, did)| other.key == combo.key || *did == does) {
+                lists.push((combo, does));
+            }
+        }
+        let cards = match (&file.card_keys, &start.card_keys) {
+            (Some(own), _) => in_table(own, taken)?,
+            (None, start) => in_table(start.as_deref().unwrap_or_default(), |_| false)?,
+        };
 
         let mut opens: Vec<Opens> = Vec::new();
         for entry in file.new_pane {
@@ -196,6 +222,7 @@ impl Keys {
             after,
             direct,
             lists,
+            cards,
             opens,
         })
     }
@@ -210,6 +237,12 @@ impl Keys {
         let mut lists = self.lists.iter();
         let found = lists.find(|(combo, _)| combo.key == *key);
         found.map(|(_, does)| *does).or_else(|| always(key))
+    }
+
+    /// What this key does in a card, which has no field.
+    pub fn in_card(&self, key: &Key) -> Option<InList> {
+        let found = self.cards.iter().find(|(combo, _)| combo.key == *key);
+        found.map(|(_, does)| *does).or_else(|| self.in_list(key))
     }
 
     /// The first key that does this in a list with a field, for a hint. The field gets one that types a character.
@@ -296,9 +329,8 @@ impl Keys {
     }
 }
 
-/// The keys of the lists: those of the person, and for each action without one, those that Kea starts with. A key of
-/// the person wins over the same one of Kea. `taken`: what never comes to a list.
-fn lists(
+/// The keys of `[list_keys]` or `[card_keys]`. `taken`: what never comes to a list.
+fn in_table(
     file: &[(Placed<String>, Placed<String>)],
     taken: impl Fn(&Key) -> bool,
 ) -> Result<Vec<(Combo, InList)>, Wrong> {
@@ -327,15 +359,6 @@ fn lists(
             return wrong(line, format!("the key '{key}' is there twice"));
         }
         lists.push((combo, does));
-    }
-    let own = lists.len();
-    let start = KeysFile::read(START).expect("a test reads the starting file");
-    for entry in &start.list_keys {
-        let (combo, does) = read(entry)?;
-        let mut mine = lists[..own].iter();
-        if !mine.any(|(other, did)| other.key == combo.key || *did == does) {
-            lists.push((combo, does));
-        }
     }
     Ok(lists)
 }
@@ -618,6 +641,7 @@ mod tests {
                 5,
                 "twice",
             ),
+            ("[card_keys]\n'ctrl+b' = 'page-up'", 4, "leader"),
             (
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\n[[new_pane]]\nkey = 'c'\nname = 'B'",
                 7,
@@ -694,6 +718,32 @@ mod tests {
             with("[list_keys]\n'o' = 'look-into'").list_key(InList::Into),
             None
         );
+    }
+
+    #[test]
+    fn a_card_has_letters_of_its_own_that_no_list_gets() {
+        let with =
+            |table: &str| Keys::read(&format!("leader_anywhere = 'ctrl+b'\n{table}")).unwrap();
+        let card = |keys: &Keys, key: &str| keys.in_card(&key.parse().unwrap());
+        // A file from before there was this table.
+        let keys = with("[list_keys]\n'ctrl+j' = 'next'");
+        for (key, action) in [
+            ("j", InList::Next),
+            ("ctrl+j", InList::Next),
+            ("ctrl+u", InList::HalfUp),
+            ("G", InList::Last),
+            ("q", InList::Close),
+            ("ctrl+c", InList::Close),
+            ("up", InList::Previous),
+        ] {
+            assert_eq!(card(&keys, key), Some(action), "{key}");
+        }
+        // In a field, it deletes the line.
+        assert_eq!(keys.in_list(&"ctrl+u".parse().unwrap()), None);
+        let keys = with("[card_keys]\n'x' = 'close'");
+        assert_eq!(card(&keys, "x"), Some(InList::Close));
+        assert_eq!(card(&keys, "j"), None);
+        assert_eq!(card(&keys, "ctrl+n"), Some(InList::Next));
     }
 
     #[test]

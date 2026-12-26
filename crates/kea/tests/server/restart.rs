@@ -260,7 +260,8 @@ fn a_setup_that_asks_and_a_file_that_is_gone_hold_up_no_pane() {
             editors.lua(&pane, "vim.g.chose .. ' ' .. vim.fn.line('.')"),
             "2 50"
         );
-        assert_eq!(editors.lua(&gone, "vim.fn.expand('%:t')"), "b.txt");
+        // From the working folder, as somebody types it.
+        assert_eq!(editors.lua(&gone, "vim.fn.expand('%')"), "b.txt");
     });
 }
 
