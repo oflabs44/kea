@@ -1,7 +1,8 @@
 //! The machines of the window. Each server counts its panes, tabs, and projects from 1, so such a number
 //! means something only together with its machine.
 
-use kea_client::Profile;
+use kea_client::{Look, Profile};
+use tokio::sync::watch;
 
 use crate::footer::short;
 use crate::link::{Link, Server, Wake, Way, Work};
@@ -58,12 +59,16 @@ pub enum Others {
 }
 
 /// The machines of a profile, this one first. An error is for the person.
-pub fn open(profile: Profile, wake: &Wake) -> Result<(Vec<Machine>, Others), String> {
+pub fn open(
+    profile: Profile,
+    look: &watch::Receiver<Look>,
+    wake: &Wake,
+) -> Result<(Vec<Machine>, Others), String> {
     let (others, are) = match kea_client::Machine::all(&profile) {
         Ok(others) => (others, Others::Open),
         Err(_) => (Vec::new(), Others::Unknown),
     };
-    let link = Link::open(Way::Here(profile.socket()?), wake.clone())?;
+    let link = Link::open(Way::Here(profile.socket()?), look.clone(), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {
         let hosts: Vec<_> = other
@@ -72,7 +77,10 @@ pub fn open(profile: Profile, wake: &Wake) -> Result<(Vec<Machine>, Others), Str
             .map(|address| host(address))
             .collect();
         let name = other.name().to_owned();
-        let mut machine = Machine::new(name, Link::open(Way::There(other), wake.clone())?);
+        let mut machine = Machine::new(
+            name,
+            Link::open(Way::There(other), look.clone(), wake.clone())?,
+        );
         machine.hosts.extend(hosts);
         machines.push(machine);
     }

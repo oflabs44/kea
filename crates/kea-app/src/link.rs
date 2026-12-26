@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role, StateCopy,
-    Status,
+    Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role,
+    StateCopy, Status,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -182,7 +182,8 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn open(way: Way, wake: Wake) -> Result<Link, String> {
+    /// `look`: how the window looks, for the programs that ask.
+    pub fn open(way: Way, look: watch::Receiver<Look>, wake: Wake) -> Result<Link, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -191,6 +192,7 @@ impl Link {
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
             wanted,
+            look,
             tell,
             line: watch::Sender::new(Line::Down("Connecting…".to_owned())),
             wake,
@@ -218,6 +220,7 @@ impl Link {
 /// The side of the thread.
 struct Follower {
     wanted: mpsc::UnboundedReceiver<Want>,
+    look: watch::Receiver<Look>,
     tell: watch::Sender<Server>,
     line: watch::Sender<Line>,
     wake: Wake,
@@ -347,6 +350,7 @@ impl Follower {
 
     /// Until the connection ends, which is the error.
     async fn follow(&mut self, connection: &Connection) -> Result<Error, Closed> {
+        connection.looks(self.look.borrow_and_update().clone());
         let after = self.copy.position().cloned();
         let mut changes = match connection.subscribe(after).await {
             Ok(changes) => changes,
@@ -373,6 +377,9 @@ impl Follower {
                         statuses: self.copy.statuses().to_vec(),
                     })));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));
+                }
+                Ok(()) = self.look.changed() => {
+                    connection.looks(self.look.borrow_and_update().clone());
                 }
                 Ok(()) = silent.changed() => {
                     let is_silent = *silent.borrow_and_update();
@@ -469,12 +476,13 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Instant;
 
+    use kea_client::theme::Colours;
     use kea_term::{MouseAction, MouseButton, MouseEvent};
 
     use super::*;
     use crate::layout::{self, Rect};
     use crate::pane::{Contact, INPUT_DROPPED, Pane, Tell};
-    use crate::theme::Theme;
+    use crate::theme::{Theme, look};
 
     const LIMIT: Duration = Duration::from_secs(20);
 
@@ -497,7 +505,12 @@ mod tests {
         fn new(name: &str) -> Fake {
             let folder = std::env::temp_dir().join(format!("kea-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
-            let link = Link::open(Way::Here(folder.join("socket")), Arc::new(|| {})).unwrap();
+            let link = Link::open(
+                Way::Here(folder.join("socket")),
+                watch::channel(look(&Colours::of_kea())).1,
+                Arc::new(|| {}),
+            )
+            .unwrap();
             let fake = Fake { folder, link };
             fake.until(|server| matches!(server, Server::Away { .. }));
             fake
@@ -569,11 +582,18 @@ mod tests {
 
     const DONE: &str = r#""result":{}"#;
 
+    /// The window says how it looks, and follows the state.
+    fn follows(stream: &mut UnixStream) {
+        let look: Value = serde_json::from_slice(&hears(stream).unwrap()).unwrap();
+        assert_eq!(look["method"], "window.look");
+        answers(stream, "events.subscribe", DONE);
+    }
+
     #[test]
     fn the_window_comes_back_to_the_server_of_this_machine_but_not_to_another_kea() {
         let fake = Fake::new("back");
         for _ in 0..2 {
-            answers(&mut fake.starts('1'), "events.subscribe", DONE);
+            follows(&mut fake.starts('1'));
         }
         assert!(hears(&mut fake.starts('2')).is_err(), "it asks another Kea");
         let is_another = |server: &Server| {
@@ -602,14 +622,14 @@ mod tests {
         pane.resize(layout::size(at, (10.0, 20.0), 1.0));
         assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
         let mut server = fake.starts('1');
-        answers(&mut server, "events.subscribe", DONE);
+        follows(&mut server);
         answers(&mut server, "stream.attach", DONE);
         drop(server);
         eventually("it is lost", || {
             matches!(pane.shown().contact, Contact::Lost(_))
         });
         let mut server = fake.starts('1');
-        answers(&mut server, "events.subscribe", DONE);
+        follows(&mut server);
         let no = r#""error":{"code":109,"message":"not yet","data":{"reason":"no_answer"}}"#;
         answers(&mut server, "stream.attach", no);
         pane.tell(Tell::Input(Box::new(|_| Ok(b"late".to_vec()))));
@@ -634,7 +654,7 @@ mod tests {
         // The pane shows a program that asked for the mouse.
         let shows = || {
             let mut server = fake.starts('1');
-            answers(&mut server, "events.subscribe", DONE);
+            follows(&mut server);
             let asked = answers(&mut server, "stream.attach", DONE);
             let stream = asked["params"]["stream"].as_u64().unwrap();
             let asks = "\x1b[?1002h\x1b[?1006h";

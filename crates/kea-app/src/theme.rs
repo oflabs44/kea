@@ -2,9 +2,9 @@
 
 use std::ops::Deref;
 
-use kea_client::Settings;
 use kea_client::look::{CurrentLine, CursorStyle};
 use kea_client::theme::Colours;
+use kea_client::{Look, Settings};
 use kea_term::Colors;
 use rune::{Family, TextStyle};
 
@@ -54,6 +54,17 @@ impl Default for Theme {
     }
 }
 
+/// What programs hear of these colours when they ask their terminal.
+pub fn look(colours: &Colours) -> Look {
+    Look {
+        text: colours.ink,
+        background: colours.surface,
+        cursor: colours.cursor,
+        palette: colours.terminal,
+        light: colours.is_light(),
+    }
+}
+
 /// Every row begins on a whole point, so that lines stay sharp.
 fn row(size: f64, line_height: f64) -> f32 {
     (size * line_height).floor() as f32
@@ -91,19 +102,7 @@ impl Theme {
         }
     }
 
-    /// The colours of a terminal. After the first 16 come the cube and the greys that every
-    /// terminal has.
     pub fn terminal(&self) -> Colors {
-        let level = |n: usize| if n == 0 { 0 } else { 55 + n as u8 * 40 };
-        let palette = std::array::from_fn(|n| match n {
-            0..16 => self.colours.terminal[n],
-            16..232 => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6].map(level),
-            _ => [8 + 10 * (n - 232) as u8; 3],
-        });
-        Colors {
-            text: self.ink,
-            background: self.surface,
-            palette,
-        }
+        Colors::new(self.ink, self.surface, &self.colours.terminal)
     }
 }

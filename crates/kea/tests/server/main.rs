@@ -14,6 +14,7 @@ mod events;
 #[path = "../common/guard.rs"]
 mod guard;
 mod knows;
+mod looks;
 mod names;
 mod own;
 mod pick;

@@ -3,15 +3,16 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use kea_protocol::client::{Called, Changed, Command, Kind, PaneName};
+use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId, with_worker};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
+use kea_term::Colors;
 use serde_json::Value;
 use tokio::sync::{Semaphore, broadcast, watch};
 
@@ -56,6 +57,10 @@ pub struct Core {
     pub engine: Engine,
     /// What the clients get of them.
     pub streams: Streams,
+    /// How many clients there were.
+    pub clients: AtomicU64,
+    /// The client whose look the programs have. `None`: it is gone, and its look stays until another one says its own.
+    look_of: Mutex<Option<u64>>,
     /// The places for open pickers.
     pub picks: Arc<Semaphore>,
     /// Whether somebody was told what a logout does to the programs.
@@ -145,6 +150,8 @@ impl Core {
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
+            clients: AtomicU64::new(0),
+            look_of: Mutex::new(None),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),
@@ -452,6 +459,37 @@ impl Core {
         let current = self.current();
         let kept = current.editors.values();
         kept.map(|kept| kept.editor.clone()).collect()
+    }
+
+    /// A client says how it looks. That counts unless the programs have the look of another one.
+    pub fn says_look(&self, client: u64, look: &Look) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        if of.is_none_or(|of| of == client) {
+            *of = Some(client);
+            self.wear(look);
+        }
+    }
+
+    /// Somebody types there, so its look counts from now on. It is asked at each key, and mostly nothing is new.
+    pub fn types_with_look(&self, client: u64, look: &Look) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        if *of != Some(client) {
+            *of = Some(client);
+            self.wear(look);
+        }
+    }
+
+    pub fn forgets_look(&self, client: u64) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        of.take_if(|of| *of == client);
+    }
+
+    fn wear(&self, look: &Look) {
+        self.engine.look(kea_term::Look {
+            colors: Colors::new(look.text, look.background, &look.palette),
+            cursor: look.cursor,
+            is_light: look.light,
+        });
     }
 
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.

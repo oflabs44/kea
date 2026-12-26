@@ -16,6 +16,7 @@ use crate::{Error, Screen, check};
 pub type Rgb = [u8; 3];
 
 /// The colours of a terminal, until its program sets others.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Colors {
     pub text: Rgb,
     pub background: Rgb,
@@ -355,6 +356,23 @@ impl View {
 
 fn parts(color: ffi::ColorRgb) -> Rgb {
     [color.r, color.g, color.b]
+}
+
+impl Colors {
+    /// After the first 16 come the cube and the greys that every terminal has.
+    pub fn new(text: Rgb, background: Rgb, first: &[Rgb; 16]) -> Colors {
+        let level = |n: usize| if n == 0 { 0 } else { 55 + n as u8 * 40 };
+        let palette = std::array::from_fn(|n| match n {
+            0..16 => first[n],
+            16..232 => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6].map(level),
+            _ => [8 + 10 * (n - 232) as u8; 3],
+        });
+        Colors {
+            text,
+            background,
+            palette,
+        }
+    }
 }
 
 impl Screen {
