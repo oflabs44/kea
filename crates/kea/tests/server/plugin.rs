@@ -7,7 +7,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
@@ -176,13 +176,14 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let home = home_with_node();
     let server = home.serve();
     let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
+    fs::create_dir(home.path.join("other")).unwrap();
     let manifest = |text: &str| fs::write(home.path.join("tool/plugin.json"), text).unwrap();
     let command = r#""about":"","commands":[{"name":"run","about":""}]"#;
     let long = format!(r#""about":"{}""#, "x".repeat(201));
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -205,6 +206,10 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
             format!(r#"{{"name":"tool","run":["./x {{a}}"],{command}}}"#),
             "begins with the name of a program",
         ),
+        (
+            format!(r#"{{"name":"tool","claude":"../other",{command}}}"#),
+            "'claude' is a folder in that of the plugin",
+        ),
     ];
     for (text, named) in cases {
         manifest(&text);
@@ -212,7 +217,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         assert!(why.contains(named), "{why}");
     }
     // The error would tell what is in the other file.
-    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("other"));
+    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("file"));
     fs::write(&other, r#"{"secret": 1}"#).unwrap();
     fs::remove_file(&own).unwrap();
     symlink(&other, &own).unwrap();
@@ -347,7 +352,7 @@ fn a_plugin_gets_through_no_door() {
     assert_eq!(reached, (false, false));
     assert!(!written);
     // What the sandbox and the system set themselves.
-    let own = ["PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
+    let own = ["TZ", "PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
     let mut variables = got["variables"].as_array().unwrap().iter();
     assert!(
         variables.all(|name| own.contains(&name.as_str().unwrap())),
@@ -614,6 +619,135 @@ fn an_old_plugin_ends_at_once() {
 }
 
 /// Changes one field of a manifest that is there.
+#[test]
+fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
+    let home = with_node(Home::with_workers(Way::Session));
+    let settings = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(&settings).unwrap();
+    let own = "[env]\nCLAUDE_CODE_PLUGIN_DIRS = { add = '~/mine' }\n";
+    fs::write(settings.join("settings.toml"), own).unwrap();
+    let server = home.serve();
+    let mut mods = Vec::new();
+    for name in ["a", "b", "late", "moved"] {
+        let folder = write(&home, name, &["run"], "export const run = () => 1;");
+        let folder = Path::new(&folder).canonicalize().unwrap();
+        fs::create_dir(folder.join("mod")).unwrap();
+        if name != "late" {
+            ask_for(&home, name, "claude", json!("mod"));
+        }
+        let may = home.call(&["plugin", "add", folder.to_str().unwrap()])["may"].to_string();
+        assert_eq!(may.contains("each Claude Code"), name != "late", "{may}");
+        mods.push(folder.join("mod").display().to_string());
+    }
+    for name in ["shop", "other"] {
+        home.call(&["project", "new", name, "--folder", &home.mark()]);
+    }
+    home.call(&["plugin", "off", "b", "--project", "other"]);
+    // Only a load gives a plugin more.
+    drop(server);
+    ask_for(&home, "late", "claude", json!("mod"));
+    // Nobody added the folder that this one leads to now.
+    let moved = home.path.join("moved");
+    fs::rename(&moved, home.path.join("elsewhere")).unwrap();
+    symlink(home.path.join("elsewhere"), &moved).unwrap();
+    let _server = home.serve();
+    let gets = |project: &str| {
+        let out = home.path.join(format!("{project}-dirs"));
+        let script = format!(
+            "echo \"$CLAUDE_CODE_PLUGIN_DIRS\" > {0}.new; mv {0}.new {0}",
+            out.display()
+        );
+        let mark = home.mark();
+        home.run(&["tab", "new", project, "--", "sh", "-c", &script, &mark]);
+        eventually("the pane is done", || out.exists());
+        fs::read_to_string(out).unwrap()
+    };
+    assert_eq!(gets("shop"), format!("~/mine:{}:{}\n", mods[0], mods[1]));
+    assert_eq!(gets("other"), format!("~/mine:{}\n", mods[0]));
+}
+
+#[test]
+fn a_word_in_the_footer_can_belong_to_a_project() {
+    let home = home_with_node();
+    let server = home.serve();
+    let mut client = server.client();
+    let mut footer = || {
+        let words = client.state().footer.into_iter();
+        words.map(|word| word.text).collect::<Vec<_>>()
+    };
+    for name in ["shop", "kea"] {
+        home.call(&["project", "new", name, "--folder", &home.mark()]);
+    }
+    let code = r#"
+export const start = async ({ run, footer }) => {
+	await footer({ text: "all" });
+	const { projects } = JSON.parse((await run("kea project list --json")).output);
+	for (const { id, name } of projects) await footer({ text: `of ${name}` }, { project: id });
+};
+export const bad = async (_, { footer }) => {
+	const whys = [];
+	for (const place of ["shop", {}, { project: undefined }, { project: "gone" }, { project: "shop", x: 1 }]) {
+		await footer({ text: "bad" }, place).catch((error) => whys.push(error.message));
+	}
+	return whys.length;
+};
+export const one = (_, { footer }) => footer(undefined, { project: "shop" });
+export const none = (_, { footer }) => footer();"#;
+    let folder = write(&home, "tool", &["bad", "one", "none"], code);
+    ask_for(&home, "tool", "run", json!(["kea project list --json"]));
+    home.call(&["plugin", "add", &folder]);
+    eventually("each is there", || footer() == ["all", "of shop", "of kea"]);
+    assert_eq!(home.call(&["tool", "bad"])["text"], "5");
+    // The project takes its word with it.
+    home.call(&["project", "remove", "kea"]);
+    assert_eq!(footer(), ["all", "of shop"]);
+    let listed = state(&home, "tool")["footer"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    home.call(&["tool", "one"]);
+    eventually("that of the machine stays", || footer() == ["all"]);
+    home.call(&["plugin", "load", "tool"]);
+    eventually("they are there again", || footer().len() == 2);
+    home.call(&["tool", "none"]);
+    eventually("all are gone", || footer().is_empty());
+}
+
+/// The one that comes with Kea. Each call of `heard` is one of its mod in a Claude Code.
+#[test]
+fn the_weekly_limit_warns_once_and_believes_no_old_number() {
+    let home = home_with_node();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("TZ", "Asia/Tokyo");
+    let _server = Server::start(serve, home.socket());
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/claude-week");
+    home.call(&["plugin", "add", folder]);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ends = now.as_secs() + 3 * 24 * 3600;
+    let heard = |used: u64, ends: u64| {
+        home.call(&["claude-week", "heard", &used.to_string(), &ends.to_string()]);
+        let footer = state(&home, "claude-week")["footer"][0]["text"].clone();
+        let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
+        (footer, told)
+    };
+    let says = |left: u64, told: Option<u64>| {
+        let told = told.map(|told| format!("{told}% of the Claude week is left"));
+        (json!(format!("Week: {left}% left")), json!(told))
+    };
+    assert_eq!(heard(62, ends), says(38, None));
+    assert_eq!(heard(81, ends), says(19, Some(19)));
+    // The end of the same week can differ a little.
+    assert_eq!(heard(82, ends + 1), says(18, Some(19)));
+    assert_eq!(heard(91, ends), says(9, Some(9)));
+    // From a Claude that waited since last week.
+    assert_eq!(heard(5, ends - 7 * 24 * 3600), says(9, Some(9)));
+    let left = home.call(&["claude-week", "left"])["text"].to_string();
+    assert!(left.contains("\\\"left\\\":9"), "{left}");
+    // A Thursday, 14:00 in Tokyo and 05:00 in UTC.
+    let next = 4_070_926_800;
+    assert_eq!(heard(85, next), says(15, Some(15)));
+    let told = home.call(&["notify", "list"])["notifications"][0]["text"].to_string();
+    assert!(told.contains("begins Thursday 14:00."), "{told}");
+}
+
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
     let file = home.path.join(name).join("plugin.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -1193,12 +1327,12 @@ export const end = () => process.exit(1);"#;
     let folder = write(&home, "week", &commands, code);
     home.call(&["plugin", "add", &folder]);
     eventually("it is there", || footer() == ["Week: 38% left"]);
-    let shown = state(&home, "week")["footer"].clone();
+    let shown = state(&home, "week")["footer"][0].clone();
     let word = json!({"plugin": "week", "text": "Week: 38% left", "level": "warning"});
     assert_eq!(shown, word);
 
     assert_eq!(home.call(&["week", "bad"])["text"], "5");
-    assert_eq!(state(&home, "week")["footer"], word);
+    assert_eq!(state(&home, "week")["footer"], json!([word]));
     home.call(&["week", "hides"]);
     let safe = "a\u{fffd}b\u{fffd}\u{fffd}[31mc";
     eventually("it is harmless", || footer() == [safe]);
@@ -1219,10 +1353,10 @@ export const end = () => process.exit(1);"#;
         &code.replace("start =", "later ="),
     );
     home.call(&["plugin", "load", "week"]);
-    assert_eq!(state(&home, "week")["footer"]["text"], "At 500");
+    assert_eq!(state(&home, "week")["footer"][0]["text"], "At 500");
     write(&home, "week", &commands, "oops(");
     home.fails(&["plugin", "load", "week"]);
-    assert_eq!(state(&home, "week")["footer"]["text"], "At 500");
+    assert_eq!(state(&home, "week")["footer"][0]["text"], "At 500");
     home.call(&["week", "none"]);
     eventually("it takes it away", || footer().is_empty());
 

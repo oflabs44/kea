@@ -40,7 +40,7 @@ const get = async (id, error) => JSON.parse((await want(id, "get", error)) ?? "n
 const keaFor = (id) => ({
 	run: (line, values = {}) => want(id, { run: { line: String(line), values } }),
 	notify: async (args) => void (await want(id, { notify: args ?? null })),
-	footer: async (word) => void (await want(id, { footer: word ?? null })),
+	footer: async (word, of) => void (await want(id, { footer: { word: word ?? null, of: of ?? null } })),
 	state: {
 		get: () => {
 			const error = new Error("?");

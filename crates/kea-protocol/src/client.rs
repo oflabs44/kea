@@ -527,8 +527,8 @@ pub struct Plugin {
     #[serde(default)]
     pub may: Vec<String>,
     /// What it says in the footer of the window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub footer: Option<FooterWord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footer: Vec<FooterWord>,
     #[serde(flatten)]
     pub state: PluginState,
 }

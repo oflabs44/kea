@@ -39,13 +39,17 @@ pub struct Manifest {
     network: bool,
     #[serde(default)]
     run: Vec<String>,
+    claude: Option<String>,
     commands: Vec<Does>,
 }
 
 impl Manifest {
     pub fn needs(&self) -> Needs {
-        let (network, run) = (self.network, self.run.clone());
-        Needs { network, run }
+        Needs {
+            network: self.network,
+            run: self.run.clone(),
+            claude: self.claude.clone(),
+        }
     }
 }
 
@@ -125,6 +129,16 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
         let manifest: Manifest =
             serde_json::from_slice(&text).map_err(|e| format!("plugin.json: {e}"))?;
         check(&manifest).map_err(|why| format!("plugin.json: {why}"))?;
+        if let Some(claude) = &manifest.claude {
+            let inside = real.join(claude).canonicalize();
+            if !inside.is_ok_and(|inside| inside.starts_with(&real) && inside.is_dir()) {
+                return Err("plugin.json: 'claude' is a folder in that of the plugin".to_owned());
+            }
+            // The variable that names it to Claude Code is a list with a `:` between two.
+            if real.join(claude).to_string_lossy().contains(':') {
+                return Err("a folder with a mod for Claude Code has no ':' in its path".to_owned());
+            }
+        }
         Ok((real.into_os_string().into(), manifest))
     };
     aside(read).await

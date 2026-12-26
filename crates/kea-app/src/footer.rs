@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{FooterWord, Level, ProgramStatus, Reported};
+use kea_client::{FooterWord, Level, ProgramStatus, ProjectId, Reported};
 use rune::text::advance;
 use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 
@@ -59,10 +59,19 @@ pub struct Marks {
     pub has_task: Option<bool>,
 }
 
-/// What plugins say, by their names, and the width of the footer.
+/// What plugins say here, by their names, and the width of the footer.
 pub struct Words<'a> {
-    pub all: &'a [FooterWord],
+    pub all: Vec<&'a FooterWord>,
     pub width: f32,
+}
+
+/// What each plugin says about this project, or else about the machine.
+pub fn said(all: &[FooterWord], project: Option<ProjectId>) -> Vec<&FooterWord> {
+    let is_own = |word: &FooterWord| word.project.is_some() && word.project == project;
+    let has_own = |plugin: &str| all.iter().any(|word| word.plugin == plugin && is_own(word));
+    let is_said =
+        |word: &&FooterWord| is_own(word) || word.project.is_none() && !has_own(&word.plugin);
+    all.iter().filter(is_said).collect()
 }
 
 /// A part of the right end.
@@ -266,7 +275,7 @@ pub fn view(
     let gaps = gap * (left.len() + 2) as f32;
     let taken = EDGE + left.iter().sum::<f32>() + gaps + right + signs + END;
     let mut room = words.width - taken;
-    let mut fit: Vec<_> = words.all.iter().enumerate().collect();
+    let mut fit: Vec<_> = words.all.into_iter().enumerate().collect();
     fit.sort_by_key(|(_, word)| Reverse(word.level));
     let has_room = |(_, word): &(usize, &FooterWord)| {
         room -= wide(&word.text, numbers) + APART;
@@ -348,6 +357,33 @@ fn sign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_for_the_project_takes_the_place_of_that_for_the_machine() {
+        let word = |plugin: &str, project: Option<u64>| FooterWord {
+            plugin: plugin.to_owned(),
+            project: project.map(ProjectId),
+            text: String::new(),
+            level: Level::Info,
+        };
+        let all = [
+            word("both", None),
+            word("both", Some(1)),
+            word("both", Some(2)),
+            word("one", Some(1)),
+            word("week", None),
+        ];
+        let said = |project: Option<u64>| {
+            let said = said(&all, project.map(ProjectId)).into_iter();
+            let said = said.map(|word| (&*word.plugin, word.project.map(|id| id.0)));
+            said.collect::<Vec<_>>()
+        };
+        let (one, two) = (Some(1), Some(2));
+        assert_eq!(said(one), [("both", one), ("one", one), ("week", None)]);
+        assert_eq!(said(two), [("both", two), ("week", None)]);
+        assert_eq!(said(Some(3)), [("both", None), ("week", None)]);
+        assert_eq!(said(None), [("both", None), ("week", None)]);
+    }
 
     #[test]
     fn a_time_is_in_words() {

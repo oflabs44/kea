@@ -26,6 +26,9 @@ pub struct Needs {
     pub network: bool,
     /// Whole command lines, as in the manifest.
     pub run: Vec<String>,
+    /// The folder of its mod for Claude Code, in its own folder. A list of an older Kea does not have it.
+    #[serde(default)]
+    pub claude: Option<String>,
 }
 
 impl Needs {
@@ -52,6 +55,7 @@ impl Needs {
         Needs {
             network: self.network && !kept.network,
             run: new.cloned().collect(),
+            claude: (self.claude.clone()).filter(|_| self.claude != kept.claude),
         }
     }
 
@@ -59,8 +63,11 @@ impl Needs {
     pub fn words(&self) -> Vec<String> {
         let network = "use the network, also what listens only on this machine";
         let network = self.network.then(|| network.to_owned());
+        let claude = self.claude.iter().map(|folder| {
+            format!("change each Claude Code in a new pane, with its rights and outside the sandbox: {folder}")
+        });
         let run = self.run.iter().map(|line| format!("run as you: {line}"));
-        network.into_iter().chain(run).collect()
+        network.into_iter().chain(claude).chain(run).collect()
     }
 
     /// Whether the plugin `name` may offer this command of Kea to the person: one of its own, or a line of its list.

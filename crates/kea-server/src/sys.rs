@@ -221,6 +221,17 @@ pub fn next_at(hour: u8, minute: u8, now: u64) -> Option<u64> {
     u64::try_from(next).ok()
 }
 
+/// The name of the time zone here, such as `Europe/Berlin`. `None`: nobody says it, and most programs take UTC then.
+pub fn time_zone() -> Option<String> {
+    // A `:` leads to a file, and is no name.
+    let is_name = |zone: &String| !zone.is_empty() && !zone.starts_with(':');
+    std::env::var("TZ").ok().filter(is_name).or_else(|| {
+        let file = std::fs::read_link("/etc/localtime").ok()?;
+        let (_, zone) = file.to_str()?.split_once("/zoneinfo/")?;
+        Some(zone.to_owned())
+    })
+}
+
 fn ms_since_1970() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis() as u64)

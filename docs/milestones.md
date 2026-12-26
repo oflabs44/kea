@@ -127,6 +127,9 @@ From the trials: Node brought by Kea, the two layers around a plugin, and the sc
 | 1 (built) | Plugins with commands only: `kea plugin new hello`, then `kea hello greet Ada`. An agent reads the error of a broken one. No plugin reaches anything outside its folder: [Plugins](plugins.md) |
 | 2 (built) | A plugin says in `plugin.json` which command lines it runs, such as `gh pr list --repo {repo}`, and if it needs the network. It gets exactly that, and Kea asks nothing. A project can turn a plugin off |
 | 3 (built) | A plugin keeps its state, works by itself, and tells the person something. A new version takes over without a gap, and when it is broken, the last good one goes on. `kea guide plugin` teaches an agent |
+| 4 (built) | Kea gets the Node for plugins by itself. A plugin says something in the footer, for all projects or for one, and can bring a mod for Claude Code. `plugins/claude-week` shows how much of the weekly Claude limit is left |
+
+Much later, by Oladayo on 26 December 2026: a panel for agents that Kea draws itself. Nothing prepares it now.
 
 **You can try:** tell an agent in a pane what you want, and watch the plugin appear.
 
