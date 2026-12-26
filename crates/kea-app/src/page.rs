@@ -23,7 +23,7 @@ use crate::shortcuts::InList;
 use crate::sidebar;
 use crate::terminal::{Shows, Terminal};
 use crate::theme::Theme;
-use crate::window::{Window, bar, cell, cross};
+use crate::window::{Which, Window, bar, cell, cross};
 
 pub const NAME: &str = "Settings";
 
@@ -190,13 +190,7 @@ impl Window {
         if self.page.is_none() {
             self.page = Some(Page::new(self.theme()));
         }
-        self.show_page(tx.clock());
-    }
-
-    /// The cross of the page, and Escape in it.
-    pub fn close_page(&mut self, tx: &mut Tx) {
-        self.leave_page(tx);
-        self.page = None;
+        self.show_page(Which::Settings, tx.clock());
     }
 
     /// Changes it in the window, and not yet in the file. A file with a fault in it gets no change.
@@ -347,7 +341,7 @@ impl Window {
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
         let bar = bar(buttons, theme)
-            .child(sidebar::sign_of_page(theme.ink))
+            .child(sidebar::sign_of_page(Which::Settings, theme.ink))
             .child(title.ml(8.0))
             .child(spacer())
             .child(close);

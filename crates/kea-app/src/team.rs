@@ -46,7 +46,7 @@ pub struct Agent<'a> {
 }
 
 /// The pane that does this task, or that did it.
-fn by(task: &Task) -> Option<PaneId> {
+pub fn by(task: &Task) -> Option<PaneId> {
     match task.state {
         TaskState::Done { pane, .. } => pane,
         _ => task.pane(),
@@ -180,9 +180,13 @@ impl<'a> Teams<'a> {
 
     /// The name of the pane that it works for.
     pub fn lead(&self, pane: PaneId) -> Option<String> {
-        let lead = self.agents.get(&pane)?.lead;
+        self.called(self.agents.get(&pane)?.lead)
+    }
+
+    /// The name of this pane, if it is still there.
+    pub fn called(&self, pane: PaneId) -> Option<String> {
         let mut all = self.work.projects.iter().flat_map(panes);
-        Some(self.name(all.find(|agent| agent.pane.id == lead)?))
+        Some(self.name(all.find(|agent| agent.pane.id == pane)?))
     }
 
     /// Its own name, or that of a tab that has only this pane, or what runs in it.
