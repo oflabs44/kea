@@ -425,7 +425,12 @@ impl Panel {
     pub fn notices<'a>(all: impl Iterator<Item = (&'a Notice, &'a Pane)>, time: u64) -> Panel {
         let line = |(notice, pane): (&Notice, &Pane)| {
             let (note, title) = (&notice.note, agent::title(pane, None));
-            let ago = format!("{title}, {} ago", footer::passed(notice.came, time));
+            // Short, since the name of the pane and the offer need the room.
+            let ago = match footer::minutes(notice.came, time).0 {
+                0 => format!("{title}, now"),
+                min @ 1..60 => format!("{title}, {min} min"),
+                min => format!("{title}, {} h", min / 60),
+            };
             Line {
                 sign: Some(Sign::Note(note.level)),
                 status: None,
