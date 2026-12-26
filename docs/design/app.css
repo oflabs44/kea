@@ -81,7 +81,7 @@ input:focus-visible{outline:none}
 .mach{display:flex;align-items:center;gap:9px;width:100%;height:30px;padding:0 12px 0 14px;border:0;font-weight:600}
 .proj{position:relative;margin-top:6px}.lab{display:flex;align-items:center;gap:5px;width:100%;height:28px;padding:0 34px 0 14px;color:var(--mut)}.lab:hover,.mach:hover .chev{color:var(--ink)}.lab.cur{color:var(--ink);background:var(--sel)}
 .chev{width:16px;height:16px;color:var(--mut)}.chev path{transform-origin:8px 8px}.chev.open path{transform:rotate(90deg)}.mach .chev{opacity:0}.mach:hover .chev,.mach:focus-visible .chev,.mach[aria-expanded=false] .chev{opacity:1}
-.add{position:absolute;right:8px;top:2px;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);opacity:0}.proj:hover .add,.add:focus-visible{opacity:1}.add:hover{background:var(--sel);color:var(--ink)}
+.add{position:absolute;right:8px;top:2px;width:24px;height:24px;display:grid;place-items:center;color:var(--mut);opacity:0}.proj:hover .add,.add:focus-visible{opacity:1}.add:hover{background:var(--sel);color:var(--ink)}
 .lab:has(.dot){padding-right:14px}.proj:hover .dot{visibility:hidden}
 .row{gap:8px;height:30px;padding:0 14px 0 33px;color:var(--ink)}.row.cur{font-weight:500}
 /* lines: under the window buttons, level with the line of the pane titles, then between machines and, quieter, between projects */
@@ -93,17 +93,18 @@ input:focus-visible{outline:none}
 .frame{position:absolute;z-index:1;pointer-events:none;inset:0 0 -1px -1px;border:1px solid var(--edge);border-top-color:transparent}.split .on>.frame{z-index:2;border-color:var(--focus)}
 .head{height:38px;padding:0 8px 0 12px;gap:0;border-bottom:1px solid var(--edge)}.pane.on>.head{font-weight:400}
 .ttl{display:flex;align-items:center;gap:8px;min-width:0}.pane.on>.head .ttl{font-weight:600}.zoomed{font-weight:400;margin-left:6px;white-space:nowrap}
-.x{width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:var(--mut);flex:none;opacity:0}.pane:hover>.head .x,.pane.on>.head .x,.x:focus-visible{opacity:1}.x:hover{background:var(--sel);color:var(--ink)}.x .gl{width:14px;height:14px}
+.x{width:24px;height:24px;display:grid;place-items:center;color:var(--mut);flex:none;opacity:0}.pane:hover>.head .x,.pane.on>.head .x,.x:focus-visible{opacity:1}.x:hover{background:var(--sel);color:var(--ink)}.x .gl{width:14px;height:14px}
 .main.wide{position:relative}.main.wide>.lights{position:absolute;z-index:3;left:14px;top:13px}.wide .body>.pane>.head,.wide .body>.split>div:first-child>.pane>.head,.wide .body>.split>div:first-child>.split>div:first-child>.pane>.head{padding-left:82px}
 .plug{padding:0}.plug button:last-child{border:0}
 .mid{border-bottom:1px solid var(--edge)}
 .foot{align-items:center;gap:18px;padding:0 14px;border-top:0;height:32px}.foot .it{border:0!important;padding:0;gap:6px}
-.float{box-shadow:0 14px 40px oklch(0 0 0/.3)!important}.float .frame{inset:0;border-radius:10px;border-color:var(--edge)}.float .on>.frame{border-color:var(--focus)}.float .pane{border-radius:10px}
-/* rounding: the frame that holds everything is square. What floats above it, and what you press, is round */
-.hints{left:8px;bottom:40px;border-radius:10px;padding:10px}.themes{left:8px;bottom:40px;border-radius:10px;padding:5px;overflow:hidden}.panel{border-radius:12px}.float{border-radius:10px}
-.hints button,.themes button,.panel button{border-radius:6px}.themes button{padding:0 10px}.themes .tip{margin:5px -5px -5px;padding:9px 15px 10px}
-.sw{border-radius:4px;overflow:hidden}.tool{width:28px;height:28px;margin:0;border-radius:6px}
-:focus-visible{border-radius:4px}
-.term .you{border-radius:5px}
+.float .frame{inset:0;border-color:var(--edge)}.float .on>.frame{border-color:var(--focus)}
+/* what floats: nothing is round and nothing has a shadow. A darker ground, a thin line around it, and rows from edge to edge */
+.v1{--over:#151812}.v1.lt{--over:var(--chrome)}
+.panel,.float,.hints,.themes{background:var(--over);box-shadow:0 0 0 1px var(--edge)!important}.float .pane{background:var(--over)}
+.hints{left:auto;right:0;bottom:33px;width:auto;grid-template-columns:1fr;gap:0;padding:7px 0}.hints button{height:24px;padding:0 12px;gap:16px;align-items:center}
+.themes{left:0;bottom:33px}.themes button{padding:0 12px}.themes .tip{padding:9px 12px 10px}
+.panel{padding:0}.panel input{height:37px;padding:0 12px;border-bottom:1px solid var(--edge)}.panel button{height:32px;padding:0 12px}
+.tool{width:28px;height:28px;margin:0}
 .pop{animation:pop .16s cubic-bezier(.32,.72,0,1)}@keyframes pop{from{opacity:0;transform:scale(.98)}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}.works{mask:none}}
