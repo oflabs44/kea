@@ -809,7 +809,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, and `questions`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, and `tasks`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -837,6 +837,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
 - **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
+- **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), `since`, `no_agent`, optional (true: nothing runs in the pane that does it), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done`. `on` has `for`: `task` with the number `task`, `person` with `title`, or `outside` with `title` and `until`, optional. Long texts are not here.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -1153,6 +1154,10 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
 - They are in `work.json`, beside `state.json`, and on the disk before the command answers.
 
+### Tasks
+
+[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -1166,8 +1171,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
 | `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
 | `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
+| `tasks` | [The tasks](#tasks), always all of them, as in the state. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, `questions`, and `tasks` as they are, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
@@ -1208,6 +1214,8 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 122 | `no_window` | No window of Kea is open, so nobody would see the question |
 | 123 | `no_such_question` | It was answered or taken back, or its pane or the server ended |
 | 124 | `no_link` | No agent runs in the pane that Kea can hand a message to |
+| 125 | `not_your_task` | Another pane gave the task, and another one does it |
+| 126 | `task_state` | The task is in a state that has no such way |
 
 ### Choices that can grow
 

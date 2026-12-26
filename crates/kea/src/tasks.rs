@@ -2,16 +2,18 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{Task, TaskState, WaitsFor};
+use kea_client::{PaneId, Task, TaskState, WaitsFor};
 
 use crate::cli::Side::{Left, Right};
 use crate::cli::{ago, clean, columns};
 
-fn since(task: &Task) -> String {
+fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    ago(now
-        .map_or(0, |now| now.as_secs())
-        .saturating_sub(task.since))
+    now.map_or(0, |now| now.as_secs())
+}
+
+fn since(task: &Task) -> String {
+    ago(now().saturating_sub(task.since))
 }
 
 /// Such as `waits for the person: Merge pull request 88`.
@@ -22,7 +24,16 @@ fn state(task: &Task) -> String {
         TaskState::Waits { on, .. } => match on {
             WaitsFor::Task { task } => format!("waits for task {task}"),
             WaitsFor::Person(what) => format!("waits for the person: {}", clean(&what.title)),
-            WaitsFor::Outside { what, .. } => format!("waits for: {}", clean(&what.title)),
+            WaitsFor::Outside { what, until } => {
+                let left = until.map(|until| ago(until.saturating_sub(now())));
+                let again =
+                    left.map(|left| format!(" (look again in {})", left.replace(" ago", "")));
+                format!(
+                    "waits for: {}{}",
+                    clean(&what.title),
+                    again.unwrap_or_default()
+                )
+            }
         },
         TaskState::Done { .. } => "done".to_owned(),
     };
@@ -83,8 +94,13 @@ pub fn whole(task: Task) -> String {
         since(&task)
     );
     if let Some(pane) = pane(&task) {
-        said +=
-            &format!("pane: {pane}\nwhen it is done: \"$KEA_BIN\" task done {id} --report '...'\n");
+        let tell = task
+            .from
+            .map(|PaneId(pane)| format!(", and tell pane {pane}: \"$KEA_BIN\" send {pane} '...'"));
+        said += &format!(
+            "pane: {pane}\nwhen it is done: \"$KEA_BIN\" task done {id} --report '...'{}\n",
+            tell.unwrap_or_default()
+        );
     }
     said += &long("what to do", task.about);
     said += &match task.state {
