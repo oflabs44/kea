@@ -623,7 +623,7 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
     fs::write(settings.join("settings.toml"), own).unwrap();
     let server = home.serve();
     let mut mods = Vec::new();
-    for name in ["a", "b", "late"] {
+    for name in ["a", "b", "late", "moved"] {
         let folder = write(&home, name, &["run"], "export const run = () => 1;");
         let folder = Path::new(&folder).canonicalize().unwrap();
         fs::create_dir(folder.join("mod")).unwrap();
@@ -641,6 +641,10 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
     // Only a load gives a plugin more.
     drop(server);
     ask_for(&home, "late", "claude", json!("mod"));
+    // Nobody added the folder that this one leads to now.
+    let moved = home.path.join("moved");
+    fs::rename(&moved, home.path.join("elsewhere")).unwrap();
+    symlink(home.path.join("elsewhere"), &moved).unwrap();
     let _server = home.serve();
     let gets = |project: &str| {
         let out = home.path.join(format!("{project}-dirs"));

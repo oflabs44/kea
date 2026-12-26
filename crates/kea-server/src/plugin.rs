@@ -811,11 +811,19 @@ impl Plugins {
             .is_some_and(|plugin| plugin.needs.offers(name, command))
     }
 
-    /// The mods for a Claude Code that starts in this project.
-    pub fn claude_mods(&self, project: ProjectId) -> Vec<PathBuf> {
+    /// The mods for a Claude Code that starts in this project. Only of plugins that run: one that was refused, such as
+    /// because its folder is a link now, must not get around that here. One that starts is waited for, but not for long.
+    pub async fn claude_mods(&self, project: ProjectId) -> Vec<PathBuf> {
+        let starts = |plugin: &Plugin| {
+            plugin.needs.claude.is_some() && matches!(plugin.state, State::Starting)
+        };
+        let mut all = self.all.subscribe();
+        let decided = all.wait_for(|all| !all.values().any(starts));
+        let _ = timeout(Duration::from_secs(2), decided).await.map(drop);
         let all = self.all.borrow();
-        let on = all.values().filter(|plugin| !plugin.off.contains(&project));
-        let mods = on.filter_map(|plugin| {
+        let runs =
+            |plugin: &&Plugin| plugin.state.answers().is_some() && !plugin.off.contains(&project);
+        let mods = all.values().filter(runs).filter_map(|plugin| {
             let folder = PathBuf::from(OsString::from(plugin.folder.clone()));
             Some(folder.join(plugin.needs.claude.as_ref()?))
         });

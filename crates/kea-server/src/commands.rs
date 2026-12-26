@@ -2538,7 +2538,7 @@ async fn give(
         return Err(Trouble::NoWorker(why));
     };
     let mut env = environment::for_pane(env, &core.starter, pane, worker, core.claude().port());
-    let mods = core.plugins.claude_mods(project);
+    let mods = core.plugins.claude_mods(project).await;
     environment::add_folders(&mut env, kea_claude::PLUGINS, mods);
     let start = Start {
         program,
