@@ -1031,7 +1031,6 @@ impl Window {
 
     /// The moments from which the window counts the minutes.
     fn counts_from(&self) -> Vec<u64> {
-        let agent = self.agent(self.focus()).and_then(footer::counts_from);
         let away = self
             .machines
             .iter()
@@ -1039,7 +1038,7 @@ impl Window {
                 Server::Away { since, .. } => Some(since),
                 _ => None,
             });
-        agent.into_iter().chain(away).collect()
+        away.collect()
     }
 
     /// What the program of this pane says that it does.
@@ -1091,7 +1090,9 @@ impl Window {
         let words = |words| vec![Says::Words(words)];
         let says = match (self.says_question(), self.agent(focus)) {
             (Some(question), _) => words(question),
-            (None, Some(agent)) => footer::does(agent, self.time).map_or(Vec::new(), words),
+            (None, Some(agent)) => {
+                footer::ended(agent).map_or(Vec::new(), |word| words(word.to_owned()))
+            }
             (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
         };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));

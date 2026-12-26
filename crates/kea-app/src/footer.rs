@@ -1,5 +1,5 @@
 //! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
-//! long its agent works or waits. Sizes and spaces are those of `docs/design/app.css`.
+//! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,14 +34,6 @@ pub fn time() -> u64 {
     now.map_or(0, |now| now.as_secs())
 }
 
-/// Since when an agent works or waits, when somebody knows it.
-pub fn counts_from(agent: &Reported) -> Option<u64> {
-    match agent.status {
-        ProgramStatus::Working | ProgramStatus::Blocked { .. } => agent.since,
-        ProgramStatus::Idle | ProgramStatus::Done | ProgramStatus::Error => None,
-    }
-}
-
 /// The whole minutes that passed, and the seconds until there is one more.
 pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     let passed = time.saturating_sub(since);
@@ -56,20 +48,14 @@ pub enum Says {
     Mode(Mode, &'static str),
 }
 
-/// What the agent does. `None`: nothing that one must know.
-pub fn does(agent: &Reported, time: u64) -> Option<String> {
-    let does = match agent.status {
-        ProgramStatus::Working => "Working",
-        ProgramStatus::Blocked { .. } => "Waiting",
+/// How the work of an agent ended. That it works or waits, one sees in its pane.
+pub fn ended(agent: &Reported) -> Option<&'static str> {
+    match agent.status {
         // Else, in a tab with several panes, nobody sees which one it was.
-        ProgramStatus::Done => return Some("Done".to_owned()),
-        ProgramStatus::Error => return Some("Failed".to_owned()),
-        ProgramStatus::Idle => return None,
-    };
-    let Some(since) = counts_from(agent) else {
-        return Some(does.to_owned());
-    };
-    Some(format!("{does} for {}", passed(since, time)))
+        ProgramStatus::Done => Some("Done"),
+        ProgramStatus::Error => Some("Failed"),
+        ProgramStatus::Working | ProgramStatus::Blocked { .. } | ProgramStatus::Idle => None,
+    }
 }
 
 /// How long that is, in words.
@@ -257,26 +243,14 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
     #[test]
-    fn it_says_how_long_an_agent_works_or_waits() {
-        let says = |agent: Value, time| {
-            let agent: Reported = serde_json::from_value(agent).unwrap();
-            does(&agent, time).unwrap_or_default()
-        };
-        let works = |time| says(json!({ "state": "working", "since": 1000 }), time);
-        assert_eq!(works(1059), "Working for less than a minute");
-        assert_eq!(works(1060), "Working for 1 min");
-        assert_eq!(works(1000 + 65 * 60), "Working for 1 h 5 min");
+    fn a_time_is_in_words() {
+        assert_eq!(passed(1000, 1059), "less than a minute");
+        assert_eq!(passed(1000, 1060), "1 min");
+        assert_eq!(passed(1000, 1000 + 65 * 60), "1 h 5 min");
         // The clock of the other machine can be ahead.
-        assert_eq!(works(900), "Working for less than a minute");
-        let waits = json!({ "state": "blocked", "kind": "question", "since": 1000 });
-        assert_eq!(says(waits, 1130), "Waiting for 2 min");
-        // Since before the server started.
-        assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
-        let ended = |state| says(json!({ "state": state, "since": 1000 }), 1130);
-        assert_eq!(["idle", "done", "error"].map(ended), ["", "Done", "Failed"]);
+        assert_eq!(passed(1000, 900), "less than a minute");
     }
 
     #[test]
