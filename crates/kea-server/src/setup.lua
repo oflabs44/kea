@@ -365,10 +365,10 @@ end
 for keys, key in pairs({ ['<lt>'] = '<', ['<Bar>'] = '|', ['<Left>'] = 'h', ['<Down>'] = 'j', ['<Up>'] = 'k', ['<Right>'] = 'l' }) do
   window(keys, key)
 end
-for keys, does in pairs({ gt = 'tabnext', gT = 'tabprevious', ['<C-PageDown>'] = 'tabnext', ['<C-PageUp>'] = 'tabprevious' }) do
+for keys, does in pairs({ gt = 'next', gT = 'previous', ['<C-PageDown>'] = 'next', ['<C-PageUp>'] = 'previous' }) do
   vim.keymap.set('n', keys, function()
-    kea_editor.run((vim.v.count > 0 and vim.v.count or '') .. does)
-  end, { desc = 'Tabs of Kea' })
+    kea_editor.run((vim.v.count > 0 and vim.v.count or '') .. 'tab' .. does)
+  end, { desc = does == 'next' and 'Next tab' or 'Previous tab' })
 end
 -- They close the pane, and Kea asks when text is not saved.
 vim.keymap.set('n', 'ZZ', '<Cmd>lua kea_editor.quit("x")<CR>', { desc = 'Save, and close the pane' })

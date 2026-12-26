@@ -31,7 +31,7 @@ const BUILT_IN: [(&str, &str, &str); 14] = [
     ("nx", "g", "J|Join lines without a space  u|To small letters  U|To capital letters  ~|Swap small and capital
         q|Break lines at the width  v|Select the last selection again"),
     ("n", "g", "d|Where it is defined, in this function  D|Where it is defined, in this file  f|Open the file at the cursor
-        i|Write where you last wrote  ;|Change before  ,|Next change  t|Next tab  T|Previous tab  &|Last replace, everywhere
+        i|Write where you last wrote  ;|Change before  ,|Next change  &|Last replace, everywhere
         a|What the letter is"),
     ("nx", "z", "z|Line to the middle  t|Line to the top  b|Line to the bottom  a|Open or close the fold  o|Open the fold
         c|Close the fold  R|Open all folds  M|Close all folds  f|Make a fold  d|Delete the fold  =|Fix the spelling
@@ -231,6 +231,24 @@ fn without_count(keys: &str) -> &str {
         .map_or(keys, without_count)
 }
 
+/// The keys that Neovim shows, as Kea writes them: `ctrl+w`, or `space f`. Nothing when a key is there that Neovim shows
+/// only as raw bytes, such as `<80>k5` for F5.
+pub fn as_shown(shown: &str) -> String {
+    let written = as_written(shown.trim());
+    let mut rest = &written[..];
+    let keys = std::iter::from_fn(|| {
+        let (key, after) = first(rest);
+        rest = after;
+        (!key.is_empty()).then(|| name(key))
+    });
+    let keys: Vec<_> = keys.collect();
+    let is_plain = keys.iter().all(|key| key.chars().count() == 1);
+    match shown.contains("<80>") {
+        true => String::new(),
+        false => keys.join(if is_plain { "" } else { " " }),
+    }
+}
+
 /// The first key, and the others.
 fn first(keys: &str) -> (&str, &str) {
     let special = keys.starts_with('<').then(|| keys.find('>')).flatten();
@@ -240,16 +258,9 @@ fn first(keys: &str) -> (&str, &str) {
 
 /// Neovim shows a half-typed command with `^W` and `<20>`.
 fn as_written(shown: &str) -> String {
-    let mut keys = shown.replace("<20>", " ").replace('<', "<lt>");
-    for (shown, key) in [
-        (" ", "<Space>"),
-        ("|", "<Bar>"),
-        ("\\", "<Bslash>"),
-        ("^I", "<Tab>"),
-        ("^M", "<CR>"),
-    ] {
-        keys = keys.replace(shown, key);
-    }
+    let keys = shown.replace("<20>", " ").replace('<', "<lt>");
+    let keys = keys.replace(' ', "<Space>").replace("^I", "<Tab>");
+    let mut keys = keys.replace("^M", "<CR>");
     while let Some(at) = keys.find('^').filter(|at| at + 1 < keys.len()) {
         let end = at + 1 + first(&keys[at + 1..]).0.len();
         keys = format!("{}<C-{}>{}", &keys[..at], &keys[at + 1..end], &keys[end..]);
@@ -262,7 +273,7 @@ fn name(key: &str) -> String {
     let Some(key) = key.strip_prefix('<').and_then(|key| key.strip_suffix('>')) else {
         return key.to_owned();
     };
-    let (modifiers, key) = match key.trim_end_matches('-').rfind('-') {
+    let (modifiers, key) = match key.strip_suffix('-').unwrap_or(key).rfind('-') {
         Some(at) => key.split_at(at + 1),
         None => ("", key),
     };
@@ -279,4 +290,23 @@ fn name(key: &str) -> String {
         key => &key.to_lowercase(),
     };
     modifiers + key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_typed_keys_are_written_as_kea_writes_keys() {
+        for (shown, keys) in [
+            ("<20>", "space"),
+            ("<20>f", "space f"),
+            ("^W", "ctrl+w"),
+            ("\"a2d", "\"a2d"),
+            ("<<20>", "< space"),
+            ("<20><80>k5", ""),
+        ] {
+            assert_eq!(as_shown(shown), keys);
+        }
+    }
 }

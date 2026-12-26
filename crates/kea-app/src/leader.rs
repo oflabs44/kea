@@ -150,16 +150,26 @@ pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
         lines.push(row().h(ROW).px(PAD).items_center().child(says));
     }
     // One point more, since a text that just fits can lose its end.
-    let width = (width + 2.0 * PAD + 1.0 + LINE).min(w);
-    let all = lines.len() as f32 * ROW;
-    // The titles of the panes stay free, and no row is cut.
-    let room = h - TITLE - 2.0 * ROOM - LINE;
-    let list = (all.min(room) / ROW).floor().max(1.0) * ROW;
-    let rows = col().key("keys").w_full().h(list).children(lines);
-    let rows = match list < all {
-        true => rows.scroll(ScrollSpec::default()),
+    let width = (width + 2.0 * PAD + 1.0).min(w - LINE);
+    // The titles of the panes stay free, and no row is cut. What is too long goes on in columns beside.
+    let room = ((h - TITLE - 2.0 * ROOM - LINE) / ROW).floor().max(1.0) as usize;
+    let columns = (lines.len().div_ceil(room)).min(((w - LINE) / width) as usize);
+    let tall = lines.len().div_ceil(columns);
+    let mut lines = lines.into_iter();
+    let parts = (0..columns).map(|_| col().w(width).children(lines.by_ref().take(tall)));
+    let list = tall.min(room) as f32 * ROW;
+    let rows = row()
+        .key("keys")
+        .w_full()
+        .h(list)
+        .items_start()
+        .children(parts.collect::<Vec<_>>());
+    let rows = match tall > room {
+        // The text fades where more of it is.
+        true => rows.scroll(ScrollSpec::default()).scroll_edge_fade(ROW),
         false => rows,
     };
+    let width = width * columns as f32 + LINE;
     let height = list + 2.0 * ROOM + LINE;
     let card = col()
         .key("hints")

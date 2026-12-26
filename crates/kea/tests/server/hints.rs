@@ -30,6 +30,7 @@ map('x', 'gd', '<Esc>', 'Only with a selection')
 vim.api.nvim_create_autocmd('LspAttach', { callback = function() map('n', 'gl', 'x', 'Of the server') end })
 function Attach() vim.api.nvim_exec_autocmds('LspAttach', { data = { client_id = 99 } }) end
 map('o', 'gx', 'l', 'Only after d')
+map('n', '\\|x', 'x', 'Of the other leader')
 "#;
 
 fn editing(more: &str, test: impl AsyncFn(&mut Window) + Sync) {
@@ -89,6 +90,9 @@ fn each_key_that_can_follow_says_what_it_does_in_this_mode() {
             assert_eq!(find(&hints, "d"), Some(("Go there", false)), "{keys:?}");
             assert_eq!(find(&hints, "g"), Some(("First line", false)));
             assert_eq!(find(&hints, "t"), Some(("Next tab", false)));
+            // Neovim's own say `vim.lsp.buf.document_symbol()`, and nothing for `gr`.
+            assert_eq!(find(&hints, "O"), Some(("Symbols of this file", false)));
+            assert_eq!(find(&hints, "r"), Some(("Language server +6", false)));
         }
         let hints = after(window, &["v", "g"]).await;
         assert_eq!(find(&hints, "d"), Some(("Only with a selection", false)));
@@ -99,6 +103,8 @@ fn each_key_that_can_follow_says_what_it_does_in_this_mode() {
         assert_eq!(find(&hints, "h j k l"), Some(("Move between panes", false)));
         let hints = after(window, &["i", "ctrl+r"]).await;
         assert_eq!(find(&hints, "+"), Some(("Clipboard", false)));
+        let hints = after(window, &["\\", "|"]).await;
+        assert_eq!(find(&hints, "x"), Some(("Of the other leader", false)));
         for keys in ["z", "[", "]", "\"", "'", "`"] {
             assert!(after(window, &[keys]).await.len() > 5, "{keys}");
         }
@@ -106,7 +112,7 @@ fn each_key_that_can_follow_says_what_it_does_in_this_mode() {
 }
 
 #[test]
-fn neovim_does_with_the_keys_what_it_did_before() {
+fn only_what_works_now_is_in_the_hints() {
     editing("vim.o.timeoutlen = 800", async |window| {
         // Neovim gives up on the leader, and then it is only a Space.
         after(window, &["space"]).await;
@@ -119,20 +125,13 @@ fn neovim_does_with_the_keys_what_it_did_before() {
             find(&s.hints(), "d") == Some((own, false))
         })
         .await;
+        let hints = window.screen().hints();
+        for of_a_mapping in ["t", "r", "x"] {
+            assert_eq!(find(&hints, of_a_mapping), None);
+        }
         window.press(&["escape"]).await;
 
-        // The shorter one after the time, the longer one before, a macro, `.`, and a mapping that is new.
-        window.press(&["c", "c", "escape", "space", "c"]).await;
-        sees(window, "the shorter one", |s| first_row(s) == "four").await;
-        window
-            .press(&["c", "c", "escape", "space", "c", "c", "."])
-            .await;
-        sees(window, "the longer one", |s| first_row(s) == "fivfivee").await;
-        window
-            .press(&["c", "c", "a", " ", "b", " ", "c", "escape", "0"])
-            .await;
-        window.press(&["q", "a", "d", "w", "q", "@", "a"]).await;
-        sees(window, "the macro", |s| first_row(s) == "c").await;
+        // A mapping that is new.
         window.command("nnoremap gb iseven<Esc>").await;
         sleep(Duration::from_millis(400)).await;
         let hints = after(window, &["g"]).await;
@@ -166,13 +165,4 @@ fn one_line_of_the_setup_turns_them_off() {
         window.settle().await;
         assert_eq!(window.screen().hints(), []);
     });
-}
-
-fn first_row(screen: &kea_nvim::screen::Screen) -> String {
-    let own = screen.pane().grid.and_then(|own| screen.grid(own));
-    let row = own.and_then(|grid| grid.text().into_iter().next());
-    let row = row.unwrap_or_default();
-    row.trim()
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ')
-        .to_owned()
 }

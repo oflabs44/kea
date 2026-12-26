@@ -21,7 +21,7 @@ use kea_client::theme::mix;
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
-use kea_nvim::hints::Hint;
+use kea_nvim::hints::{self, Hint};
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::talk::Offer;
@@ -118,6 +118,33 @@ enum Stage {
     Footer,
     /// After [`HINTS`], also what can follow.
     Hints,
+}
+
+impl Half {
+    /// Whether it shows something else now, and when that is next.
+    fn look(&mut self, keys: &str, has_hints: bool, now: f64) -> (bool, Option<f64>) {
+        let before = self.stage;
+        if self.keys != keys {
+            // One more key of the same command goes on with what shows. The hints come when somebody waits after a key.
+            if self.keys.is_empty() || !keys.starts_with(&self.keys) {
+                self.stage = Stage::Nothing;
+            }
+            self.since = now;
+            keys.clone_into(&mut self.keys);
+        }
+        let stays = now - self.since;
+        let next;
+        (self.stage, next) = if keys.is_empty() {
+            (Stage::Nothing, None)
+        } else if has_hints && (stays >= HINTS || self.stage == Stage::Hints) {
+            (Stage::Hints, None)
+        } else if stays >= STAYS || self.stage >= Stage::Footer {
+            (Stage::Footer, (stays < HINTS).then_some(self.since + HINTS))
+        } else {
+            (Stage::Nothing, Some(self.since + STAYS))
+        };
+        (self.stage != before, next)
+    }
 }
 
 /// The picture as it was last taken.
@@ -340,14 +367,7 @@ impl Editor {
         let points = self.points(now);
         let drawn = self.drawn.get_mut();
         let keys = &drawn.foot.keys;
-        let half = &mut self.half;
-        if half.keys != *keys {
-            // One more key of the same command shows at once.
-            if half.keys.is_empty() || !keys.starts_with(&half.keys) {
-                half.since = now;
-            }
-            half.keys.clone_from(keys);
-        }
+        let (changed, next) = self.half.look(keys, !drawn.hints.is_empty(), now);
         let covers = drawn.command.as_ref().is_some_and(command::is_in_panel);
         let is_covered = covers || self.asked.is_some();
         let (closed, closes) = self.said.get_mut().look(is_covered, now);
@@ -358,13 +378,6 @@ impl Editor {
             self.asked = None;
         }
         let ends = ends.filter(|_| !drawn.asks && !is_over);
-        let (stage, next) = match now - half.since {
-            _ if half.keys.is_empty() => (Stage::Nothing, None),
-            stays if stays < STAYS => (Stage::Nothing, Some(half.since + STAYS)),
-            stays if stays < HINTS => (Stage::Footer, Some(half.since + HINTS)),
-            _ => (Stage::Hints, None),
-        };
-        let changed = std::mem::replace(&mut half.stage, stage) != stage;
         (
             changed || landed || closed || is_over,
             next.into_iter()
@@ -1220,7 +1233,7 @@ impl Drawn {
             }),
             keys: match is_seen {
                 true => String::new(),
-                false => foot.keys.trim().to_owned(),
+                false => hints::as_shown(&foot.keys),
             },
         };
         self.hints = screen.hints();
@@ -1637,6 +1650,24 @@ mod tests {
     use crate::keys::{Typed, typed};
     use kea_nvim::Value;
     use rune::{Key, KeyEvent};
+
+    #[test]
+    fn hints_come_only_when_somebody_waits_after_a_key() {
+        let mut half = Half::default();
+        // `ci"` with a rest after the `c`, and each next key sooner than the hints.
+        let typed = [("c", false, 0.0), ("c", false, 1.0), ("ci", true, 1.0)];
+        for (keys, has_hints, now) in [&typed[..], &[("ci", true, 1.2), ("", false, 1.25)]].concat()
+        {
+            half.look(keys, has_hints, now);
+            assert!(half.stage != Stage::Hints, "{keys} at {now}");
+        }
+        assert_eq!(half.look("g", true, 2.0), (false, Some(2.0 + STAYS)));
+        assert_eq!(half.look("g", true, 2.31), (true, None));
+        // The next key of the command changes the list, and does not close it.
+        half.look("gr", true, 2.4);
+        assert!(half.stage == Stage::Hints);
+        assert_eq!(half.look("", false, 2.5), (true, None));
+    }
 
     #[test]
     fn neovim_gets_the_keys_of_every_layout_in_its_notation() {

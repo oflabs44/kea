@@ -3629,40 +3629,92 @@ end, api.nvim_create_namespace('kea_wheel'))
 
 -- ---- The hints of keys ----
 
--- The mappings that can follow another key, for `hints.rs`. It knows those of Kea and of Neovim itself.
-local mappings
--- The window shows them after 300 milliseconds, and one needs time to read. When Neovim gives up on a mapping sooner than
--- this, only its own keys show, because by then only those work.
-local TO_READ = 800
-local function tell_mappings()
-  local all = {}
-  local can_read = not vim.o.timeout or vim.o.timeoutlen >= TO_READ
-  for _, mode in ipairs(can_read and { 'n', 'x', 'o', 'i' } or {}) do
-    -- Those of the buffer win, so they are the last.
-    for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
-      for _, map in ipairs(some) do
-        local keys, desc = vim.fn.keytrans(map.lhsraw), map.desc or ''
-        if #map.lhsraw > 1 and not keys:find('^<Plug>') and not desc:find('s of Kea$') then
-          local says = desc ~= '' and desc or map.callback and 'Lua function' or map.rhs or ''
-          local is_cut
-          says, is_cut = cut(says:gsub('%c', ' '), 48)
-          if says ~= '' then
-            table.insert(all, { mode, keys, is_cut and says .. '…' or says, desc == '' and 'bare' or '' })
+-- A function, because Lua allows only 200 locals in one, and the file itself has almost as many.
+local function hints()
+  -- Neovim's own mappings say only which function they call. By that `desc`, or by the command when there is none.
+  local words = {
+    ['vim.lsp.buf.code_action()'] = 'Fix or change',
+    ['vim.lsp.buf.rename()'] = 'New name',
+    ['vim.lsp.buf.references()'] = 'Where it is used',
+    ['vim.lsp.buf.implementation()'] = 'Where it is implemented',
+    ['vim.lsp.buf.type_definition()'] = 'Where its type is defined',
+    ['vim.lsp.buf.document_symbol()'] = 'Symbols of this file',
+    ['vim.lsp.codelens.run()'] = 'Run what the line offers',
+    ['Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)'] = 'Open the link or file',
+    ['Comment textobject'] = 'Comment',
+    ['Add empty line above cursor'] = 'Empty line above',
+    ['Add empty line below cursor'] = 'Empty line below',
+    ['Show diagnostics under the cursor'] = 'What is wrong here',
+    ['Jump to the previous diagnostic in the current buffer'] = 'Problem before',
+    ['Jump to the next diagnostic in the current buffer'] = 'Next problem',
+    ['Jump to the first diagnostic in the current buffer'] = 'First problem',
+    ['Jump to the last diagnostic in the current buffer'] = 'Last problem',
+    ['Select parent (outer) node'] = 'More of the code around',
+    ['Select child (inner) node'] = 'Less of the code',
+    ['Select previous node'] = 'Piece of code before',
+    ['Select next node'] = 'Next piece of code',
+    ['Select previous sibling node'] = 'Also the piece before',
+    ['Select next sibling node'] = 'Also the next piece',
+    [':cpfile'] = 'File before, in the quickfix list',
+    [':cnfile'] = 'Next file in the quickfix list',
+    [':lpfile'] = 'File before, in the location list',
+    [':lnfile'] = 'Next file in the location list',
+    [':ptprevious'] = 'Previous tag, in the preview',
+    [':ptnext'] = 'Next tag, in the preview',
+    ['<Plug>(MatchitVisualTextObject)'] = 'Block with its ends',
+  }
+  for _, mode in ipairs({ 'Normal', 'Visual', 'Operation' }) do
+    words['<Plug>(Matchit' .. mode .. 'Backward)'] = 'Other end, backward'
+    words['<Plug>(Matchit' .. mode .. 'MultiBackward)'] = 'Begin of the block'
+    words['<Plug>(Matchit' .. mode .. 'MultiForward)'] = 'End of the block'
+  end
+  for list, what in pairs({ [''] = 'argument', b = 'open file', c = 'in the quickfix list', l = 'in the location list', t = 'tag' }) do
+    for does, which in pairs({ previous = 'Previous', next = 'Next', rewind = 'First', last = 'Last' }) do
+      words[':' .. list .. does] = which .. ' ' .. what
+    end
+  end
+
+  -- The mappings that can follow another key, for `hints.rs`. It knows the panes of Kea and the other keys of Neovim.
+  local mappings
+  local function tell_mappings()
+    local all = {}
+    -- The window shows them after 300 milliseconds, and one needs time to read. When Neovim gives up on a mapping sooner
+    -- than this, only its own keys show, because by then only those work.
+    local can_read = not vim.o.timeout or vim.o.timeoutlen >= 800
+    for _, mode in ipairs(can_read and { 'n', 'x', 'o', 'i' } or {}) do
+      -- Those of the buffer win, so they are the last.
+      for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
+        for _, map in ipairs(some) do
+          -- Neovim 0.13 has names for these two, and 0.12 has not.
+          local keys = vim.fn.keytrans(map.lhsraw):gsub('<Bslash>', '\\'):gsub('<Bar>', '|')
+          local desc = vim.trim(map.desc or '')
+          if #map.lhsraw > 1 and not keys:find('^<Plug>') and desc ~= 'Panes of Kea' then
+            local own = words[desc] or words[map.rhs]
+            if keys == 'gra' and own then
+              -- Before the others, so a mapping of the person to `gr` wins.
+              table.insert(all, 1, { mode, 'gr', 'Language server', '' })
+            end
+            local says = own or desc ~= '' and desc or map.callback and 'Lua function' or map.rhs or ''
+            local is_cut
+            says, is_cut = cut(says:gsub('%c', ' '), 48)
+            if says ~= '' then
+              table.insert(all, { mode, keys, is_cut and says .. '…' or says, desc == '' and not own and 'bare' or '' })
+            end
           end
         end
       end
     end
+    if not vim.deep_equal(all, mappings) then
+      mappings = all
+      pcall(vim.rpcnotify, channel, 'kea_keys', all)
+    end
   end
-  if not vim.deep_equal(all, mappings) then
-    mappings = all
-    pcall(vim.rpcnotify, channel, 'kea_keys', all)
+  local rest = assert(vim.uv.new_timer())
+  function M.hint_soon()
+    rest:start(250, 0, vim.schedule_wrap(tell_mappings))
   end
 end
-local hints_rest = assert(vim.uv.new_timer())
-local tell_mappings_soon = vim.schedule_wrap(tell_mappings)
-function M.hint_soon()
-  hints_rest:start(250, 0, tell_mappings_soon)
-end
+hints()
 
 -- The first list says that all of this is there. It comes only after the setup of the person.
 local function begin()
