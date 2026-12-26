@@ -86,19 +86,48 @@ fn child() {
     std::process::exit(if run() == ExitCode::SUCCESS { 0 } else { 1 });
 }
 
+/// No core dump, and of the files of the window only its own three: not every library of the window marks what it
+/// opens to be closed at `exec`.
+#[cfg(target_os = "linux")]
+#[test]
 #[allow(unsafe_code)]
-fn no_core(command: &mut Command) {
+fn a_view_gets_no_file_of_the_window() {
+    // SAFETY: A new number for the standard error, which stays open at `exec`, as some libraries open theirs.
+    let open = unsafe { libc::fcntl(2, libc::F_DUPFD, 200) };
+    let mut pipe = Pipe::open().unwrap();
+    pipe.query(
+        "start",
+        Some("export const render = () => <text />;".to_owned()),
+    )
+    .unwrap();
+    let files = format!("/proc/{}/fd/{open}", pipe.child.id().unwrap());
+    let got = std::fs::exists(files).unwrap();
+    // SAFETY: Only this test has it.
+    unsafe { libc::close(open) };
+    assert!(!got);
+}
+
+#[allow(unsafe_code)]
+fn confine(command: &mut Command) {
     // As in the server: on Linux 1 also stops the program that collects core dumps.
     let bytes = u64::from(cfg!(target_os = "linux"));
     let limit = libc::rlimit {
         rlim_cur: bytes,
         rlim_max: bytes,
     };
-    // SAFETY: Between fork and exec only setrlimit reads the copied limit. It needs no locks on either system.
+    // SAFETY: It only asks.
+    let most = unsafe { libc::getdtablesize() }.min(1 << 16);
+    // SAFETY: Between fork and exec there are only setrlimit and fcntl, which take no lock on either system. The files
+    // are marked and not closed here, because std has one of its own open until `exec`.
     unsafe {
-        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_CORE, &limit) {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
+        command.pre_exec(move || {
+            for file in 3..most {
+                libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            match libc::setrlimit(libc::RLIMIT_CORE, &limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
         });
     }
 }
@@ -154,7 +183,7 @@ impl Pipe {
         } else {
             command.arg("--run-view");
         }
-        no_core(&mut command);
+        confine(&mut command);
         let mut child = {
             let _here = runtime.enter();
             command
