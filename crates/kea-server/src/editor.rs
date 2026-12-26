@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
-use kea_nvim::input::Input;
+use kea_nvim::input::{Input, OfPage};
 use kea_nvim::talk::{Answer, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
@@ -44,6 +44,8 @@ use crate::streams::Stream;
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
 const SERVERS: &str = include_str!("servers.lua");
+/// A Markdown file as a page.
+const PAGE: &str = include_str!("page.lua");
 /// Whether the window is light.
 const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
@@ -252,6 +254,8 @@ pub enum Typed {
     Show(u64),
     /// The mouse rests on this cell, or left the word and its card.
     Hover(Option<(u16, u16)>),
+    /// What the window says of a page, for this function of `page.lua`.
+    Page(OfPage, Vec<Value>),
     /// Do what the card with this number offers.
     Fix {
         card: u64,
@@ -352,7 +356,7 @@ impl Typed {
             | Typed::Restart
             | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
-            Typed::Hover(_) | Typed::Room(_) => false,
+            Typed::Hover(_) | Typed::Page(..) | Typed::Room(_) => false,
         }
     }
 
@@ -366,6 +370,7 @@ impl Typed {
             Typed::Messages
             | Typed::Show(_)
             | Typed::Hover(_)
+            | Typed::Page(..)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
             | Typed::Restart
@@ -760,6 +765,8 @@ impl Editor {
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
         nvim.send("nvim_exec_lua", code).await?;
         let code = vec![SERVERS.into(), Value::Array(vec![])];
+        nvim.send("nvim_exec_lua", code).await?;
+        let code = vec![PAGE.into(), Value::Array(vec![channel.into()])];
         nvim.send("nvim_exec_lua", code).await?;
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
@@ -1158,6 +1165,13 @@ impl Editor {
             ..view
         });
         view.map_or_else(makes_no_sense, Ok)
+    }
+
+    /// Shows a Markdown file as a page, or its source. `None`: the other one of the two.
+    pub async fn turn_page(&self, pane: PaneId, on: Option<bool>) -> Result<bool, Refusal> {
+        let on = on.map_or(Value::Nil, Value::from);
+        let is_on = self.asks_only("turn_page", vec![pane.0.into(), on]).await?;
+        is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
     /// The list of `:messages`.
@@ -1830,6 +1844,12 @@ impl Editor {
                 let args = vec![card.into(), (fix as u64).into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
             }
+            Typed::Page(what, args) => {
+                nvim.tell(
+                    "nvim_exec_lua",
+                    nvim::lua(&format!("page_{}", what.name()), args),
+                );
+            }
             Typed::Choose { nth, text } => {
                 let args = vec![(nth as u64).into(), text.into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
@@ -2017,6 +2037,7 @@ impl Shows {
             Some(Input::Hover(cell)) => Typed::Hover(cell),
             Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
             Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
+            Some(Input::Page(what, args)) => Typed::Page(what, args),
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
             Some(Input::Restart) => Typed::Restart,

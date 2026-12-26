@@ -234,6 +234,12 @@ pub fn all() -> Registry {
          `@/srv/shop/cart.rs#L15-22`. It presses no Enter",
         editor_mention,
     );
+    all.add_work(
+        "editor.page",
+        "Show a Markdown file as a page to read, or its source again. Without `--to`, it goes to the other one of the \
+         two. A key that changes the text goes back to the source",
+        editor_page,
+    );
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
@@ -368,6 +374,7 @@ enum ClaudeLink {
 }
 
 choices! {
+    Reads { Page = "page", Source = "source" }
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     Toward {
         Left = "left", Right = "right", Up = "up", Down = "down", Next = "next", Previous = "previous",
@@ -736,6 +743,18 @@ fields! {
         text: String,
     }
 
+    struct EditorPage {
+        /// The editor pane
+        pane: PaneRef,
+        /// The page to read, or the source. Without it: the other one of the two
+        to: Option<Reads>,
+    }
+
+    struct IsPage {
+        /// Whether the pane shows the page now
+        page: bool,
+    }
+
     struct EditorRead {
         /// The editor pane. Without it and without `file`: the one of `editor show`
         pane: Option<PaneRef>,
@@ -863,6 +882,13 @@ fields! {
         /// What is not known. When this is there, an empty list does not mean that all is well
         says: Option<String>,
     }
+}
+
+/// How an editor shows a Markdown file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    Page,
+    Source,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1421,6 +1447,14 @@ async fn editor_answer(core: Arc<Core>, args: EditorAnswer) -> Result<Answer<Not
     };
     editor.types(pane, answer).await?;
     Ok(Nothing {}.into())
+}
+
+async fn editor_page(core: Arc<Core>, args: EditorPage) -> Result<Answer<IsPage>, Refusal> {
+    let (pane, editor) = the_editor_of(&core, &args.pane).await?;
+    let page = editor
+        .turn_page(pane, args.to.map(|to| to == Reads::Page))
+        .await?;
+    Ok(IsPage { page }.into())
 }
 
 async fn editor_messages(

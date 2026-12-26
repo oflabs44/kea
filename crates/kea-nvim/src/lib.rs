@@ -9,6 +9,7 @@ pub mod hints;
 pub mod input;
 pub mod keys;
 pub mod menu;
+pub mod page;
 pub mod rpc;
 pub mod screen;
 pub mod talk;
