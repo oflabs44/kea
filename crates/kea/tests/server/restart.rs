@@ -126,7 +126,7 @@ fn nothing_restarts_that_has_something_to_lose() {
         eventually("the file is there again", || {
             editors.home.path.join("shop/a.txt").exists()
         });
-        editors.type_text(&pane, ":terminal cat");
+        editors.type_text(&pane, ":execute 'terminal cat'");
         editors.press(&pane, &["enter"]);
         eventually("the terminal runs", || {
             let shown = editors.home.call(&["editor", "show", &pane]);

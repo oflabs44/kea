@@ -453,13 +453,29 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             assert_eq!(seen(), id(&short));
             editors.home.call(&["pane", "end", &bank]);
 
-            // Help is no file.
+            // A page of the help has a pane of its own, and is not what the person works on.
             second.command("help").await;
             second.does(&[]).await;
+            let focus = || {
+                let tab = &editors.home.client().state().projects[0].tabs[0];
+                tab.focus.unwrap().0.to_string()
+            };
+            eventually("the help has the keys", || {
+                ![&short, &terminal].contains(&&focus())
+                    && show(&editors, &focus())["kind"] == "help"
+            });
+            let help = focus();
+            assert!(show(&editors, &help).get("file").is_none());
+            assert_eq!(seen(), id(&short));
+            editors.home.call(&["pane", "end", &help]);
+
+            // A list is no file.
+            second.command("cexpr 'one' | copen").await;
+            second.does(&[]).await;
             eventually("the other one is seen", || seen() == id(&long));
-            let help = show(&editors, &short);
-            assert_eq!(help["kind"], "help", "{help}");
-            assert!(help.get("file").is_none(), "{help}");
+            let list = show(&editors, &short);
+            assert_eq!(list["kind"], "other", "{list}");
+            assert!(list.get("file").is_none(), "{list}");
             second.command("close").await;
             second.does(&[]).await;
             eventually("it is seen again", || seen() == id(&short));

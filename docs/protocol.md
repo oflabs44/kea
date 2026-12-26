@@ -624,7 +624,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 ### What agents see of an editor
 
-**The editor that agents see** is the pane with a file that somebody opened or went to last in the project, also while a terminal has the keys now. Opening a file (`pane.edit`) and going to its pane (`pane.focus`) count, by a person or by a command. So does the [input of a client](#streams-of-editors): a key, a paste, or a click in an editor pane. A window sends an input without a key (`["keys", []]`) when it goes to a pane. A wheel does not count, and neither does what a command types.
+**The editor that agents see** is the pane with a file that somebody opened or went to last in the project, also while a terminal has the keys now. Opening a file (`pane.edit`) and going to its pane (`pane.focus`) count, by a person or by a command. So does the [input of a client](#streams-of-editors): a key, a paste, or a click in an editor pane. A window sends an input without a key (`["keys", []]`) when it goes to a pane. A wheel does not count, and neither does what a command types. A page of the help never counts.
 
 - With two windows, the last one that did something wins.
 - A pane that is hidden, closed, or without a file (help) is not seen, and the one before it is.

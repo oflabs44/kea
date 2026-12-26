@@ -776,7 +776,7 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
             right
                 .press(&["i", "m", "i", "n", "e", "space", "escape"])
                 .await;
-            right.command("close!").await;
+            right.command("execute 'close!'").await;
             let mut window = window(&connection, &pane).await;
             sees(&mut window, "the note", |s| {
                 s.notes().0.iter().any(|note| note.offer.is_some())

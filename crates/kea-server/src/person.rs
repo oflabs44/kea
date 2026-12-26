@@ -27,6 +27,8 @@ pub struct Person {
 pub struct Shown {
     /// `None`: something else than a file.
     pub file: Option<Text>,
+    /// A page of the help. Its pane has the name, but nobody works on it, so an agent does not see it.
+    pub is_help: bool,
     pub cursor: Option<Spot>,
     pub selection: Option<Selection>,
 }
@@ -72,7 +74,9 @@ impl Person {
     /// The files of the editor panes, the last one that somebody went to first.
     pub fn files(&self) -> impl Iterator<Item = &Text> {
         let panes = self.went_to.iter().rev();
-        panes.filter_map(|pane| self.shown.get(pane)?.file.as_ref())
+        let shown = panes.filter_map(|pane| self.shown.get(pane));
+        let own = shown.filter(|shown| !shown.is_help);
+        own.filter_map(|shown| shown.file.as_ref())
     }
 
     /// The editor that agents see, without its folder. `can_see`: the pane is in a tab, and its Neovim runs.
@@ -84,7 +88,8 @@ impl Person {
                 file,
                 cursor,
                 selection,
-            } = self.shown.get(pane)?;
+                ..
+            } = self.shown.get(pane).filter(|shown| !shown.is_help)?;
             Some(Seen {
                 pane: *pane,
                 file: file.clone()?,

@@ -178,10 +178,11 @@ local function tell()
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
     told[pane] = is_unsaved(api.nvim_win_get_buf(win))
     local _, at = doing(win)
-    local cursor = spot(api.nvim_win_get_buf(win), at[2], at[3])
+    local buf = api.nvim_win_get_buf(win)
+    local cursor, is_help = spot(buf, at[2], at[3]), vim.bo[buf].buftype == 'help'
     table.insert(
       panes,
-      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor }
+      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help }
     )
   end
   -- Between two servers nobody listens.
@@ -399,8 +400,8 @@ local function give(what)
   return given
 end
 
--- Shows `file` in a new window for `pane`, or what `number` stands for. Gives the swap file of another Neovim, when there is one: it
--- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
+-- Shows `file` in a new window for `pane`, or what `number` stands for. Gives the swap file of another Neovim, when
+-- there is one: it runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
 function M.open(pane, file, line, own_folder, column, number)
   local there = shown()[pane]
   if there then

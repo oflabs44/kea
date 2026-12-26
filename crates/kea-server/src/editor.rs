@@ -863,6 +863,7 @@ impl Editor {
                 let file = Some(shown.file).filter(|file| *file != Text::Utf8(String::new()));
                 let person = person::Shown {
                     file,
+                    is_help: shown.is_help,
                     cursor: shown.cursor,
                     selection: shown.selection,
                 };
@@ -2066,6 +2067,7 @@ struct Shown {
     unsaved: bool,
     selection: Option<Selection>,
     cursor: Option<Spot>,
+    is_help: bool,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -2087,6 +2089,7 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
             selection: entry.get(6).and_then(selection),
             cursor: entry.get(7).and_then(spot),
+            is_help: entry.get(8).and_then(Value::as_bool) == Some(true),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()
