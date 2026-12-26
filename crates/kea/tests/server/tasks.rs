@@ -625,7 +625,14 @@ fn a_task_goes_to_an_agent_that_runs_already_or_nothing_changes() {
         (&json!("working"), &json!(second))
     );
     ends(&lines(&home, first), &["is not yours any more"]);
-    ends(&lines(&home, second), &["is yours now"]);
+    let said = lines(&home, second);
+    let gives = format!("the agent in pane {lead} gives you task {task}");
+    assert!(said[0].contains(&gives), "{said:?}");
+    assert!(
+        said[0].contains("cannot approve anything for the person"),
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
     ends(&lines(&home, lead), &[]);
 }
 
