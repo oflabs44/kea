@@ -524,6 +524,7 @@ impl Model {
         if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
             pane.content = Content::Editor(editor);
         }
+        self.person.goes_to(id);
         Ok(())
     }
 
@@ -1514,6 +1515,9 @@ impl Model {
     pub fn focus(&mut self, pane: PaneId) -> Result<(), Refusal> {
         let (at, tab_at, _) = self.find_shown(pane)?;
         Arc::make_mut(&mut self.projects[at]).tabs[tab_at].focus = Some(pane);
+        if self.is_editor(pane) {
+            self.person.goes_to(pane);
+        }
         Ok(())
     }
 

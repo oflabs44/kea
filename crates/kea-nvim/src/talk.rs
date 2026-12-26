@@ -546,6 +546,13 @@ impl Talk {
         Notes(progress.chain(own.map(|kept| kept.note.clone())).collect())
     }
 
+    /// The errors among the notes, the oldest first.
+    pub(crate) fn errors(&self) -> impl Iterator<Item = &str> {
+        let notes = self.notes.iter().map(|kept| &kept.note);
+        let errors = notes.filter(|note| note.level == Level::Error);
+        errors.map(|note| &note.text[..])
+    }
+
     /// The number of the first note that a client gets that comes new now.
     pub(crate) fn first_new(&self) -> u64 {
         let new = self.notes.iter().find(|kept| kept.since.elapsed() < OLD);

@@ -97,6 +97,8 @@ pub enum Reason {
     NoEditor = 119,
     /// The Neovim of the pane restarts, and shows the pane again after that. Ask for it again.
     Restarting = 120,
+    /// The editor restarted, and its setup has an error.
+    Setup = 121,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -105,7 +107,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 39] = [
+    const ALL: [Reason; 40] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -145,6 +147,7 @@ impl Reason {
         Reason::Unsaved,
         Reason::NoEditor,
         Reason::Restarting,
+        Reason::Setup,
     ];
 
     fn from_code(code: i64) -> Reason {

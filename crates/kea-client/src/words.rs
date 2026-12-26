@@ -194,6 +194,14 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
     {
         set(&mut args, field, own, caller)?;
     }
+    // `kea editor show` in a pane is about an editor in the project of that pane.
+    if !args.contains_key("pane")
+        && !args.contains_key("from")
+        && let Some(own) = &caller.pane
+        && let Some(field) = command.args.iter().find(|field| field.name == "from")
+    {
+        set(&mut args, field, own, caller)?;
+    }
     for word in positions {
         let text = word.to_str().unwrap_or_default();
         let choice = command.args.iter().find(|field| {

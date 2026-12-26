@@ -365,7 +365,7 @@ impl Core {
             return refuse(Reason::NoRoom, "the server has no new revisions left");
         }
         let revision = current.revision + 1;
-        if !same_projects {
+        if !same_projects || !model.person.is_saved_as(&current.model.person) {
             let mut bytes = file::encode(revision, &model);
             if bytes.len() > MAX_STATE {
                 // They are only hints, and hiding a pane must not be refused for one.
@@ -506,7 +506,7 @@ impl Core {
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.
     pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
         if !self.look(|model| model.person.is_in(pane)) {
-            self.learn(|model| model.person.types_in(pane));
+            self.learn(|model| model.person.goes_to(pane));
         }
     }
 
