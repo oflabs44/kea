@@ -768,16 +768,18 @@ fn read<'a>(
             return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
         }
     };
-    match arguments(command, words, &caller(is_far)) {
-        Ok(Parsed::Args(mut args)) => {
-            // The system limits the length of an argument, on Linux to 128 KiB.
-            if command.name == "pane.send"
-                && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
-            {
-                *text = json!(piped().map_err(Failure::Usage)?);
-            }
-            Ok(Asked::Call(command, args))
+    let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
+        // The system limits the length of an argument, on Linux to 128 KiB.
+        if command.name == "pane.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+        {
+            *text = json!(piped()?);
         }
+        Ok(parsed)
+    });
+    match parsed {
+        Ok(Parsed::Args(args)) => Ok(Asked::Call(command, args)),
         Ok(Parsed::Help) if json => Ok(Asked::Help(format!("{}\n", json!(command)))),
         Ok(Parsed::Help) => Ok(Asked::Help(command_help(command))),
         Err(why) => {

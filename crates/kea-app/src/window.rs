@@ -413,13 +413,9 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.take_keys(read);
         is_new = true;
     }
-    if s.machines[HERE.0]
-        .link
-        .commands
-        .has_changed()
-        .unwrap_or(false)
-    {
-        s.machines[HERE.0].link.commands.mark_unchanged();
+    let commands = &mut s.machines[HERE.0].link.commands;
+    if commands.has_changed().unwrap_or(false) {
+        commands.mark_unchanged();
         s.check_keys();
         is_new = true;
     }

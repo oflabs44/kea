@@ -388,9 +388,10 @@ fn shortcut(key: &Placed<String>) -> Result<Combo, Wrong> {
 fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
     let line = calls.line;
     let call = Call::read(&calls.is).or_else(|why| wrong(line, why))?;
-    let says = match &call {
-        Call::Act(action) => command::says(*action).to_owned(),
-        _ => call::written(calls),
+    let says = match (&call, &calls.is) {
+        (Call::Act(action), _) => command::says(*action).to_owned(),
+        (_, Calls::Command(written)) => written.clone(),
+        (_, Calls::Program(program, _)) => program.join(" "),
     };
     Ok(Bound { call, says, line })
 }

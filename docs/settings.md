@@ -148,7 +148,7 @@ Only this file counts. No file of a project can give a key something to do.
 
 - **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
 - **An action that you leave out keeps its key from this table.** One that you give a key has only yours.
-- **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins.
+- **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins. Held down, it counts once.
 - A question with a text field, and the command line of the editor, are Neovim's: their keys are mappings in your `init.lua`.
 
 ## An older keys file
