@@ -184,3 +184,12 @@ action = "pick.files"
 ```
 
 An older Kea refuses a file with something that it does not know, so first update each window that reads the file.
+
+## What another machine may do
+
+```toml
+[allow]
+"0123456789abcdef0123456789abcdef" = "read"
+```
+
+The key is the ID of the other Kea. `message` is what each one has without a line: names, status, and messages. `read` adds the screens of panes, `control` all else. It counts for [agents in panes there](agents.md#agents-on-two-machines), at their next request.

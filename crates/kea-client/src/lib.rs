@@ -40,8 +40,8 @@ pub use kea_protocol::state::{
     Doubt, Editor, EditorView, FooterWord, HiddenPane, Holds, Label, Layout, Level, Life, Need,
     Notification, NotificationState, Pane, PaneId, PaneStatus, Part, Places, PluginView, Position,
     Project, ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection,
-    Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, Truth,
-    View, WaitsFor, Watch, Worker, WorkerState, with_worker,
+    Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There,
+    Truth, View, WaitsFor, Watch, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -55,7 +55,7 @@ pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
-pub use settings::{Settings, Variables};
+pub use settings::{Settings, Variables, allows, name_of};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared};
 
@@ -242,6 +242,12 @@ impl Connection {
     pub async fn commands(&self) -> Result<Vec<Command>, Error> {
         let commands: Commands = self.ask(Ask::ListCommands {}).await?;
         Ok(commands.commands)
+    }
+
+    /// Says that this program runs in a pane of another machine than the server. Before all else.
+    pub async fn calls_from(&self, there: There) -> Result<(), Error> {
+        let _: Done = self.ask(Ask::Caller(there)).await?;
+        Ok(())
     }
 
     /// The command is done also when this is dropped, unless the connection ends first.

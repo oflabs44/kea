@@ -16,7 +16,7 @@ use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
     FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
-    Question, QuestionId, Seen, TabId, Task, Worker,
+    Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -43,6 +43,30 @@ pub const TELL_AFTER: u64 = 16 << 10;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(1);
 /// After so many of these times without a single byte, the other side is gone.
 pub const ALIVE_MISSED: u32 = 5;
+
+/// What a pane of another machine may do here. Each level has all of those before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Names, status, and messages.
+    #[default]
+    Message,
+    /// Also the screen of a pane.
+    Read,
+    /// Everything: typing, starting, and ending.
+    Control,
+}
+
+impl Level {
+    /// As the settings have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Message => "message",
+            Level::Read => "read",
+            Level::Control => "control",
+        }
+    }
+}
 
 /// The number of a stream, chosen by the client. It counts for one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -205,6 +229,10 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Ask {
+    /// The client says that it runs in a pane of another machine. From then on it may do what the settings of this
+    /// machine allow that one. Once for a connection. Answer: [`crate::worker::Done`].
+    #[serde(rename = "connection.caller")]
+    Caller(There),
     /// Answer: [`Commands`].
     #[serde(rename = "commands.list")]
     ListCommands {},

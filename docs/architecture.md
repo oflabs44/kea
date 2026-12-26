@@ -154,7 +154,7 @@ profile = "dev"
 - **`kea`** is only for a place where Kea does not look. It looks on the PATH, which is short for a command over SSH, and then in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before it is asked anything, so nobody types into the wrong machine. A command that needs a server can still start one there, when none ran. `kea machine forget <name>` is for a machine that really has a new Kea.
 
-**What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 come later. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
+**What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 are a guard against mistakes on top, for agents. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
 
 **No shared SSH connection** (`ControlMaster`): after a sleep, a dead one would hold up every new one. The price is that each command signs in again.
 
@@ -261,7 +261,7 @@ profile = "dev"
 
 **A program gets the environment of your login shell,** whoever starts it, and not the one of the caller: an agent's keys and settings must not spread to what it starts. `--env NAME` passes one variable of the caller, and `--env NAME=VALUE` sets one. The price: a virtual environment or direnv of the calling shell does not reach the new pane.
 
-Until access levels come, every program of the same user can use every command.
+Every program of the same user on this machine can use every command. The levels of section 9 count for a pane of another machine.
 
 **The server starts by itself** when a command needs it. It outlives the command and its terminal: it starts in the same way as a worker (section 3). `kea events`, `kea server show`, and `kea server stop` start none. Over a connection from another machine, only a command that somebody gave may start one, and never a reconnect.
 
@@ -409,7 +409,8 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 - A server can be a client of another server, with the same protocol. `kea agents --on pc` works from an agent on the Mac.
 - Each server is the only owner of its projects. Nothing is merged or copied.
-- **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.**
+- **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.** A message from another machine says the pane and machine, and the command that answers it. A machine that is away gets nothing, and the sender hears that.
+- Not built yet: tasks over two machines, granting in the app, and a lasting connection between servers.
 
 | Level | Allows |
 | --- | --- |
@@ -417,9 +418,9 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 | **Read** | The screen of a pane |
 | **Control** | Typing, starting, and ending |
 
-These levels are for agents and other servers, not for the person in the app. A normal SSH key gives a full shell, which would make the levels meaningless. So a server uses its own key, limited on the other side to `kea connect` with its name.
+These levels are for agents in panes of another machine, not for the person. The called server enforces them, and its settings say the level of each machine (`[allow]`, by the ID of its Kea). A command with `--on` in a pane says which machine and pane it is, as the server of that pane found it. There is no SSH key of its own for this ([decision 16](decisions/16-no-key-of-its-own-between-machines.md)): the two use the person's SSH.
 
-One machine is for work and one is personal. The default level must never copy files, screen content, or clipboard between them. As in section 6, this is a guard against mistakes, not a wall: an agent runs under your account and could use your own SSH key.
+One machine is for work and one is personal. The default level must never copy files, screen content, or clipboard between them. As in section 6, this is a guard against mistakes, not a wall: an agent runs under your account and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane.
 
 ## 10. Status and resume
 

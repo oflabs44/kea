@@ -319,3 +319,13 @@ pub fn give_memory_back() {
         libc::malloc_trim(0);
     }
 }
+
+/// The name of this machine, without what comes after its first dot.
+pub fn host_name() -> String {
+    let mut name = [0u8; 256];
+    // SAFETY: it writes at most the given bytes into the buffer.
+    let done = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+    let end = name.iter().position(|b| *b == 0).filter(|_| done == 0);
+    let name = String::from_utf8_lossy(&name[..end.unwrap_or(0)]);
+    name.split('.').next().unwrap_or_default().to_owned()
+}

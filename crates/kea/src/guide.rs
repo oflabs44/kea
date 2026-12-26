@@ -458,8 +458,8 @@ check, or ask again with '--timeout 60s'.
 {names}{sees}{knows}{writes}{THEMES}Rules:
 - Do not close, end, or type into a pane that you did not open, and do not answer
   what an editor asks: that is for the person. Do it only when you are asked to.
-- Every pane is on this machine. Only '--on <machine>' reaches another one, so use
-  it only when you are asked to. A pane number is then one of that machine.
+- Panes are on this machine. '--on <machine>' is another one: use it only if
+  asked. Its panes have its own numbers, by default you may only send there.
 {setup}
 All commands. '{KEA} <command> --help' explains one, and '--json' after a command
 gives its result as JSON:

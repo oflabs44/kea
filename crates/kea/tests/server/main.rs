@@ -21,6 +21,7 @@ mod guard;
 mod hints;
 mod knows;
 mod looks;
+mod machines;
 mod menu;
 mod messages;
 mod names;

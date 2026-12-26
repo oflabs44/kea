@@ -497,6 +497,17 @@ The server closes the connection when the first frame is no good hello, when non
 - **The client compares `machine` with the one that it remembers**, before it sends anything after its hello. Another one gets nothing.
 - **A request whose answer did not come can have been done.** On this machine, a socket that closed with something unread in it says that nothing was done. `ssh` can have read it and passed it on, so there it says nothing.
 
+#### Who calls
+
+A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane` and `name`, both optional. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` is set, such as in `tmux`, it says so without a pane. A client that says nothing is a person, and may do all.
+
+- **From then on, this connection has the level** that the settings of the called machine give that ID: `message`, `read`, or `control`. What needs more is refused with `not_allowed`, and the text has the line that allows it. Input, a paste, and a new size need `control`. The table is in `kea-server/src/levels.rs`: what it does not name needs `control`.
+- **It is a new method**, because a server that skips it would let the pane do everything. An older server refuses it, and then the command asks nothing more.
+- **`project.list` and `project.show` leave out the comments** for it, which quote lines of files.
+- **It is taken once**, and not from a program in a pane of the server itself.
+- **It never starts a server** there.
+- The server does not check that it is true. SSH already let the client do everything, so this is a guard against mistakes.
+
 #### Is the other side still there?
 
 Neither SSH nor TCP notices soon that the network is gone. So a client from another machine sends the notification `connection.alive` when it had nothing else to send for 1 second. From the first one on, the server does the same.
@@ -524,6 +535,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 
 | `method` | `params` | `result` |
 | --- | --- | --- |
+| `connection.caller` | `machine`, `host`, `pane` and `name`, the last two optional | `{}`. See [who calls](#who-calls) |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
@@ -1149,12 +1161,13 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 ### Messages between agents
 
 - **`message.send`** gives `text` (16 KiB at most) to the agent in `pane`. It waits 3 seconds at most for the agent to take it, and gives the number of the `message` and its `state`: `waiting`, `taken`, or `not_delivered`, when the program of the pane ended. When the server stops meanwhile, it is `waiting`, and the next server has it. With `answer`, it answers a message that came from that pane to the own one.
+- **From another machine**, the message has `there` (the caller above) in the place of `from`. Its line for the answer is `send --on <name> <pane> --answer <id>`: the name of a machine of the settings that was met as that Kea, else its host name. With `answer`, the far server takes the number as it is, because it is one of the other machine: the answering client first asks its own server (`pane.own` with `answer`) who sent that message, and sends nothing when the target is another Kea or pane. The same `text` and `answer` from the same far pane to the same pane within 10 minutes is the first message, with a notice, unless that one was not delivered.
 - **`message.list`** gives those that wait, and the last 100 others, each with the start of its text. With `message`, only that one, whole.
 - **`message.next`** is for the link in an agent, and only at its prompt. It waits a minute at most, or `timeout`, and gives the oldest `message` that waits and the `text` to put in. Lines of Kea about tasks that follow each other come together, with the number of the last one. It changes nothing. **`message.taken`** says that it is in the conversation, with those that came with it. When the link ends between the two, the message comes again with the same number. Both are only for the link: the process that asked first, for as long as it lives. Any other program in the pane, such as a tool of the agent, is refused with `no_link`.
-- **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, also over `--on` and in `tmux`, the message is from "an unknown program".
+- **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, such as for a person over `--on` and in `tmux`, the message is from "an unknown program".
 - **The first line of `text` is the server's.** Each line of the sender begins with `> `, and characters that end a line or hide are replaced.
 - **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
-- 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
+- 32 can wait for one pane, and 60 can go from one pane to another within an hour, also from a pane of another machine. So two agents that only answer each other stop.
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
 - They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken-` with the time in seconds, says so in its log, and starts without the messages and the tasks.
 
@@ -1253,6 +1266,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 125 | `plugin` | There is no such plugin, or it does not run, or its command failed. The text says which, with the file and line |
 | 126 | `not_your_task` | Another pane gave the task, and another one does it |
 | 127 | `task_state` | The task is in a state that has no such way |
+| 128 | `not_allowed` | The settings of this machine do not allow that to the machine of the caller |
 
 ### Choices that can grow
 

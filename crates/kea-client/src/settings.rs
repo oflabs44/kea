@@ -17,6 +17,10 @@ use crate::look::{
     self, Bar, Claude, CurrentLine, Cursor, Font, Pi, ReduceMotion, Scroll, Setting, Terminal,
     UiFont,
 };
+use kea_protocol::client::Level;
+use kea_protocol::hello::MachineId;
+use kea_protocol::state::There;
+
 use crate::machine::{From, Machine};
 use crate::theme::SHIPPED;
 
@@ -43,6 +47,9 @@ pub struct Settings {
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
     env: Table,
+    /// What a pane of another machine may do here, by the ID of its Kea.
+    #[serde(skip_serializing)]
+    allow: BTreeMap<String, Level>,
 }
 
 impl Default for Settings {
@@ -63,6 +70,7 @@ impl Default for Settings {
             pi: Pi::default(),
             machines: BTreeMap::new(),
             env: Table::new(),
+            allow: BTreeMap::new(),
         }
     }
 }
@@ -95,11 +103,13 @@ impl Settings {
             *place = value;
         }
         let new = serde_json::from_value(all).map_err(failed)?;
-        // These two are not in the JSON.
+        // These are not in the JSON.
         let (machines, env) = (mem::take(&mut self.machines), mem::take(&mut self.env));
+        let allow = mem::take(&mut self.allow);
         *self = Settings {
             machines,
             env,
+            allow,
             ..new
         };
         Ok(())
@@ -225,6 +235,26 @@ fn of_file<T>(
     read(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
+/// What a pane of this other machine may do here, from `[allow]`. The file is read each time.
+pub fn allows(profile: &Profile, machine: &MachineId) -> Result<Level, String> {
+    let id = String::from(machine.clone());
+    of_file(profile, |text| {
+        Ok(parse(text)?.allow.get(&id).copied().unwrap_or_default())
+    })
+}
+
+/// What `--on` takes to reach the machine that says it is this one: a machine of the settings that was met as this
+/// Kea, or else its host name.
+pub fn name_of(profile: &Profile, there: &There) -> String {
+    let mut all = machines(profile).unwrap_or_default().into_iter();
+    let met = all.find(|machine| {
+        machine
+            .identity()
+            .is_ok_and(|id| id.as_ref() == Some(&there.machine))
+    });
+    met.map_or_else(|| there.host.clone(), |machine| machine.name)
+}
+
 /// What the person wants in the environment of every pane, from `[env]`.
 pub struct Variables {
     profile: Profile,
@@ -325,6 +355,7 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
         kea: None,
         profile: profile.clone(),
         from: From::Name,
+        caller: None,
     }))
 }
 
@@ -369,6 +400,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             kea,
             profile: theirs,
             from: From::Settings,
+            caller: None,
         })
     };
     settings.machines.into_iter().map(machine).collect()

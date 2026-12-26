@@ -72,6 +72,19 @@ impl Near<'_> {
         near
     }
 
+    /// The way from the far machine back to this one: an `ssh` for a pane there. Gives the folder of it.
+    pub fn back(&self) -> PathBuf {
+        let back = self.path.join("back");
+        for folder in ["bin", "hosts"] {
+            fs::create_dir_all(back.join(folder)).unwrap();
+        }
+        fs::copy(self.path.join("bin/ssh"), back.join("bin/ssh")).unwrap();
+        let places = self.path.join(".local/bin");
+        fs::create_dir_all(&places).unwrap();
+        symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();
+        back.join("bin")
+    }
+
     pub fn settings(&self, text: &str) {
         let folder = self.path.join("config/kea-near");
         fs::create_dir_all(&folder).unwrap();
@@ -151,7 +164,7 @@ impl Near<'_> {
         self.signal_ssh("-KILL");
     }
 
-    fn signal_ssh(&self, name: &str) {
+    pub fn signal_ssh(&self, name: &str) {
         let ssh = fs::read_to_string(self.path.join("ssh")).unwrap();
         signal(ssh.trim(), name);
     }
@@ -166,9 +179,22 @@ impl Near<'_> {
         server
     }
 
+    /// A pane of this machine is no person for the far one. This gives it all there. After [`Near::serve`].
+    fn trusted(&self) {
+        let id = fs::read_to_string(self.path.join("state/kea-near/machine")).unwrap();
+        let folder = self
+            .far
+            .path
+            .join(format!(".config/kea-{}", self.far.profile()));
+        fs::create_dir_all(&folder).unwrap();
+        let settings = format!("[allow]\n\"{}\" = \"control\"\n", id.trim());
+        fs::write(folder.join("settings.toml"), settings).unwrap();
+    }
+
     /// `kea attach` for a far pane in a new terminal here, as the person sees it. It has a view of its own
     /// size, and `attach` in the folder has its process.
     async fn person(&self, server: &Server, pane: impl std::fmt::Display) -> View {
+        self.trusted();
         let near = self.path.display();
         let script = format!(
             r#"export PATH="{near}/bin:$PATH" XDG_CONFIG_HOME="{near}/config"
@@ -248,6 +274,9 @@ fn every_kind_of_command_works_on_another_machine() {
 fn a_pane_and_a_path_belong_to_the_other_machine() {
     let (far, _server) = home();
     let near = Near::new(&far, &["pc"]);
+    // It has `KEA_PANE`, so the server here is asked which pane that is.
+    let _here = near.serve();
+    near.trusted();
     let run = |args: &[&str]| {
         let mut kea = near.command(env!("CARGO_BIN_EXE_kea"));
         // A pane of this machine.

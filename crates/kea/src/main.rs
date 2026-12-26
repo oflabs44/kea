@@ -65,7 +65,9 @@ Options:
   --on <machine>    Do it on another machine of your settings, over SSH. The
                     number of a pane is then one of that machine, also inside a
                     pane of Kea, and must be given. A path must be a whole one
-                    of that machine. See 'kea machine --help'
+                    of that machine. From a pane, you may only see names and
+                    send messages there, unless the settings of that machine
+                    allow more. See 'kea machine --help'
   --profile <name>  Which Kea: each has its own server and state. Without it:
                     KEA_PROFILE, or else 'dev'
   --json            Print the result, or the error, as JSON
@@ -299,6 +301,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     }
 }
 
+/// What the server reads of other machines in the settings.
+fn others(profile: &Profile) -> kea_server::Others {
+    let (allows, names) = (profile.clone(), profile.clone());
+    kea_server::Others {
+        allows: Box::new(move |machine| kea_client::allows(&allows, machine)),
+        name: Box::new(move |there| kea_client::name_of(&names, there)),
+    }
+}
+
 /// The server of a profile, run by this same program.
 fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String> {
     let variables = Variables::new(profile.clone());
@@ -310,6 +321,7 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
             .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
         begun,
         more: Box::new(move |login| variables.add_to(login)),
+        others: others(profile),
         settings: profile.settings()?,
         claude: Settings::of(profile).map(|settings| settings.claude.link),
     })

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use kea_protocol::client::Role;
 use kea_protocol::hello::{Hello, MachineId};
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::There;
 use tokio::net::UnixStream;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -91,6 +93,8 @@ pub struct Machine {
     /// The file that remembers which Kea it was.
     pub(crate) known: PathBuf,
     pub(crate) from: From,
+    /// The pane that this program runs in, which each new connection says. `None`: a person.
+    pub(crate) caller: Option<Box<There>>,
 }
 
 /// Where a machine is from.
@@ -115,6 +119,16 @@ impl Machine {
             Some(machine) => Ok(Some(machine)),
             None => settings::by_ssh_name(profile, name),
         }
+    }
+
+    /// The pane that this program says it runs in.
+    pub fn caller(&self) -> Option<&There> {
+        self.caller.as_deref()
+    }
+
+    /// Each connection from now on says that this program runs in that pane.
+    pub fn calls_from(&mut self, there: There) {
+        self.caller = Some(Box::new(there));
     }
 
     pub fn name(&self) -> &str {
@@ -164,7 +178,30 @@ impl Machine {
             Some(_) => Contact::Known,
             None => self.remember(&met.machine)?,
         };
-        Ok((met.begin(), contact))
+        Ok((self.introduce(met).await?, contact))
+    }
+
+    /// The first request of a pane. An older server does not know it, and could not hold the pane to what it may
+    /// do, so nothing else is asked there.
+    async fn introduce(&self, met: Met) -> Result<Connection, Error> {
+        let connection = met.begin();
+        let Some(there) = self.caller.as_deref().cloned() else {
+            return Ok(connection);
+        };
+        match connection.calls_from(there).await {
+            Ok(()) => Ok(connection),
+            Err(Error::Refused(refused)) if refused.reason == Reason::UnknownMessage => {
+                Err(Error::Unreachable(format!(
+                    "the Kea on {} is too old to know which pane calls. Update it there",
+                    self.name
+                )))
+            }
+            Err(Error::Ended(why)) => Err(Error::Unreachable(format!(
+                "lost {} before anything was asked there: {why}",
+                self.name
+            ))),
+            Err(error) => Err(error),
+        }
     }
 
     /// Connects as [`Machine::connect`] does, for as long as it takes, and tells each state. For a program
@@ -186,9 +223,10 @@ impl Machine {
             status = match status {
                 Status::Trying(tried) => {
                     let connection = match only {
-                        Some(_) => {
-                            (self.meet(role.clone(), Start::Never, only).await).map(Met::begin)
-                        }
+                        Some(_) => match self.meet(role.clone(), Start::Never, only).await {
+                            Ok(met) => self.introduce(met).await,
+                            Err(error) => Err(error),
+                        },
                         None => (self.connect(role.clone(), Start::Never).await)
                             .map(|(connection, _)| connection),
                     };

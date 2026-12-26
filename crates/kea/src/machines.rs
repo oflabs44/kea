@@ -28,6 +28,13 @@ $XDG_CONFIG_HOME:
               ~/.cargo/bin, /opt/homebrew/bin, or /usr/local/bin
   profile     The profile there. Without it: the same as here
 
+A program in a pane that uses '--on' may, on the other machine, see names and
+status and send messages. The person allows more in the settings there, by the
+ID that the refusal names: 'read' adds the screens of panes, 'control' all else.
+
+  [allow]
+  \"0123456789abcdef0123456789abcdef\" = \"read\"
+
 A name that is not in the settings goes to 'ssh' as it is, so '--on' takes any
 name that works with 'ssh'. 'forget' takes such a name too, and 'list' shows
 only the machines of the settings.

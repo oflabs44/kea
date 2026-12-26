@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
-    FromClient, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId,
-    Tell, encode_answer,
+    FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId,
+    StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, ProjectId, TabId};
+use kea_protocol::state::{PaneId, Position, ProjectId, TabId, There};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -37,7 +37,7 @@ use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
 use crate::plugin::view;
 use crate::streams::{Next, Source, Stream};
-use crate::{commands, comments, sys};
+use crate::{commands, comments, levels, sys};
 
 /// How long a client has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -78,7 +78,7 @@ struct Connection {
     core: Arc<Core>,
     /// Of this server only.
     id: u64,
-    caller: Option<Caller>,
+    caller: Caller,
     reader: OwnedReadHalf,
     /// What came and is not read yet.
     buffer: Vec<u8>,
@@ -227,12 +227,11 @@ struct Slow {
 /// next frame starts.
 pub async fn serve(core: Arc<Core>, stream: UnixStream) {
     let (tell, done) = mpsc::channel(SLOW);
-    let caller = (stream.peer_cred().ok())
-        .and_then(|peer| peer.pid()?.try_into().ok())
-        .map(|process| Caller {
-            process,
-            came: sys::starts_now(),
-        });
+    let process = (stream.peer_cred().ok()).and_then(|peer| peer.pid()?.try_into().ok());
+    let caller = process.map_or(Caller::Unknown, |process| Caller::Process {
+        process,
+        came: sys::starts_now(),
+    });
     let (reader, writer) = stream.into_split();
     let mut connection = Connection {
         slow: Slow {
@@ -467,7 +466,14 @@ impl Connection {
             Err(refused) => self.write(refused.encode()),
             Ok(FromClient::Hello(_)) => Err(io::ErrorKind::InvalidData.into()),
             Ok(FromClient::Tell(tell)) => {
-                self.listen(tell);
+                let changes = matches!(
+                    tell,
+                    Tell::Resize { .. } | Tell::ResizeEditor { .. } | Tell::Pasted { .. }
+                );
+                // A tell gets no answer, so what is not allowed only does nothing.
+                if !changes || self.allowed(Level::Control).is_ok() {
+                    self.listen(tell);
+                }
                 Ok(())
             }
             Ok(FromClient::Input(piece)) => {
@@ -549,6 +555,9 @@ impl Connection {
         let Some(stream) = found.cloned() else {
             return;
         };
+        if let Err(refusal) = self.allowed(Level::Control) {
+            return stream.passed(bytes.len(), Some(refusal.reason));
+        }
         if !stream.types(bytes.len()) {
             return;
         }
@@ -603,6 +612,8 @@ impl Connection {
             size,
             from,
         } = attach;
+        // A size changes the one of the program.
+        let size = size.filter(|_| self.allowed(Level::Control).is_ok());
         let (terminal, ended) = commands::to_show(&self.core, &pane, from.as_deref())?;
         let wake = self.streams.wake.clone();
         let source = Source::Terminal(terminal.clone());
@@ -624,6 +635,7 @@ impl Connection {
             Source::Editor(shows) => shows.pane() != pane,
             Source::Terminal(_) => false,
         });
+        let room = room.filter(|_| self.allowed(Level::Control).is_ok());
         let source = Source::Editor(editor.shows(&nvim, pane));
         let wake = self.streams.wake.clone();
         let stream = Arc::new(Stream::new(stream, source, None, wake));
@@ -751,13 +763,67 @@ impl Connection {
         }
     }
 
+    /// Whether this client may do what needs this level. One of this machine may do everything.
+    fn allowed(&self, needed: Level) -> Result<(), Refusal> {
+        let Caller::Machine(there) = &self.caller else {
+            return Ok(());
+        };
+        let allows = (self.core.others.allows)(&there.machine);
+        let (has, wrong) = match allows {
+            Ok(has) => (has, String::new()),
+            Err(why) => (
+                Level::Message,
+                format!(". The settings cannot be read: {why}"),
+            ),
+        };
+        if has >= needed {
+            return Ok(());
+        }
+        let (id, host) = (String::from(there.machine.clone()), &there.host);
+        let why = format!(
+            "this needs the level '{}' here, and a pane of {host} has '{}'. Only the person allows more, with this \
+             line in {}, under [allow]: \"{id}\" = \"{}\"{wrong}",
+            needed.name(),
+            has.name(),
+            self.core.settings.display(),
+            needed.name(),
+        );
+        Err(Refusal::new(Reason::NotAllowed, why))
+    }
+
+    fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
+        let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
+        let host = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        if !(1..=64).contains(&there.host.len())
+            || !there.host.bytes().all(host)
+            || there.host.starts_with('-')
+        {
+            return refuse("`host` is no name of a machine");
+        }
+        // A program of a pane here is what the system says it is.
+        let chain = CALLER.sync_scope(self.caller.clone(), Caller::chain);
+        let local = |model: &Model| chain.iter().any(|id| model.pane_of_process(*id).is_some());
+        if matches!(self.caller, Caller::Machine(_)) || self.core.look(local) {
+            return refuse("this connection has its caller already");
+        }
+        self.caller = Caller::Machine(there);
+        Ok(Done {})
+    }
+
     async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {
         if !matches!(self.agreement, Agreement::Agreed { .. }) {
             let why = "the versions of the client and the server do not fit";
             return self.refuse(Some(id), Reason::Version, why);
         }
         let core = self.core.clone();
+        if let Err(refusal) = self.allowed(levels::of_ask(&ask)) {
+            return self.done(id, Err::<Done, _>(refusal));
+        }
         match ask {
+            Ask::Caller(there) => {
+                let said = self.says_caller(there);
+                self.done(id, said)
+            }
             Ask::ListCommands {} => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
@@ -787,13 +853,13 @@ impl Connection {
                     return self.refuse(Some(id), Reason::NoRoom, why);
                 }
                 let called = async move { (id, core.call(&command, args).await) };
-                self.waits.spawn(CALLER.scope(self.caller, called));
+                self.waits.spawn(CALLER.scope(self.caller.clone(), called));
                 Ok(())
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
-                tokio::spawn(CALLER.scope(self.caller, async move {
+                tokio::spawn(CALLER.scope(self.caller.clone(), async move {
                     let called = core.call(&command, args).await;
                     // The client can be gone.
                     let _ = tell.send(Finished::Command(id, called)).await;
@@ -801,7 +867,8 @@ impl Connection {
                 Ok(())
             }
             Ask::CallCommand { command, args } => {
-                let called = core.call(&command, args).await;
+                let called = core.call(&command, args);
+                let called = CALLER.scope(self.caller.clone(), called).await;
                 self.done(id, called)
             }
             Ask::GetState {} => self.done(id, Ok(core.state())),

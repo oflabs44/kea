@@ -1626,6 +1626,9 @@ async fn editor_colours(core: Arc<Core>, args: EditorColours) -> Result<Answer<N
     let (pane, editor) = the_editor_of(&core, &args.pane).await?;
     let gets = args.get == Some(true);
     let is_agent = || {
+        if Caller::there().is_some() {
+            return true;
+        }
         let mut chain = Caller::chain().into_iter();
         core.look(|model| chain.any(|process| model.pane_of_process(process).is_some()))
     };
@@ -2409,15 +2412,23 @@ fn path_of(folder: &Text) -> PathBuf {
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
     let projects = (draft.model.projects.iter())
-        .map(|p| (**p).clone())
+        .map(|p| shown((**p).clone()))
         .collect();
     Ok(Projects { projects })
 }
 
 fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Refusal> {
     let at = draft.model.position(&args.project)?;
-    let project = (*draft.model.projects[at]).clone();
+    let project = shown((*draft.model.projects[at]).clone());
     Ok(ShownProject { project })
+}
+
+/// Names and status go to a pane of another machine, and comments quote lines of files.
+fn shown(mut project: Project) -> Project {
+    if Caller::there().is_some() {
+        project.comments.clear();
+    }
+    project
 }
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {

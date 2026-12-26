@@ -43,7 +43,7 @@ kea task list --mine                              # those that my pane gave or d
 - **After a new start of the server,** all is as before.
 - **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
 - **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
-- **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
+- **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on` (from a pane there only with the level `control`), and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
 - **A window gets the tasks with the state,** without their long texts.
 
 ## The page

@@ -64,6 +64,20 @@ pub enum CommentState {
     Sent,
 }
 
+/// A program in a pane of another machine, as that machine says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct There {
+    pub machine: MachineId,
+    /// The host name of the machine, only to show it.
+    pub host: String,
+    /// The pane that its server found the program in. `None`: it found none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// The name of that pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
+}
+
 /// A text from a program in one pane to the agent in another one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -82,6 +96,9 @@ pub struct Message {
     /// It is from Kea itself, about this task: what it waited for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// Who sent it from another machine. `from` and `name` are not there then: their panes are of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub there: Option<There>,
     /// In seconds since 1970.
     pub since: u64,
     #[serde(flatten)]

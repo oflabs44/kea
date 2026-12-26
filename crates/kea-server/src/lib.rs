@@ -25,6 +25,7 @@ mod file;
 mod launch;
 mod launchd;
 mod layers;
+mod levels;
 mod link;
 mod login;
 mod mark;
@@ -51,6 +52,9 @@ mod sys;
 mod tasks;
 mod watch;
 
+use kea_protocol::client::Level;
+use kea_protocol::hello::MachineId;
+use kea_protocol::state::There;
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
@@ -93,6 +97,7 @@ pub struct Config {
     pub binary: PathBuf,
     pub begun: Begun,
     pub more: More,
+    pub others: Others,
     /// The file that `more` reads. It is only shown.
     pub settings: PathBuf,
     /// Whether a Claude Code in a pane may connect to this server, or why nobody knows it.
@@ -102,6 +107,19 @@ pub struct Config {
 /// Adds the variables that the person wants in every pane to the login environment. It is asked at each
 /// start of a program, and can also say what is wrong with them.
 pub type More = Box<dyn Fn(&Environment) -> (Environment, Option<String>) + Send + Sync>;
+
+/// What the settings say of other machines. The binary reads them, because the server has no TOML.
+pub struct Others {
+    pub allows: Allows,
+    /// What `--on` takes to reach this machine from here.
+    pub name: Names,
+}
+
+pub type Names = Box<dyn Fn(&There) -> String + Send + Sync>;
+
+/// What a pane of this other machine may do here, as the settings say now. An error says what is wrong with them, and
+/// then it has only [`Level::Message`](kea_protocol::client::Level).
+pub type Allows = Box<dyn Fn(&MachineId) -> Result<Level, String> + Send + Sync>;
 
 /// What a server of this program can do, without one.
 pub fn commands() -> Vec<Command> {
@@ -152,6 +170,7 @@ pub fn run(config: Config) -> io::Result<()> {
         binary,
         begun,
         more,
+        others,
         settings,
         claude,
     } = config;
@@ -176,7 +195,13 @@ pub fn run(config: Config) -> io::Result<()> {
     starter.link_kea()?;
     let login = Login::new(home, begun, more);
     let messages = messages::Messages::load(&starter.folder);
-    let core = Arc::new(Core::new(state, starter, login, settings, messages)?);
+    let core = Arc::new(Core::new(
+        state,
+        starter,
+        login,
+        (settings, others),
+        messages,
+    )?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());

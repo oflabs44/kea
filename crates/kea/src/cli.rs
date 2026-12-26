@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kea_client::There;
 use kea_client::words::{
     Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
 };
@@ -205,6 +206,11 @@ impl Place {
             Place::Here(socket) => return Ok(Line::Here(Connection::open(socket, role).await?)),
             Place::There(machine) => machine,
         };
+        // A pane may ask a server, and never start one: nothing would hold it to what it may do.
+        let start = match machine.caller() {
+            Some(_) => Start::Never,
+            None => start,
+        };
         let (connection, contact) = machine.connect(role.clone(), start).await?;
         if contact == Contact::First {
             let id = String::from(connection.identity().clone());
@@ -373,6 +379,102 @@ async fn in_time<T>(
     })
 }
 
+/// Asks the server of this machine about the pane that this program runs in. `answer`: a message that came here.
+async fn asks_own(
+    profile: &Profile,
+    answer: Option<u64>,
+) -> Result<Option<Map<String, Value>>, Error> {
+    let socket = profile.socket().map_err(Error::Unreachable)?;
+    let connection = match Connection::open(&socket, Role::CommandLine).await {
+        Err(Error::NoServer) => return Ok(None),
+        connection => connection?,
+    };
+    let args = answer.map(|answer| ("answer".to_owned(), json!(answer)));
+    let asked = connection
+        .call("pane.own".to_owned(), Map::from_iter(args))
+        .await?;
+    Ok(Some(asked.result))
+}
+
+/// What `--on` says to the other machine of who calls. `None`: a person, outside of Kea. The server here finds the
+/// pane by the process. `KEA_PANE` only makes it stricter, where the server cannot know, such as in `tmux`.
+async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
+    let in_pane = std::env::var_os("KEA_PANE").is_some();
+    let Some(mut own) = asks_own(profile, None).await? else {
+        if in_pane {
+            let why = format!(
+                "no server runs here that can say which pane calls. Start it with: kea server start --profile {}",
+                profile.name()
+            );
+            return Err(Failure::NoServer(why));
+        }
+        return Ok(None);
+    };
+    let pane = own.remove("pane");
+    if pane.is_none() && !in_pane {
+        return Ok(None);
+    }
+    let there = [
+        ("machine", own.remove("machine")),
+        ("host", own.remove("host")),
+        ("pane", pane),
+        ("name", own.remove("name")),
+    ];
+    let there = there
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)));
+    serde_json::from_value(Value::Object(there.collect()))
+        .map(Some)
+        .map_err(|e| {
+            Failure::Other(format!(
+                "cannot read what the server says of this pane: {e}"
+            ))
+        })
+}
+
+/// Before a pane answers a message on the machine that sent it: the server here knows who that was, and the far one
+/// cannot.
+async fn check_answer(
+    profile: &Profile,
+    line: &Line,
+    args: &Map<String, Value>,
+) -> Result<(), Failure> {
+    let Some(answer) = args.get("answer").and_then(Value::as_u64) else {
+        return Ok(());
+    };
+    let own = asks_own(profile, Some(answer)).await?.unwrap_or_default();
+    let pane = match args.get("pane") {
+        Some(Value::String(name)) => json!(numbered(line, PaneName::Text(name.clone())).await?),
+        pane => pane.cloned().unwrap_or_default(),
+    };
+    let machine = String::from(line.connection().identity().clone());
+    let is_asker =
+        own.get("asked_machine") == Some(&json!(machine)) && own.get("asked_pane") == Some(&pane);
+    match is_asker {
+        true => Ok(()),
+        false => Err(Failure::Refused(
+            Reason::InvalidParams,
+            format!("message {answer} did not come from that pane to yours. Nothing was sent"),
+        )),
+    }
+}
+
+/// What a message that did not leave adds to its error.
+fn not_delivered(wanted: &Wanted) -> &'static str {
+    match sends(wanted) {
+        true => ". The message was not delivered",
+        false => "",
+    }
+}
+
+fn sends(wanted: &Wanted) -> bool {
+    let Wanted::Call(words) = wanted else {
+        return false;
+    };
+    let commands = kea_server::commands();
+    matches!(find(&commands, words), Ok(Found::Command(command, _)) if command.name == "message.send")
+}
+
 /// What to print. `until`: see [`limit`].
 async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Failure> {
     let Invocation {
@@ -404,26 +506,57 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Help(_) | Wanted::Events | Wanted::Guide => {}
     }
     let place = match on {
-        Some(name) => Place::There(crate::machines::find(&profile, &name.to_string_lossy())?),
+        Some(name) => {
+            let mut machine = crate::machines::find(&profile, &name.to_string_lossy())?;
+            if let Some(there) = own_pane(&profile).await? {
+                machine.calls_from(there);
+            }
+            Place::There(machine)
+        }
         None => Place::Here(profile.socket().map_err(Failure::Other)?),
     };
+    let tried = attempts(&profile, &place, json, &wanted, until).await;
+    tried.map_err(|failure| match (place, failure) {
+        (Place::There(_), Failure::NoWay(no, why)) => {
+            Failure::NoWay(no, why + not_delivered(&wanted))
+        }
+        (_, failure) => failure,
+    })
+}
+
+async fn attempts(
+    profile: &Profile,
+    place: &Place,
+    json: bool,
+    wanted: &Wanted,
+    until: Option<Instant>,
+) -> Result<Done, Failure> {
     let mut started = false;
     // Somebody can stop also the one that was just started.
     for _ in 0..STARTS {
-        match once(&profile, &place, json, &wanted, until, started).await {
-            Err(Failure::NoServer(why)) => match without_server(&wanted, json, why, &place)? {
-                Alone::Says(text) => return Ok(Done::said(text)),
-                Alone::NeedsServer => {}
-            },
+        match once(profile, place, json, wanted, until, started).await {
+            Err(Failure::NoServer(why)) => {
+                match without_server(wanted, json, why.clone(), place)? {
+                    Alone::Says(text) => return Ok(Done::said(text)),
+                    Alone::NeedsServer => {
+                        if matches!(place, Place::There(machine) if machine.caller().is_some()) {
+                            return Err(Failure::NoServer(format!(
+                                "{why}. A program in a pane starts none there{}",
+                                not_delivered(wanted)
+                            )));
+                        }
+                    }
+                }
+            }
             done => return done,
         }
-        started |= match &place {
-            Place::Here(_) => start_server(&profile).await? == Outcome::Started,
+        started |= match place {
+            Place::Here(_) => start_server(profile).await? == Outcome::Started,
             // The next connection starts it.
             Place::There(_) => true,
         };
     }
-    let done = once(&profile, &place, json, &wanted, until, started).await;
+    let done = once(profile, place, json, wanted, until, started).await;
     done.map_err(|failure| match failure {
         Failure::NoServer(_) => Failure::NoServer(format!(
             "the server ended each time, and said nothing. It was started {STARTS} times"
@@ -634,6 +767,12 @@ async fn once(
     };
     // Before the work: a file that must stay costs no picture.
     let picture = crate::picture::file(command, &args).map_err(Failure::Other)?;
+    if command.name == "message.send"
+        && let Place::There(machine) = place
+        && machine.caller().is_some()
+    {
+        check_answer(profile, &line, &args).await?;
+    }
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
         None => patiently(line.connection(), command, args, json).await,
@@ -641,6 +780,16 @@ async fn once(
     let called = called.map_err(|error| match error {
         Error::Ended(_) | Error::Lost(_) if gives_answer(command) => {
             Failure::Lost(format!("{error}. Nothing was answered"))
+        }
+        Error::Ended(_) | Error::Lost(_)
+            if command.name == "message.send"
+                && let Place::There(machine) = place =>
+        {
+            let on = machine.name();
+            Failure::Lost(format!(
+                "{error}. It is not known whether the message arrived. Look with 'kea messages --on {on}' before you \
+                 send it again"
+            ))
         }
         // One that only waits did nothing.
         Error::Ended(_) | Error::Lost(_) if tells_exit(command).is_none() => {

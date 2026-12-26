@@ -111,6 +111,8 @@ pub enum Reason {
     NotYourTask = 126,
     /// The task is in a state that has no such way.
     TaskState = 127,
+    /// The settings of this machine do not allow that to the machine of the caller.
+    NotAllowed = 128,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -119,7 +121,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 46] = [
+    const ALL: [Reason; 47] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -166,6 +168,7 @@ impl Reason {
         Reason::Plugin,
         Reason::NotYourTask,
         Reason::TaskState,
+        Reason::NotAllowed,
     ];
 
     fn from_code(code: i64) -> Reason {
