@@ -67,7 +67,7 @@ SOFTWARE.
 | [ripgrep's libraries](https://github.com/BurntSushi/ripgrep): `ignore`, `globset`, `grep-searcher`, `grep-regex`, `grep-matcher` | MIT or Unlicense, Copyright (c) 2015 Andrew Gallant |
 | [frizbee](https://github.com/saghen/frizbee) | MIT, Copyright (c) 2024 Liam Dyer |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs), in ripgrep's libraries | MIT or Apache 2.0, Copyright Mozilla Foundation, and for its data BSD 3-Clause, Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |
-| [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
+| [Rune](https://github.com/anomalyco/rune) and its `rune-markdown`, in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 | [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
 | The colours of [One Dark Pro](https://github.com/Binaryify/OneDark-Pro) in `crates/kea-client/themes/one-dark-pro.toml`, from its `themes/OneDark-Pro.json` at commit `c2f18e25bd971c25dbbdb15df153d5fefd62b5cf` | MIT, Copyright (c) 2013-2022 Binaryify |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |

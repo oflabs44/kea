@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -2256,38 +2256,11 @@ impl Window {
         }
     }
 
-    /// A link in a text that a language server wrote: a page, or a file of the project.
-    pub fn open_link(&mut self, pane: On<PaneId>, url: &str, tx: &mut Tx) {
-        let Some(file) = url.strip_prefix("file://") else {
-            if markdown::is_link(url) && tx.open_url(url).is_err() {
-                self.complain("This link is not whole.", tx.clock());
-            }
-            return;
-        };
-        let (path, place) = file.split_once('#').unwrap_or((file, ""));
-        let path = PathBuf::from(footer::decoded(path).unwrap_or_default());
-        let project = self
-            .project()
-            .filter(|(project, _)| project.machine == pane.machine);
-        let folders = project.map(|(project, _)| project.id.folders.clone());
-        let is_own = folders
-            .into_iter()
-            .flatten()
-            .any(|folder| path.starts_with(OsString::from(folder)));
-        if !is_own || path.components().any(|part| part == Component::ParentDir) {
-            return self.complain("This file is not in the project.", tx.clock());
+    /// A link in a text that a language server wrote.
+    pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if markdown::is_link(url) && tx.open_url(url).is_err() {
+            self.complain("This link is not whole.", tx.clock());
         }
-        let digits = place
-            .trim_start_matches('L')
-            .split(|c: char| !c.is_ascii_digit());
-        let edit = Edit {
-            machine: pane.machine,
-            file: path.into_os_string().into(),
-            line: digits.take(1).find_map(|line| line.parse().ok()),
-            column: None,
-            is_split: false,
-        };
-        self.does(Did::Chose(Choice::Edit(edit)), tx);
     }
 
     pub fn hover_notes(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {

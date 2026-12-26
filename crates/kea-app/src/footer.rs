@@ -118,7 +118,7 @@ pub fn short(host: &str) -> &str {
     host.split('.').next().unwrap_or_default()
 }
 
-pub fn decoded(path: &str) -> Option<String> {
+fn decoded(path: &str) -> Option<String> {
     let mut parts = path.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {

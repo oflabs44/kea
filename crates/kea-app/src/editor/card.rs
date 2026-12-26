@@ -8,7 +8,9 @@ use kea_client::{Highlight, PaneId};
 use kea_nvim::card::{Card, Part, Severity};
 use kea_nvim::input::Input;
 use rune::text::{Link, RichLayoutOptions, advance, measure, measure_with};
-use rune::{Color, El, ScrollSpec, Span, TextStyle, Tx, WheelEvent, col, el, rich, row, text};
+use rune::{
+    Color, Cursor, El, ScrollSpec, Span, TextStyle, Tx, WheelEvent, col, el, rich, row, text,
+};
 
 use super::gutter;
 use super::look::{Look, Mark as Sign, readable};
@@ -35,6 +37,13 @@ const NEAR: f32 = 3.0;
 const ABOVE: f32 = 9.0;
 /// For each list, and for the sign of a diagnostic.
 const INDENT: f32 = 18.0;
+/// The dot of a list, and what is between a sign of a list and its words.
+const DOT: f32 = 5.0;
+const BEFORE: f32 = 6.0;
+/// The line below a link ends where its row ends. Each space costs time, so a card looks at so many of them, and only
+/// in a text that has at most so many bytes.
+const SPACES: usize = 200;
+const MEASURED: usize = 1000;
 /// It stays so far from the edges of the window, and from its word.
 const EDGE: f32 = 8.0;
 const BESIDE: f32 = 3.0;
@@ -247,7 +256,7 @@ impl Shown {
                         LINE_HEIGHT,
                     )
                 }
-                part => part.view(id, width, theme),
+                part => part.view(width, theme),
             };
             body = body.child(part);
             height += tall;
@@ -316,6 +325,7 @@ impl Shown {
         let card = self.card.number;
         let says = text(name.to_owned()).font(theme.font).color(rgb(theme.ink));
         let line = row().role("button").label(name.to_owned());
+        let line = line.cursor(Cursor::Pointer);
         let line = line.on_press(move |s: &mut Window, tx: &mut Tx| s.take_fix(id, card, fix, tx));
         one_of(line, is_chosen, theme).child(says.min_w(0.0).truncate())
     }
@@ -402,7 +412,7 @@ impl Drawn {
     }
 
     /// With its height.
-    fn view(&self, id: On<PaneId>, width: f32, theme: &Theme) -> (El, f32) {
+    fn view(&self, width: f32, theme: &Theme) -> (El, f32) {
         let part = col().w_full().py(ABOVE);
         let room = width - 2.0 * PAD;
         match self {
@@ -412,7 +422,7 @@ impl Drawn {
                 from,
             } => {
                 let quiet = Span::new(*from, says.text.len()).color(rgb(theme.quiet));
-                let (words, tall) = words(id, says, vec![quiet], room - INDENT, theme);
+                let (words, tall) = words(says, vec![quiet], &mut 0, room - INDENT, theme);
                 let place = row().size(INDENT, theme.font.line_height).items_center();
                 let line = row().px(PAD).items_start();
                 let line = line.child(place.child(sign(*severity, theme))).child(words);
@@ -423,21 +433,23 @@ impl Drawn {
                 let looks: Vec<_> = looks.collect();
                 let mut part = part;
                 let mut height = 2.0 * ABOVE;
+                let mut spaces = SPACES;
                 for (at, block) in blocks.iter().enumerate() {
                     let gap = match (at.checked_sub(1).map(|at| &blocks[at]), block) {
                         (None, _) => 0.0,
-                        (Some(Block::Text(_)), Block::Text(Text { sign: Some(_), .. })) => NEAR,
+                        (Some(Block::Text(before)), Block::Text(says)) if is_near(before, says) => {
+                            NEAR
+                        }
                         _ => GAP,
                     };
                     let (block, tall) = match block {
                         Block::Text(says) => {
                             let before = indent(says);
-                            let (words, tall) = words(id, says, Vec::new(), room - before, theme);
-                            let sign = says.sign.clone().unwrap_or_default();
-                            let sign = text(sign).font(theme.font).color(rgb(theme.ink));
-                            let sign = el().w(INDENT).child(sign.nowrap());
+                            let (words, tall) =
+                                words(says, Vec::new(), &mut spaces, room - before, theme);
                             let line = row().px(PAD).pl(PAD + says.depth as f32 * INDENT);
-                            let line = line.children(says.sign.is_some().then_some(sign));
+                            let line =
+                                line.children(says.sign.as_deref().map(|sign| item(sign, theme)));
                             (line.child(words), tall)
                         }
                         Block::Code { text, marks, depth } => {
@@ -486,6 +498,32 @@ fn indent(says: &Text) -> f32 {
     (says.depth + usize::from(says.sign.is_some())) as f32 * INDENT
 }
 
+/// The items of a list, and rows with the same tag, such as `@param`.
+fn is_near(before: &Text, says: &Text) -> bool {
+    let is_item = says.sign.is_some() && (before.sign.is_some() || before.depth > 0);
+    is_item || tag(says).is_some_and(|own| tag(before) == Some(own))
+}
+
+/// The tag that it begins with, as TypeScript writes them: `*@param*`.
+fn tag(says: &Text) -> Option<&str> {
+    let (at, mark) = says.marks.first()?;
+    let is_tag = *mark == Mark::Slanted && at.start == 0 && says.text.starts_with('@');
+    is_tag.then(|| &says.text[at.clone()])
+}
+
+/// What stands before an item of a list, close to its words.
+fn item(sign: &str, theme: &Theme) -> El {
+    let quiet = rgb(theme.quiet);
+    let place = row().size(INDENT, theme.font.line_height).pr(BEFORE);
+    place.items_center().justify_end().child(match sign {
+        "\u{2022}" => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
+        number => text(number.to_owned())
+            .font(theme.font)
+            .color(quiet)
+            .nowrap(),
+    })
+}
+
 fn painted(look: &Look, from: usize, to: usize, theme: &Theme) -> Option<Span> {
     let color = readable(look.color?, theme.floats, theme.ink);
     let span = Span::new(from, to).color(rgb(color));
@@ -502,25 +540,70 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
         let span = Span::new(at.start, at.end);
         match mark {
             Mark::Strong => span.bold(),
+            Mark::Slanted if says.text[at.start..].starts_with('@') => span.color(rgb(theme.quiet)),
             Mark::Slanted => span.italic(),
             Mark::Code => span.mono().size(theme.font.size * 0.95),
         }
     });
     let link: Color = rgb(theme.active);
     let links = says.links.iter();
-    let links = links.map(|(at, _)| Span::new(at.start, at.end).color(link).underline(link));
+    let links = links.map(|(at, _)| Span::new(at.start, at.end).color(link));
     marks.chain(links).collect()
 }
 
-fn words(id: On<PaneId>, says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
+/// How high it is until this byte.
+fn tall(says: &Text, until: usize, width: f32, theme: &Theme) -> f32 {
+    let marks = says.marks.iter().filter(|(at, _)| at.start < until);
+    let part = Text {
+        text: says.text[..until].to_owned(),
+        marks: marks
+            .map(|(at, mark)| (at.start..at.end.min(until), *mark))
+            .collect(),
+        is_heading: says.is_heading,
+        ..Text::default()
+    };
+    let spans = spans(&part, theme);
+    laid(&part.text, spans, font(says, theme), width).1
+}
+
+/// The lines below its links. None is under the space where a row ends.
+fn underlines(says: &Text, spaces: &mut usize, width: f32, theme: &Theme) -> Vec<Span> {
+    let mut lines = Vec::new();
+    for (at, _) in &says.links {
+        let mut from = at.start;
+        for (space, _) in says.text[at.clone()].match_indices(' ') {
+            let space = at.start + space;
+            let word = &says.text[space + 1..];
+            let end = space + 1 + word.find([' ', '\n']).unwrap_or(word.len());
+            if says.text.len() > MEASURED || *spaces == 0 {
+                break;
+            }
+            *spaces -= 1;
+            if tall(says, space, width, theme) < tall(says, end, width, theme) {
+                lines.push(from..space);
+                from = space + 1;
+            }
+        }
+        lines.push(from..at.end);
+    }
+    let color: Color = rgb(theme.active);
+    let lines = lines.into_iter().filter(|line| !line.is_empty());
+    lines
+        .map(|line| Span::new(line.start, line.end).underline(color))
+        .collect()
+}
+
+fn words(says: &Text, more: Vec<Span>, spaces: &mut usize, room: f32, theme: &Theme) -> (El, f32) {
+    let width = room.min(letters(theme));
     let mut all = spans(says, theme);
+    all.extend(underlines(says, spaces, width, theme));
     all.extend(more);
-    let (mut words, tall) = laid(&says.text, all, font(says, theme), room.min(letters(theme)));
+    let (mut words, tall) = laid(&says.text, all, font(says, theme), width);
     words = words.color(rgb(theme.ink));
     for (at, url) in &says.links {
         words = words.link(Link::new(at.clone(), url.clone()).help(url.clone()));
     }
-    let words = words.on_link(move |s: &mut Window, url, tx| s.open_link(id, url, tx));
+    let words = words.on_link(move |s: &mut Window, url, tx| s.open_link(url, tx));
     (words, tall)
 }
 
@@ -615,6 +698,19 @@ mod tests {
         shown.card.is_entered = false;
         assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Passes);
         assert_eq!(shown.hears(Some(InList::Close), 9.0), Heard::Closes);
+    }
+
+    #[test]
+    fn no_line_is_under_the_space_where_a_link_goes_on_in_the_next_row() {
+        let theme = Theme::default();
+        let says = Text {
+            text: "see the table of currencies".to_owned(),
+            links: vec![(8..27, "https://a.test".to_owned())],
+            ..Text::default()
+        };
+        let until = |end: usize| advance(&says.text[..end], theme.font) + 2.0;
+        assert_eq!(underlines(&says, &mut 9, until(27), &theme).len(), 1);
+        assert_eq!(underlines(&says, &mut 9, until(13), &theme).len(), 2);
     }
 
     #[test]

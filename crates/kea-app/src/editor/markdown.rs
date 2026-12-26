@@ -40,10 +40,10 @@ pub enum Mark {
     Code,
 }
 
-/// Whether a card opens it: a page, or a file. Nothing else starts because somebody clicked in a text.
+/// Whether a card opens it: only a page. Nothing else starts because somebody clicked in a text.
 pub fn is_link(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
-    ["http://", "https://", "file:///"]
+    ["http://", "https://"]
         .iter()
         .any(|start| url.starts_with(start))
 }
@@ -59,8 +59,6 @@ struct Reader {
     /// Where bold and slanted text and links began that are not over.
     open: Vec<usize>,
     links: Vec<(usize, String)>,
-    /// The rows of a table.
-    table: Vec<Vec<String>>,
     /// Which bytes of the source are in which block of code, and where there.
     pieces: Vec<(Range<usize>, usize, usize)>,
 }
@@ -99,8 +97,9 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
         }
     }
     for block in &mut reader.blocks {
-        if let Block::Code { text, .. } = block {
+        if let Block::Code { text, marks, .. } = block {
             text.truncate(text.trim_end().len());
+            cut(marks, text.len());
         }
     }
     (reader.blocks).retain(|block| !matches!(block, Block::Code { text, .. } if text.is_empty()));
@@ -119,6 +118,8 @@ impl Reader {
         if text.text.is_empty() {
             return;
         }
+        cut(&mut text.marks, text.text.len());
+        cut(&mut text.links, text.text.len());
         text.sign = self.sign.take();
         // What follows in an item stands below its words.
         text.depth = self.depth() + usize::from(text.sign.is_none() && !self.lists.is_empty());
@@ -159,7 +160,6 @@ impl Reader {
                         _ => "\u{2022}".to_owned(),
                     });
                 }
-                Tag::TableHead | Tag::TableRow => self.table.push(Vec::new()),
                 Tag::Emphasis | Tag::Strong => self.open.push(at),
                 Tag::Link { dest_url, .. } => self.links.push((at, dest_url.into_owned())),
                 _ => {}
@@ -176,14 +176,10 @@ impl Reader {
                     self.end();
                     self.lists.pop();
                 }
-                TagEnd::TableCell => {
-                    let cell = std::mem::take(&mut self.text).text;
-                    self.table
-                        .last_mut()
-                        .into_iter()
-                        .for_each(|row| row.push(cell.clone()));
-                }
-                TagEnd::Table => self.end_table(),
+                // A row of a table is a line.
+                TagEnd::TableCell => self.text.text.push_str("   "),
+                TagEnd::TableHead | TagEnd::TableRow => self.text.text.push('\n'),
+                TagEnd::Table => self.end(),
                 TagEnd::Emphasis | TagEnd::Strong => {
                     let mark = match tag {
                         TagEnd::Strong => Mark::Strong,
@@ -220,28 +216,13 @@ impl Reader {
             _ => {}
         }
     }
+}
 
-    /// Its columns are below each other in the font of the code.
-    fn end_table(&mut self) {
-        let rows = std::mem::take(&mut self.table);
-        let width = |cell: &String| cell.chars().count();
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let widths: Vec<_> = (0..columns)
-            .map(|at| rows.iter().filter_map(|row| row.get(at)).map(width).max())
-            .map(Option::unwrap_or_default)
-            .collect();
-        let lines = rows.iter().map(|row| {
-            let cells = row.iter().zip(&widths);
-            let line: String = cells
-                .map(|(cell, most)| format!("{cell:most$}   "))
-                .collect();
-            line.trim_end().to_owned()
-        });
-        self.blocks.push(Block::Code {
-            text: lines.collect::<Vec<_>>().join("\n"),
-            marks: Vec::new(),
-            depth: self.depth(),
-        });
+/// Nothing of them is after the end of the text.
+fn cut<T>(marks: &mut Vec<(Range<usize>, T)>, end: usize) {
+    marks.retain(|(at, _)| at.start < end);
+    for (at, _) in marks {
+        at.end = at.end.min(end);
     }
 }
 
@@ -271,12 +252,10 @@ mod tests {
                 (1, sign("1."), "b".to_owned()),
                 (1, None, "more".to_owned()),
                 (0, sign("\u{2022}"), "c".to_owned()),
+                (0, None, "a   b   \nlong   d".to_owned()),
             ]
         );
-        let blocks = read(source, &[]);
-        assert!(blocks.contains(&Block::Line));
-        let table = "a      b\nlong   d".to_owned();
-        assert!(matches!(blocks.last(), Some(Block::Code { text, .. }) if *text == table));
+        assert!(read(source, &[]).contains(&Block::Line));
     }
 
     #[test]
@@ -294,13 +273,23 @@ mod tests {
     #[test]
     fn a_link_never_starts_a_program_and_a_picture_is_only_its_words() {
         let source =
-            "[a](javascript:x) [b](ssh://h) [c](file:///s/x.rs#L3) ![d](https://a.test/d.png)";
+            "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) ![d](https://a.test/d.png)";
         let blocks = read(source, &[]);
         let Some(Block::Text(text)) = blocks.first() else {
             panic!("{blocks:?}");
         };
         assert_eq!(text.text, "a b c d");
-        assert_eq!(text.links, [(4..5, "file:///s/x.rs#L3".to_owned())]);
+        assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
+    }
+
+    #[test]
+    fn no_mark_reaches_past_the_end_of_its_text() {
+        let blocks = read("`a  `\n\n```\nb\n\n```\n", &[(11..13, 7)]);
+        let [Block::Text(text), Block::Code { marks, .. }] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(text.marks, [(0..1, Mark::Code)]);
+        assert_eq!(*marks, [(0..1, 7)]);
     }
 
     #[test]
