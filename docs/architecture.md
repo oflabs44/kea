@@ -378,7 +378,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 **The links for agents (decision 12, 25 December 2026).** Claude Code and Pi each get a link of their own, so that they know what you select without asking. **What differs for each agent is only the way in. If a part of one link would have to be written again for another, it belongs in the core.** So a link only translates: it keeps nothing of its own, and decides nothing. What you see, what the language servers know, which pane an agent is in, and the mention are of the core, and every program gets them with a command.
 
 - **Claude Code** looks for an editor on a port of the same machine. So the server opens one port, only on 127.0.0.1, with a new random token for each start, in `crates/kea-claude`. The server and the link meet at one narrow trait (`Kea`). It is on by default, and `claude.link` in the settings switches it off. The plugin that `kea guide claude` writes draws the file above the input of Claude Code. Who draws it is one state in `kea-claude`, and the core does not know of it.
-- **Pi** needs no port: an extension of Pi runs `kea events` and `kea editor show`. It is not built yet.
+- **Pi** needs no port: an extension of Pi, which `kea guide pi` writes, runs `kea events` and `kea editor show`. `pi.link` in the settings switches it off.
 - **No link can run a command, write a file, or read the variables of `[env]`.**
 
 ## 9. Several machines
