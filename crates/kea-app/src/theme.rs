@@ -12,7 +12,7 @@ pub struct Theme {
     pub selected: Rgb,
     /// The lines between the parts.
     pub line: Rgb,
-    /// Behind what floats over the rest: darker than the text below, so that it needs no shadow.
+    /// Behind what floats over the rest. It is not that of the text below, because nothing has a shadow.
     pub floats: Rgb,
     pub ink: Rgb,
     /// Text that is not important now.

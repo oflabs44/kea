@@ -7,7 +7,7 @@ use rune::text::measure;
 use rune::{Cursor, El, Tx, col, el, row, text};
 
 use super::gutter;
-use super::look::Mark;
+use super::look::{Look, Mark};
 use crate::draw::{floating, rgb};
 use crate::layout::{LINE, TITLE};
 use crate::machine::On;
@@ -378,13 +378,15 @@ impl Said {
     }
 }
 
-/// The one that the gutter has too.
+/// The one that the gutter has too, in the same colour.
 fn sign(level: Level, theme: &Theme) -> Option<El> {
-    match level {
-        Level::Error => Some(gutter::sign(Mark::Error, theme.failed)),
-        Level::Warning => Some(gutter::sign(Mark::Warning, theme.ansi[3])),
-        Level::Info | Level::Progress => None,
-    }
+    let (mark, group) = match level {
+        Level::Error => (Mark::Error, "DiagnosticError"),
+        Level::Warning => (Mark::Warning, "DiagnosticWarn"),
+        Level::Info | Level::Progress => return None,
+    };
+    let color = Look::of_group(group, theme).color.unwrap_or(theme.ink);
+    Some(gutter::sign(mark, color))
 }
 
 /// A row of the strip, and its height: the sign, the words, and at the right how often it came, how many more there
