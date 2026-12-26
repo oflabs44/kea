@@ -12,9 +12,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus,
-    Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Terminal, Was, Window,
-    Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, Editor, HiddenPane, Label, Layout, Life, Pane, PaneId,
+    PaneStatus, Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Terminal, Was,
+    Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -23,6 +23,7 @@ use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
+use crate::registry::folded;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -212,6 +213,7 @@ impl Model {
         let content = self.content(runs);
         Pane {
             id,
+            name: None,
             folder,
             content,
         }
@@ -831,6 +833,46 @@ impl Model {
         }
     }
 
+    /// The pane with this name: in the project of this worker, or else the only one that has it.
+    pub fn named(&self, name: &str, from: Option<&WorkerId>) -> Result<PaneId, Refusal> {
+        let name_folded = folded(name);
+        let mut found = Vec::new();
+        for (at, project) in self.projects.iter().enumerate() {
+            let is_it = |pane: &&Pane| {
+                (pane.name.as_ref()).is_some_and(|name| folded(name.as_str()) == name_folded)
+            };
+            if let Some(pane) = self.panes_in(at).find(is_it) {
+                if from.is_some() && project.worker.as_ref() == from {
+                    return Ok(pane.id);
+                }
+                found.push((pane.id, &project.name));
+            }
+        }
+        match found[..] {
+            [] => refuse(Reason::NoSuchPane, format!("no pane has the name '{name}'")),
+            [(only, _)] => Ok(only),
+            _ => {
+                let all = found
+                    .iter()
+                    .map(|(PaneId(pane), project)| format!("pane {pane} of '{project}'"));
+                let all = all.collect::<Vec<_>>().join(", ");
+                let why =
+                    format!("more than one pane has the name '{name}': {all}. Say its number");
+                refuse(Reason::InvalidParams, why)
+            }
+        }
+    }
+
+    /// `None` takes the name away.
+    pub fn name(&mut self, id: PaneId, name: Option<Label>) -> Result<(), Refusal> {
+        let at = self.find(id)?.0.project();
+        let project = Arc::make_mut(&mut self.projects[at]);
+        if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
+            pane.name = name;
+        }
+        Ok(())
+    }
+
     /// The pane, its program, and the worker of its project.
     pub fn look(&self, id: PaneId) -> Result<(&Pane, Option<&WorkerId>), Refusal> {
         let (place, pane) = self.find(id)?;
@@ -1015,6 +1057,7 @@ impl Model {
             };
             let pane = Pane {
                 id: PaneId(self.next_id),
+                name: None,
                 folder: found.folder.clone(),
                 content: Content::Terminal(Terminal {
                     program: found.program,
@@ -1177,6 +1220,7 @@ impl Model {
                 agents.extend(status.map(|status| Agent {
                     project: project.id,
                     name: project.name.clone(),
+                    pane_name: pane.name.clone(),
                     tab,
                     status: status.clone(),
                 }));
@@ -1518,9 +1562,16 @@ impl Model {
                     );
                 }
             }
+            let mut labels = HashSet::new();
             let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
             for pane in shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)) {
                 check_folder(&pane.folder)?;
+                if let Some(name) = &pane.name
+                    && !labels.insert(folded(name.as_str()))
+                {
+                    let why = "another pane of this project has this name";
+                    return refuse(Reason::NameTaken, why);
+                }
                 if let Content::Unknown(_) = pane.content {
                     return unknown_content();
                 }
@@ -1984,6 +2035,7 @@ mod tests {
     fn pane(id: u64) -> Layout {
         Layout::Pane(Pane {
             id: PaneId(id),
+            name: None,
             folder: Text::Utf8("/".to_owned()),
             content: Content::Empty,
         })

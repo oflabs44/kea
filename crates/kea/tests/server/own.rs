@@ -120,6 +120,13 @@ fn claude_code_is_set_up_without_a_change_to_a_file_of_the_person() {
     let written = fs::read_to_string(&settings).unwrap();
     let hooks = home.folder().join("claude-plugin/hooks/hooks.json");
     let hooks: Value = serde_json::from_slice(&fs::read(hooks).unwrap()).unwrap();
+    let module = hooks["modules"][0].as_str().unwrap();
+    assert!(
+        home.folder()
+            .join("claude-plugin/hooks")
+            .join(module)
+            .exists()
+    );
     let hook = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();

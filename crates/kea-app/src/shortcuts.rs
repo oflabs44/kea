@@ -37,8 +37,26 @@ struct Combo {
 pub struct Opens {
     pub key: char,
     pub name: String,
-    /// The program and its arguments. `None`: the shell of the person on that machine.
-    pub command: Option<Vec<String>>,
+    pub runs: Runs,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Runs {
+    /// Of the person on that machine.
+    Shell,
+    /// The program and its arguments.
+    Program(Vec<String>),
+    /// None: the person picks a file of the project, and its editor comes into the pane.
+    File,
+}
+
+impl Opens {
+    pub fn program(&self) -> Option<&[String]> {
+        match &self.runs {
+            Runs::Program(command) => Some(command),
+            Runs::Shell | Runs::File => None,
+        }
+    }
 }
 
 /// What comes after some keys.
@@ -231,16 +249,29 @@ fn open(entry: NewPane) -> Result<Opens, Wrong> {
     if entry.name.is.trim().is_empty() {
         return wrong(entry.name.line, "a new_pane entry needs a name");
     }
-    if let Some(command) = &entry.command
-        && command.is.first().is_none_or(|program| program.is_empty())
-    {
-        let why = "the command has no program. Leave the line out for your shell";
-        return wrong(command.line, why);
-    }
+    let runs = match (entry.command, entry.action) {
+        (None, None) => Runs::Shell,
+        (Some(command), None) => {
+            if command.is.first().is_none_or(|program| program.is_empty()) {
+                let why = "the command has no program. Leave the line out for your shell";
+                return wrong(command.line, why);
+            }
+            Runs::Program(command.is)
+        }
+        (None, Some(action)) if action.is == "pick.files" => Runs::File,
+        (None, Some(action)) => {
+            let why = "the action of a new_pane entry can only be 'pick.files'";
+            return wrong(action.line, why);
+        }
+        (Some(_), Some(action)) => {
+            let why = "a new_pane entry has a command or an action, not both";
+            return wrong(action.line, why);
+        }
+    };
     Ok(Opens {
         key: key.to_lowercase().next().unwrap_or(key),
         name: entry.name.is,
-        command: entry.command.map(|command| command.is),
+        runs,
     })
 }
 
@@ -337,17 +368,18 @@ mod tests {
                 .iter()
                 .all(|(k, _)| written(k).chars().all(is_easy))
         );
-        let [claude, pi, terminal] = &keys.opens[..] else {
+        let [claude, pi, terminal, file] = &keys.opens[..] else {
             panic!("{:?}", keys.opens);
         };
         assert_eq!((claude.key, pi.key), ('c', 'p'));
-        assert_eq!(claude.command.as_ref().unwrap(), &["claude"]);
-        let [first, option, hello] = &pi.command.as_ref().unwrap()[..] else {
+        assert_eq!(claude.program().unwrap(), ["claude"]);
+        let [first, option, hello] = pi.program().unwrap() else {
             panic!("{pi:?}");
         };
         assert_eq!([&**first, &**option], ["pi", "--append-system-prompt"]);
         assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
-        assert_eq!((terminal.key, &terminal.command), ('t', &None));
+        assert_eq!((terminal.key, &terminal.runs), ('t', &Runs::Shell));
+        assert_eq!((file.key, &file.runs), ('o', &Runs::File));
     }
 
     #[test]
@@ -422,6 +454,16 @@ mod tests {
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\ncommand = []",
                 6,
                 "no program",
+            ),
+            (
+                "[[new_pane]]\nkey = 'c'\nname = 'A'\naction = 'tab.new'",
+                6,
+                "'pick.files'",
+            ),
+            (
+                "[[new_pane]]\nkey = 'c'\nname = 'A'\ncommand = ['a']\naction = 'pick.files'",
+                7,
+                "not both",
             ),
             (
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\nprogram = 'x'",

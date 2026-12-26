@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use kea_protocol::client::{Called, Changed, Command};
+use kea_protocol::client::{Called, Changed, Command, Kind, PaneName};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId};
+use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId, with_worker};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
+use serde_json::Value;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::Begun;
@@ -192,9 +193,40 @@ impl Core {
         }
     }
 
+    /// A name becomes the number of its pane here, once: so a command has the same pane to its end, also when
+    /// somebody renames it meanwhile.
+    pub fn numbered(&self, pane: PaneName) -> Result<PaneName, Refusal> {
+        let PaneName::Text(text) = &pane else {
+            return Ok(pane);
+        };
+        let (name, from) = match with_worker(text) {
+            Some((name, worker)) => (name, Some(worker)),
+            None => (&text[..], None),
+        };
+        // What is in `KEA_PANE`.
+        if name.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(pane);
+        }
+        (self.look(|model| model.named(name, from.as_ref()))).map(PaneName::Id)
+    }
+
+    fn with_numbers(&self, command: &str, mut args: Object) -> Result<Object, Refusal> {
+        for field in &self.describe(command)?.args {
+            if field.kind == Kind::Pane
+                && let Some(value) = args.get_mut(&field.name)
+                && let Value::String(text) = value
+                && let PaneName::Id(PaneId(id)) = self.numbered(PaneName::Text(text.clone()))?
+            {
+                *value = id.into();
+            }
+        }
+        Ok(args)
+    }
+
     /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
     /// nothing waits for nothing. Do not drop it halfway when the command is slow.
     pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
+        let args = self.with_numbers(command, args)?;
         let (revision, effect, Answer { result, notices }) = match self.registry.handler(command)? {
             Handler::Change(run) => {
                 let (revision, effect, result) = self.change(|draft| run(draft, args))?;

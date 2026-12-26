@@ -292,12 +292,12 @@ fn what_cannot_be_shown_is_refused() {
     let pane = tab(&home, "exec sleep 1000");
     block_on(async {
         let connection = open(&home).await;
-        let own = |own: &str| PaneName::Own(own.to_owned());
+        let own = |own: &str| PaneName::Text(own.to_owned());
         let too_large = Some(size(1001, 24));
         for (pane, size, reason) in [
             (PaneName::Id(PaneId(99)), None, Reason::NoSuchPane),
             (PaneName::Id(PaneId(empty)), None, Reason::NoTerminal),
-            (own("nonsense"), None, Reason::InvalidParams),
+            (own("nonsense"), None, Reason::NoSuchPane),
             (own("3@01234567"), None, Reason::OtherKea),
             (PaneName::Id(PaneId(pane)), too_large, Reason::InvalidParams),
         ] {

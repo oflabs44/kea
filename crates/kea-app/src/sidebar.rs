@@ -257,16 +257,19 @@ fn files<'a>(tabs: impl IntoIterator<Item = &'a Layout>, hidden: &'a [HiddenPane
     )
 }
 
-/// Its own name, or what runs in it.
+/// Its own name, or that of the pane with this agent, or what runs in it.
 pub fn name<'a>(tab: &'a Tab, agent: Option<&'a PaneStatus>) -> Cow<'a, str> {
     let app = agent.and_then(|agent| agent.reported.app.as_deref());
     let app = app.map(agent::name);
-    if let Some(name) = tab.name.as_deref().or(app) {
+    let panes = place(&tab.layout, Rect::default()).panes;
+    let of_agent = panes
+        .iter()
+        .find(|(pane, _)| agent.is_some_and(|agent| agent.pane == pane.id));
+    let of_agent = of_agent.and_then(|(pane, _)| Some(pane.name.as_ref()?.as_str()));
+    if let Some(name) = tab.name.as_deref().or(of_agent).or(app) {
         return name.into();
     }
-    active(tab).map_or(Cow::default(), |pane| {
-        agent::title(&pane.content, None).into()
-    })
+    active(tab).map_or(Cow::default(), |pane| agent::title(pane, None).into())
 }
 
 /// The pane that has the keys in this tab.

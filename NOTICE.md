@@ -23,6 +23,7 @@ Code in this repository that comes from other projects.
 | `crates/kea-client/src/look.rs`, `docs/settings.md` | Kea v1: the names, ranges, and texts of `settings.example.toml`, `src/settings.rs`, and `src/theme.rs`, changed |
 | `crates/kea-server/src/person.rs` | Kea v1: `src/editor_state.rs`, its rule, changed |
 | `crates/kea-claude/src/lock.rs`, `door.rs`, and `talk.rs` | Kea v1: `src/ide.rs`, changed |
+| `crates/kea/claude-plugin/hooks/register.tsx`, `crates/kea-claude/src/label.rs` | Kea v1: `claude-plugin/hooks/register.tsx`, and `Label` in `src/ide.rs`, changed |
 | `blink` in `crates/kea-app/src/window.rs` | Kea v1: `src/blink.rs`, changed |
 
 ## Kea v1

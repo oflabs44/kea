@@ -6,6 +6,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -215,7 +216,8 @@ fn knock(port: u16, headers: &str) -> (String, String) {
             Err(e) => panic!("{e}"),
         }
     }
-    let said = String::from_utf8(said).unwrap();
+    // The first ping can come with the greeting, and is no text.
+    let said = String::from_utf8_lossy(&said);
     let (first, rest) = said.split_once("\r\n").unwrap_or_default();
     (first.to_owned(), rest.to_owned())
 }
@@ -412,6 +414,69 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             let mut first = crate::pictures::Window::attach(&connection, &one, room()).await;
             first.does(&["g", "g", "V"]).await;
             late.sees(&a, Some((0, 1)), "line 1").await;
+        });
+    });
+}
+
+/// The plugin of Kea shows the file above the input, and Claude Code shows it inside, as soon as nobody asks for it.
+#[test]
+fn the_file_has_one_label_and_claude_code_gets_its_own_back() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let home = &editors.home;
+        fs::create_dir(home.path.join(".claude")).unwrap();
+        let terminal = tab(home, "exec sleep 1000");
+        let way = way(home);
+        let file = home.path.join("shop/a.txt");
+        let name = file.to_str().unwrap();
+        let pane = terminal.to_string();
+        let asks = |known: &str| {
+            let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+            kea.args([
+                "claude",
+                "sees",
+                &pane,
+                &format!("--known={known}"),
+                "--json",
+            ]);
+            kea.stdout(Stdio::piped()).spawn().unwrap()
+        };
+        let label = |asked: Child| -> Value {
+            let out = asked.wait_with_output().unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["label"].clone()
+        };
+        block_on(async {
+            let one = editors.edit("shop/a.txt", &[]);
+            let connection = crate::streams::open(home).await;
+            let room = || Some(crate::pictures::room((60, 20), (100, 30)));
+            let mut window = crate::pictures::Window::attach(&connection, &one, room()).await;
+            window.does(&["j"]).await;
+            // Without a Claude Code that hears of the file, there is nothing to show.
+            assert_eq!(home.run(&["claude", "sees", &pane])["label"], "");
+
+            let mut claude = Claude::starts(&way, process(home, terminal)).await;
+            claude.sees(&file, None, "").await;
+            eventually("the line of the cursor", || {
+                home.run(&["claude", "sees", &pane])["line"] == 2
+            });
+            assert_eq!(label(asks("")), name);
+            claude.sees(Path::new(""), None, "").await;
+            // Between two questions, and while one waits, it stays so.
+            let mut waits = asks(name);
+            claude.hears_nothing().await;
+            window.does(&["V", "j"]).await;
+            claude.sees(&file, Some((1, 3)), "line 2\nline 3").await;
+            assert_eq!(label(waits), format!("{name}:2-3"));
+            waits = asks(&format!("{name}:2-3"));
+            window.does(&["escape"]).await;
+            claude.sees(Path::new(""), None, "").await;
+            assert_eq!(label(waits), name);
+
+            waits = asks(name);
+            claude.hears_nothing().await;
+            waits.kill().unwrap();
+            waits.wait().unwrap();
+            claude.sees(&file, None, "").await;
         });
     });
 }

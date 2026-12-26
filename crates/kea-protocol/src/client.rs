@@ -116,8 +116,8 @@ pub const MOST_COPIED: usize = 1 << 20;
 #[serde(untagged)]
 pub enum PaneName {
     Id(PaneId),
-    /// What a program has in `KEA_PANE`.
-    Own(String),
+    /// What a program has in `KEA_PANE`, or the name of a pane.
+    Text(String),
 }
 
 /// The ID of a request, chosen by the client. The answer repeats it.
@@ -582,7 +582,7 @@ pub enum Kind {
     Project,
     /// The ID of a tab.
     Tab,
-    /// The ID of a pane, or in an argument also what a program has in `KEA_PANE`.
+    /// The ID of a pane, or in an argument also its name, or what a program has in `KEA_PANE`.
     Pane,
     /// A number above 0 and up to 100, in steps of 0.01.
     Percent,

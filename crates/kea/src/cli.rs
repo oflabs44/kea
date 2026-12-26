@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
-    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PickRow,
-    Places, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected,
-    Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
+    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneId,
+    PaneName, PickRow, Places, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState,
+    Selected, Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -439,8 +439,8 @@ enum Alone {
     NeedsServer,
 }
 
-/// `why`: that no server runs. Those that only look at the server or end it say that. And `events`: a
-/// script that runs it again and again would undo each `server stop`.
+/// `why`: that no server runs. Those that only look at the server or end it say that. And `events` and
+/// `claude sees`: what runs them again and again would undo each `server stop`.
 fn without_server(
     wanted: &Wanted,
     json: bool,
@@ -469,7 +469,9 @@ fn without_server(
     }
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
-        Asked::Call(command, _) if ["server.show", "server.stop"].contains(&&*command.name) => {
+        Asked::Call(command, _)
+            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name) =>
+        {
             Err(Failure::NoServer(why))
         }
         Asked::Call(..) => Ok(Alone::NeedsServer),
@@ -615,13 +617,49 @@ async fn wait(
             let left = until.saturating_duration_since(Instant::now());
             args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
         }
-        let call = line.connection().call(command.name.clone(), args.clone());
+        let call = async {
+            for field in command.args.iter().filter(|field| field.kind == Kind::Pane) {
+                if let Some(value) = args.get_mut(&field.name)
+                    && let Value::String(name) = value
+                {
+                    *value = json!(numbered(&line, PaneName::Text(name.clone())).await?);
+                }
+            }
+            line.connection()
+                .call(command.name.clone(), args.clone())
+                .await
+        };
         let called = call.await;
         let (link, lost) = match (called, line) {
             (Err(error), Line::There(link)) if error.is_lost() => (link, error),
             (called, _) => return called,
         };
         line = Line::There(in_time(until, again(link, lost)).await?);
+    }
+}
+
+/// The number of the only pane with this name on another machine: when the connection comes back, the name can
+/// be that of another pane. A name that this does not find goes to the server, which says what is wrong.
+pub async fn numbered(line: &Line, pane: PaneName) -> Result<PaneName, Error> {
+    let (Line::There(_), PaneName::Text(name)) = (line, &pane) else {
+        return Ok(pane);
+    };
+    let list = line
+        .connection()
+        .call("project.list".to_owned(), Map::new());
+    let all = list.await?.result.remove("projects").unwrap_or_default();
+    // What this program cannot read, the server can.
+    let all: Vec<Project> = serde_json::from_value(all).unwrap_or_default();
+    let name = kea_server::folded(name);
+    let has_it = |pane: &&Pane| {
+        let own = pane.name.as_ref();
+        own.is_some_and(|own| kea_server::folded(own.as_str()) == name)
+    };
+    let panes = all.iter().flat_map(crate::events::places);
+    let mut found = panes.map(|(_, (_, pane))| pane).filter(has_it);
+    match (found.next(), found.next()) {
+        (Some(only), None) => Ok(PaneName::Id(only.id)),
+        _ => Ok(pane),
     }
 }
 
@@ -823,7 +861,7 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
         let field = (command
             .args
             .iter()
-            .find(|field| field.name == name && is_typed(field)))
+            .find(|field| option_name(field) == name && is_typed(field)))
         .ok_or_else(|| format!("unknown option '--{name}'"))?;
         if field.kind == Kind::Flag {
             if joined.is_some() {
@@ -849,19 +887,19 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
         if args.contains_key(&field.name) {
             continue;
         }
-        let is_own = field.kind == Kind::Pane && !positions.peek().is_some_and(|w| is_pane(w));
-        if is_own && is_far && positions.len() < needed(&args) {
+        let has_enough = positions.len() >= needed(&args);
+        let is_given = positions
+            .peek()
+            .is_some_and(|word| is_pane(word) || has_enough && can_be_name(command, word));
+        let is_own = field.kind == Kind::Pane && !is_given;
+        if is_own && is_far {
             return Err("<pane> is missing: with '--on' it is one of the other machine".to_owned());
         }
-        if is_own
-            && !is_far
-            && let Some(own) = std::env::var_os("KEA_PANE")
-        {
+        if is_own && let Some(own) = std::env::var_os("KEA_PANE") {
             set(&mut args, field, &own, is_far)?;
             continue;
         }
-        // A wrong pane is not a missing one: then there are words enough.
-        if is_own && positions.len() < needed(&args) {
+        if is_own {
             return Err("<pane> is missing, and this is not a pane of Kea".to_owned());
         }
         if field.kind == Kind::Keys && positions.peek().is_some() {
@@ -898,7 +936,7 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
             match &field.kind {
                 Kind::Choice(values) => field.optional && has(values),
                 // `kea editor show 5`. Beside another pane, a second one needs its name.
-                Kind::Pane => is_pane(word) && command.args.iter().all(|field| field.optional),
+                Kind::Pane => command.args.iter().all(|field| field.optional),
                 _ => false,
             }
         });
@@ -944,6 +982,37 @@ fn is_typed(field: &Field) -> bool {
     field.kind != Kind::Program
 }
 
+/// The name of an argument as an option.
+fn option_name(field: &Field) -> String {
+    field.name.replace('_', "-")
+}
+
+/// Whether a word can be the name of the pane, when there are enough of them for each argument. In
+/// `kea split down` and `kea pane press up enter`, the first one is something else, and the pane is the own
+/// one. The server gives no pane such a name.
+fn can_be_name(command: &Command, word: &OsString) -> bool {
+    !kea_server::knows(command, word.to_str().unwrap_or_default())
+}
+
+/// A word for a pane, as the server wants it: a number, what a program has in `KEA_PANE`, or a name. A name goes
+/// with the worker of the own pane, because the project of the caller is meant first.
+pub fn pane(word: &str, is_far: bool) -> PaneName {
+    if !word.is_empty()
+        && word.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(id) = word.parse()
+    {
+        return PaneName::Id(PaneId(id));
+    }
+    let own = std::env::var("KEA_PANE").ok().filter(|_| !is_far);
+    let own = own.as_deref().and_then(kea_client::with_worker);
+    PaneName::Text(match own {
+        Some((_, worker)) if kea_client::with_worker(word).is_none() => {
+            format!("{word}@{}", worker.as_str())
+        }
+        _ => word.to_owned(),
+    })
+}
+
 /// Whether a word is meant as a pane, and not as the next argument: `5`, or `5@3fa9c1d2`.
 fn is_pane(word: &OsString) -> bool {
     let id = word.to_str().and_then(|word| word.split('@').next());
@@ -982,7 +1051,8 @@ fn set(
         let why = "must be a whole path of the other machine, such as '/srv/shop', without '..'";
         return Err(format!("'{}' {why}", field.name));
     }
-    let value = value(&field.kind, word).map_err(|why| format!("'{}' {why}", field.name))?;
+    let value =
+        value(&field.kind, word, is_far).map_err(|why| format!("'{}' {why}", field.name))?;
     match args.insert(field.name.clone(), value) {
         None => Ok(()),
         Some(_) => Err(format!("'{}' is there twice", field.name)),
@@ -990,7 +1060,7 @@ fn set(
 }
 
 /// A word as the value that the server wants. The server checks it again.
-fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
+fn value(kind: &Kind, word: &OsString, is_far: bool) -> Result<Value, &'static str> {
     match kind {
         Kind::Path => {
             let path = absolute(Path::new(word))?.into_os_string();
@@ -1009,9 +1079,9 @@ fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
             .filter(|number| number.is_finite())
             .map(Value::from)
             .ok_or("is not a number"),
-        // What a program has in `KEA_PANE`. Only the server knows if it is right.
-        Kind::Pane if text.contains('@') => Ok(json!(text)),
-        Kind::Tab | Kind::Pane | Kind::Number => number().ok_or("is not a number"),
+        // Only the server knows if it is right.
+        Kind::Pane => Ok(json!(pane(text, is_far))),
+        Kind::Tab | Kind::Number => number().ok_or("is not a number"),
         Kind::Choice(values) if !values.iter().any(|value| value == text) => {
             Err("is not one of the choices")
         }
@@ -1057,7 +1127,8 @@ fn usage(command: &Command) -> String {
             _ => usage += &format!(" <{}>", field.name),
         }
     }
-    for Field { name, kind, .. } in optional {
+    for field in optional {
+        let (name, kind) = (option_name(field), &field.kind);
         if *kind == Kind::Flag {
             usage += &format!(" [--{name}]");
             continue;
@@ -1113,8 +1184,13 @@ fn command_help(command: &Command) -> String {
             help += &format!("\n{title}:\n");
         }
         for field in fields {
-            let Field { name, about, .. } = field;
-            let own = match field.kind == Kind::Pane && title == "Arguments" && !field.optional {
+            let about = &field.about;
+            let is_argument = title == "Arguments";
+            let name = match is_argument {
+                true => option_name(field),
+                false => field.name.clone(),
+            };
+            let own = match field.kind == Kind::Pane && is_argument && !field.optional {
                 true => ". Without it, in a pane of Kea: that pane",
                 false => "",
             };
@@ -1512,7 +1588,7 @@ fn agents(agents: Vec<Agent>) -> String {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
-    let head = ["PROJECT", "TAB", "PANE", "AGENT", "STATUS", "SINCE"];
+    let head = ["PROJECT", "TAB", "PANE", "NAME", "AGENT", "STATUS", "SINCE"];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
         let reported = agent.status.reported;
@@ -1522,6 +1598,7 @@ fn agents(agents: Vec<Agent>) -> String {
                 .tab
                 .map_or("hidden".to_owned(), |tab| tab.0.to_string()),
             agent.status.pane.0.to_string(),
+            (agent.pane_name).map_or("-".to_owned(), |name| clean(name.as_str())),
             (reported.app).map_or("-".to_owned(), |app| clean(&app)),
             status(reported.status),
             // The clock of another machine can be ahead of this one.
@@ -1529,7 +1606,7 @@ fn agents(agents: Vec<Agent>) -> String {
         ]);
     }
     use Side::{Left, Right};
-    columns(&rows, [Left, Right, Right, Left, Left, Left])
+    columns(&rows, [Left, Right, Right, Left, Left, Left, Left])
 }
 
 /// One line for each: the path of a file, or `path:line:column: text`.
@@ -1672,6 +1749,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
     match layout {
         Layout::Pane(Pane {
             id,
+            name,
             folder: path,
             content,
         }) => {
@@ -1681,7 +1759,8 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
                 Content::Editor(shown) => format!("  {}", editor(&shown)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
-            *text += &format!("pane {}{content}  {}\n", id.0, folder(path));
+            let name = name.map_or(String::new(), |name| format!(": {}", clean(name.as_str())));
+            *text += &format!("pane {}{name}{content}  {}\n", id.0, folder(path));
         }
         Layout::Split { axis, parts } => {
             *text += match axis {

@@ -33,6 +33,8 @@ pub enum Action {
     NextWaiting,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
+    /// Opens the field for the name of the pane, in its title.
+    Name,
     /// One pane fills the tab, or all have their places again.
     Zoom,
     /// Opens the panel with the themes.
@@ -41,6 +43,10 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Opens the settings file of the window in an editor.
+    Settings,
+    /// Opens the keys file.
+    Keys,
 }
 
 pub struct Command {
@@ -84,6 +90,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("pane.split direction=up", "Split up", Action::Split(Up)),
     command("pane.zoom", "Zoom this pane", Action::Zoom),
+    command("pane.rename", "Name this pane", Action::Name),
     command("pane.copy", "Copy what is selected", Action::Copy),
     command(
         "editor.messages",
@@ -108,6 +115,8 @@ pub const COMMANDS: &[Command] = &[
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
+    command("settings.open", "Open the settings file", Action::Settings),
+    command("keys.open", "Open the keys file", Action::Keys),
     // Nobody looks for these in the panel, so they come last.
     command(
         "pane.focus direction=left",

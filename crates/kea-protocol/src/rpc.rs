@@ -63,7 +63,7 @@ pub enum Reason {
     UnknownCommand = 100,
     NoSuchProject = 101,
     NoSuchPane = 102,
-    /// Another project has this name.
+    /// Another project has this name, or another pane of the project.
     NameTaken = 103,
     /// The project still has panes.
     NotEmpty = 104,

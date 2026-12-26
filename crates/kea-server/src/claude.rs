@@ -4,14 +4,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_claude::{Checked, Kea, Link};
+use kea_claude::{Checked, Kea, Link, Shown};
+use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Diagnosis, EditorView, PaneId, Seen};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::sync::watch;
 
 use crate::core::Core;
-use crate::registry::Object;
+use crate::model::{PaneRef, Refusal, refuse};
+use crate::registry::{Answer, Object, Registry, fields};
 use crate::{file, sys};
 
 /// Whether the server has the link. It is decided once, when the server starts.
@@ -60,6 +62,42 @@ impl Claude {
             Claude::Off | Claude::Failed(_) => {}
         }
     }
+}
+
+pub fn add(all: &mut Registry) {
+    all.add_wait(
+        "claude.sees",
+        "For the plugin that `kea guide claude` writes: the file that a Claude Code in a pane hears of. The plugin \
+         shows it above the input",
+        sees,
+    );
+}
+
+fields! {
+    struct ClaudeSees {
+        /// The pane of the Claude Code
+        pane: PaneRef,
+        /// The label that the plugin shows now. With it, this waits for another one, a minute at most, and Claude Code shows no label of its own
+        known: Option<String>,
+    }
+
+    struct ShownLabel {
+        /// The file, and the lines when some are selected, such as /srv/shop/cart.rs:12-20. Empty: there is nothing to show
+        label: String,
+        /// The file
+        file: Option<String>,
+        /// The line of the cursor, when nothing is selected
+        line: Option<u64>,
+    }
+}
+
+async fn sees(core: Arc<Core>, args: ClaudeSees) -> Result<Answer<ShownLabel>, Refusal> {
+    let Claude::On(link) = core.claude() else {
+        return refuse(Reason::System, "the link for Claude Code is not on");
+    };
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let Shown { label, file, line } = link.sees(&*core, pane, args.known).await;
+    Ok(ShownLabel { label, file, line }.into())
 }
 
 impl Kea for Core {

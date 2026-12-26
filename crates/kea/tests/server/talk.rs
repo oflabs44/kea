@@ -701,6 +701,11 @@ fn a_file_that_another_neovim_has_opens_with_a_question_and_a_killed_one_has_not
 
             // Its parent, which is this test, does not collect it yet, so its process ID is still there.
             other.kill().unwrap();
+            eventually("the other one has ended", || {
+                let id = other.id().to_string();
+                let out = Command::new("ps").args(["-o", "stat=", "-p", &id]).output();
+                out.unwrap().stdout.trim_ascii_start().starts_with(b"Z")
+            });
             window.command("edit a.txt").await;
             let says = "An editor ended before it saved a.txt. Its text is still there.";
             let open = asks(&mut window, says).await;
