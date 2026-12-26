@@ -409,7 +409,7 @@ export function render(state: State | null) {
     fn a_free_design_has_words_and_keys_as_the_parts_of_kea() {
         let code = r##"import { call, Item, List, Text } from "@kea/view";
 export const render = () => <row pad={16} gap="edge" align="start">
-  <col w="50%" fill="floats" radius={12} border="line" pad="edge" onPress={() => call("first")}>
+  <col w="50%" fill="floats" border="line" pad="edge" onPress={() => call("first")}>
     <text size={32} weight="bold" color="done" tabular>{42}</text>
     <text color="#ff8800">open pulls</text>
   </col>
@@ -553,6 +553,11 @@ export const render = () => <>
             ("<box matched=\"x\" />", "a view has no 'matched'"),
             ("<box focusable />", "a view has no 'focusable'"),
             ("<box layout />", "a view has no 'layout'"),
+            ("<box radius={8} />", "the corners in Kea are square"),
+            (
+                "<box corners={[8, 8, 0, 0]} />",
+                "the corners in Kea are square",
+            ),
             (
                 "<rich>a<box onPress={() => {}}>b</box></rich>",
                 "view.tsx:3:3: <rich> takes only words",

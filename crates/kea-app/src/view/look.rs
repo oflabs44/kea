@@ -26,7 +26,7 @@ const MOST_SLIDE: f64 = 100.0;
 const MOST_STOPS: usize = 16;
 
 /// What works in Rune, and not in a view.
-const OFF: [(&str, &str); 15] = [
+const OFF: [(&str, &str); 17] = [
     (
         "raise",
         "it would paint over what Kea itself shows. The last one in a <box> is on top",
@@ -53,6 +53,8 @@ const OFF: [(&str, &str); 15] = [
         "an element is at its new place at once. Use 'enter' and 'exit'",
     ),
     ("matchedCrop", "a view has no 'matched'"),
+    ("radius", "the corners in Kea are square"),
+    ("corners", "the corners in Kea are square"),
     (
         "focusable",
         "Kea has the keys: they go to all that has onPress",
@@ -173,14 +175,6 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             "hover" => e.hover_fill(p.color()?),
             "press" => e.press_fill(p.color()?),
             "opacity" => e.opacity(p.within(0.0, 1.0)?),
-            "radius" => {
-                all.radius = [p.within(0.0, MOST)?; 4];
-                e.radius(all.radius[0])
-            }
-            "corners" => {
-                all.radius = p.four()?;
-                e.corners(all.radius)
-            }
             "border" => later(e, &mut all.border.1, Some(p.color()?)),
             "borderWidth" => later(e, &mut all.border.0, Some(p.within(0.0, MOST)?)),
             "outline" => later(e, &mut all.outline.1, Some(p.color()?)),
@@ -196,7 +190,7 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             }
             "gradient" => later(e, &mut all.stops, p.stops()?),
             "angle" => later(e, &mut all.angle, p.within(-MOST, MOST)?),
-            "clip" => later(e, &mut all.clips, p.flag()?),
+            "clip" => p.when(e, square)?,
             "scrollY" => later(e, &mut all.scrolls.1, p.flag()?),
             "scrollX" => later(e, &mut all.scrolls.0, p.flag()?),
             "stickBottom" => later(e, &mut all.sticks, p.flag()?),
@@ -277,15 +271,18 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
     all.put_on(e, theme)
 }
 
+/// Cuts what is in it at all four sides. Of `clip_x` and `clip_y`, Rune takes only the last one.
+fn square(e: El) -> El {
+    e.clip_corners([0.0; 4])
+}
+
 /// What needs more than one property.
 #[derive(Default)]
 struct Later {
-    radius: [f32; 4],
     border: (Option<f32>, Option<Color>),
     outline: (Option<f32>, Option<Color>),
     stops: Vec<(f32, Color)>,
     angle: f32,
-    clips: bool,
     /// To the side, and up and down.
     scrolls: (bool, bool),
     sticks: bool,
@@ -316,9 +313,6 @@ impl Later {
         }
         if !self.stops.is_empty() {
             e = e.linear_gradient(self.angle.to_radians(), self.stops);
-        }
-        if self.clips {
-            e = e.clip_corners(self.radius);
         }
         e = match self.scrolls {
             (true, true) => e.scroll_xy(),
@@ -468,18 +462,6 @@ impl Prop<'_> {
             }
         }
         Ok(all)
-    }
-
-    fn four(&self) -> Got<[f32; 4]> {
-        let all = self.value.as_array().filter(|all| all.len() == 4);
-        let Some(all) = all else {
-            return self.wants("four numbers: [top left, top right, bottom right, bottom left]");
-        };
-        let mut four = [0.0; 4];
-        for (place, value) in four.iter_mut().zip(all) {
-            *place = Prop { value, ..*self }.within(0.0, MOST)?;
-        }
-        Ok(four)
     }
 
     /// The same distance from one colour to the next.
@@ -840,9 +822,7 @@ fn picture(own: &Own, with: &With) -> Got<El> {
             let says = text(super::safe(&format!("{src}: {why}")));
             // In the room of the picture, and not over what is beside it.
             let says = says.font(theme.font).color(rgb(theme.quiet));
-            el().clip_x()
-                .clip_y()
-                .child(says.wrap().w_full().min_w(0.0))
+            square(el()).child(says.wrap().w_full().min_w(0.0))
         }
         Some(Picture::Waits(_) | Picture::Reads(_)) | None => el(),
     }
