@@ -31,7 +31,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         statuses,
         seen,
         questions,
-        tasks,
+        tasks: tasks.or(before.tasks),
     }
 }
 
@@ -106,7 +106,9 @@ impl StateCopy {
         self.statuses = statuses;
         self.seen = seen.map(|seen| *seen);
         self.questions = questions;
-        self.tasks = tasks;
+        if let Some(tasks) = tasks {
+            self.tasks = tasks;
+        }
         Ok(())
     }
 }

@@ -606,9 +606,9 @@ pub struct Changed {
     /// The questions that wait for the person, always all of them, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
-    /// Always all of them, the oldest first, without their long texts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tasks: Vec<Task>,
+    /// All of them, the oldest first, without their long texts. `None`: as before. They are many, and change seldom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<Task>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -98,6 +98,8 @@ struct Current {
     model: Model,
     /// The revision that changed each project last.
     changed: BTreeMap<ProjectId, u64>,
+    /// The revision that changed the tasks last, as clients see them.
+    tasks_changed: u64,
     /// The last revision that the disk gets. Later ones changed only what is not saved.
     to_save: u64,
     /// One for each worker of the model.
@@ -181,6 +183,7 @@ impl Core {
             current: Mutex::new(Current {
                 revision,
                 changed: model.projects.iter().map(|p| (p.id, revision)).collect(),
+                tasks_changed: revision,
                 model,
                 to_save: revision,
                 links: BTreeMap::new(),
@@ -411,6 +414,11 @@ impl Core {
             })
             .collect();
         current.changed = changed;
+        // A project tells which tasks have no agent.
+        let same_tasks = same_projects && model.tasks == current.model.tasks;
+        if !same_tasks && model.shown_tasks() != current.model.shown_tasks() {
+            current.tasks_changed = revision;
+        }
         current.revision = revision;
         current.model = model;
         self.link_workers(&mut current, revision);
@@ -649,7 +657,9 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
             questions: current.model.open_questions(),
-            tasks: current.model.shown_tasks(),
+            tasks: after
+                .is_none_or(|after| current.tasks_changed > after.revision)
+                .then(|| current.model.shown_tasks()),
         }
     }
 }
