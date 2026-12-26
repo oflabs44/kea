@@ -193,7 +193,7 @@ pub const COMMANDS: &[Command] = &[
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command(
         "project.fold",
-        "Fold these agents, or this project",
+        "Fold or open these agents, or this project",
         Action::Fold,
     ),
     command("settings.show", "Open the settings", Action::Settings),

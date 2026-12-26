@@ -15,7 +15,7 @@ kea task list --mine                              # those that my pane gave or d
 
 | State | What | Goes to |
 | --- | --- | --- |
-| `next` | Nobody does it yet | `working`, by `take` or `split --task` |
+| `next` | Nobody does it yet | `working`, by `take`, or by `--task` of `split` and `tab new` |
 | `working` | A pane does it | `waits`, `done` |
 | `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done` |
 | `done` | With its report. The last 200 stay | |
