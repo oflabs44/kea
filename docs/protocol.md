@@ -992,7 +992,7 @@ The output has the questions that a program asks its terminal, such as the place
 | `["fix", card, number]` | Does what this card offers, and only to the text that it was made for. A card that is gone does nothing |
 | `["choose", number, text]` | Takes this row of the menu, from 0 among all of them. Nothing happens when it has another text by now |
 | `["ahead", window, tick, half, has_start, has_end, first, last, lines, shown]` | Where the next lines of a page are, so that Neovim goes by them without a question to the client. A line is `[line, byte, line, byte, y]`: where it begins, where the cursor goes in it, and how far down it is. `shown` has a line, a first byte, and the byte after the last one, for each part of the source that one sees. `half` is half of the page. Of another `tick` than that of the text, it counts for nothing, and Neovim goes by the lines of the file |
-| `["follow", window, path]` | Opens the file that a link of the page names, in the same pane. Only a file in the folder of the project |
+| `["follow", window, path]` | Opens the file that a link of the page names, in the same pane, and goes to the heading after `#`. Without a file, that is one of this page. Only a file in the folder of the project |
 | `["place", window, line, byte, selects]` | Puts the cursor of a page there. `selects`: true selects from the old place, false ends that, and nil leaves the mode |
 | `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |

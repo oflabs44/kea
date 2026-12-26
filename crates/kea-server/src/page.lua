@@ -443,6 +443,31 @@ local function leaves()
   end
 end
 
+-- The line of the heading that a link names as `#part`, by the rule of GitHub: small letters, no signs, and `-` for each
+-- space. The second one with the same words has `-1` at its end.
+local function heading(buf, part)
+  local has_parser, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
+  if not has_parser or not parser then
+    return
+  end
+  local kinds = '(atx_heading heading_content: (_) @text) (setext_heading heading_content: (_) @text)'
+  local seen = {}
+  part = vim.fn.tolower(vim.uri_decode(part))
+  for _, node in vim.treesitter.query.parse('markdown', kinds):iter_captures(parser:parse()[1]:root(), buf) do
+    local text = vim.trim(vim.treesitter.get_node_text(node, buf)):gsub('%[(.-)%]%b()', '%1')
+    local name = vim.iter(vim.fn.split(vim.fn.tolower(text), '\\zs')):map(function(char)
+      -- 1 is a sign, and 3 an emoji.
+      local is_sign = #char > 1 and vim.tbl_contains({ 1, 3 }, vim.fn.charclass(char))
+      return (is_sign or char:find('^[^%w_ \128-\255-]')) and '' or char == ' ' and '-' or char
+    end):join('')
+    local before = seen[name]
+    seen[name] = (before or 0) + 1
+    if part == name .. (before and '-' .. before or '') then
+      return node:start() + 1
+    end
+  end
+end
+
 -- Opens the file of a link, and a Markdown one as a page too. Without `path`: of the link at the cursor. Only a file in
 -- the folder of the project, also when a link of the file system leads out of it: nobody checked what the text says.
 function M.page_follow(win, path)
@@ -451,7 +476,21 @@ function M.page_follow(win, path)
   if not pages[win] or not path or win ~= api.nvim_get_current_win() then
     return
   end
+  local part = path:match('#(.+)')
   path = vim.uri_decode((path:gsub('[?#].*', '')))
+  local function goes_to_part()
+    local line = part and heading(api.nvim_win_get_buf(win), part)
+    if line then
+      api.nvim_win_set_cursor(win, { line, 0 })
+    elseif part then
+      api.nvim_echo({ { 'The page has no part ' .. part, 'ErrorMsg' } }, true, {})
+    end
+  end
+  if path == '' then
+    -- So that Ctrl+O leads back.
+    vim.cmd("normal! m'")
+    return goes_to_part()
+  end
   local folder = vim.fn.getcwd(win)
   local from = path:sub(1, 1) == '/' and folder or vim.fs.dirname(api.nvim_buf_get_name(pages[win].buf))
   local file = vim.fs.normalize(from .. '/' .. path, { expand_env = false })
@@ -464,6 +503,7 @@ function M.page_follow(win, path)
   M.turn_to(file, vim.NIL)
   local buf = api.nvim_win_get_buf(win)
   if can_be(buf) then
+    goes_to_part()
     kept.pages[win][buf] = true
     look()
   end

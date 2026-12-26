@@ -3,13 +3,14 @@
 //! commands. The way to another machine, and back to it, is that of `kea-client`.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
     Command, Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Question,
-    Refused, Role, StateCopy, Status, TabId,
+    Refused, Role, StateCopy, Status, TabId, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -183,6 +184,8 @@ pub struct Link {
     pub server: watch::Receiver<Server>,
     /// The commands of the server. `None`: it did not say them yet.
     pub commands: watch::Receiver<Option<Arc<Vec<Command>>>>,
+    /// The home folder of the person on another machine. `None`: its server did not say it yet.
+    pub home: watch::Receiver<Option<PathBuf>>,
     /// The tab that the server wants to be shown. It stays unseen until the state has it.
     pub shows: watch::Receiver<Option<TabId>>,
     want: mpsc::UnboundedSender<Want>,
@@ -198,6 +201,7 @@ impl Link {
         let (tell, server) = watch::channel(Server::Connecting);
         let (list, commands) = watch::channel(None);
         let (tab, shows) = watch::channel(None);
+        let (is_home, home) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
             tab,
@@ -205,6 +209,7 @@ impl Link {
             look,
             tell,
             commands: list,
+            home: is_home,
             line: watch::Sender::new(Line::Down("Connecting…".to_owned())),
             wake,
             copy: StateCopy::default(),
@@ -214,6 +219,7 @@ impl Link {
         Ok(Link {
             server,
             commands,
+            home,
             shows,
             want,
         })
@@ -228,6 +234,7 @@ impl Link {
         let link = Link {
             server,
             commands,
+            home: watch::channel(None).1,
             shows: watch::channel(None).1,
             want,
         };
@@ -246,6 +253,7 @@ struct Follower {
     look: watch::Receiver<Look>,
     tell: watch::Sender<Server>,
     commands: watch::Sender<Option<Arc<Vec<Command>>>>,
+    home: watch::Sender<Option<PathBuf>>,
     tab: watch::Sender<Option<TabId>>,
     line: watch::Sender<Line>,
     wake: Wake,
@@ -318,7 +326,10 @@ impl Follower {
         let mut link = self.meanwhile(machine.wait(Role::App, tries)).await?;
         loop {
             let lost = match link {
-                Ok(ref link) => self.follow(link.connection()).await?,
+                Ok(ref link) => {
+                    self.asks_home(link.connection().clone());
+                    self.follow(link.connection()).await?
+                }
                 Err(error) => {
                     let end = end(&error).expect("else kea-client tries again");
                     return Ok((end, error.to_string()));
@@ -371,6 +382,20 @@ impl Follower {
 
     fn says(&self, now: Server) {
         says(&self.tell, &self.wake, now);
+    }
+
+    /// The list of folders begins at home, and says where that is.
+    fn asks_home(&self, connection: Connection) {
+        let (home, wake) = (self.home.clone(), self.wake.clone());
+        tokio::spawn(async move {
+            let found = connection.call("pick.folders".to_owned(), Map::new()).await;
+            let folder = found.ok().map(|mut found| found.result["folder"].take());
+            let folder = folder.and_then(|folder| serde_json::from_value::<Text>(folder).ok());
+            if let Some(folder) = folder {
+                home.send_replace(Some(OsString::from(folder).into()));
+                wake();
+            }
+        });
     }
 
     /// Until the connection ends, which is the error.

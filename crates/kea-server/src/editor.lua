@@ -2378,10 +2378,30 @@ end
 -- The file of a pane is open again.
 function M.go_back(pane, view)
   local win = shown()[pane]
-  if win then
-    api.nvim_win_call(win, function()
-      vim.fn.winrestview(view)
-    end)
+  if not win then
+    return
+  end
+  local buf = api.nvim_win_get_buf(win)
+  local function goes()
+    if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
+      api.nvim_win_call(win, function()
+        vim.fn.winrestview(view)
+      end)
+    end
+  end
+  goes()
+  -- oil.nvim fills its list later, and says when.
+  if vim.startswith(api.nvim_buf_get_name(buf), 'oil://') and not vim.b[buf].oil_ready then
+    api.nvim_create_autocmd('User', {
+      group = group,
+      pattern = 'OilEnter',
+      callback = function(event)
+        if event.data.buf == buf then
+          goes()
+          return true
+        end
+      end,
+    })
   end
 end
 
