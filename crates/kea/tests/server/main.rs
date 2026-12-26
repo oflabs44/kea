@@ -42,7 +42,7 @@ use kea_protocol::client::{Ask, FromClient, FromServer, RequestId, VERSIONS, enc
 use kea_protocol::frame;
 use kea_protocol::hello::Versions;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Axis, Layout, Pane, Position, State};
+use kea_protocol::state::{Axis, Content, Layout, Pane, Position, State};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
@@ -165,6 +165,42 @@ fn a_tab_without_any_folder_opens_at_home() {
     assert_eq!(
         panes(&state.projects[0].tabs[0].layout, None)[0].folder,
         folder
+    );
+}
+
+#[test]
+fn a_folder_opens_as_one_project_with_a_tab() {
+    let home = Home::new();
+    let server = home.serve();
+    let mut client = server.client();
+    let mut open = |folder: &str| {
+        let opened = client.call("project.open", json!({ "folder": folder }));
+        opened.unwrap().result
+    };
+    let first = open("/a/shop");
+    assert_eq!(open("/a/shop/"), first);
+    open("/b/shop");
+    open("/c/shop");
+    open("/2024");
+    open("/");
+    let state = client.state();
+    let names: Vec<_> = (state.projects.iter()).map(|p| &p.name[..]).collect();
+    assert_eq!(names, ["shop", "shop 2", "shop 3", "Folder 2024", "/"]);
+    assert!(state.projects.iter().all(|project| project.tabs.len() == 1));
+    let pane = panes(&state.projects[1].tabs[0].layout, None)[0];
+    assert_eq!(pane.folder, Text::Utf8("/b/shop".to_owned()));
+    assert_eq!(pane.content, Content::Empty);
+
+    // A project without a tab gets one.
+    client
+        .call("project.new", json!({"name": "site", "folder": "/site"}))
+        .unwrap();
+    let opened = client.call("project.open", json!({"folder": "/site"}));
+    let state = client.state();
+    assert_eq!(state.projects.len(), 6);
+    assert_eq!(
+        opened.unwrap().result["tab"],
+        json!(state.projects[5].tabs[0].id)
     );
 }
 

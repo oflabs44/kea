@@ -533,7 +533,7 @@ impl Task {
         let (core, id) = (self.core.clone(), self.id.clone());
         let mut watch = Vec::new();
         let ending = core.learn(|model| {
-            let ending = model.worker_has(&id, pid, listed);
+            let ending = model.worker_has(&id, pid, listed, is_new);
             // What no pane has cannot be read either. Nobody watches one whose screen is off, so
             // its worker drops the old output by itself.
             for (program, known) in terminals {
