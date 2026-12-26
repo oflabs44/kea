@@ -18,7 +18,7 @@ fn since(task: &Task) -> String {
 }
 
 /// Such as `waits for the person: Merge pull request 88`.
-fn state(task: &Task) -> String {
+pub fn state(task: &Task) -> String {
     let state = match &task.state {
         TaskState::Next => "next".to_owned(),
         TaskState::Working { .. } => "working".to_owned(),

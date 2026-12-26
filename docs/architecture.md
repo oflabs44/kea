@@ -191,6 +191,7 @@ profile = "dev"
 - One registry holds every command: a stable name, typed arguments, a description, and a result.
 - Keys, clicks, menus, the command line, agents, and plugins all call it.
 - **A feature without a command is not finished.** The main tests drive Kea only through commands.
+- **An agent reads only what it needs, when it needs it.** At its start it gets one short text. `kea guide` has one line for a new area, and the rest is in the `--help` of its commands. A list has titles and numbers, and `show` has the whole. An error names the one command that helps next. What comes without asking is one line. The guide has a limit, and a test holds it.
 - Every state that a person can see, an agent can read.
 - `kea guide` prints a guide made from the registry, so it always matches the version. `kea-v1` already does this.
 - MCP can come later, as a thin layer over the same commands.

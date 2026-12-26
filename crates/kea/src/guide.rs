@@ -1,6 +1,7 @@
 //! `kea guide`: what an agent in a pane needs to know, made from the commands of the server, so that it
 //! names none that is not there. Adapted from Kea v1 (`src/skill.rs`), which had a skill and a hook.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Write};
@@ -46,15 +47,8 @@ const KEA: &str = "\"$KEA_BIN\"";
 
 /// The command that it names needs no server, so every server has it.
 const THEMES: &str = "\
-The look of the whole window, with the code in editors, is Kea's theme, and not a plugin
-or a colorscheme of Neovim. It belongs to the machine that the person sits at.
-  \"$KEA_BIN\" theme list                 (all themes, and the folder for new ones)
-  \"$KEA_BIN\" theme set one-dark-pro     (each open window has it in a second)
-  \"$KEA_BIN\" theme print kea-light      (all colours, as a file to start from)
-To make one, write <name>.toml in that folder, which you may have to make. Three lines are
-enough, such as ink = \"#e8e9e0\": surface, ink, and active. Kea makes the other colours, or
-the file has them. Then 'theme check <name>', mend what it says a person cannot read, and
-set it. From then on, each save shows at once.
+The look of the window, with the code in editors, is Kea's theme, and not a colorscheme of
+Neovim. To choose or make one: \"$KEA_BIN\" theme --help
 
 ";
 
@@ -404,18 +398,22 @@ gives its result as JSON:
         let group = command.name.split('.').next();
         !all.iter().any(|plugin| Some(&*plugin.name) == group)
     };
-    let names: Vec<_> = (commands.iter().filter(is_own))
-        .map(|command| clean(&command.name.replace('.', " ")))
-        .collect();
-    let mut line = String::new();
-    for name in names {
-        if line.len() + name.len() > 76 {
-            text += &format!(" {line}\n");
-            line.clear();
-        }
-        line += &format!(" {name},");
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for command in commands.iter().filter(is_own) {
+        let (group, name) = command.name.split_once('.').unwrap_or(("", &command.name));
+        groups.entry(group).or_default().push(clean(name));
     }
-    text += &format!(" {}\n", line.trim_end_matches(','));
+    for (group, names) in groups {
+        let mut line = format!("  {}:", clean(group));
+        for name in names {
+            if line.len() + name.len() > 85 {
+                text += &format!("{line}\n");
+                line = "   ".to_owned();
+            }
+            line += &format!(" {name}");
+        }
+        text += &format!("{line}\n");
+    }
     text + &plugins(all, commands)
 }
 
@@ -479,6 +477,7 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()), &[]);
-        assert!(guide.lines().count() < 96, "{guide}");
+        // An agent has it in its context for its whole work. A new area gets one line here, and the rest its own help.
+        assert!(guide.len() < 4600, "{}: {guide}", guide.len());
     }
 }
