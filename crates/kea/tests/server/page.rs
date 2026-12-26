@@ -128,7 +128,11 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
     on_each(|folder| {
         let (editors, file, pane) = editors(folder);
         fs::create_dir(file.with_file_name("docs")).unwrap();
-        fs::write(file.with_file_name("docs").join("b c.md"), "# Other\n").unwrap();
+        fs::write(
+            file.with_file_name("docs").join("b c.md"),
+            "# Other\n\n```\n# A part\n```\n\n## A `part`: one\n\nA part: one\n---\n",
+        )
+        .unwrap();
         fs::write(editors.home.path.join("secret.md"), "# Secret\n").unwrap();
         std::os::unix::fs::symlink("../secret.md", file.with_file_name("out.md")).unwrap();
         editors.home.call(&["editor", "page", &pane]);
@@ -148,7 +152,7 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
                 "/out.md",
                 "docs",
                 "docs%0A",
-                "docs/b%20c.md#part",
+                "docs/b%20c.md#a-part-one",
             ] {
                 let link = vec![id.into(), path.into()];
                 let link = Typed::Page(OfPage::Follow, link);
@@ -161,7 +165,23 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
                     .is_some_and(|(_, page)| page.lines != TEXT.lines().collect::<Vec<_>>())
             })
             .await;
-            assert_eq!(page(window.screen()).lines, ["# Other"]);
+            assert_eq!(page(window.screen()).lines[0], "# Other");
+            sees(&mut window, "the heading", |screen| {
+                screen.page().is_some_and(|(_, page)| page.at().line == 6)
+            })
+            .await;
+            // In the same page, the second one with these words.
+            let link = Typed::Page(OfPage::Follow, vec![0.into(), "#a-part-one-1".into()]);
+            window.input.send_whole(link.encode()).await;
+            sees(&mut window, "the second heading", |screen| {
+                screen.page().is_some_and(|(_, page)| page.at().line == 8)
+            })
+            .await;
+            window.press(&["ctrl+o"]).await;
+            sees(&mut window, "the heading again", |screen| {
+                screen.page().is_some_and(|(_, page)| page.at().line == 6)
+            })
+            .await;
             // Or a client keeps the text of the first one.
             assert_ne!(page(window.screen()).began(), tick);
             window.press(&["ctrl+o"]).await;
@@ -181,7 +201,7 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
             sees(&mut window, "the other file again", |screen| {
                 screen
                     .page()
-                    .is_some_and(|(_, page)| page.lines == ["# Other"])
+                    .is_some_and(|(_, page)| page.lines[0] == "# Other")
             })
             .await;
         });
