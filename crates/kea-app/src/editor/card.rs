@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use kea_client::{Highlight, PaneId};
-use kea_nvim::card::{Card, Part, Severity};
+use kea_nvim::card::{Card, GIVE, Part, Severity};
 use kea_nvim::input::Input;
 use rune::text::{Link, RichLayoutOptions, advance, measure, measure_with};
 use rune::{
@@ -63,14 +63,23 @@ pub struct Shown {
     taken: Cell<Option<(Rect, Rect)>>,
 }
 
+/// What a row of the card does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Does {
+    /// The fix with this number.
+    Fix(usize),
+    /// An agent gets what is wrong.
+    Give,
+}
+
 enum Drawn {
     Found {
         severity: Severity,
         says: Text,
         from: usize,
     },
-    /// Its number, and its name.
-    Fix(usize, String),
+    /// A row that one can take, and its name.
+    Row(Does, String),
     Said(Vec<Block>, Vec<Highlight>),
     Call(Call),
 }
@@ -190,7 +199,7 @@ pub enum Heard {
     Pages(i32),
     /// Another row is the chosen one.
     Chooses(usize),
-    Fixes(usize),
+    Takes(Does),
     /// Its key can be another one than Escape.
     Closes,
 }
@@ -211,9 +220,9 @@ impl Shown {
         }
     }
 
-    fn fixes(&self) -> impl Iterator<Item = usize> {
+    fn rows(&self) -> impl Iterator<Item = Does> {
         self.parts.iter().filter_map(|part| match part {
-            Drawn::Fix(number, _) => Some(*number),
+            Drawn::Row(does, _) => Some(*does),
             _ => None,
         })
     }
@@ -223,7 +232,7 @@ impl Shown {
         let Some(does) = does.filter(|_| self.card.is_entered) else {
             return Heard::Passes;
         };
-        let all = self.fixes().count();
+        let all = self.rows().count();
         match does {
             InList::Next | InList::Into if all > 0 => self.at = (self.at + 1).min(all - 1),
             InList::Previous if all > 0 => self.at = self.at.saturating_sub(1),
@@ -232,10 +241,7 @@ impl Shown {
             InList::PageDown => return Heard::Pages(1),
             InList::PageUp => return Heard::Pages(-1),
             InList::Take | InList::TakeBeside => {
-                return self
-                    .fixes()
-                    .nth(self.at)
-                    .map_or(Heard::Passes, Heard::Fixes);
+                return self.rows().nth(self.at).map_or(Heard::Passes, Heard::Takes);
             }
             InList::Close => return Heard::Closes,
         }
@@ -439,22 +445,22 @@ impl Shown {
         let mut height = 0.0;
         let mut nth = 0;
         for (at, part) in self.parts.iter().enumerate() {
-            let is_fix = matches!(part, Drawn::Fix(..));
+            let is_row = matches!(part, Drawn::Row(..));
             let follows = at
                 .checked_sub(1)
-                .map(|at| matches!(self.parts[at], Drawn::Fix(..)));
+                .map(|at| matches!(self.parts[at], Drawn::Row(..)));
             // Rows of a list touch, and a line divides what is not of one kind.
-            if follows.is_some_and(|before| !(before && is_fix)) {
+            if follows.is_some_and(|before| !(before && is_row)) {
                 body = body.child(line(theme));
                 height += LINE;
             }
             let (part, tall) = match part {
-                Drawn::Fix(number, name) => {
+                Drawn::Row(does, name) => {
                     let is_chosen = self.card.is_entered && nth == self.at;
                     let key = format!("fix-{nth}");
                     nth += 1;
                     (
-                        self.fix(id, *number, name, is_chosen, theme).key(key),
+                        self.row(id, *does, name, is_chosen, theme).key(key),
                         LINE_HEIGHT,
                     )
                 }
@@ -466,12 +472,12 @@ impl Shown {
         (body, height)
     }
 
-    fn fix(&self, id: On<PaneId>, fix: usize, name: &str, is_chosen: bool, theme: &Theme) -> El {
+    fn row(&self, id: On<PaneId>, does: Does, name: &str, is_chosen: bool, theme: &Theme) -> El {
         let card = self.card.number;
         let says = text(name.to_owned()).font(theme.font).color(rgb(theme.ink));
         let line = row().role("button").label(name.to_owned());
         let line = line.cursor(Cursor::Pointer);
-        let line = line.on_press(move |s: &mut Window, tx: &mut Tx| s.take_fix(id, card, fix, tx));
+        let line = line.on_press(move |s: &mut Window, tx: &mut Tx| s.take_fix(id, card, does, tx));
         one_of(line, is_chosen, theme).child(says.min_w(0.0).truncate())
     }
 }
@@ -503,9 +509,11 @@ impl Drawn {
             }
             Part::Fixes { first, titles } => {
                 let titles = titles.iter().enumerate();
-                let titles = titles.map(|(at, title)| Drawn::Fix(first + at, title.clone()));
+                let titles =
+                    titles.map(|(at, title)| Drawn::Row(Does::Fix(first + at), title.clone()));
                 titles.collect()
             }
+            Part::Give => vec![Drawn::Row(Does::Give, GIVE.to_owned())],
             Part::Said(said) => {
                 let mut blocks = match said.is_plain {
                     true => vec![Block::Text(Text {
@@ -556,7 +564,7 @@ impl Drawn {
         };
         match self {
             Drawn::Found { says, .. } => INDENT + of(says),
-            Drawn::Fix(_, name) => advance(name, theme.font).min(most),
+            Drawn::Row(_, name) => advance(name, theme.font).min(most),
             Drawn::Said(blocks, _) => (blocks.iter())
                 .map(|block| match block {
                     Block::Text(says) => indent(says) + of(says),
@@ -656,7 +664,7 @@ impl Drawn {
                     None => (part.pb(ABOVE), tall + 2.0 * ABOVE),
                 }
             }
-            Drawn::Fix(..) => (el(), 0.0),
+            Drawn::Row(..) => (el(), 0.0),
         }
     }
 }
@@ -874,10 +882,18 @@ mod tests {
             first: 4,
             titles: vec!["a".to_owned(), "b".to_owned()],
         };
-        let mut shown = Shown::new(card(1, vec![found(1), fixes]), None);
+        let mut shown = Shown::new(card(1, vec![found(1), fixes, Part::Give]), None);
         assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Chooses(1));
-        assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Chooses(1));
-        assert_eq!(shown.hears(Some(InList::Take), 9.0), Heard::Fixes(5));
+        assert_eq!(
+            shown.hears(Some(InList::Take), 9.0),
+            Heard::Takes(Does::Fix(5))
+        );
+        assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Chooses(2));
+        assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Chooses(2));
+        assert_eq!(
+            shown.hears(Some(InList::Take), 9.0),
+            Heard::Takes(Does::Give)
+        );
         shown.card.is_entered = false;
         assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Passes);
         // It can be a letter that Neovim waits for.

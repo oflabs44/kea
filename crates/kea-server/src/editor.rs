@@ -264,6 +264,8 @@ pub enum Typed {
     Hover(Option<(u16, u16)>),
     /// What the window says of a page, for this function of `page.lua`.
     Page(OfPage, Vec<Value>),
+    /// Open the card with all that is wrong in the line of this row.
+    Faults(u16),
     /// Do what the card with this number offers.
     Fix {
         card: u64,
@@ -360,6 +362,7 @@ impl Typed {
             | Typed::Messages
             | Typed::Show(_)
             | Typed::Colours(_)
+            | Typed::Faults(_)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
             | Typed::Restart
@@ -381,6 +384,7 @@ impl Typed {
             | Typed::Colours(_)
             | Typed::Hover(_)
             | Typed::Page(..)
+            | Typed::Faults(_)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
             | Typed::Restart
@@ -1887,6 +1891,10 @@ impl Editor {
                 let args = args.chain(cell.map(Value::from)).collect();
                 nvim.tell("nvim_exec_lua", nvim::lua("hover", args));
             }
+            Typed::Faults(row) => {
+                let args = vec![pane.0.into(), row.into()];
+                nvim.tell("nvim_exec_lua", nvim::lua("open_faults", args));
+            }
             Typed::Fix { card, fix } => {
                 let args = vec![card.into(), (fix as u64).into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
@@ -2092,6 +2100,7 @@ impl Shows {
                 answer: Said::Choice(choice),
             },
             Some(Input::Hover(cell)) => Typed::Hover(cell),
+            Some(Input::Faults(row)) => Typed::Faults(row),
             Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
             Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
             Some(Input::Page(what, args)) => Typed::Page(what, args),
