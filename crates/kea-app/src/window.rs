@@ -17,6 +17,7 @@ use kea_client::{
     ProgramStatus, Project, Question, QuestionId, Reason, Register, Reported, Settings, Size, Tab,
     TabId, Text, look::ReduceMotion,
 };
+use kea_nvim::hints::Hint;
 use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
 use rune::{
@@ -698,9 +699,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
-            Some(leader::hints(&s.shortcuts.now, before, (w, area.h), theme))
+            let hints = leader::after(&s.shortcuts.now, before);
+            Some(leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) => None,
+        Hears::Leader(Leader::Off | Leader::Ended) => {
+            let hints = s.editor_hints();
+            (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
+        }
+        Hears::Name(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
@@ -2200,6 +2206,15 @@ impl Window {
             }
         }
         cards
+    }
+
+    /// What can follow a half-typed command in the pane that has the keys.
+    fn editor_hints(&self) -> Vec<Hint> {
+        let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
+        match running.map(|running| (&running.what, running.contact())) {
+            Some((What::Editor(editor), Contact::Showing)) => editor.hints(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether a key that somebody still holds does nothing in the pane that has the keys.

@@ -5,6 +5,7 @@
 pub mod card;
 pub mod command;
 pub mod feed;
+pub mod hints;
 pub mod input;
 pub mod keys;
 pub mod menu;

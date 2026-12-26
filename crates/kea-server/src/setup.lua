@@ -263,6 +263,17 @@ vim.api.nvim_create_autocmd({ 'InsertEnter', 'ModeChanged', 'CursorMovedI', 'Tex
   end,
 })
 
+-- What can follow a half-typed command shows after a moment. Neovim answers nothing then, so Kea gets the mappings before:
+-- when they can have changed, and at the latest when the cursor rests. Without this group, there are no hints.
+vim.api.nvim_create_autocmd({ 'BufEnter', 'FileType', 'LspAttach', 'CmdlineLeave', 'User', 'CursorHold' }, {
+  group = vim.api.nvim_create_augroup('kea_hints', {}),
+  callback = function()
+    if kea_editor then
+      kea_editor.hint_soon()
+    end
+  end,
+})
+
 -- The worst one of a line has the sign, and its line under the word is on top. `]d` and `[d` say what is wrong there.
 vim.diagnostic.config({
   severity_sort = true,

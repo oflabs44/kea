@@ -12,6 +12,7 @@ use rmpv::Value;
 use crate::card::{CARD, Card};
 use crate::command::{Command, CommandLine, Kind};
 use crate::field;
+use crate::hints::{HINTS, Hint, Hints, KEYS};
 use crate::menu::{MENU, Menu, Offers};
 use crate::talk::{Foot, Level, Notes, Piece, Question, Talk};
 
@@ -162,6 +163,10 @@ pub struct Screen {
     offers: Offers,
     /// In the picture of a client: the parts of the event [`MENU`].
     menu: Vec<Value>,
+    /// On the server.
+    keys: Hints,
+    /// In the picture of a client: the parts of the event [`HINTS`].
+    hints: Vec<Value>,
     command: Command,
     cursor: Cursor,
     /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
@@ -382,6 +387,16 @@ impl Screen {
         cells.iter().map(|cell| &cell.text[..]).collect()
     }
 
+    /// What can follow the keys of a command that is not whole.
+    pub fn hints(&self) -> Vec<Hint> {
+        Hint::read(&self.hints)
+    }
+
+    /// On the server.
+    pub(crate) fn hint_args(&self) -> Vec<Value> {
+        self.keys.args(self.mode())
+    }
+
     /// On the server.
     pub(crate) fn offers(&self) -> &Offers {
         &self.offers
@@ -552,6 +567,9 @@ impl Screen {
                 self.event(name, call.as_array().map(Vec::as_slice).unwrap_or_default());
             }
             whole = name == "flush";
+            if whole {
+                self.keys.flush();
+            }
             if whole && let Some(place) = self.offers.place() {
                 let typed = self.typed_since(place);
                 self.offers.typed(typed);
@@ -566,10 +584,11 @@ impl Screen {
         let id = int(0).unsigned_abs();
         let highlights = &self.highlights;
         let level = |id| level_of(highlights.get(&id).and_then(|args| args.get(3)));
-        if self.talk.event(name, args, level)
-            || self.command.event(name, args)
-            || self.offers.event(name, args)
-        {
+        let is_talk = self.talk.event(name, args, level);
+        if name == "msg_showcmd" {
+            self.keys.typed(&self.talk.foot().keys);
+        }
+        if is_talk || self.command.event(name, args) || self.offers.event(name, args) {
             return;
         }
         match name {
@@ -667,6 +686,8 @@ impl Screen {
             }
             CARD => self.card = args.to_vec(),
             MENU => self.menu = args.to_vec(),
+            HINTS => self.hints = args.to_vec(),
+            KEYS => self.keys.takes(args),
             PANE => {
                 self.pane = Pane {
                     grid: args.first().and_then(Value::as_u64),

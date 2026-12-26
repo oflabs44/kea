@@ -3559,6 +3559,39 @@ vim.on_key(function(key)
   end))
 end, api.nvim_create_namespace('kea_wheel'))
 
+-- ---- The hints of keys ----
+
+-- The mappings that can follow another key, for `hints.rs`. It knows those of Kea and of Neovim itself.
+local mappings
+local function tell_mappings()
+  local all = {}
+  for _, mode in ipairs({ 'n', 'x', 'o', 'i' }) do
+    -- Those of the buffer win, so they are the last.
+    for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
+      for _, map in ipairs(some) do
+        local keys, desc = vim.fn.keytrans(map.lhsraw), map.desc or ''
+        if #map.lhsraw > 1 and not keys:find('^<Plug>') and not desc:find('s of Kea$') then
+          local says = desc ~= '' and desc or map.callback and 'Lua function' or map.rhs or ''
+          local is_cut
+          says, is_cut = cut(says:gsub('%c', ' '), 48)
+          if says ~= '' then
+            table.insert(all, { mode, keys, is_cut and says .. '…' or says, desc == '' and 'bare' or '' })
+          end
+        end
+      end
+    end
+  end
+  if not vim.deep_equal(all, mappings) then
+    mappings = all
+    pcall(vim.rpcnotify, channel, 'kea_keys', all)
+  end
+end
+local hints_rest = assert(vim.uv.new_timer())
+local tell_mappings_soon = vim.schedule_wrap(tell_mappings)
+function M.hint_soon()
+  hints_rest:start(250, 0, tell_mappings_soon)
+end
+
 -- The first list says that all of this is there. It comes only after the setup of the person.
 local function begin()
   -- The footer has the mode and what is recorded.
@@ -3579,6 +3612,8 @@ local function begin()
   keep_names()
   no_text()
   tell()
+  -- Not when the person removed the group.
+  pcall(api.nvim_exec_autocmds, 'CursorHold', { group = 'kea_hints' })
 end
 if vim.v.vim_did_enter == 1 then
   begin()

@@ -10,6 +10,7 @@ use rmpv::Value;
 
 use crate::card::CARD;
 use crate::command::{CommandLine, Kind};
+use crate::hints::HINTS;
 use crate::menu::MENU;
 use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Rows, Screen, WHOLE, event};
@@ -50,6 +51,7 @@ struct Has {
     foot: Foot,
     card: Vec<Value>,
     menu: Vec<Value>,
+    hints: Vec<Value>,
     rows: Rows,
 }
 
@@ -78,6 +80,7 @@ impl Has {
             has.question = question.and_then(|_| screen.question());
             has.foot = screen.foot().clone();
             has.card = screen.card_args().to_vec();
+            has.hints = screen.hint_args();
             let offers = screen.offers();
             if offers
                 .place()
@@ -111,6 +114,9 @@ impl Has {
         }
         if self.menu != before.menu {
             events.push(event(MENU, self.menu.clone()));
+        }
+        if self.hints != before.hints {
+            events.push(event(HINTS, self.hints.clone()));
         }
         if self.rows != before.rows || draws && !self.rows.is_empty() {
             events.extend(screen.rows_events(&self.rows));

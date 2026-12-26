@@ -21,6 +21,7 @@ use kea_client::theme::mix;
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
+use kea_nvim::hints::Hint;
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::talk::Offer;
@@ -62,6 +63,8 @@ const ANSWERS: f64 = 0.03;
 
 /// The footer has the keys of a command only when they stay for so long, in seconds.
 const STAYS: f64 = 0.12;
+/// And what can follow them shows after this, so that it does not flash with a `gg`. As in Kea v1.
+const HINTS: f64 = 0.3;
 /// So many cells of a line fade before its cut.
 const FADE: usize = 12;
 
@@ -103,8 +106,18 @@ struct Half {
     keys: String,
     /// On the clock of the window.
     since: f64,
-    /// For [`STAYS`].
-    shows: bool,
+    stage: Stage,
+}
+
+/// What shows a half-typed command.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+enum Stage {
+    #[default]
+    Nothing,
+    /// After [`STAYS`].
+    Footer,
+    /// After [`HINTS`], also what can follow.
+    Hints,
 }
 
 /// The picture as it was last taken.
@@ -121,6 +134,7 @@ struct Drawn {
     /// where it is, also when the preview of a command moves the text.
     row: Option<usize>,
     foot: Foot,
+    hints: Vec<Hint>,
     /// Neovim has a question here now.
     asks: bool,
     cursor: Option<At>,
@@ -344,10 +358,13 @@ impl Editor {
             self.asked = None;
         }
         let ends = ends.filter(|_| !drawn.asks && !is_over);
-        let due = half.since + STAYS;
-        let shows = !half.keys.is_empty() && now >= due;
-        let changed = std::mem::replace(&mut half.shows, shows) != shows;
-        let next = (!half.keys.is_empty() && !shows).then_some(due);
+        let (stage, next) = match now - half.since {
+            _ if half.keys.is_empty() => (Stage::Nothing, None),
+            stays if stays < STAYS => (Stage::Nothing, Some(half.since + STAYS)),
+            stays if stays < HINTS => (Stage::Footer, Some(half.since + HINTS)),
+            _ => (Stage::Hints, None),
+        };
+        let changed = std::mem::replace(&mut half.stage, stage) != stage;
         (
             changed || landed || closed || is_over,
             next.into_iter()
@@ -457,11 +474,19 @@ impl Editor {
             said.progress().map(str::to_owned),
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
-            self.half.shows.then(|| self.half.keys.clone()),
+            (self.half.stage >= Stage::Footer).then(|| self.half.keys.clone()),
             Some(drawn.mode.word().to_owned()),
             Some(place),
         ];
         Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
+    }
+
+    /// What can follow the keys of a command that is not whole, once somebody waits in it.
+    pub fn hints(&self) -> Vec<Hint> {
+        match self.half.stage {
+            Stage::Hints => self.drawn.borrow().hints.clone(),
+            Stage::Nothing | Stage::Footer => Vec::new(),
+        }
     }
 
     /// The keys go to something that is not in the picture.
@@ -1198,6 +1223,7 @@ impl Drawn {
                 false => foot.keys.trim().to_owned(),
             },
         };
+        self.hints = screen.hints();
         self.floats = (floats.into_iter())
             .filter_map(|(id, placed, grid)| {
                 let has_ring = has_ring(grid, &self.looks);

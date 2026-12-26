@@ -2,6 +2,7 @@
 //! See "The leader, without modes" in `docs/architecture.md`. Sizes and spaces are those of
 //! `docs/design/app.css`.
 
+use kea_nvim::hints::Hint;
 use kea_term::Key;
 use rune::text::advance;
 use rune::{El, KeyEvent, Mods, ScrollSpec, col, el, row, text};
@@ -103,27 +104,39 @@ const ROOM: f32 = 7.0;
 /// Between the keys and what they do.
 const GAP: f32 = 16.0;
 
-/// What can follow the keys that came after the leader. In the corner at the right of this room, which is all above the
-/// footer.
-pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> El {
+/// What can follow the keys that came after the leader.
+pub fn after(keys: &Keys, before: &[Key]) -> Vec<Hint> {
     let hints = keys.hints(before).into_iter();
-    let hints: Vec<_> = hints
-        .map(|(keys, says)| {
-            // "p r, s" is two ways, and "h j k l" is four.
-            let has_sequence = keys.iter().any(|keys| keys.contains(' '));
-            (keys.join(if has_sequence { ", " } else { " " }), says)
-        })
-        .collect();
+    let hints = hints.map(|(keys, says)| {
+        // "p r, s" is two ways, and "h j k l" is four.
+        let has_sequence = keys.iter().any(|keys| keys.contains(' '));
+        Hint {
+            keys: keys.join(if has_sequence { ", " } else { " " }),
+            says: says.to_owned(),
+            is_quiet: false,
+        }
+    });
+    hints.collect()
+}
+
+/// The hints of the leader, and those of a half-typed command in an editor. In the corner at the right of this room,
+/// which is all above the footer.
+pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
     let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
     // All words start at the same place, also beside a long key.
-    let of_keys = widest(&mut hints.iter().map(|(keys, _)| advance(keys, theme.key)));
-    let of_words = widest(&mut hints.iter().map(|(_, says)| advance(says, theme.font)));
+    let of_keys = widest(&mut hints.iter().map(|hint| advance(&hint.keys, theme.key)));
+    let of_words = widest(&mut hints.iter().map(|hint| advance(&hint.says, theme.font)));
     let mut lines: Vec<_> = (hints.iter())
-        .map(|(keys, says)| {
-            let keys = text(keys.clone()).font(theme.key).color(rgb(theme.active));
-            let says = text(says.to_string())
-                .font(theme.font)
-                .color(rgb(theme.ink));
+        .map(|hint| {
+            let keys = text(hint.keys.clone())
+                .font(theme.key)
+                .color(rgb(theme.active));
+            let ink = if hint.is_quiet {
+                theme.quiet
+            } else {
+                theme.ink
+            };
+            let says = text(hint.says.clone()).font(theme.font).color(rgb(ink));
             let line = row().w_full().h(ROW).px(PAD).gap(GAP).items_center();
             line.child(el().w(of_keys).child(keys))
                 .child(says.min_w(0.0).truncate())

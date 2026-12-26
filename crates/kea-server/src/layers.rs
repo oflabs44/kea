@@ -81,6 +81,16 @@ pub fn read(screen: &Screen) -> Json {
             ("col".to_owned(), menu.col.into()),
         ]));
     }
+    let hints = screen.hints();
+    if !hints.is_empty() {
+        let rows = hints
+            .iter()
+            .map(|hint| format!("{}  {}", hint.keys, hint.says));
+        layers.push(Map::from_iter([
+            ("kind".to_owned(), "hints".into()),
+            ("screen".to_owned(), rows.collect::<Vec<_>>().into()),
+        ]));
+    }
     let cursor = screen.cursor();
     let form = screen.cursor_form();
     let form = |name| form.and_then(|form| kea_nvim::field(form, name));
