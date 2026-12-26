@@ -34,6 +34,7 @@ const LONGEST: usize = 10_000;
 const MOST: usize = 100;
 /// So many lines of a file that is saved are in the message: the agent reads the others there.
 const QUOTED: usize = 3;
+const FIX: &str = "Please fix this, or say why it should stay.";
 const ASKS: &str = "Please go through all of them: answer a question, and else make the change. Say for each number what you did.";
 /// In bytes, of the messages for all agents together. A window gets no more rows of a question at once.
 const MOST_SHOWN: usize = 1 << 20;
@@ -190,7 +191,13 @@ pub fn add(all: &mut Registry) {
         SEND,
         "Show the person the message with all comments, and paste it into the prompt of the agent that they choose, without \
          Enter. Only the window can call it",
-        send,
+        |core, args: Send| send(core, args.pane, None),
+    );
+    all.add_wait(
+        "editor.give",
+        "Show the person what is wrong in the line with the cursor, or in the card that is open, as a message, and paste \
+         it into the prompt of the agent that they choose, without Enter",
+        give,
     );
     all.add_work(
         "comment.restore",
@@ -324,7 +331,11 @@ async fn remove(core: Arc<Core>, args: Remove) -> Result<Answer<Listed>, Refusal
 }
 
 /// The message for an agent that works in `folder`.
-async fn message(core: &Core, comments: &[Comment], folder: &Path) -> String {
+async fn message(core: &Core, comments: &[Comment], is_fault: bool, folder: &Path) -> String {
+    let (what, asks) = match is_fault {
+        true => ("Problems", FIX),
+        false => ("Comments", ASKS),
+    };
     let file = comments
         .first()
         .map(|one| crate::pick::path(&one.file))
@@ -341,7 +352,7 @@ async fn message(core: &Core, comments: &[Comment], folder: &Path) -> String {
         }
     };
     let mut parts = vec![format!(
-        "Comments{about}. The paths begin at {}.",
+        "{what}{about}. The paths begin at {}.",
         folder.display()
     )];
     for (nth, one) in comments.iter().enumerate() {
@@ -359,7 +370,7 @@ async fn message(core: &Core, comments: &[Comment], folder: &Path) -> String {
         };
         parts.push(format!("{}. {}", nth + 1, written(one, why, most, folder)));
     }
-    parts.push(ASKS.to_owned());
+    parts.push(asks.to_owned());
     // Else a text could end the paste, or look different from what goes out.
     let text = parts.join("\n\n").replace('\t', "    ");
     text.lines().map(harmless).collect::<Vec<_>>().join("\n")
@@ -407,11 +418,43 @@ fn written(one: &Comment, why: &str, most: usize, folder: &Path) -> String {
     rows.join("\n")
 }
 
-/// The person sees the message as each agent would get it, and Enter sends it.
-async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
+/// What is wrong in a line goes out as a comment on it that nobody keeps.
+async fn give(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
+    let (pane, editor) = commands::the_editor_of(&core, &args.pane).await?;
+    let holds = editor.see(pane).await?.holds;
+    let said = editor.asks_only("faults", vec![pane.0.into()]).await?;
+    let part = |at: usize| said.as_array()?.get(at);
+    let (line, quote) = (part(0).and_then(Value::as_u64), part(1).and_then(text));
+    let (Holds::File { file }, Some(line), Some(quote), Some(says)) =
+        (holds, line, quote, part(2).and_then(text))
+    else {
+        return refuse(
+            Reason::InvalidParams,
+            "nothing is wrong in this line of a file",
+        );
+    };
+    let fault = Comment {
+        id: CommentId(0),
+        file,
+        first: line,
+        last: line,
+        quote: shortened(quote),
+        text: says,
+        state: CommentState::Open,
+    };
+    send(core, args.pane, Some(fault)).await
+}
+
+/// The person sees the message as each agent would get it, and Enter sends it. Without a `fault`, it has all comments.
+async fn send(
+    core: Arc<Core>,
+    pane: PaneRef,
+    fault: Option<Comment>,
+) -> Result<Answer<Sent>, Refusal> {
+    let is_fault = fault.is_some();
     let (at, project, sent, mut agents, meant) = core.look(|model| {
         let runs = |pane| commands::terminal(model, &PaneRef::Id(pane)).ok();
-        let at = model.resolve(&args.pane)?;
+        let at = model.resolve(&pane)?;
         let project = model.projects[model.project_with(at)?].id;
         let mut agents = Vec::new();
         for agent in model.agents() {
@@ -422,19 +465,20 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
                 agents.push((agent.project != project, folder, agent, program));
             }
         }
-        let sent = model.comments(project);
+        let sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
         Ok::<_, Refusal>((at, project, sent, agents, model.agent_meant()))
     })?;
     if sent.is_empty() || agents.is_empty() {
-        return refuse(
-            Reason::InvalidParams,
-            "there is no comment to send, or no agent runs",
-        );
+        let why = match is_fault {
+            true => "no agent runs",
+            false => "there is no comment to send, or no agent runs",
+        };
+        return refuse(Reason::InvalidParams, why);
     }
     agents.sort_by_key(|(is_far, _, one, _)| (Some(one.status.pane) != meant, *is_far));
     let (mut rows, mut texts) = (Vec::new(), Vec::new());
     for (_, folder, agent, _) in &agents {
-        let text = message(&core, &sent, folder).await;
+        let text = message(&core, &sent, is_fault, folder).await;
         let name = agent.pane_name.as_ref().map(|name| name.as_str());
         let name = name.or(agent.status.reported.app.as_deref());
         rows.push(PickRow {
@@ -447,10 +491,11 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
         texts.push(text);
     }
     if texts.iter().map(String::len).sum::<usize>() > MOST_SHOWN / 2 {
-        let why = "the comments are too long for one message. Remove some, or make them shorter";
+        let why = "this is too long for one message. Remove some comments, or make them shorter";
         return refuse(Reason::NoRoom, why);
     }
     let title = match sent.len() {
+        _ if is_fault => "Which agent gets this?".to_owned(),
         1 => "Which agent gets your comment?".to_owned(),
         many => format!("Which agent gets your {many} comments?"),
     };
@@ -473,7 +518,8 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
         })
     });
     if !is_free {
-        let why = "the agent asks something now, or it ended. Your comments are still here";
+        let why =
+            "the agent asks something now, or it ended. Nothing was sent, and nothing is lost";
         return refuse(Reason::NoAnswer, why);
     }
     let (text, enter) = (texts.swap_remove(nth), false);
@@ -481,10 +527,15 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
     let ((worker, program), bytes) = commands::encoded(&core, &PaneRef::Id(pane), typed).await?;
     // Else each line would be an Enter.
     if !bytes.starts_with(PASTE) {
-        let why = "this program takes no paste now. Your comments are still here";
+        let why = "this program takes no paste now. Nothing was sent, and nothing is lost";
         return refuse(Reason::NoAnswer, why);
     }
     let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    if is_fault {
+        link.send(program, bytes).await?;
+        let pane = Some(pane);
+        return Ok(Sent { pane, tab }.into());
+    }
     let is_it = |one: &Comment| sent.iter().any(|sent| sent.id == one.id);
     // Before the paste: another window can send the same ones now, and only one of the two may.
     core.act(|draft| {

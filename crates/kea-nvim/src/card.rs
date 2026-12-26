@@ -9,6 +9,8 @@ use rmpv::Value;
 /// The event: the parts of a [`Card`], or nothing when none is open.
 pub const CARD: &str = "kea_card";
 
+pub const GIVE: &str = "Give this to an agent";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     /// Each card has another one. The same one again has more parts, below those of before.
@@ -35,6 +37,8 @@ pub enum Part {
         first: usize,
         titles: Vec<String>,
     },
+    /// The person can give what is wrong to an agent (`editor.give`).
+    Give,
     Said(Said),
     /// The function that one calls, while one types what it gets.
     Call {
@@ -162,6 +166,7 @@ impl Part {
                     .filter_map(|title| text(Some(title)))
                     .collect(),
             },
+            "give" => Part::Give,
             "call" => {
                 let said = |part: &Value| match Part::read(part) {
                     Some(Part::Said(said)) => said,
@@ -196,6 +201,7 @@ impl Part {
             Part::Found { text, from, .. } if from.is_empty() => text.clone(),
             Part::Found { text, from, .. } => format!("{text} ({from})"),
             Part::Fixes { titles, .. } => titles.join("\n"),
+            Part::Give => GIVE.to_owned(),
             Part::Said(said) => said.text.clone(),
             Part::Call {
                 form,

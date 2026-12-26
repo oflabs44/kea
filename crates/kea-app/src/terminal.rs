@@ -149,6 +149,8 @@ impl Mouse {
 
 /// How the pane is shown at this moment.
 pub struct Shows<'a> {
+    /// The one that a click in its text is for. `None`: it is only a picture, or it floats.
+    pub pane: Option<On<PaneId>>,
     pub theme: &'a Theme,
     pub cell: (f32, f32),
     /// Its keys go to the program, and the window has the focus of the system. Not while its connection is lost.

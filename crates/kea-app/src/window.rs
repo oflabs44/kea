@@ -35,7 +35,7 @@ use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::comment::{self, Writing};
 use crate::draw::rgb;
-use crate::editor::card::Heard;
+use crate::editor::card::{self, Heard};
 use crate::editor::command;
 use crate::editor::markdown;
 use crate::editor::stream::{self, Asks};
@@ -713,6 +713,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         h: footer_height,
     };
     let shows = Shows {
+        pane: None,
         theme,
         cell: cell(theme.mono),
         // Else an input method would still write into the terminal.
@@ -2351,11 +2352,30 @@ impl Window {
         }
     }
 
-    pub fn take_fix(&mut self, pane: On<PaneId>, card: u64, fix: usize, tx: &mut Tx) {
+    pub fn open_faults(&mut self, pane: On<PaneId>, row: u16, tx: &mut Tx) {
         self.click_pane(pane, tx);
         if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.take_fix(Some(card), fix);
+            editor.open_faults(row);
         }
+    }
+
+    pub fn take_fix(&mut self, pane: On<PaneId>, card: u64, does: card::Does, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        match (does, self.what(pane)) {
+            (card::Does::Fix(fix), Some(What::Editor(editor))) => editor.take_fix(Some(card), fix),
+            (card::Does::Fix(_), _) => {}
+            (card::Does::Give, _) => self.send_to_agent("editor.give", pane, tx),
+        }
+    }
+
+    /// The person chooses the agent, in a question of the server.
+    fn send_to_agent(&mut self, command: &'static str, pane: On<PaneId>, tx: &mut Tx) {
+        // The question of the last time can still wait.
+        if self.sends.is_some() {
+            return self.act(Action::NextWaiting, tx);
+        }
+        let answer = self.call(command, pane.machine, Some(pane), about(pane.id));
+        self.sends = answer.map(|answer| (pane.machine, answer));
     }
 
     /// Takes a row of the menu of a completion.
@@ -2636,12 +2656,9 @@ impl Window {
                 }
             }
             Action::Comment => self.write_comment(tx.clock()),
-            // The question of the last time can still wait.
-            Action::SendComments if self.sends.is_some() => self.act(Action::NextWaiting, tx),
             Action::SendComments => {
                 if let Some(pane) = focus {
-                    let answer = self.call("comment.send", pane.machine, focus, about(pane.id));
-                    self.sends = answer.map(|answer| (pane.machine, answer));
+                    self.send_to_agent("comment.send", pane, tx);
                 }
             }
             Action::RestoreComments => {
@@ -2877,7 +2894,11 @@ impl Window {
                 Heard::Pages(pages) => return tx.scroll_page(key, pages),
                 Heard::Chooses(at) => return tx.scroll_into_view(format!("fix-{at}")),
                 Heard::Closes => did = Did::Key(kea_term::Key::ESCAPE),
-                Heard::Fixes(fix) => return editor.take_fix(None, fix),
+                Heard::Takes(card::Does::Fix(fix)) => return editor.take_fix(None, fix),
+                Heard::Takes(card::Does::Give) => {
+                    let pane = self.focus();
+                    return pane.map_or((), |pane| self.send_to_agent("editor.give", pane, tx));
+                }
             }
         }
         let is_whole = matches!(did, Did::Key(kea_term::Key::ENTER));
@@ -3392,6 +3413,7 @@ impl Window {
     /// What a pane needs to draw itself. `shows`: that of the window.
     fn shows<'a>(&self, running: &Running, is_active: bool, shows: &Shows<'a>) -> Shows<'a> {
         Shows {
+            pane: Some(running.id),
             cell: match running.what {
                 What::Terminal(_) => shows.cell,
                 What::Editor(_) => cell(shows.theme.text),
@@ -3412,7 +3434,10 @@ impl Window {
             let id = running.id;
             let own = panes.iter().find(|(pane, _)| self.on(pane) == id);
             let is_active = Some(id) == self.focus();
-            let shows = self.shows(running, is_active, shows);
+            let shows = Shows {
+                pane: None,
+                ..self.shows(running, is_active, shows)
+            };
             let over = editor.over(own.map(|(_, place)| *place), area, &shows);
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))

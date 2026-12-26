@@ -215,6 +215,69 @@ fn an_agent_gets_the_message_that_the_person_saw() {
     assert_eq!(waits(), 1);
 }
 
+#[test]
+fn an_agent_gets_all_that_is_wrong_in_a_line() {
+    // Longer than a list gave before, with the bytes that end a paste.
+    let init = r"vim.api.nvim_create_autocmd('BufReadPost', { callback = function()
+      local long = 'Not good.\n  ' .. ('x'):rep(3000) .. '\27[201~\n  the end'
+      vim.diagnostic.set(vim.api.nvim_create_namespace('t'), 0, {
+        { lnum = 1, col = 0, end_col = 3, severity = 1, message = long, source = 'ts', code = 2322 },
+        { lnum = 1, col = 1, end_col = 3, severity = 2, message = 'Not used.' } })
+    end })";
+    let editors = Editors::with_setup(&neovims()[0], Some(init));
+    let home = &editors.home;
+    fs::write(home.path.join(FILE), "one\ntwo\n").unwrap();
+    let pane = editors.edit(FILE, &[]);
+    assert_eq!(
+        home.fails(&["editor", "give", &pane]).1,
+        "invalid_params",
+        "no agent"
+    );
+    editors.press(&pane, &["j"]);
+    let says = r"\033]7501;state=idle:app=pi\033\\\033[?2004hready\n";
+    let agent = tab(home, &format!("printf '{says}'; exec cat -v"));
+    shows(home, agent, "ready");
+    let known = home.call(&[
+        "editor",
+        "diagnostics",
+        &pane,
+        "--file",
+        FILE,
+        "--timeout",
+        "0",
+    ]);
+    let whole = known["diagnosis"]["list"][0]["text"].as_str().unwrap();
+    assert!(whole.ends_with("the end"), "{known}");
+
+    block_on(async {
+        let connection = open(home).await;
+        let args = Map::from_iter([("pane".to_owned(), json!(pane.parse::<u64>().unwrap()))]);
+        let answers = async {
+            while home.client().state().questions.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            let question = home.client().state().questions[0].id.0.to_string();
+            let asked = home.run(&["pick", "question", &question]);
+            home.run(&["pick", "answer", &question, "--row", "1"]);
+            asked["rows"][0]["preview"].as_str().unwrap().to_owned()
+        };
+        let gives = connection.call("editor.give".to_owned(), args);
+        let both = async { tokio::join!(gives, answers) };
+        let limit = std::time::Duration::from_secs(20);
+        let (sent, saw) = tokio::time::timeout(limit, both).await.unwrap();
+        assert_eq!(sent.unwrap().result["pane"], agent);
+        assert!(
+            saw.contains("1. plan.txt:2\n   > two\n   error: Not good.\n"),
+            "{saw}"
+        );
+        assert!(
+            saw.contains("     the end [ts 2322]\n   warning: Not used.\n"),
+            "{saw}"
+        );
+        assert!(!saw.contains('\x1b'), "{saw}");
+    });
+}
+
 /// The wrong lines are worse than none.
 #[test]
 fn a_comment_does_not_go_to_other_lines() {

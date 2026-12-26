@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use kea_client::{Connection, Draws};
-use kea_nvim::card::{Card, Part};
+use kea_nvim::card::{Card, GIVE, Part};
 use kea_nvim::input::Input as Typed;
 use kea_nvim::screen::Screen;
 use serde_json::json;
@@ -180,10 +180,10 @@ fn a_word_has_one_card_with_all_that_is_known_about_it() {
             // What is wrong is first, with what one can do.
             window.command("lua Wrong(1, 0, 3)").await;
             window.press(&["j", "K"]).await;
-            let wrong = card(&mut window, "all of it", |card| card.parts.len() == 4).await;
+            let wrong = card(&mut window, "all of it", |card| card.parts.len() == 5).await;
             let texts = texts(&wrong);
             assert_eq!(texts[..2], ["this is\nbad (test B1)", "Make it good"]);
-            assert_eq!(texts[2], says("bad", "one"));
+            assert_eq!(texts[2..4], [GIVE.to_owned(), says("bad", "one")]);
             let fix = |card| Typed::Fix { card, fix: 0 }.encode();
             // That of a card that is gone does nothing.
             window.input.send_whole(fix(wrong.number - 1)).await;
@@ -218,6 +218,34 @@ fn the_keys_of_neovim_for_diagnostics_show_the_same_card() {
 }
 
 #[test]
+fn a_line_with_a_fault_says_it_from_everywhere_in_it() {
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, "");
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window.command("lua Wrong(1, 0, 3)").await;
+            // Beside it, first the fault and then the word.
+            window.press(&["j", "$", "K"]).await;
+            let beside = card(&mut window, "all of it", |card| card.parts.len() == 5).await;
+            assert_eq!(texts(&beside)[0], "this is\nbad (test B1)");
+            assert_eq!(texts(&beside)[3], says("word", "one"));
+            window.press(&["escape"]).await;
+            closes(&mut window, "Escape").await;
+
+            // A click on what stands behind the line, from another one and from Visual mode.
+            window.press(&["g", "g", "v"]).await;
+            window.input.send_whole(Typed::Faults(1).encode()).await;
+            let clicked = card(&mut window, "the fault", |card| card.parts.len() == 3).await;
+            assert_eq!(texts(&clicked)[0], "this is\nbad (test B1)");
+            let seen = editors.home.call(&["editor", "show", &pane]);
+            let (line, mode) = (&seen["editor"]["cursor"]["line"], &seen["editor"]["mode"]);
+            assert_eq!((line, mode), (&json!(2), &json!("normal")));
+        });
+    });
+}
+
+#[test]
 fn a_fix_never_goes_into_a_text_that_changed_since() {
     on_each(|folder| {
         let (editors, pane) = editors(folder, "");
@@ -226,7 +254,7 @@ fn a_fix_never_goes_into_a_text_that_changed_since() {
             let mut window = window(&connection, &pane).await;
             window.command("lua Wrong(1, 0, 3)").await;
             window.press(&["j", "K"]).await;
-            let wrong = card(&mut window, "all of it", |card| card.parts.len() == 4).await;
+            let wrong = card(&mut window, "all of it", |card| card.parts.len() == 5).await;
             let fix = Typed::Fix {
                 card: wrong.number,
                 fix: 0,
@@ -369,7 +397,7 @@ fn a_plugin_that_draws_its_own_window_keeps_it() {
 async fn fixes(window: &mut Window, wait: Duration) {
     window.command("lua Wrong(1, 0, 3)").await;
     window.press(&["j", "K"]).await;
-    let wrong = card(window, "all of it", |card| card.parts.len() == 4).await;
+    let wrong = card(window, "all of it", |card| card.parts.len() == 5).await;
     sleep(wait).await;
     let fix = Typed::Fix {
         card: wrong.number,

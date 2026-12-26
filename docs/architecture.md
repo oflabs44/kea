@@ -219,6 +219,7 @@ profile = "dev"
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
+| `kea editor give` | Shows the person what is wrong in a line, and puts it into the prompt of the agent that they choose. The card of an error has a row for it |
 | `kea editor mention` | Puts the selection of the person into the prompt of an agent, as `@/…/src/cart.rs#L15-22`. A key of the window does it too |
 | `kea comment add "Why?" --pane 3` | Writes a comment on the selected lines of an editor. `list`, `remove`, and `restore` belong to it. Only the window sends them |
 | `kea editor page 3` | Shows the Markdown file of an editor as a page to read, or its source again. `--to page` or `--to source` says which |

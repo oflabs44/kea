@@ -32,7 +32,7 @@ use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
-    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
+    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, Tx, WheelEvent, col, el, grid,
     icon, text,
 };
 use tokio::sync::oneshot;
@@ -49,7 +49,7 @@ use crate::scrollbar::{Part as Seen, ScrollBar};
 use crate::shortcuts::InList;
 use crate::terminal::{Shows, unfinished};
 use crate::theme::Theme;
-use crate::window::cell;
+use crate::window::{Window, cell};
 use card::{Pointer, Shown};
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
@@ -621,6 +621,15 @@ impl Editor {
     pub fn in_card(&mut self, does: Option<InList>, line: f32) -> Option<(String, card::Heard)> {
         let card = self.card.as_mut().filter(|_| self.asked.is_none())?;
         Some((card.key(), card.hears(does, line)))
+    }
+
+    /// Opens the card with all that is wrong in the line of this row.
+    pub fn open_faults(&mut self, row: u16) {
+        // Neovim would take it as an answer.
+        if self.asked.is_none() {
+            self.stop();
+            self.pane.send(Input::Faults(row));
+        }
     }
 
     /// Does what the card with this number offers.
@@ -1632,11 +1641,27 @@ impl Sheet {
             Some(place.size(size, size).child(icon(file.icon(), size)))
         });
         let files: Vec<El> = files.collect();
+        // A click on what says a fault opens its card.
+        let opens = |area: El, at: u16| match (shows.pane, at.checked_sub(from as u16)) {
+            (Some(pane), Some(row)) => area
+                .role("button")
+                .label("What is wrong in this line")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.open_faults(pane, row, tx)),
+            _ => area,
+        };
+        let signs = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let col = row.gutter.iter().find_map(gutter::Drawn::fault)?;
+            let place = el().absolute(x + col as f32 * w, y + f32::from(at) * h);
+            Some(opens(place.size(2.0 * w, h).key(format!("sign-{at}")), at))
+        });
+        let signs: Vec<El> = signs.collect();
         let words = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
             let words = row.words.as_ref()?;
             let is_typed = self.types && row.line.is_this;
             let place = (x, y + f32::from(at) * h);
-            (!is_typed).then(|| words.view(place, self.cols, (w, h), theme))?
+            let view = (!is_typed).then(|| words.view(place, self.cols, (w, h), theme))??;
+            Some(opens(view.key(format!("words-{at}")), at))
         });
         let words: Vec<El> = words.collect();
         let is_lit = shows.is_lit || !shows.has_keys;
@@ -1675,6 +1700,7 @@ impl Sheet {
         all.extend(composed);
         all.extend(folds);
         all.extend(words);
+        all.extend(signs);
         all.extend(noted);
         all.extend(files);
         all
