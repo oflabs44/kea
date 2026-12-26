@@ -257,6 +257,11 @@ pub enum Typed {
         card: u64,
         fix: usize,
     },
+    /// Take this row of the menu, from 0, when it still has this text.
+    Choose {
+        nth: usize,
+        text: String,
+    },
     /// Restart all editors.
     Restart,
     /// Show this file in the pane, in Normal mode. What was there stays open in this Neovim, also with text that is
@@ -343,6 +348,7 @@ impl Typed {
             | Typed::Messages
             | Typed::Show(_)
             | Typed::Fix { .. }
+            | Typed::Choose { .. }
             | Typed::Restart
             | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
@@ -361,6 +367,7 @@ impl Typed {
             | Typed::Show(_)
             | Typed::Hover(_)
             | Typed::Fix { .. }
+            | Typed::Choose { .. }
             | Typed::Restart
             | Typed::File { .. }
             | Typed::Room(_) => false,
@@ -728,8 +735,8 @@ impl Editor {
         let info = nvim.send("nvim_get_api_info", vec![]).await?;
         let channel = (info.as_array().and_then(|info| info.first()?.as_u64())).unwrap_or(0);
         // `ext_hlstate`: with the meaning of each highlight, by which a theme colours it.
-        // `ext_cmdline`, `ext_wildmenu`, `ext_messages`: the command line, its completion, and all that Neovim says
-        // and asks, as data.
+        // `ext_cmdline`, `ext_wildmenu`, `ext_messages`, `ext_popupmenu`: the command line, its completion, all that
+        // Neovim says and asks, and the completion of a text, as data.
         let options = [
             "rgb",
             "ext_linegrid",
@@ -738,6 +745,7 @@ impl Editor {
             "ext_cmdline",
             "ext_wildmenu",
             "ext_messages",
+            "ext_popupmenu",
         ]
         .map(|name| (Value::from(name), Value::from(true)))
         .to_vec();
@@ -1815,6 +1823,10 @@ impl Editor {
                 let args = vec![card.into(), (fix as u64).into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
             }
+            Typed::Choose { nth, text } => {
+                let args = vec![(nth as u64).into(), text.into()];
+                nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
+            }
             Typed::Show(buffer) => {
                 nvim.tell(
                     "nvim_exec_lua",
@@ -1997,6 +2009,7 @@ impl Shows {
             },
             Some(Input::Hover(cell)) => Typed::Hover(cell),
             Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
+            Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
             Some(Input::Restart) => Typed::Restart,

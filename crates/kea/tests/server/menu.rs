@@ -1,0 +1,186 @@
+//! The menu of a completion: when it comes, what a window gets of it, and what others see.
+
+use std::fs;
+use std::path::Path;
+
+use kea_client::Draws;
+use kea_nvim::card::Part;
+use kea_nvim::input::Input as Typed;
+use kea_nvim::menu::Menu;
+use kea_nvim::screen::Screen;
+
+use crate::card::sees;
+use crate::editor::Editors;
+use crate::pictures::{Window, room};
+use crate::streams::{block_on, open};
+use crate::turns::on_each;
+
+/// A language server that names more signs than one wants, and gives the same rows everywhere. `Many` adds more of them.
+const INIT: &str = r#"
+Many = 0
+local function rows()
+  local all = {
+    { label = 'count', kind = 3, sortText = '1', labelDetails = { description = 'shop' } },
+    { label = 'cost', kind = 5, sortText = '1', tags = { 1 } },
+    { label = 'code', kind = 15, sortText = '2', insertTextFormat = 2, insertText = 'code(${1:a})' },
+  }
+  for nth = 1, Many do
+    all[#all + 1] = { label = ('c%05d'):format(nth), kind = 6, sortText = '3' }
+  end
+  return all
+end
+vim.api.nvim_create_autocmd('FileType', { pattern = 'lua', callback = function()
+  vim.lsp.start({ name = 'one', root_dir = vim.fn.getcwd(), cmd = function()
+    local id = 0
+    return {
+      request = function(method, params, callback)
+        id = id + 1
+        local this, result = id, vim.NIL
+        if method == 'initialize' then
+          local signs = { '.', ':', '(', ',', ' ', '"', '/' }
+          result = { capabilities = { completionProvider = { triggerCharacters = signs, resolveProvider = true } } }
+        elseif method == 'textDocument/completion' then
+          result = rows()
+        elseif method == 'completionItem/resolve' then
+          result = vim.tbl_extend('force', params, { detail = 'function ' .. params.label .. '()', documentation = 'About ' .. params.label })
+        end
+        vim.defer_fn(function() callback(nil, result, this) end, 10)
+        return true, this
+      end,
+      notify = function() return true end,
+      is_closing = function() return false end,
+      terminate = function() end,
+    }
+  end })
+end })
+"#;
+
+/// Runs this in both Neovims, in Insert mode in an empty line, with a window that draws the menu itself or does not.
+fn typing(own: &str, draws: &[Draws], test: impl AsyncFn(&Editors, &str, &mut Window) + Sync) {
+    on_each(|folder: &Path| {
+        let editors = Editors::with_setup(folder, Some(&format!("{INIT}\n{own}")));
+        fs::write(editors.home.path.join("shop/a.lua"), "local first = 1\n\n").unwrap();
+        let pane = editors.edit("shop/a.lua", &[]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let own = Some(room((60, 20), (100, 30)));
+            let mut window = Window::drawing(&connection, &pane, own, draws.to_vec()).await;
+            window.press(&["j", "i"]).await;
+            sees(&mut window, "Insert mode", |s| s.mode() == "insert").await;
+            window.settle().await;
+            test(&editors, &pane, &mut window).await;
+        });
+    });
+}
+
+const ALL: [Draws; 3] = [Draws::CommandLine, Draws::Messages, Draws::Menu];
+
+async fn types(window: &mut Window, text: &str) {
+    let keys: Vec<_> = text.chars().map(String::from).collect();
+    let keys = keys
+        .iter()
+        .map(|key| if key == " " { "space" } else { key });
+    window.press(&keys.collect::<Vec<_>>()).await;
+}
+
+async fn menu(window: &mut Window, what: &str, so: impl Fn(&Menu) -> bool) -> Menu {
+    sees(window, what, |s| s.menu().is_some_and(|menu| so(&menu))).await;
+    window.screen().menu().unwrap()
+}
+
+fn line(screen: &Screen) -> String {
+    let own = screen.pane().grid.and_then(|own| screen.grid(own));
+    let row = own.and_then(|grid| grid.text().into_iter().nth(screen.cursor().row));
+    row.unwrap_or_default().trim_end().to_owned()
+}
+
+#[test]
+fn it_comes_with_a_letter_or_a_sign_that_means_something_and_never_else() {
+    typing("", &ALL, async |_, _, window| {
+        for text in ["f(", "f(1,", "f(1, ", "x = 12", "-- co", "\"co"] {
+            types(window, text).await;
+            sees(window, text, |s| line(s).ends_with(text.trim_end())).await;
+            window.settle().await;
+            // A word before the last sign can have one.
+            let menu = window.screen().menu();
+            assert_eq!(menu, None, "after {text:?}");
+            window.press(&["escape", "S"]).await;
+        }
+        types(window, "f.").await;
+        let first = menu(window, "after a dot", |menu| menu.all == 3).await;
+        assert_eq!((first.chosen, &first.typed[..]), (None, ""));
+        types(window, "co").await;
+        let more = menu(window, "two letters", |menu| menu.typed == "co").await;
+        assert_eq!((more.row, more.col), (first.row, first.col));
+        window.press(&["enter"]).await;
+        sees(window, "Enter takes nothing", |s| s.menu().is_none()).await;
+        types(window, "c").await;
+        menu(window, "after a letter", |menu| menu.all == 3).await;
+    });
+}
+
+#[test]
+fn a_window_gets_each_row_and_later_what_is_known_about_the_chosen_one() {
+    typing("", &ALL, async |_, _, window| {
+        types(window, "c").await;
+        let first = menu(window, "the rows", |menu| menu.all == 3).await;
+        let rows = first.rows.iter();
+        let rows: Vec<_> = rows
+            .map(|row| (&row.text[..], &row.kind[..], &row.from[..], row.is_old))
+            .collect();
+        let wanted = [
+            ("cost", "Field", "", true),
+            ("code", "Snippet", "", false),
+            ("count", "Function", "shop", false),
+        ];
+        assert_eq!(rows, wanted);
+        window.press(&["ctrl+n", "ctrl+n", "ctrl+n"]).await;
+        let known = |menu: &Menu| {
+            let says = menu.about.iter().map(Part::plain).collect::<String>();
+            says.contains("function count()") && says.contains("About count")
+        };
+        let second = menu(window, "the text", known).await;
+        assert_eq!((second.chosen, &second.typed[..]), (Some(2), "c"));
+        // The second one is taken by a click, and one that is not there any more by none.
+        let choose = |nth, text: &str| Typed::Choose {
+            nth,
+            text: text.to_owned(),
+        };
+        window.input.send_whole(choose(1, "gone").encode()).await;
+        window.settle().await;
+        assert!(window.screen().menu().is_some());
+        window.input.send_whole(choose(1, "code").encode()).await;
+        sees(window, "the snippet", |s| line(s).ends_with("code(a)")).await;
+        assert_eq!(window.screen().menu(), None);
+    });
+}
+
+#[test]
+fn of_ten_thousand_rows_a_window_gets_those_around_the_chosen_one() {
+    typing("Many = 10000", &ALL, async |_, _, window| {
+        types(window, "c").await;
+        let first = menu(window, "the rows", |menu| menu.all == 10003).await;
+        assert_eq!((first.before, first.rows.len()), (0, 50));
+        window.press(&["ctrl+p"]).await;
+        let last = menu(window, "the last one", |menu| menu.chosen == Some(10002)).await;
+        assert_eq!((last.before, last.rows.len()), (9953, 50));
+    });
+}
+
+#[test]
+fn an_older_window_and_an_agent_get_it_as_rows() {
+    typing("", &ALL[..2], async |editors, pane, window| {
+        types(window, "c").await;
+        let has = |screen: &Screen, says: &str| {
+            let floats = screen.floats().into_iter();
+            let mut grids = floats.filter_map(|(id, _)| screen.grid(id));
+            grids.any(|grid| grid.text().iter().any(|row| row.contains(says)))
+        };
+        sees(window, "the rows", |s| has(s, "count Function shop")).await;
+        assert_eq!(window.screen().menu(), None);
+        let seen = editors.home.call(&["capture", pane, "--layers"]);
+        assert!(seen.to_string().contains("count Function shop"), "{seen}");
+        window.press(&["ctrl+e"]).await;
+        sees(window, "nothing", |screen| screen.floats().is_empty()).await;
+    });
+}

@@ -2858,6 +2858,16 @@ local function colours_of_code(text)
   return highlights, marks
 end
 
+-- A text of a language server as a part of a card. nil: it says nothing.
+local function said(text, is_plain)
+  local short, is_long = cut(vim.trim(text), MOST_SAID)
+  local highlights, marks = {}, {}
+  if not is_plain then
+    highlights, marks = colours_of_code(short)
+  end
+  return short ~= '' and { 'said', short, is_plain, is_long, highlights, marks } or nil
+end
+
 local function show_card()
   local own = card
   if not own.number then
@@ -2987,14 +2997,10 @@ local function open_card(win, line, byte, how)
       local contents = result.contents
       local is_plain = type(contents) == 'table' and contents.kind == 'plaintext'
       local lines = is_plain and { contents.value } or vim.lsp.util.convert_input_to_markdown_lines(contents or '')
-      local said, is_long = cut(vim.trim(table.concat(lines, '\n')), MOST_SAID)
-      if said ~= '' and not heard[said] then
-        heard[said] = true
-        local highlights, marks = {}, {}
-        if not is_plain then
-          highlights, marks = colours_of_code(said)
-        end
-        add(3, { 'said', said, is_plain, is_long, highlights, marks })
+      local part = said(table.concat(lines, '\n'), is_plain)
+      if part and not heard[part[2]] then
+        heard[part[2]] = true
+        add(3, part)
       end
     end)
   end
@@ -3087,6 +3093,71 @@ function M.fix(number, nth)
   client:request('codeAction/resolve', given, function(_, whole)
     apply(whole or given)
   end, own.buf)
+end
+
+-- ---- The menu of a completion ----
+
+-- Neovim tells the server the rows, and here is what is known about the chosen one. It is kept for a moment while the
+-- server looks for the next one, so nothing comes and goes when somebody walks through the rows.
+local asks_about
+local function choose_row()
+  if asks_about then
+    asks_about.client:cancel_request(asks_about.id)
+  end
+  local own = {}
+  asks_about = nil
+  local item = vim.v.event.completed_item or {}
+  local function tell(parts)
+    own.is_told = true
+    pcall(vim.rpcnotify, channel, 'kea_about', vim.o.pumheight, parts)
+  end
+  local function tell_about(found)
+    local parts = {}
+    if (found.detail or '') ~= '' then
+      parts[1] = said(('```%s\n%s\n```'):format(vim.bo.filetype, found.detail), false)
+    end
+    local text = found.documentation or ''
+    local is_plain = type(text) == 'string' or text.kind == 'plaintext'
+    parts[#parts + 1] = said(type(text) == 'table' and text.value or text, is_plain)
+    tell(parts)
+  end
+  local ours = type(item.user_data) == 'table' and vim.tbl_get(item.user_data, 'nvim', 'lsp') or {}
+  local found = ours.completion_item
+  if not found then
+    return tell({ said(item.info or '', true) })
+  end
+  local client = vim.lsp.get_client_by_id(ours.client_id)
+  if found.documentation or not client or not client:supports_method('completionItem/resolve') then
+    return tell_about(found)
+  end
+  local ok, id = client:request('completionItem/resolve', found, function(_, whole)
+    if asks_about == own then
+      asks_about = nil
+      tell_about(whole or found)
+    end
+  end, api.nvim_get_current_buf())
+  own.client, own.id = client, id
+  asks_about = ok and own or nil
+  vim.defer_fn(function()
+    if asks_about == own then
+      tell({})
+    end
+  end, CARD_WAITS)
+end
+api.nvim_create_autocmd('CompleteChanged', { group = group, callback = choose_row })
+api.nvim_create_autocmd('CompleteDone', {
+  group = group,
+  callback = function()
+    asks_about = nil
+  end,
+})
+
+-- Somebody clicked this row, from 0. With a slow line, the menu can be another one by now.
+function M.choose(nth, text)
+  local item = vim.fn.pumvisible() == 1 and vim.fn.complete_info({ 'items' }).items[nth + 1]
+  if item and vim.startswith((item.abbr or '') ~= '' and item.abbr or item.word, text) then
+    api.nvim_select_popupmenu_item(nth, true, true, {})
+  end
 end
 
 -- ---- The card of a call ----

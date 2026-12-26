@@ -38,18 +38,101 @@ vim.o.undofile = true
 vim.o.ignorecase = true
 vim.o.smartcase = true
 
--- The menu opens as one types: first what the language server knows (`o`), then words of open files.
+-- The menu opens as one types: with what the language server knows (`o`), or else with words of open files.
 vim.o.autocomplete = true
-vim.o.complete = 'o,.,w,b'
-vim.o.completeopt = 'menuone,noselect,popup,fuzzy'
--- Else it can fill the pane, and stand above the line, where the arguments of a function are.
+local words = 'o,.,w,b'
+vim.o.complete = words
+-- Without `popup`: Kea shows what is known about the chosen row.
+vim.o.completeopt = 'menuone,noselect,fuzzy'
 vim.o.pumheight = 10
 vim.api.nvim_create_autocmd('LspAttach', {
   group = vim.api.nvim_create_augroup('kea_setup', {}),
   callback = function(event)
     local client = vim.lsp.get_client_by_id(event.data.client_id)
-    if client and client:supports_method('textDocument/completion') then
-      vim.lsp.completion.enable(true, client.id, event.buf)
+    if not client or not client:supports_method('textDocument/completion') then
+      return
+    end
+    -- With `autotrigger`, Neovim asks again after each letter when the server did not give all. But the signs of the
+    -- server would also open the menu, such as a space, and those are for `opens` below. So Neovim sees none here.
+    local provider = client.server_capabilities.completionProvider
+    local signs = provider.triggerCharacters
+    provider.triggerCharacters = {}
+    vim.lsp.completion.enable(true, client.id, event.buf, {
+      autotrigger = true,
+      convert = function(item)
+        local is_old = item.deprecated or vim.list_contains(item.tags or {}, 1)
+        local kind = vim.lsp.protocol.CompletionItemKind[item.kind] or ''
+        -- Neovim does not tell a window what is struck through, so a sign at the end does (`menu.rs`). The text about it
+        -- can be long, and all rows go to Kea with each letter. Kea asks for it when somebody chooses the row.
+        return { kind = kind .. (is_old and '\u{336}' or ''), info = '' }
+      end,
+      -- As Neovim does, but rows of the same rank are by name, and not in another order each time.
+      cmp = function(a, b)
+        local function rank(row)
+          local item = type(row.user_data) == 'table' and vim.tbl_get(row.user_data, 'nvim', 'lsp', 'completion_item') or {}
+          return { -(row._fuzzy_score or 0), item.sortText or item.label or row.word, item.label or row.word }
+        end
+        local one, other = rank(a), rank(b)
+        for at = 1, 3 do
+          if one[at] ~= other[at] then
+            return one[at] < other[at]
+          end
+        end
+        return false
+      end,
+    })
+    provider.triggerCharacters = signs
+    -- The words would come first, and each name that the server knows too would be there twice.
+    if vim.bo[event.buf].complete == words then
+      vim.bo[event.buf].complete = 'o'
+    end
+  end,
+})
+
+-- Neovim would open the menu after every character, also after `(`, `,`, and a space. Kea lets it come with a letter of a
+-- word, and after a sign that a language server names where a list means something. Never in a comment.
+local function opens(char)
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  local line = vim.api.nvim_get_current_line()
+  local before = line:sub(1, col)
+  local names = {}
+  if col > 0 and vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] then
+    -- It is not up to date yet with the last letter.
+    vim.treesitter.get_parser():parse({ row - 1, row })
+    for _, capture in ipairs(vim.treesitter.get_captures_at_pos(0, row - 1, col - 1)) do
+      names[capture.capture:match('^%a+')] = true
+    end
+  elseif col > 0 then
+    names[vim.fn.synIDattr(vim.fn.synIDtrans(vim.fn.synID(row, col, 1)), 'name'):lower()] = true
+  end
+  if names.comment then
+    return false
+  elseif vim.fn.match(char, '\\k') == 0 then
+    return not names.string and vim.fn.matchstr(before .. char, '\\k*$'):find('[%a\128-\255]') ~= nil
+  end
+  local names_file = vim.fn.match(line, [[\v<(import|export|from|require|include|use)>]]) >= 0
+  local fits = char == '.' and not before:find('%f[%w]%d+$')
+    or char == ':' and before:find(':$')
+    or char == '>' and before:find('%-$')
+    or char == '/' and names.string
+    or char:find('["\'`]') and names_file and not names.string
+  return fits and vim.iter(vim.lsp.get_clients({ bufnr = 0, method = 'textDocument/completion' })):any(function(client)
+    return vim.list_contains(client.server_capabilities.completionProvider.triggerCharacters or {}, char)
+  end) or false
+end
+-- The option of the buffer, only in Insert mode, and not when the person set it. Without this group, the menu comes as
+-- Neovim has it.
+local is_ours = false
+vim.api.nvim_create_autocmd({ 'InsertEnter', 'InsertCharPre', 'InsertLeave' }, {
+  group = vim.api.nvim_create_augroup('kea_menu', {}),
+  callback = function(event)
+    if event.event == 'InsertEnter' then
+      is_ours = vim.go.autocomplete and vim.bo.autocomplete == nil
+    end
+    if is_ours and event.event == 'InsertLeave' then
+      vim.bo.autocomplete = nil
+    elseif is_ours then
+      vim.bo.autocomplete = event.event == 'InsertCharPre' and opens(vim.v.char)
     end
   end,
 })

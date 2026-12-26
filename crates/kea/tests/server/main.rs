@@ -17,6 +17,7 @@ mod events;
 mod guard;
 mod knows;
 mod looks;
+mod menu;
 mod names;
 mod own;
 mod pick;

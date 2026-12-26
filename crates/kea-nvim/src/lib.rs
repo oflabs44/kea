@@ -7,6 +7,7 @@ pub mod command;
 pub mod feed;
 pub mod input;
 pub mod keys;
+pub mod menu;
 pub mod rpc;
 pub mod screen;
 pub mod talk;

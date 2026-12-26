@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use kea_nvim::card::CARD;
 use kea_nvim::command::{FILES, HISTORY, MATCHES, TYPES};
+use kea_nvim::menu::ABOUT;
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
@@ -388,6 +389,7 @@ impl Nvim {
             draws: Draws {
                 command_line: draws.contains(&client::Draws::CommandLine),
                 messages: draws.contains(&client::Draws::Messages),
+                menu: draws.contains(&client::Draws::Menu),
             },
             has: Has::Nothing,
             clipboard: Gives::Asked,
@@ -437,6 +439,7 @@ impl Nvim {
                 Draws {
                     command_line: true,
                     messages: true,
+                    menu: false,
                 },
             )
             .picture(&drawn.screen, pane),
@@ -709,7 +712,7 @@ impl Shared {
             }
             Message::Notice { name, args }
                 if [
-                    TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES, CARD,
+                    TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES, CARD, ABOUT,
                 ]
                 .contains(&&name[..]) =>
             {
