@@ -2281,19 +2281,26 @@ impl Window {
         }
     }
 
-    /// Goes to the tab that a command wants to be shown, such as `:tabnew` in an editor, when it is there.
+    /// Goes to the tab that a command wants to be shown, such as `:tabnew` in an editor, when it is there. Only the
+    /// machine of the shown tab may ask for it: another one would take the keys away from what the person does.
     fn goes(&mut self, tx: &mut Tx) -> bool {
         for at in (0..self.machines.len()).map(At) {
+            let is_own = matches!(self.shown, Shown::Tab(tab) if tab.machine == at);
             let Machine { link, server, .. } = &mut self.machines[at.0];
-            let wanted = (link.shows.has_changed().unwrap_or(false))
-                .then(|| *link.shows.borrow())
-                .flatten();
-            if let (Some(tab), Some(work)) = (wanted, server.last())
-                && tabs(work).any(|there| there.id == tab)
-            {
-                link.shows.mark_unchanged();
-                self.go(at.on(tab), None, tx);
-                return true;
+            if !link.shows.has_changed().unwrap_or(false) {
+                continue;
+            }
+            let wanted = *link.shows.borrow();
+            let is_there = |tab| server.last().is_some_and(|w| tabs(w).any(|t| t.id == tab));
+            match wanted {
+                // The state with it comes later.
+                Some(tab) if is_own && !is_there(tab) => {}
+                Some(tab) if is_own => {
+                    link.shows.mark_unchanged();
+                    self.go(at.on(tab), None, tx);
+                    return true;
+                }
+                _ => link.shows.mark_unchanged(),
             }
         }
         false
@@ -4577,9 +4584,14 @@ pub mod tests {
         fake.frame();
         let (tell, shows) = watch::channel(None);
         fake.window.state.machines[1].link.shows = shows;
-        tell.send_replace(Some(TabId(77)));
+        // A machine cannot take the window away from another one, also not later.
+        tell.send_replace(Some(TabId(10)));
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        tell.send_replace(Some(TabId(77)));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(PC));
         fake.other_is(Server::Known(Arc::new(Work {
             projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
             statuses: Vec::new(),

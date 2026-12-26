@@ -565,7 +565,7 @@ The words and arguments are in `commands.list`. This is what the commands promis
   - A new pane does not take it, so that an agent cannot take the keys of a person.
   - When the pane ends or is hidden, the focus goes to the pane next to it, in the part that gets its space: the last one of the part before it, or, when it was the first, the first one of the part after it. A pane that comes back does not take it back.
 - **`pane.swap` and `pane.move` keep the IDs, the programs, and the focus.** Only the places change. `pane.even` gives each pane of a split the same space, and counts the panes that a part has along it.
-- **Which tab a window shows is a matter of that window, and no part of the state.** `tab.focus` changes no state: it sends `window.shows` with the `tab` to one client, the one where a person typed last. The event can come before the state that has the tab. Then the client goes there when the state comes.
+- **Which tab a window shows is a matter of that window, and no part of the state.** `tab.focus` changes no state: it sends `window.shows` with the `tab` to one client, the one where a person typed last. The event can come before the state that has the tab. Then the client goes there when the state comes. It follows only while it shows a tab of that same server, so a machine cannot take the keys from another one.
 - **A tab goes with its last pane**, also when that pane is hidden. Its name goes too.
 - **`tab.close` closes the whole tab or nothing.** Each pane ends or is hidden, by the rule for [closing a pane](architecture.md#rules), and the result has both lists.
 - **`pane.show` with `beside`** gives the pane half of that one, on the right when no `direction` says otherwise. Both are in the same project.
