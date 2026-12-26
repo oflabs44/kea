@@ -25,7 +25,7 @@ kea plugin remove hello         stops it, and forgets it and its state. The file
 kea plugin off hello --project shop     `on` is the way back. A new one is on everywhere
 ```
 
-`plugin new` says where it wrote the folder. It has two files.
+`plugin new` says where it wrote the folder. It has two files, and a third one with a [view](#show-something-in-a-pane).
 
 `plugin.json` says which commands there are:
 
@@ -146,6 +146,73 @@ export function start({ notify }: Kea) {
 - **Times are those of the person.** `new Date(time).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })` gives `Monday 14:00`. The zone is that of the machine where the plugin runs, as it was at the last load.
 - **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds, and the plugin itself decides when it looks again. After an error that nobody catches, also in a timer, the commands go on: `plugin list` says `faulty`, with the last error, until the next load.
 - **`start` belongs to no project.** So `kea plugin off` in one project does not stop it: it only refuses the commands there. `kea plugin remove` ends it.
+
+## Show something in a pane
+
+```text
+kea plugin new hello --view     as `plugin new`, with a view
+kea split --view hello          a pane that shows it. Also for `kea tab new` and `kea pane start`
+kea pane capture 7              its words, as the pane has them now, or why it cannot be drawn
+```
+
+`plugin.json` says `"view": "view.tsx"`, which is always the name of the file:
+
+```tsx
+import { call } from "@kea/view";
+
+type Pull = { number: number; title: string; checks: "done" | "failed" };
+
+let onlyFailed = false;
+export const save = () => ({ onlyFailed });
+export const restore = (old: { onlyFailed: boolean }) => {
+	onlyFailed = old.onlyFailed;
+};
+
+export function render(pulls: Pull[] | null) {
+	const shown = (pulls ?? []).filter((pull) => !onlyFailed || pull.checks === "failed");
+	return (
+		<>
+			<row>
+				<text strong>{shown.length} open</text>
+				<space />
+				<button onPress={() => { onlyFailed = !onlyFailed; }}>{onlyFailed ? "All" : "Only failed"}</button>
+				<button main onPress={() => call("refresh")}>Refresh</button>
+			</row>
+			<section title="Pull requests">
+				<list>
+					{shown.map((pull) => (
+						<item key={pull.number} onPress={() => call("open", { number: pull.number })}>
+							<text color="quiet">#{pull.number}</text>
+							<text>{pull.title}</text>
+							<space />
+							<text color={pull.checks}>{pull.checks}</text>
+						</item>
+					))}
+				</list>
+			</section>
+		</>
+	);
+}
+```
+
+- **`render` gets the state of the plugin,** the value of `state.get()`, and `null` before the first change. It runs again after each change of the state and after each press. So `background.ts` reads and works, and the view shows.
+- **`call("open", { number })`** runs a command of this plugin, and of no other: the server checks that. It works only in an `onPress`, so that nothing happens without the person. It gives nothing back. The command changes the state, or it fails, and then the pane says why.
+- **A variable in the file** is for what only the view needs, such as what is open. `save` gives it to `restore` of the next version, and both can be missing. It stays while you look at another tab, and goes with the window.
+- **Kea gives a view its look,** the keys, and the scrolling: the keys of a card and of a list in `keys.toml`, and Enter. The leader needs no Ctrl there. There is no HTML, no style, and no hook, and no import but `@kea/view`. A function of yours can be an element.
+
+| Element | Takes | Can have in it |
+| --- | --- | --- |
+| `<text>` | `color`: `quiet`, `active`, `done`, `warning`, or `failed`. `strong` | words. By itself it has as many lines as it needs |
+| `<row>` | | words, `<text>`, `<space>`, `<button>`. When there is too little room, the longest text is cut |
+| `<space>` | | nothing. What comes after it is at the right end |
+| `<section>` | `title` | `<text>`, `<row>`, `<list>`, `<button>` |
+| `<list>` | | `<item>` |
+| `<item>` | `onPress`, which Enter does too | words, `<text>`, `<space>` |
+| `<button>` | `onPress`, `main` for the one that one mostly wants | words |
+
+- **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
+- **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. The file has at most 128 KB. While nothing changes, nothing runs.
+- **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
 
 ## A new version
 

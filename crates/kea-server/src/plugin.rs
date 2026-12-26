@@ -199,6 +199,12 @@ fields! {
         /// The name of the plugin
         name: String,
     }
+    struct New {
+        /// The name of the plugin
+        name: String,
+        /// Also with a view, which a pane shows with 'kea split --view'
+        view: Option<bool>,
+    }
     struct Add {
         /// The folder of the plugin, with its plugin.json. It stays where it is
         folder: Text,
@@ -292,7 +298,7 @@ pub fn add_to(all: &mut Registry) {
 
 // ---- Commands ----
 
-async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Refusal> {
+async fn new(core: Arc<Core>, New { name, view }: New) -> Result<Answer<Runs>, Refusal> {
     can_be_called(&name).or_else(|why| refuse(Reason::InvalidParams, why))?;
     let around = core.settings.with_file_name("plugins");
     let folder = around.join(&name);
@@ -300,9 +306,19 @@ async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Ref
     let write = move || {
         (DirBuilder::new().recursive(true).mode(0o700)).create(&around)?;
         fs::create_dir(&own)?;
-        let manifest = include_str!("plugin/new/plugin.json").replace("NAME", &name);
+        let mut manifest = include_str!("plugin/new/plugin.json").replace("NAME", &name);
+        let mut code = include_str!("plugin/new/background.ts");
+        if view == Some(true) {
+            manifest = manifest.replacen(
+                "  \"commands\"",
+                "  \"view\": \"view.tsx\",\n  \"commands\"",
+                1,
+            );
+            code = include_str!("plugin/new/background-with-view.ts");
+            let view = include_str!("plugin/new/view.tsx").replace("NAME", &name);
+            fs::write(own.join("view.tsx"), view)?;
+        }
         fs::write(own.join("plugin.json"), manifest)?;
-        let code = include_str!("plugin/new/background.ts");
         fs::write(own.join("background.ts"), code)
     };
     let failed = |e: io::Error| format!("cannot make {}: {e}", folder.display());

@@ -230,6 +230,20 @@ export function render(state: State | null) {
         assert_eq!(next.press(1).unwrap(), calls);
     }
 
+    /// An agent begins with these, so they must work.
+    #[test]
+    fn the_view_of_a_new_plugin_and_that_of_the_guide_work() {
+        let new = include_str!("../../../kea-server/src/plugin/new/view.tsx");
+        let greeted = drawn(new, r#"["Ada"]"#).unwrap();
+        assert!(greeted.contains("1 greeted") && greeted.ends_with("Ada  Enter greets again"));
+        let guide = include_str!("../../../kea/src/guide.rs");
+        let begin = guide.find("  import { call }").unwrap();
+        let example = &guide[begin..guide.find("- 'state' is what").unwrap()];
+        let state = r#"{"pulls": [{"number": 7, "title": "Fix it"}]}"#;
+        assert!(drawn(example, state).unwrap().ends_with("#7  Fix it"));
+        assert!(drawn(example, "null").unwrap().contains("0 open"));
+    }
+
     #[test]
     fn an_error_says_the_place_and_what_helps() {
         let of = |body: &str| {

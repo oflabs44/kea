@@ -65,7 +65,8 @@ pub const HELLO: &str = "You run in a pane of Kea, a development environment tha
                      selected code, \"$KEA_BIN\" editor show has what they see.";
 
 /// `kea guide plugin`: enough to write one. The rest is in the help of the commands, and in what goes wrong.
-pub const FOR_PLUGINS: &str = r#"A plugin adds commands to Kea, and can work by itself. It is a folder with two files.
+pub const FOR_PLUGINS: &str = r#"A plugin adds commands to Kea, and can work by itself. It is a folder with two files,
+and a third one when it shows something in a pane.
 You write it while Kea runs, and nobody is asked anything.
 
   "$KEA_BIN" plugin new hello      writes one that works, says its folder, and runs it
@@ -116,6 +117,45 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   programs, or variables. console.log goes nowhere.
 - new Date() has the time zone of the person. For "Monday 14:00": time.toLocaleString("en-GB",
   { weekday: "long", hour: "2-digit", minute: "2-digit" }).
+
+A view shows the state of the plugin in a pane, with rows, lists, and buttons. Kea draws it:
+  "$KEA_BIN" plugin new hello --view   writes one that works
+  "$KEA_BIN" split --view hello        shows it beside your pane, and says the number, such as 7.
+                                       In an empty pane: pane start 7 --view hello
+  "$KEA_BIN" capture 7                 its words, or why it cannot be drawn. With no window open,
+                                       as when somebody opens it
+It needs "view": "view.tsx" in plugin.json, and that file:
+  import { call } from "@kea/view";
+  let all = false;                     // what the view remembers by itself
+  export const save = () => ({ all }); // goes to 'restore' of the next version. Both can be missing
+  export const restore = (old: { all: boolean }) => { all = old.all; };
+  export function render(state: { pulls: { number: number; title: string }[] } | null) {
+    const pulls = state?.pulls ?? [];
+    return <>
+      <row><text strong>{pulls.length} open</text><space />
+        <button onPress={() => { all = !all; }}>{all ? "Fewer" : "All"}</button></row>
+      <section title="Pull requests"><list>
+        {(all ? pulls : pulls.slice(0, 5)).map((pull) =>
+          <item key={pull.number} onPress={() => call("show", { number: pull.number })}>
+            <text color="quiet">#{pull.number}</text><text>{pull.title}</text></item>)}
+      </list></section></>;
+  }
+- 'state' is what state.get() gives in background.ts: null before the first change. 'render' runs
+  again after each state.change and each press. So background.ts reads and works, and the view shows.
+- call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It
+  gives nothing back: let the command change the state. When the command throws, the pane shows why.
+  Only the person presses, so try the same commands in your shell.
+- These are all elements, and all that they take: <text color strong>, <row>, <space>,
+  <section title>, <list>, <item key onPress>, <button onPress main>. A color is quiet, active,
+  done, warning, or failed. 'main' is for the one button that one mostly wants. <space> puts what
+  comes after it at the right end. A <button> is in a <row>, not in an <item>: Enter presses the item.
+  A switch is a button that changes its words. A <section> can have all but another <section>, and
+  a <list> only items. {open && <text>…</text>} works.
+- Kea gives them their look, the keys, and the scrolling. There is no HTML, no style, no hooks, and no
+  import but "@kea/view". A function of yours can be an element: <Pull {...pull} />.
+- The view has no files, network, timers, or async. A draw has 50 ms and 5,000 elements.
+- 'plugin load' draws it first, with null and with the state of now. When that fails, the error has
+  the line, and the panes go on with the version before.
 "#;
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and

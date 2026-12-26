@@ -1497,6 +1497,12 @@ esac
     home.call(&["sums", "add", "5"]);
     assert_eq!(seen(), json!(["Sum 5"]));
 
+    let new = home.call(&["plugin", "new", "names", "--view"])["folder"].clone();
+    let new = Path::new(new.as_str().unwrap());
+    assert!(new.join("view.tsx").exists());
+    home.call(&["names", "greet", "Ada"]);
+    home.run(&["tab", "new", "shop", "--view", "names"]);
+
     let good = fs::read_to_string(folder.join("view.tsx")).unwrap();
     fs::write(folder.join("view.tsx"), "BROKEN").unwrap();
     let why = home.fails(&["plugin", "load", "sums"]).2;
