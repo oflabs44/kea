@@ -4785,6 +4785,21 @@ export const render = (n) => <>
         assert!(!fake.window.animating());
     }
 
+    /// With `grow`, a card with more padding is wider than the others.
+    #[test]
+    fn equal_columns_do_not_depend_on_what_is_in_them() {
+        let code = r##"export const render = (w) => <col w={w}><box minCol={220} gap={12}>{[0, 16, 60].map((pad) =>
+  <col label="card" pad={pad} border="line"><text>{"word ".repeat(pad)}</text></col>)}</box></col>;"##;
+        let mut fake = shows_view(code, "640");
+        let cards = |fake: &Fake| -> Vec<_> {
+            let all = drawn(fake, "card").into_iter();
+            all.map(|([x, _, w, _], _)| (x - SIDE, w)).collect()
+        };
+        assert_eq!(cards(&fake), [(0.0, 314.0), (326.0, 314.0), (0.0, 314.0)]);
+        gives_view(&mut fake, 7, 1, None, "400");
+        assert_eq!(cards(&fake), [(0.0, 400.0)].repeat(3));
+    }
+
     #[test]
     fn a_loop_in_a_view_moves() {
         let code = r##"export const render = () => <box label="turns" w={50} h={50} fill="#ff0000" loop="slide:1:1:0" />;"##;

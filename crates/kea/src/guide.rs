@@ -177,17 +177,17 @@ its view.tsx work: "$KEA_BIN" guide plugin. No wish about the look? Then use onl
   import { call, Item, List, Text } from "@kea/view";
   const line = (all: number[]) => all.map((n, at) => `${at ? "L" : "M"}${at * 10} ${40 - n}`).join(" ");
   export const render = (state: { sold: number[] } | null) => { const sold = state?.sold ?? []; return <>
-    <row gap={12} wrap>
-      <col grow minW={220} gap={4} pad={16} fill="floats" border="line" hover="selected"
+    <box minCol={220} gap={12}>
+      <col gap={4} pad={16} fill="floats" border="line" hover="selected"
         onPress={() => call("refresh")}>
         <text color="quiet">Sold today</text>
         <text size={40} weight="bold" tabular>{sold.at(-1) ?? 0}</text>
       </col>
-      <box grow minW={220} pad={16} fill="floats" border="line">
+      <box pad={16} fill="floats" border="line">
         {sold.length > 1 && <shape label="Sold in each hour" w="full" h={80}
           viewBox={`0 0 ${(sold.length - 1) * 10} 40`} d={line(sold)} stroke="active" strokeWidth={2} />}
       </box>
-    </row>
+    </box>
     <List>{sold.map((n, at) => <Item key={at}><Text>{n} sold</Text></Item>)}</List></>; };
 
 ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are Kea's parts. Mix them.
@@ -212,12 +212,14 @@ COLORS: ink, quiet, surface, floats, selected, line, active, done, warning, fail
 LIMITS: a text has 20,000 letters, all texts of a view 200,000, and the paths of all its shapes 256 KB.
 CORNERS are square, always, also when the person asks for round ones: that is the design of Kea.
 LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
+EQUAL COLUMNS: <box minCol={220} gap={12}> has as many as fit, each 220 wide or more. In a narrow pane they
+  go below each other. Not 'grow' for this: it makes a child with more padding wider.
 
 ALL OF THEM TAKE (what is in brackets is about the word before it)
   size      w h (also "full" and "40%"), minW maxW minH maxH, grow, shrink, aspect
   room      pad px py pt pr pb pl, m mx my mt mr mb ml, gap
   place     align="start|center|end|stretch", justify="start|center|end|between", center, wrap, cols={3},
-            pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
+            minCol={220}, pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
   look      fill, border, borderWidth, outline, outlineWidth, opacity,
             shadow="raised|floating|overlay", gradient={["active", "blue"]}, angle={90}, clip
   scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already)
