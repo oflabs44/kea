@@ -3,9 +3,11 @@
 //!
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
+pub mod card;
 pub mod command;
 mod gutter;
 pub mod look;
+pub mod markdown;
 pub mod stream;
 pub mod talk;
 
@@ -41,6 +43,7 @@ use crate::shortcuts::InList;
 use crate::terminal::{Shows, unfinished};
 use crate::theme::Theme;
 use crate::window::cell;
+use card::{Pointer, Shown};
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
 use stream::{Asks, Pane};
@@ -86,6 +89,9 @@ pub struct Editor {
     pub asked: Option<Asked>,
     /// The notes of Neovim.
     said: RefCell<Said>,
+    /// What stands at a word. The window draws it.
+    card: Option<Shown>,
+    pointer: Pointer,
 }
 
 /// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
@@ -302,6 +308,8 @@ impl Editor {
             half: Half::default(),
             asked: None,
             said: RefCell::default(),
+            card: None,
+            pointer: Pointer::default(),
         }
     }
 
@@ -311,6 +319,7 @@ impl Editor {
             changed: landed,
             next: moves,
         } = self.glide(now);
+        let points = self.points(now);
         let drawn = self.drawn.get_mut();
         let keys = &drawn.foot.keys;
         let half = &mut self.half;
@@ -341,6 +350,7 @@ impl Editor {
                 .chain(moves)
                 .chain(closes)
                 .chain(ends)
+                .chain(points)
                 .reduce(f64::min),
         )
     }
@@ -366,6 +376,14 @@ impl Editor {
             };
             self.asked = Asked::next(self.asked.take(), question, row, now);
             self.said.get_mut().take(screen.notes().clone(), now);
+            let card = screen.card();
+            if card.as_ref() != self.card.as_ref().map(|shown| &shown.card) {
+                let before = self.card.take();
+                self.card = card.map(|card| Shown::new(card, before));
+            }
+            if self.card.is_none() && self.pointer == Pointer::OnCard {
+                self.pointer = Pointer::Away;
+            }
         }
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
@@ -478,6 +496,10 @@ impl Editor {
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
         self.stop();
+        // It says nothing before the mouse moves again.
+        if self.pointer != Pointer::OnCard {
+            self.pointer = Pointer::Away;
+        }
         match did {
             Did::Text(text) => {
                 let keys = text.chars().map(String::from);
@@ -503,6 +525,61 @@ impl Editor {
                 self.pane.resize(room);
             }
         }
+    }
+
+    /// What a key does in the card that somebody entered. `line`: how far one step scrolls.
+    pub fn in_card(&mut self, does: Option<InList>, line: f32) -> Option<(String, card::Heard)> {
+        let card = self.card.as_mut().filter(|_| self.asked.is_none())?;
+        Some((card.key(), card.hears(does, line)))
+    }
+
+    /// Does what the card with this number offers.
+    pub fn take_fix(&self, card: Option<u64>, fix: usize) {
+        if let Some(card) = card.or(self.card.as_ref().map(|shown| shown.card.number)) {
+            self.pane.send(Input::Fix { card, fix });
+        }
+    }
+
+    /// The mouse is here over the text, or nowhere, or a button is down.
+    pub fn point(&mut self, at: Option<(Spot, (f32, f32))>, now: f64) -> Option<f64> {
+        let cell = at.and_then(|(spot, (x, y))| {
+            let (x, y) = (x - spot.from.0, y - spot.from.1);
+            let (col, row) = (x / spot.cell.0, y / spot.cell.1);
+            let (rows, cols) = spot.size;
+            let is_inside = col >= 0.0 && row >= 0.0 && col < cols.into() && row < rows.into();
+            is_inside.then_some((row as u16, col as u16))
+        });
+        let card = self.card.as_ref().map(|shown| &shown.card);
+        self.pointer = self.pointer.moves(cell, card, now);
+        self.pointer.next()
+    }
+
+    pub fn hover_card(&mut self, is_there: bool, now: f64) -> Option<f64> {
+        self.pointer = self.pointer.on_card(is_there, now);
+        self.pointer.next()
+    }
+
+    /// Tells Neovim when the mouse rests, and when it left the card.
+    fn points(&mut self, now: f64) -> Option<f64> {
+        let (tells, next) = self.pointer.look(now);
+        if let Some(tells) = tells {
+            self.pane.send(tells);
+        }
+        next
+    }
+
+    /// `own`: the place of the pane in the window.
+    pub fn card(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Option<El> {
+        let shown = self.card.as_ref()?;
+        let (from, to) = shown.card.cols;
+        let (top, bottom) = Self::band(own, shown.card.row, shows.cell.1);
+        let word = Rect {
+            x: own.x + ROOM[3] + from as f32 * shows.cell.0,
+            y: top,
+            w: (to + 1).saturating_sub(from) as f32 * shows.cell.0,
+            h: bottom - top,
+        };
+        Some(shown.view(id, word, window, shows.theme))
     }
 
     /// Somebody clicked this choice of the question.

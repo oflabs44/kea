@@ -250,6 +250,13 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
+    /// The mouse rests on this cell, or left the word and its card.
+    Hover(Option<(u16, u16)>),
+    /// Do what the card with this number offers.
+    Fix {
+        card: u64,
+        fix: usize,
+    },
     /// Restart all editors.
     Restart,
     /// Show this file in the pane, in Normal mode. What was there stays open in this Neovim, also with text that is
@@ -335,10 +342,11 @@ impl Typed {
             | Typed::Answer { .. }
             | Typed::Messages
             | Typed::Show(_)
+            | Typed::Fix { .. }
             | Typed::Restart
             | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
-            Typed::Room(_) => false,
+            Typed::Hover(_) | Typed::Room(_) => false,
         }
     }
 
@@ -351,6 +359,8 @@ impl Typed {
             Typed::Answer { .. } => true,
             Typed::Messages
             | Typed::Show(_)
+            | Typed::Hover(_)
+            | Typed::Fix { .. }
             | Typed::Restart
             | Typed::File { .. }
             | Typed::Room(_) => false,
@@ -1795,6 +1805,16 @@ impl Editor {
                 feed.keys(&keys);
             }
             Typed::Messages => nvim.tell("nvim_exec_lua", nvim::lua("messages", vec![])),
+            Typed::Hover(cell) => {
+                let cell = cell.into_iter().flat_map(|(row, col)| [row, col]);
+                let args = [Value::from(pane.0)].into_iter();
+                let args = args.chain(cell.map(Value::from)).collect();
+                nvim.tell("nvim_exec_lua", nvim::lua("hover", args));
+            }
+            Typed::Fix { card, fix } => {
+                let args = vec![card.into(), (fix as u64).into()];
+                nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
+            }
             Typed::Show(buffer) => {
                 nvim.tell(
                     "nvim_exec_lua",
@@ -1975,6 +1995,8 @@ impl Shows {
                 number: question,
                 answer: Said::Choice(choice),
             },
+            Some(Input::Hover(cell)) => Typed::Hover(cell),
+            Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
             Some(Input::Restart) => Typed::Restart,

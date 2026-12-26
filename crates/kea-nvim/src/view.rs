@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
+use crate::card::CARD;
 use crate::command::{CommandLine, Kind};
 use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Rows, Screen, WHOLE, event};
@@ -46,6 +47,7 @@ struct Has {
     question: Option<Question>,
     notes: Notes,
     foot: Foot,
+    card: Vec<Value>,
     rows: Rows,
 }
 
@@ -73,6 +75,7 @@ impl Has {
         if draws.messages {
             has.question = question.and_then(|_| screen.question());
             has.foot = screen.foot().clone();
+            has.card = screen.card_args().to_vec();
         } else {
             has.rows = screen.rows_of_messages(question.or(other));
         }
@@ -93,6 +96,9 @@ impl Has {
         }
         if self.foot != before.foot {
             events.push(self.foot.event());
+        }
+        if self.card != before.card {
+            events.push(event(CARD, self.card.clone()));
         }
         if self.rows != before.rows || draws && !self.rows.is_empty() {
             events.extend(screen.rows_events(&self.rows));

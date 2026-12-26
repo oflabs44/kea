@@ -556,6 +556,7 @@ dependencies = [
  "kea-nvim",
  "kea-term",
  "rune",
+ "rune-markdown",
  "rune-objc",
  "serde_json",
  "tokio",
@@ -1130,6 +1131,11 @@ source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4
 [[package]]
 name = "rune-layout"
 version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
+
+[[package]]
+name = "rune-markdown"
+version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
 
 [[package]]

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -32,7 +32,9 @@ use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
+use crate::editor::card::Heard;
 use crate::editor::command;
+use crate::editor::markdown;
 use crate::editor::stream::{self, Asks};
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
@@ -81,10 +83,11 @@ static CROSS: Icon = Icon::svg(
 /// Between the name of a pane and what says that it is zoomed.
 const ZOOMED: f32 = 14.0;
 
-/// The timer for the footer's next minute, and for the keys that wait.
+/// The timer for the footer's next minute, for the keys that wait, and below for a mouse that rests.
 const MINUTE: WakeKey = WakeKey::new(1);
 const ORDER: WakeKey = WakeKey::new(2);
 const SEARCH: WakeKey = WakeKey::new(3);
+const POINTS: WakeKey = WakeKey::new(4);
 
 pub struct Window {
     /// This one first.
@@ -2182,6 +2185,8 @@ impl Window {
             };
             if let Some(asked) = &editor.asked {
                 cards.extend(panel::question(asked, id, &home, &shows));
+            } else if let Some(card) = editor.card(id, *place, size, &shows).filter(|_| is_active) {
+                cards.push(card);
             } else if let Some(line) = editor.command()
                 && is_active
                 && command::is_in_panel(&line)
@@ -2219,6 +2224,70 @@ impl Window {
         if let Some(What::Editor(editor)) = self.what(pane) {
             editor.pick(at, now);
         }
+    }
+
+    /// The mouse is over the text of an editor.
+    fn point(&mut self, pane: On<PaneId>, spot: Spot, event: PointerEvent, tx: &mut Tx) {
+        // Nothing else is over the text or has the keys.
+        let is_calm =
+            !event.pressing && self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            let next = editor.point(is_calm.then_some((spot, (event.x, event.y))), now);
+            next.into_iter()
+                .for_each(|next| tx.wake_at_key(POINTS, next));
+        }
+        tx.live_only();
+    }
+
+    pub fn hover_card(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            let next = editor.hover_card(is_there, now);
+            next.into_iter()
+                .for_each(|next| tx.wake_at_key(POINTS, next));
+        }
+    }
+
+    pub fn take_fix(&mut self, pane: On<PaneId>, card: u64, fix: usize, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.take_fix(Some(card), fix);
+        }
+    }
+
+    /// A link in a text that a language server wrote: a page, or a file of the project.
+    pub fn open_link(&mut self, pane: On<PaneId>, url: &str, tx: &mut Tx) {
+        let Some(file) = url.strip_prefix("file://") else {
+            if markdown::is_link(url) && tx.open_url(url).is_err() {
+                self.complain("This link is not whole.", tx.clock());
+            }
+            return;
+        };
+        let (path, place) = file.split_once('#').unwrap_or((file, ""));
+        let path = PathBuf::from(footer::decoded(path).unwrap_or_default());
+        let project = self
+            .project()
+            .filter(|(project, _)| project.machine == pane.machine);
+        let folders = project.map(|(project, _)| project.id.folders.clone());
+        let is_own = folders
+            .into_iter()
+            .flatten()
+            .any(|folder| path.starts_with(OsString::from(folder)));
+        if !is_own || path.components().any(|part| part == Component::ParentDir) {
+            return self.complain("This file is not in the project.", tx.clock());
+        }
+        let digits = place
+            .trim_start_matches('L')
+            .split(|c: char| !c.is_ascii_digit());
+        let edit = Edit {
+            machine: pane.machine,
+            file: path.into_os_string().into(),
+            line: digits.take(1).find_map(|line| line.parse().ok()),
+            column: None,
+            is_split: false,
+        };
+        self.does(Did::Chose(Choice::Edit(edit)), tx);
     }
 
     pub fn hover_notes(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
@@ -2638,12 +2707,25 @@ impl Window {
     }
 
     /// Sends what somebody typed.
-    fn send(&mut self, did: Did, tx: &mut Tx) {
+    fn send(&mut self, mut did: Did, tx: &mut Tx) {
         self.stop();
         let does = match &did {
             Did::Key(key) => self.shortcuts.now.in_list(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let line = 3.0 * self.theme.font.line_height;
+        if let Some(What::Editor(editor)) = self.focused().map(|running| &mut running.what)
+            && let Some((key, heard)) = editor.in_card(does, line)
+        {
+            match heard {
+                Heard::Passes => {}
+                Heard::Scrolls(by) => return tx.scroll_by_f64(key, None, Some(by.into())),
+                Heard::Pages(pages) => return tx.scroll_page(key, pages),
+                Heard::Chooses(at) => return tx.scroll_into_view(format!("fix-{at}")),
+                Heard::Closes => did = Did::Key(kea_term::Key::ESCAPE),
+                Heard::Fixes(fix) => return editor.take_fix(None, fix),
+            }
+        }
         let is_whole = matches!(did, Did::Key(kea_term::Key::ENTER));
         self.half_line = self.focus().filter(|_| !is_whole);
         if let Some(terminal) = self.focused() {
@@ -2787,6 +2869,11 @@ impl Window {
 
     /// Copies what is selected in the pane that has the keys.
     fn copy(&mut self, tx: &mut Tx) {
+        // Of a card. Nothing else in the window is a text that one can select.
+        if let Some(selected) = tx.text_selection() {
+            let text = selected.text().to_owned();
+            return tx.copy(text);
+        }
         match self.focused().map(|running| &mut running.what) {
             Some(What::Editor(editor)) => editor.copy(tx.clock()),
             Some(What::Terminal(terminal)) => {
@@ -3070,9 +3157,11 @@ impl Window {
                     let (view, spot) = editor.view(&shows);
                     let body = body.child(view.opacity(opacity));
                     match spot {
-                        Some(spot) => {
-                            hears(body.key("text"), id, spot, shows.is_calm).cursor(Cursor::Text)
-                        }
+                        Some(spot) => hears(body.key("text"), id, spot, shows.is_calm)
+                            .cursor(Cursor::Text)
+                            .on_pointer_move_local(move |s: &mut Window, event, tx| {
+                                s.point(id, spot, event, tx)
+                            }),
                         None => body,
                     }
                 }

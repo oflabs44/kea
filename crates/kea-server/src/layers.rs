@@ -2,6 +2,7 @@
 //! `pane.capture` gives with `layers`. It is read from the same bytes that a client gets.
 
 use kea_nvim::Value;
+use kea_nvim::card::Part;
 use kea_nvim::screen::{Grid, KeysGoTo, Over, Screen, WHOLE};
 use serde_json::{Map, Value as Json, json};
 
@@ -49,6 +50,18 @@ pub fn read(screen: &Screen) -> Json {
         layer.insert("over".to_owned(), "area".into());
         layer.insert("row".to_owned(), messages.row.into());
         layers.push(layer);
+    }
+    if let Some(card) = screen.card() {
+        let text = card.parts.iter().map(Part::plain);
+        let text = text.collect::<Vec<_>>().join("\n\n");
+        let rows: Vec<_> = text.lines().map(kea_term::harmless).collect();
+        layers.push(Map::from_iter([
+            ("kind".to_owned(), "card".into()),
+            ("screen".to_owned(), rows.into()),
+            ("over".to_owned(), "pane".into()),
+            ("row".to_owned(), card.row.into()),
+            ("col".to_owned(), card.cols.0.into()),
+        ]));
     }
     let cursor = screen.cursor();
     let form = screen.cursor_form();

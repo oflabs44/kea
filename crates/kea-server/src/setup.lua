@@ -52,6 +52,15 @@ vim.api.nvim_create_autocmd('LspAttach', {
   end,
 })
 
+-- `]d` and `[d` say what is wrong there.
+vim.diagnostic.config({
+  jump = {
+    on_jump = function()
+      vim.diagnostic.open_float({ scope = 'cursor' })
+    end,
+  },
+})
+
 -- The command line. What fits shows as one types, and nothing is inserted before a key chooses it: Tab, Shift+Tab, or
 -- an arrow into the list. Else the arrows go through the commands of before. `editor.lua` has these functions.
 vim.o.wildmode = 'noselect:lastused,full'

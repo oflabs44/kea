@@ -1159,12 +1159,9 @@ local function syntax_colours(kind, detect, lines, first, count)
   return { highlights, marks }
 end
 
-local function colours(name, text, first, count)
-  local lines, last = vim.split(text, '\n', { plain = true }), first + count
-  local kind, detect = vim.filetype.match({ filename = name, contents = lines })
-  if not kind then
-    return nil
-  end
+-- `kind`: its file type. `detect`: see `vim.filetype.match()`.
+local function colours_of(kind, detect, text, lines, first, count)
+  local last = first + count
   local language = vim.treesitter.language.get_lang(kind)
   if not language or not vim.treesitter.language.add(language) then
     return syntax_colours(kind, detect, lines, first, count)
@@ -1236,6 +1233,12 @@ local function colours(name, text, first, count)
     end
   end
   return { highlights, marks }
+end
+
+local function colours(name, text, first, count)
+  local lines = vim.split(text, '\n', { plain = true })
+  local kind, detect = vim.filetype.match({ filename = name, contents = lines })
+  return kind and colours_of(kind, detect, text, lines, first, count)
 end
 
 function M.colours(...)
@@ -2709,6 +2712,389 @@ api.nvim_create_autocmd('LspDetach', {
   end,
 })
 
+-- ---- The card of a word ----
+
+-- What the language servers say about a word (`K`, or a mouse that rests on it), and what is wrong there. Kea draws it.
+-- `nil`: none is open. Else it waits for the servers, or shows (`number`). The same key again enters it, and then the
+-- window has the keys that scroll. What the servers say later comes below what one sees already.
+local card
+local last_card = 0
+-- In milliseconds. After that, what is there shows alone.
+local CARD_WAITS = 250
+-- In bytes: of one text, and of one diagnostic. In nanoseconds: for the colours of all code in one text.
+local MOST_SAID, MOST_WRONG, CODE_BUDGET = 32768, 4096, 60e6
+local MOST_FOUND, MOST_FIXES = 10, 6
+local card_group = api.nvim_create_augroup('kea_card', {})
+
+local function close_card()
+  local was = card
+  card = nil
+  if not was then
+    return
+  end
+  api.nvim_clear_autocmds({ group = card_group })
+  for _, asked in ipairs(was.asked) do
+    asked.client:cancel_request(asked.id)
+  end
+  if was.number then
+    pcall(vim.rpcnotify, channel, 'kea_card')
+  end
+end
+
+-- What a scroll changes.
+local function view_of(win)
+  -- With this, Neovim brings the view up to date after a jump.
+  vim.fn.line('w0', win)
+  local view = api.nvim_win_call(win, vim.fn.winsaveview)
+  return { view.topline, view.topfill, view.leftcol, view.skipcol }
+end
+
+-- The row and the first and the last column of a byte in the grid of a window, from 0. nil: it does not show.
+local function cell_of(win, line, byte)
+  local info, at = vim.fn.getwininfo(win)[1], vim.fn.screenpos(win, line, byte)
+  if at.row > 0 then
+    return at.row - info.winrow, at.col - info.wincol, at.endcol - info.wincol
+  end
+end
+
+-- The line and the byte that a cell shows, both from 1. nil: there is no text.
+local function under(win, row, col)
+  local line
+  for one = vim.fn.line('w0', win), vim.fn.line('w$', win) do
+    local first = cell_of(win, one, 1)
+    if first and first > row then
+      break
+    end
+    line = one
+  end
+  local text = line and vim.fn.getbufoneline(api.nvim_win_get_buf(win), line) or ''
+  local low, high = 1, #text
+  while low < high do
+    local middle = math.ceil((low + high) / 2)
+    local at, from = cell_of(win, line, middle)
+    if at and (at > row or at == row and from > col) then
+      high = middle - 1
+    else
+      low = middle
+    end
+  end
+  local at, from, to = cell_of(win, line or 1, low)
+  if text ~= '' and at == row and from <= col and col <= to then
+    return line, low
+  end
+end
+
+-- The bytes of the word there, from 0 to before the end. Without a word, the one character, and false.
+local function word_at(buf, line, byte)
+  local from, to = vim.regex(([[\k*\%%%dc\k\+]]):format(byte)):match_line(buf, line - 1)
+  if from then
+    return from, to, true
+  end
+  return byte - 1, byte, false
+end
+
+local function diagnostics_at(own, by_line, options)
+  local line = own.line - 1
+  local filter = { lnum = line, namespace = options.namespace, severity = options.severity }
+  local found = vim.diagnostic.is_enabled({ bufnr = own.buf }) and vim.diagnostic.get(own.buf, filter) or {}
+  found = vim.tbl_filter(function(one)
+    local from = one.lnum < line and 0 or one.col
+    local to = (one.end_lnum or line) > line and math.huge or math.max(one.end_col or 0, from + 1)
+    return by_line or from < own.to and to > own.from
+  end, found)
+  table.sort(found, function(a, b)
+    return a.severity < b.severity or a.severity == b.severity and a.col < b.col
+  end)
+  return vim.list_slice(found, 1, MOST_FOUND)
+end
+
+-- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0.
+local function colours_of_code(text)
+  local highlights, marks = {}, {}
+  local ends = vim.uv.hrtime() + CODE_BUDGET
+  local at, open = 0, nil
+  for line in vim.gsplit(text, '\n', { plain = true }) do
+    local fence, language = line:match('^%s*([`~][`~][`~]+)%s*([%w_+#-]*)')
+    if open and fence and vim.startswith(fence, open.fence) and line:match('^%s*[`~]+%s*$') then
+      local code = text:sub(open.from + 1, at - 1)
+      local kind = vim.filetype.match({ filename = 'x.' .. open.language }) or open.language
+      if kind ~= '' and vim.uv.hrtime() < ends then
+        local lines = vim.split(code, '\n', { plain = true })
+        local ok, own = pcall(colours_of, kind, nil, code, lines, 0, #lines)
+        local starts, sum = {}, open.from
+        for nth, one in ipairs(lines) do
+          starts[nth], sum = sum, sum + #one + 1
+        end
+        for _, mark in ipairs(ok and own and own[2] or {}) do
+          local start = starts[mark[1] + 1]
+          marks[#marks + 1] = { start + mark[2], start + mark[3], #highlights + mark[4] }
+        end
+        vim.list_extend(highlights, ok and own and own[1] or {})
+      end
+      open = nil
+    elseif fence and not open then
+      open = { fence = fence, language = language, from = at + #line + 1 }
+    end
+    at = at + #line + 1
+  end
+  return highlights, marks
+end
+
+local function show_card()
+  local own = card
+  if not own.number then
+    -- Later ones only come below it.
+    table.sort(own.parts, function(a, b)
+      return a.rank < b.rank
+    end)
+    own.view = view_of(own.win)
+    local row, from = cell_of(own.win, own.line, own.from + 1)
+    local last, _, to = cell_of(own.win, own.line, own.to)
+    if not row then
+      return close_card()
+    end
+    -- The word can go on in the next row.
+    own.place = { row, from, last == row and to or vim.fn.getwininfo(own.win)[1].width - 1 }
+    last_card = last_card + 1
+    own.number = last_card
+  end
+  local parts = vim.tbl_map(function(part)
+    return part.says
+  end, own.parts)
+  pcall(vim.rpcnotify, channel, 'kea_card', own.number, own.is_entered, own.place, parts)
+end
+
+-- `how`: `by_mouse`, `by_line` for all that is wrong in the line, `asks` for the language servers too, `says` when
+-- somebody wants to hear that there is nothing, and what `vim.diagnostic.get()` takes.
+local function open_card(win, line, byte, how)
+  local buf = api.nvim_win_get_buf(win)
+  local from, to, is_word = word_at(buf, line, byte)
+  if card and card.win == win and card.line == line and card.from == from and not how.by_mouse then
+    card.is_entered = true
+    return card.number and show_card()
+  end
+  close_card()
+  local own = { win = win, buf = buf, line = line, from = from, to = to, by_mouse = how.by_mouse }
+  own.at, own.is_entered, own.parts, own.asked = api.nvim_win_get_cursor(win), false, {}, {}
+  own.fixes = {}
+  card = own
+  local waits, is_late = 0, false
+  local function add(rank, says)
+    own.parts[#own.parts + 1] = { rank = rank * 1000 + #own.parts, says = says }
+  end
+  local function look()
+    if #own.parts > 0 and (waits == 0 or is_late) then
+      show_card()
+    elseif waits == 0 and #own.parts == 0 then
+      close_card()
+      if how.says then
+        vim.notify('Nothing is known about this')
+      end
+    end
+  end
+  local function ask(client, method, params, hears)
+    local ok, id = client:request(method, params, function(_, result)
+      if card ~= own then
+        return
+      end
+      waits = waits - 1
+      local before = #own.parts
+      if result then
+        hears(result)
+      end
+      if not own.number or #own.parts > before then
+        look()
+      end
+    end, buf)
+    if ok then
+      waits = waits + 1
+      own.asked[#own.asked + 1] = { client = client, id = id }
+    end
+  end
+  local text = vim.fn.getbufoneline(buf, line)
+  local function place(client, at)
+    return { line = line - 1, character = vim.str_utfindex(text, client.offset_encoding, math.min(at, #text), false) }
+  end
+  local document = vim.lsp.util.make_text_document_params(buf)
+
+  local found = diagnostics_at(own, how.by_line, how)
+  for _, one in ipairs(found) do
+    local message = how.format and how.format(one) or one.message
+    local from_whom = vim.trim((one.source or '') .. ' ' .. tostring(one.code or ''))
+    add(1, { 'found', one.severity, (cut(message, MOST_WRONG)), from_whom })
+  end
+  for _, client in ipairs(#found > 0 and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/codeAction' }) or {}) do
+    local wrong = {}
+    for _, one in ipairs(found) do
+      local theirs = one.user_data and one.user_data.lsp
+      local is_theirs = one.namespace == vim.lsp.diagnostic.get_namespace(client.id)
+      client:_provider_foreach('textDocument/diagnostic', function(cap)
+        is_theirs = is_theirs or one.namespace == vim.lsp.diagnostic.get_namespace(client.id, true, cap.identifier)
+      end)
+      if theirs and is_theirs then
+        wrong[#wrong + 1] = theirs
+      end
+    end
+    local context = { diagnostics = wrong, only = { 'quickfix' }, triggerKind = 1 }
+    local range = how.by_line and wrong[1] and wrong[1].range or { start = place(client, from), ['end'] = place(client, to) }
+    local params = { textDocument = document, range = range, context = context }
+    if #wrong > 0 then
+      ask(client, 'textDocument/codeAction', params, function(actions)
+        local titles = {}
+        for _, action in ipairs(actions) do
+          if not action.disabled and #own.fixes < MOST_FIXES then
+            titles[#titles + 1] = (cut(action.title, 200):gsub('%s+', ' '))
+            own.fixes[#own.fixes + 1] = { client = client.id, title = action.title, context = context, range = range }
+          end
+        end
+        if #titles > 0 then
+          add(2, { 'fixes', #own.fixes - #titles, titles })
+        end
+      end)
+    end
+  end
+  local heard = {}
+  for _, client in ipairs(how.asks and (is_word or not how.by_mouse) and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/hover' }) or {}) do
+    ask(client, 'textDocument/hover', { textDocument = document, position = place(client, byte - 1) }, function(result)
+      local contents = result.contents
+      local is_plain = type(contents) == 'table' and contents.kind == 'plaintext'
+      local lines = is_plain and { contents.value } or vim.lsp.util.convert_input_to_markdown_lines(contents or '')
+      local said, is_long = cut(vim.trim(table.concat(lines, '\n')), MOST_SAID)
+      if said ~= '' and not heard[said] then
+        heard[said] = true
+        local highlights, marks = {}, {}
+        if not is_plain then
+          highlights, marks = colours_of_code(said)
+        end
+        add(3, { 'said', said, is_plain, is_long, highlights, marks })
+      end
+    end)
+  end
+
+  local function closes(events, when)
+    api.nvim_create_autocmd(events, {
+      group = card_group,
+      callback = function()
+        if card == own and (not when or when()) then
+          close_card()
+        end
+      end,
+    })
+  end
+  -- The event of a jump that opened it can come after it.
+  closes({ 'CursorMoved', 'CursorMovedI' }, function()
+    return api.nvim_get_current_win() ~= win or not vim.deep_equal(api.nvim_win_get_cursor(win), own.at)
+  end)
+  closes({ 'WinScrolled', 'WinResized' }, function()
+    return own.view and (not api.nvim_win_is_valid(win) or not vim.deep_equal(view_of(win), own.view))
+  end)
+  closes({ 'TextChanged', 'TextChangedI', 'InsertEnter', 'BufLeave', 'WinLeave' })
+  -- A mapping such as `:lua vim.lsp.buf.hover()<CR>` leaves the command line after it.
+  closes('ModeChanged', function()
+    return not vim.v.event.old_mode:find('^c')
+  end)
+  look()
+  vim.defer_fn(function()
+    if card == own and not own.number then
+      is_late = true
+      look()
+    end
+  end, CARD_WAITS)
+end
+
+vim.on_key(function(_, typed)
+  if card and typed == '\27' then
+    close_card()
+  end
+end, api.nvim_create_namespace('kea_card'))
+
+-- The mouse rests on this cell of a pane, or left the word and its card.
+function M.hover(pane, row, col)
+  local win = api.nvim_get_current_win()
+  if card and not card.by_mouse then
+    return
+  end
+  local line, byte
+  if row and shown()[pane] == win and vim.fn.mode(1) == 'n' then
+    line, byte = under(win, row, col)
+  end
+  if not line then
+    return close_card()
+  end
+  local is_same = card and card.win == win and card.line == line and card.from < byte and byte <= card.to
+  if not is_same then
+    open_card(win, line, byte, { by_mouse = true, asks = true })
+  end
+end
+
+-- Does what the card with this number offers, from 0.
+function M.fix(number, nth)
+  local own = card
+  local fix = own and own.number == number and own.fixes[nth + 1]
+  if not fix then
+    return
+  end
+  close_card()
+  local function place(at)
+    return { at.line + 1, vim.str_byteindex(vim.fn.getbufoneline(own.buf, at.line + 1), vim.lsp.get_client_by_id(fix.client).offset_encoding, at.character, false) }
+  end
+  vim.lsp.buf.code_action({
+    apply = true,
+    context = fix.context,
+    range = { start = place(fix.range.start), ['end'] = place(fix.range['end']) },
+    filter = function(action, client)
+      return client == fix.client and action.title == fix.title
+    end,
+  })
+end
+
+-- Takes the place of a function of Neovim, and not of one that the person's setup or a plugin put there. `f` gives
+-- false when Neovim has to do it.
+local function in_place_of(owner, name, f)
+  local source = debug.getinfo(owner[name], 'S').source
+  local is_neovims = source:find('^@vim/') or vim.startswith(source, '@' .. vim.env.VIMRUNTIME)
+  local own = kept[name]
+  if own and own.ours == owner[name] then
+    own.f = f
+  elseif is_neovims then
+    own = { f = f, neovims = owner[name] }
+    own.ours = function(...)
+      if own.f(...) == false then
+        return own.neovims(...)
+      end
+    end
+    kept[name], owner[name] = own, own.ours
+  end
+end
+
+local function draw_cards()
+  local function here()
+    local win = api.nvim_get_current_win()
+    local at = api.nvim_win_get_cursor(win)
+    return is_real(win) and pane_of(win) ~= nil and channel ~= 0, win, at[1], at[2] + 1
+  end
+  in_place_of(vim.lsp.buf, 'hover', function(options)
+    local is_ours, win, line, byte = here()
+    if not is_ours then
+      return false
+    end
+    open_card(win, line, byte, { asks = true, says = not (options and options.silent) })
+  end)
+  in_place_of(vim.diagnostic, 'open_float', function(options)
+    local is_ours, win, line, byte = here()
+    local usual = vim.diagnostic.config().float
+    options = vim.tbl_extend('keep', type(options) == 'table' and options or {}, type(usual) == 'table' and usual or {})
+    local scope = (options.scope or 'line'):sub(1, 1)
+    local other = options.bufnr and options.bufnr ~= 0 and options.bufnr ~= api.nvim_get_current_buf()
+    if not is_ours or other or scope == 'b' or options.pos then
+      return false
+    end
+    local how = { by_line = scope == 'l', format = options.format }
+    how.namespace, how.severity = options.namespace, options.severity
+    open_card(win, line, byte, how)
+  end)
+end
+
 -- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the
 -- cursor goes to where the rows that stay would have moved it: when the wheel rests, and before the next key.
 local wheel = { [vim.keycode('<ScrollWheelDown>')] = true, [vim.keycode('<ScrollWheelUp>')] = true }
@@ -2792,6 +3178,7 @@ local function begin()
   vim.opt.shortmess:append('qsW')
   keep_names()
   no_text()
+  draw_cards()
   tell()
 end
 if vim.v.vim_did_enter == 1 then

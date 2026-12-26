@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rmpv::Value;
 
+use crate::card::{CARD, Card};
 use crate::command::{Command, CommandLine, Kind};
 use crate::field;
 use crate::talk::{Foot, Level, Notes, Piece, Question, Talk};
@@ -154,6 +155,8 @@ pub struct Screen {
     scrolled: BTreeMap<u64, i64>,
     messages: Option<Messages>,
     talk: Talk,
+    /// The parts of the event [`CARD`].
+    card: Vec<Value>,
     command: Command,
     cursor: Cursor,
     /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
@@ -351,6 +354,15 @@ impl Screen {
     /// In the picture of a client.
     pub fn notes(&self) -> &Notes {
         self.talk.told_notes()
+    }
+
+    /// What stands at a word.
+    pub fn card(&self) -> Option<Card> {
+        Card::read(&self.card)
+    }
+
+    pub(crate) fn card_args(&self) -> &[Value] {
+        &self.card
     }
 
     pub fn foot(&self) -> &Foot {
@@ -620,6 +632,7 @@ impl Screen {
                 let folds = folds.into_iter().flatten().filter_map(Value::as_u64);
                 self.folds.insert(id, folds.collect());
             }
+            CARD => self.card = args.to_vec(),
             PANE => {
                 self.pane = Pane {
                     grid: args.first().and_then(Value::as_u64),

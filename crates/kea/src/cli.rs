@@ -996,13 +996,11 @@ fn layers(picture: &Value) -> String {
         word(&cursor["shape"])
     );
     for layer in picture["layers"].as_array().into_iter().flatten() {
-        text += &format!(
-            "-- {} grid {}: {}x{}",
-            word(&layer["kind"]),
-            layer["grid"],
-            layer["cols"],
-            layer["rows"]
-        );
+        text += &format!("-- {}", word(&layer["kind"]));
+        // The card of a word has only its text.
+        if let Some(grid) = layer["grid"].as_u64() {
+            text += &format!(" grid {grid}: {}x{}", layer["cols"], layer["rows"]);
+        }
         if let Some(over) = layer["over"].as_str() {
             text += &format!(", over the {over} from row {}", layer["row"]);
         }

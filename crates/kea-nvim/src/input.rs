@@ -22,6 +22,11 @@ pub enum Input {
     Messages,
     /// `["show", buffer]`: shows the text of this buffer in the pane, as `:buffer` does.
     Show(u64),
+    /// `["hover", row, column]`: the mouse rests on this cell of the pane. `["hover"]`: it left the word and its
+    /// [`crate::card::Card`].
+    Hover(Option<(u16, u16)>),
+    /// `["fix", card, number]`: does what the card offers.
+    Fix { card: u64, fix: usize },
     /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
     Restart,
 }
@@ -50,6 +55,9 @@ impl Input {
                 (*question).into(),
                 choice.map_or(Value::Nil, |choice| (choice as u64).into()),
             ],
+            Input::Hover(None) => vec!["hover".into()],
+            Input::Hover(Some((row, col))) => vec!["hover".into(), (*row).into(), (*col).into()],
+            Input::Fix { card, fix } => vec!["fix".into(), (*card).into(), (*fix as u64).into()],
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
@@ -90,6 +98,12 @@ impl Input {
                     Value::Nil => None,
                     choice => Some(usize::try_from(choice.as_u64()?).ok()?),
                 },
+            },
+            "hover" if parts.len() == 1 => Input::Hover(None),
+            "hover" => Input::Hover(Some((cell(1)?, cell(2)?))),
+            "fix" => Input::Fix {
+                card: parts.get(1)?.as_u64()?,
+                fix: usize::try_from(parts.get(2)?.as_u64()?).ok()?,
             },
             "messages" => Input::Messages,
             "restart" => Input::Restart,

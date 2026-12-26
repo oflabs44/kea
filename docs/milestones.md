@@ -94,7 +94,7 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 | | (Built, waits for the merge.) The editor's setup from inside Kea: open it, and restart the editor after a change | New |
 | 5 (built, waits for the merge) | Splits, tabs, close, and `Ctrl+W` act on Kea's panes and tabs, with commands for your own mappings. Help is a page in a pane, and `:terminal` a terminal pane | Replace |
 | | The picker, first part: one window of Kea's to pick anything, with files (the last opened first) and a choice (`vim.ui.select`, `vim.ui.input`). A source only gives rows and says what Enter does; listing and matching run in the server; agents get the same sources by a command | Replace |
-| 4c | Hover and diagnostic cards | Keep, Kea draws |
+| 4c (built, waits for the merge) | One card at a word, for `K`, a mouse that rests, and the diagnostics: what is wrong, what fixes it, and what the language servers say | Keep, Kea draws |
 | 4d | Signature help, keys in a card | Keep, Kea draws |
 | 4e | Completion menu and its documentation | Keep, Kea draws |
 | | (Built: the search behind it, for files and for text in all files, with `kea pick`. The window too: the panel finds files and text, with the file beside the list. Its colours, and the other sources, come later.) The picker, second part: text in all files, symbols, diagnostics, quickfix and location list, changed files of Git | Replace |
