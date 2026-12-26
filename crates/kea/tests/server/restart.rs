@@ -406,14 +406,26 @@ autocmd BufReadCmd oil://* lua List(vim.api.nvim_get_current_buf())
 lua << E
 function List(buf)
   vim.bo[buf].buftype = 'acwrite'
-  vim.defer_fn(function()
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(('name '):rep(60), ' '))
-    vim.bo[buf].modified = false
-    vim.b[buf].oil_ready = true
-    local ok, why = pcall(vim.api.nvim_exec_autocmds, 'User', { pattern = 'OilEnter', data = { buf = buf } })
+  local function note(...)
     local file = io.open(vim.env.HOME .. '/trace', 'a')
-    file:write(vim.inspect({ 'fires', ok, why, vim.o.eventignore, #vim.api.nvim_get_autocmds({ event = 'User' }), vim.api.nvim_get_mode(), vim.v.errmsg, debug.traceback() }), '\\n')
+    file:write(vim.inspect({ ... }), '\\n')
     file:close()
+  end
+  vim.defer_fn(function()
+    local step = 'begins'
+    local swap = function() return vim.fn.swapname(buf) end
+    note(step, swap(), vim.bo[buf].swapfile, vim.o.directory, vim.o.shortmess, vim.v.errmsg)
+    local ok, why = xpcall(function()
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(('name '):rep(60), ' '))
+      step = 'has lines'
+      vim.bo[buf].modified = false
+      step = 'not modified'
+      vim.b[buf].oil_ready = true
+      vim.api.nvim_exec_autocmds('User', { pattern = 'OilEnter', data = { buf = buf } })
+      step = 'fired'
+    end, debug.traceback)
+    note(step, ok, why, swap(), vim.v.errmsg, vim.v.swapname, vim.fn.readdir(vim.fn.stdpath('state') .. '/swap'))
+    if not ok then error(why, 0) end
   end, 200)
 end
 vim.api.nvim_create_autocmd('BufAdd', { nested = true, callback = function(event)
