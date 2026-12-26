@@ -6,6 +6,7 @@ use kea_client::{PaneName, Reason};
 use serde_json::{Value, json};
 
 use crate::client::Home;
+use crate::editor::{Editors, neovims};
 use crate::screens::{home, shows};
 use crate::streams::{block_on, open};
 use crate::workers::tab;
@@ -185,12 +186,22 @@ fn a_word_that_a_command_knows_is_no_name() {
             "--pane-name",
             "save",
         ],
-        &["edit", "3", "/x", "--name", "save"],
     ] {
         assert_eq!(home.fails(new).2, why);
     }
     assert_eq!(names(&home), [""; 0]);
     home.call(&["pane", "rename", "3", "saved"]);
+}
+
+#[test]
+fn a_new_editor_can_not_have_the_word_of_a_command_as_its_name() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let edit = ["edit", &editors.first, "shop/a.txt", "--name", "save"];
+        let why = editors.home.fails(&edit).2;
+        assert!(why.contains("'save' is a word of 'pane close'"), "{why}");
+        assert_eq!(names(&editors.home), [""; 0]);
+    }
 }
 
 /// An accent can be a part of its letter, or a character of its own after it. Nobody sees which.
