@@ -12,6 +12,7 @@
 mod background;
 mod claude;
 mod commands;
+mod comments;
 mod connection;
 mod core;
 mod deaths;

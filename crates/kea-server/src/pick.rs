@@ -4,7 +4,7 @@
 //! answers the last query. A new text stops the search before it, and dropping the [`Pick`] stops all.
 //! `docs/decisions/11-the-picker.md` says why it is so.
 
-mod changed;
+pub mod changed;
 pub mod folders;
 pub mod given;
 mod names;
@@ -571,6 +571,6 @@ fn join(marks: &mut Vec<(u32, u32)>, at: u32) {
     }
 }
 
-fn path(text: &Text) -> PathBuf {
+pub fn path(text: &Text) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from(text.clone()))
 }

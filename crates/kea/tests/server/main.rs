@@ -10,6 +10,7 @@ mod card;
 mod claude;
 mod client;
 mod command;
+mod comments;
 mod crashes;
 mod editor;
 mod events;

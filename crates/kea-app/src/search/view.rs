@@ -27,6 +27,8 @@ const LIST: f32 = 0.44;
 const LEAST: f32 = 880.0;
 /// So many rows beside a preview. They have their place from the start, so nothing moves as one types.
 const TALL: usize = 14;
+/// And above a preview.
+const FEW: usize = 4;
 /// Between a sign and the words after it.
 const GAP: f32 = 10.0;
 const SIGN: f32 = 20.0;
@@ -35,8 +37,18 @@ const SIGN: f32 = 20.0;
 pub struct Place {
     pub width: f32,
     list: f32,
-    /// `None`: there is no room.
-    preview: Option<f32>,
+    preview: Stands,
+}
+
+/// Where the preview is.
+#[derive(Clone, Copy, PartialEq)]
+enum Stands {
+    Nowhere,
+    /// So wide.
+    Beside(f32),
+    /// Below the list, where the window has no room beside it. A file has none then, but a text of a question can be a
+    /// message that goes out.
+    Below,
 }
 
 pub fn has_preview((w, _): (f32, f32)) -> bool {
@@ -44,14 +56,17 @@ pub fn has_preview((w, _): (f32, f32)) -> bool {
 }
 
 impl Place {
-    /// `shows`: some row has something to show beside the list.
-    fn of(size: (f32, f32), shows: bool) -> Place {
+    /// `shows`: some row has something to show beside the list. `is_text`: of a question, and no file.
+    fn of(size: (f32, f32), shows: bool, is_text: bool) -> Place {
         if !shows || !has_preview(size) {
             let width = WIDTH.min(size.0 - 2.0 * PAD).floor();
             return Place {
                 width,
                 list: width,
-                preview: None,
+                preview: match shows && is_text {
+                    true => Stands::Below,
+                    false => Stands::Nowhere,
+                },
             };
         }
         let width = WIDE.min(size.0 - 80.0).floor();
@@ -59,7 +74,7 @@ impl Place {
         Place {
             width,
             list,
-            preview: Some(width - list),
+            preview: Stands::Beside(width - list),
         }
     }
 }
@@ -114,6 +129,7 @@ impl Search {
                     },
                     Slow::No | Slow::Disk => match self.source {
                         PickSource::Changed => "Git does not answer yet.".to_owned(),
+                        PickSource::Comments => "The server does not answer yet.".to_owned(),
                         PickSource::List(_) => "The editor does not answer yet.".to_owned(),
                         PickSource::Symbols | PickSource::Outline | PickSource::Diagnostics => {
                             "The language servers do not answer yet.".to_owned()
@@ -155,6 +171,8 @@ impl Search {
                     }
                     (PickSource::Changed, true) => "No changed file has this name.",
                     (PickSource::Changed, false) => "Nothing changed since the last commit.",
+                    (PickSource::Comments, true) => "No comment has these letters.",
+                    (PickSource::Comments, false) => "Nobody wrote a comment yet.",
                     (PickSource::List(_), true) => "Nothing in the list has these letters.",
                     (PickSource::List(_), false) => "The list is empty.",
                     (PickSource::Text, true) => "No file has this text.",
@@ -197,7 +215,11 @@ impl Search {
     }
 
     pub fn place(&self, size: (f32, f32)) -> Place {
-        Place::of(size, self.previews())
+        let is_text = matches!(
+            self.picked().and_then(|row| self.at_of(row)),
+            Some(At::Row(..))
+        );
+        Place::of(size, self.previews(), is_text)
     }
 
     /// All below the field, when there is something. `room`: from the top edge of the card on.
@@ -209,10 +231,15 @@ impl Search {
         let count = self.total + usize::from(self.own_words().is_some());
         // Without a row there is nothing to look at beside the list. The width stays, so the field never moves, and old
         // rows stay until new ones come: the card changes its height only when the first row comes or the last one goes.
-        let preview = place.preview.filter(|_| count > 0);
-        let height = match preview {
-            Some(_) => rows(TALL).min(most),
-            None => rows(count.min(MOST)).min(most - note) + note,
+        let stands = if count > 0 {
+            place.preview
+        } else {
+            Stands::Nowhere
+        };
+        let height = match stands {
+            Stands::Beside(_) => rows(TALL).min(most),
+            Stands::Nowhere => rows(count.min(MOST)).min(most - note) + note,
+            Stands::Below => rows(count.min(FEW)).min(most - note) + note,
         };
         // A row that is cut looks broken at the end of a list that one has not moved.
         let list = ((height - note) / LINE_HEIGHT).floor() * LINE_HEIGHT;
@@ -240,8 +267,19 @@ impl Search {
             .h(height)
             .children((count > 0).then_some(found))
             .children(says);
-        let preview = preview.map(|width| self.preview(width, height, theme));
-        (height > 0.0).then(|| row().w_full().child(list).children(preview))
+        let whole = match stands {
+            Stands::Nowhere => row().w_full().child(list),
+            Stands::Beside(width) => {
+                let preview = self.preview(width, height, [0.0, 0.0, 0.0, LINE], theme);
+                row().w_full().child(list).child(preview)
+            }
+            Stands::Below => {
+                let left = (most - height).min(rows(TALL)).max(0.0);
+                let preview = self.preview(place.width, left, [LINE, 0.0, 0.0, 0.0], theme);
+                col().w_full().child(list).child(preview)
+            }
+        };
+        (height > 0.0).then_some(whole)
     }
 
     fn rows(&self, count: usize, width: f32) -> El {
@@ -323,14 +361,15 @@ impl Search {
         Some(whole)
     }
 
-    fn preview(&self, width: f32, height: f32, theme: &Theme) -> El {
+    fn preview(&self, width: f32, height: f32, line: [f32; 4], theme: &Theme) -> El {
         let card = col()
             .w(width)
             .min_w(0.0)
             .h(height)
             // The chosen line does not cover the one between the list and this.
-            .pl(LINE)
-            .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
+            .pl(line[3])
+            .pt(line[0])
+            .border_sides(line, rgb(theme.line));
         if self.picked().is_some_and(|row| self.at_of(row).is_none()) {
             let why = match self.source {
                 PickSource::Changed => "This file is deleted.",
@@ -382,6 +421,16 @@ impl Search {
             }
         };
         let font = theme.mono;
+        if let At::Row(..) = at {
+            // All of it: it can be a message that goes out.
+            let all = text(rows.join("\n"))
+                .font(font)
+                .color(rgb(theme.ink))
+                .wrap();
+            let all = col().w_full().px(PAD).child(all.w_full());
+            let all = all.key("preview").h(height - tall);
+            return card.child(head).child(all.scroll(ScrollSpec::default()));
+        }
         let fits = ((height - tall) / font.line_height).floor().max(1.0) as usize;
         let chosen = at
             .line()
@@ -418,11 +467,7 @@ impl Search {
                 .h(font.line_height)
                 .px(PAD)
                 .gap(PAD)
-                // A text that is no file has no lines that somebody would name.
-                .children(
-                    matches!(at, At::File { .. })
-                        .then(|| self::row().w(numbers).justify_end().child(number)),
-                )
+                .child(self::row().w(numbers).justify_end().child(number))
                 .child(
                     // A long line goes on, and does not end here. Only its text fades.
                     el().grow(1.0)

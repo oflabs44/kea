@@ -32,6 +32,7 @@ use crate::agent::{self, Files, Sign};
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
+use crate::comment::{self, Writing};
 use crate::draw::rgb;
 use crate::editor::card::Heard;
 use crate::editor::command;
@@ -106,6 +107,10 @@ pub struct Window {
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
+    /// What somebody wrote in the card and did not save, by its place. It goes with the window.
+    pub drafts: HashMap<comment::Place, String>,
+    /// The person looks at the comments that go out, or chose an agent just now.
+    pub sends: Option<(At, Answer)>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
     pub settings: Kept<Settings>,
@@ -297,6 +302,8 @@ pub enum Hears {
     Panel(Box<Panel>),
     /// The field for the name of a pane, in its title.
     Name(Box<Naming>),
+    /// The card for a comment on lines of an editor.
+    Comment(Box<Writing>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -494,6 +501,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.keep_empty(now);
     }
     is_new |= s.keep_naming();
+    is_new |= s.is_comment_saved();
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
@@ -524,6 +532,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         is_new = true;
     });
     s.answer(tx);
+    s.goes_to_agent(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
     let blinks = s.page_blinks() || s.focused().is_some_and(Running::blinks);
@@ -706,7 +715,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let hints = s.editor_hints();
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Name(_) => None,
+        Hears::Name(_) | Hears::Comment(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
@@ -835,12 +844,17 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
         Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
+        Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
-        Hears::Panel(_) | Hears::Name(_) => Leader::Off,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
-    if matches!(s.hears, Hears::Panel(_) | Hears::Name(_)) && then == Then::Program {
+    if matches!(
+        s.hears,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+    ) && then == Then::Program
+    {
         return false;
     }
     s.hear(Hears::Leader(leader));
@@ -907,6 +921,8 @@ impl Window {
     ) -> Window {
         Window {
             shortcuts,
+            drafts: HashMap::new(),
+            sends: None,
             wrong_key: None,
             changes,
             paths,
@@ -1135,7 +1151,7 @@ impl Window {
     fn dress(&mut self) -> bool {
         let looks_at = match &self.hears {
             Hears::Panel(panel) => panel.colours(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -1241,7 +1257,7 @@ impl Window {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
-            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) => {}
+            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) | Hears::Comment(_) => {}
         }
     }
 
@@ -1266,7 +1282,8 @@ impl Window {
         if let (Some(before), Some(work)) = (before.now(), self.machines[at.0].server.now()) {
             let mut asked = work.questions.iter().filter(|asked| asked.typed);
             let new = asked.find(|asked| !before.questions.contains(asked));
-            let new = new.filter(|asked| self.half_line != Some(at.on(asked.pane)));
+            let is_own = self.sends.is_some();
+            let new = new.filter(|asked| is_own || self.half_line != Some(at.on(asked.pane)));
             let new = new.filter(|_| self.composed.is_empty());
             self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
         }
@@ -1821,7 +1838,10 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self, now: f64) -> bool {
-        if matches!(self.hears, Hears::Panel(_) | Hears::Name(_)) {
+        if matches!(
+            self.hears,
+            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+        ) {
             return true;
         }
         if self.order.waits() {
@@ -1951,7 +1971,7 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2012,7 +2032,7 @@ impl Window {
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2141,7 +2161,7 @@ impl Window {
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2188,8 +2208,13 @@ impl Window {
         for (pane, place) in panes {
             let id = self.on(pane);
             let running = self.running.iter().find(|running| running.id == id);
-            // Without its connection nobody could close it.
-            let running = running.filter(|running| *running.contact() == Contact::Showing);
+            // Without its connection nobody could close it. The text of a comment is in this window.
+            let is_connected = running.is_some_and(|one| *one.contact() == Contact::Showing);
+            let writing = match &self.hears {
+                Hears::Comment(writing) if writing.pane == id => Some(writing),
+                _ => None,
+            };
+            let running = running.filter(|_| is_connected || writing.is_some());
             let Some((running, What::Editor(editor))) = running.map(|one| (one, &one.what)) else {
                 continue;
             };
@@ -2201,8 +2226,13 @@ impl Window {
                 line: editor.sees(*place, shows.cell.1),
                 is_active,
             };
-            if let Some(asked) = &editor.asked {
+            if let Some(asked) = editor.asked.as_ref().filter(|_| is_connected) {
                 cards.extend(panel::question(asked, id, &home, &shows));
+            } else if let Some(writing) = writing {
+                let target = editor.target(*place, shows.cell, shows.theme);
+                // Without a line that one sees, it is at the bottom.
+                let target = target.unwrap_or(*place);
+                cards.push(writing.view(*place, target, shows.theme));
             } else if is_active
                 && matches!(self.hears, Hears::Leader(_))
                 && let own = editor.cards(id, *place, size, &shows)
@@ -2540,6 +2570,21 @@ impl Window {
                     drop(self.call("editor.mention", pane.machine, focus, Map::new()));
                 }
             }
+            Action::Comment => self.write_comment(tx.clock()),
+            // The question of the last time can still wait.
+            Action::SendComments if self.sends.is_some() => self.act(Action::NextWaiting, tx),
+            Action::SendComments => {
+                if let Some(pane) = focus {
+                    let answer = self.call("comment.send", pane.machine, focus, about(pane.id));
+                    self.sends = answer.map(|answer| (pane.machine, answer));
+                }
+            }
+            Action::RestoreComments => {
+                if let Some(pane) = focus {
+                    let args = Map::from_iter([("from".to_owned(), json!(pane.id))]);
+                    drop(self.call("comment.restore", pane.machine, focus, args));
+                }
+            }
             Action::Page => {
                 if let Some(pane) = focus {
                     let args = Map::from_iter([("pane".to_owned(), pane.id.0.into())]);
@@ -2591,7 +2636,7 @@ impl Window {
 
     /// The project of the shown tab, and the place of the tab in it. Without a tab, the first project of the
     /// machine that shows.
-    fn project(&self) -> Option<(On<&Project>, usize)> {
+    pub fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
         let shown = match self.shown {
             Shown::Settings(before) => before.tab,
@@ -2626,7 +2671,7 @@ impl Window {
     }
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
-    fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
+    pub fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         let work = self.machines[tab.machine.0].server.last();
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
             let before = self.shown;
@@ -2984,7 +3029,7 @@ impl Window {
         true
     }
 
-    fn what(&mut self, pane: On<PaneId>) -> Option<&mut What> {
+    pub fn what(&mut self, pane: On<PaneId>) -> Option<&mut What> {
         let running = self.running.iter_mut().find(|t| t.id == pane)?;
         Some(&mut running.what)
     }
@@ -3378,6 +3423,7 @@ pub mod tests {
             folders: Vec::new(),
             tabs,
             hidden: Vec::new(),
+            comments: Vec::new(),
             worker: None,
         }
     }
@@ -3917,6 +3963,21 @@ pub mod tests {
         fake.window.state.close_panel();
         fake.window.state.size = Some(((700.0, 500.0), 1.0));
         assert!(!fake.window.state.page_blinks());
+    }
+
+    #[test]
+    fn a_comment_that_is_not_saved_stays_in_its_card() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_editor(vec![project(1000, "shop", vec![tab(100, &[1])])], 1);
+        let writing = Writing::new(HERE.on(PaneId(1)), "Why?");
+        fake.window.state.hears = Hears::Comment(Box::new(writing));
+        for ends in [Fake::refuses, Fake::loses] {
+            fake.window.state.save_comment();
+            ends(&mut fake);
+            assert!(matches!(fake.window.state.hears, Hears::Comment(_)));
+        }
+        fake.window.state.hear(Hears::Leader(Leader::Off));
+        assert!(fake.window.state.drafts.values().eq(["Why?"]));
     }
 
     #[test]
@@ -4616,7 +4677,7 @@ pub mod tests {
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) | Hears::Name(_) => None,
+                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
             }
         }
     }

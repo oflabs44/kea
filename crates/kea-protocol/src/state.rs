@@ -1,7 +1,7 @@
 //! The model: what a server keeps and every client can read. `docs/architecture.md`, section 2,
 //! says what each word means. The rules are in `kea-server`, which makes every change.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::hello::MachineId;
@@ -25,6 +25,44 @@ pub struct PaneId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct QuestionId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommentId(pub u64);
+
+/// What the person wrote about some lines of a file, for an agent. The server has it, and the editor that has the file
+/// open says where its lines are now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: CommentId,
+    pub file: Text,
+    /// Its first and last line, from 1, or where they were.
+    pub first: u64,
+    pub last: u64,
+    /// The words that it is about, by which its lines are found again.
+    pub quote: String,
+    pub text: String,
+    pub state: CommentState,
+}
+
+/// A broken comment, or one of a newer Kea, must not take the whole state with it.
+fn known<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Comment>, D::Error> {
+    let all = Vec::<Value>::deserialize(from)?.into_iter();
+    Ok(all
+        .filter_map(|one| serde_json::from_value(one).ok())
+        .collect())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentState {
+    /// Its lines are in the file.
+    Open,
+    /// Somebody deleted its lines. It is `open` again when they come back.
+    LinesGone,
+    /// An agent got it with the last message, and no editor shows it. `comment restore` makes it `open` again.
+    Sent,
+}
 
 /// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the
 /// state, and only who shows the question needs its text.
@@ -148,6 +186,13 @@ pub struct Project {
     pub tabs: Vec<Tab>,
     /// Panes that no tab shows. What runs in them goes on.
     pub hidden: Vec<HiddenPane>,
+    /// An older Kea does not know them, and drops them when it saves.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "known"
+    )]
+    pub comments: Vec<Comment>,
     /// The process that holds its programs. `None`: it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerId>,

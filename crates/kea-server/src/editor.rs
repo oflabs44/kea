@@ -30,7 +30,6 @@ use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::commands;
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
@@ -40,6 +39,7 @@ use crate::pick::preview::{self, Code};
 use crate::registry::Argument;
 use crate::restart;
 use crate::streams::Stream;
+use crate::{commands, comments};
 
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
@@ -48,6 +48,7 @@ const SERVERS: &str = include_str!("servers.lua");
 const FILES: &str = include_str!("files.lua");
 /// A Markdown file as a page.
 const PAGE: &str = include_str!("page.lua");
+const COMMENTS: &str = include_str!("comments.lua");
 /// Whether the window is light.
 const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
@@ -770,8 +771,10 @@ impl Editor {
             let code = vec![code.into(), Value::Array(vec![])];
             nvim.send("nvim_exec_lua", code).await?;
         }
-        let code = vec![PAGE.into(), Value::Array(vec![channel.into()])];
-        nvim.send("nvim_exec_lua", code).await?;
+        for code in [COMMENTS, PAGE] {
+            let code = vec![code.into(), Value::Array(vec![channel.into()])];
+            nvim.send("nvim_exec_lua", code).await?;
+        }
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);
@@ -800,8 +803,23 @@ impl Editor {
         self.stage.send_replace(Stage::Ready(nvim.clone()));
         // Somebody can have said it meanwhile.
         let _ = self.arrange(&nvim).await;
+        let mut revisions = self.core.revisions();
+        revisions.mark_changed();
+        let mut comments = None;
+        let mut moved = nvim.moved_comments();
         loop {
             tokio::select! {
+                Ok(()) = revisions.changed() => {
+                    let now = self.core.look(|model| model.comments_for(&self.worker));
+                    if comments.as_ref() != Some(&now) {
+                        nvim.tell("nvim_exec_lua", nvim::lua("comments", vec![comments::for_neovim(&now)]));
+                        comments = Some(now);
+                    }
+                }
+                Ok(()) = moved.changed() => {
+                    let moved = moved.borrow_and_update().clone();
+                    self.core.learn(|model| model.comments_moved(&self.worker, &moved));
+                }
                 changed = said.changed() => {
                     if changed.is_err() {
                         return Err(Trouble::Gone);

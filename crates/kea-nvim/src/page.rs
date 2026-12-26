@@ -42,6 +42,17 @@ pub enum Selects {
     Lines,
 }
 
+/// A comment of the person on a part of the text. All of it counts from 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commented {
+    /// Its last line, and the byte after its last letter there.
+    pub end: (usize, usize),
+    pub text: String,
+    pub is_gone: bool,
+    /// Where its words begin. `None`: it is about whole lines.
+    pub words: Option<(usize, usize)>,
+}
+
 /// Of the code in it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Colours {
@@ -159,6 +170,26 @@ impl Page {
             Some([line?, byte?, len?])
         };
         found.filter_map(three).collect()
+    }
+
+    pub fn comments(&self) -> Vec<Commented> {
+        let one = |one: &Value| {
+            let [line, byte, says, gone, first, from, whole] = list(Some(one)) else {
+                return None;
+            };
+            let at = |value| index(Some(value));
+            Some(Commented {
+                end: (at(line)?, at(byte)?),
+                text: text(Some(says))?,
+                is_gone: gone.as_bool()?,
+                words: match whole.as_bool()? {
+                    true => None,
+                    false => Some((at(first)?, at(from)?)),
+                },
+            })
+        };
+        let all = list(self.part("comments").first()).iter();
+        all.filter_map(one).collect()
     }
 
     /// `None`: they are of an older text.

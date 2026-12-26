@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// A path, an argument, or a name, which need not be UTF-8: in JSON a string, or an array of
 /// bytes when it is not UTF-8. One with a zero byte is not read, because the system cannot pass
 /// it. From Kea v1 (`crates/serve/src/protocol.rs`, see `NOTICE.md`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged, try_from = "Unchecked")]
 pub enum Text {
     Utf8(String),

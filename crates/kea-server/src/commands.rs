@@ -47,7 +47,9 @@ use crate::registry::{
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, questions, servers, setup, shell};
+use crate::{
+    comments, editor, ending, engine, environment, file, questions, servers, setup, shell,
+};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -243,6 +245,7 @@ pub fn all() -> Registry {
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
+    comments::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
@@ -1079,6 +1082,18 @@ async fn type_into(
     pane: &PaneRef,
     typed: engine::Typed,
 ) -> Result<Answer<Nothing>, Refusal> {
+    let ((worker, program), bytes) = encoded(core, pane, typed).await?;
+    let link = core.link(&worker).ok_or(Trouble::Gone)?;
+    link.send(program, bytes).await?;
+    Ok(Nothing {}.into())
+}
+
+/// What goes to the program of a pane when somebody types this.
+pub async fn encoded(
+    core: &Core,
+    pane: &PaneRef,
+    typed: engine::Typed,
+) -> Result<(engine::Terminal, Vec<u8>), Refusal> {
     let encoded = async {
         let terminal = until_connected(core, pane).await?;
         let encoded = core.engine.encode(terminal.clone(), typed).await;
@@ -1090,10 +1105,7 @@ async fn type_into(
         let why = "the server does not have all output of this terminal yet";
         return refuse(Reason::NoAnswer, why);
     };
-    let ((worker, program), bytes) = encoded?;
-    let link = core.link(&worker).ok_or(Trouble::Gone)?;
-    link.send(program, bytes).await?;
-    Ok(Nothing {}.into())
+    encoded
 }
 
 async fn pane_wait(core: Arc<Core>, args: PaneWait) -> Result<Answer<HowItEnded>, Refusal> {
@@ -1523,7 +1535,7 @@ async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<N
 }
 
 /// Which editor pane an agent means, also when it names none. `from`: its own pane.
-fn editor_meant(
+pub fn editor_meant(
     core: &Core,
     pane: Option<PaneRef>,
     from: Option<PaneRef>,
@@ -1894,7 +1906,7 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
 
 /// Any Neovim can have loaded a file, also without a pane. Two can have it: then the one with text that is
 /// not saved has more to say. Also gives whether one did not answer.
-async fn read_file(
+pub async fn read_file(
     core: &Core,
     file: Text,
     first: u64,
@@ -2067,7 +2079,7 @@ async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal
 }
 
 /// The program of a pane, when its screen can be there.
-fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+pub fn terminal(model: &Model, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
     let (worker, program, screen) = program(model, pane)?;
     if screen == ScreenState::Off {
         let PaneId(pane) = model.resolve(pane)?;

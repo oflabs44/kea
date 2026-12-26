@@ -54,6 +54,15 @@ pub async fn of(
     }
 }
 
+/// The branch of the repository in this folder, when Git says one.
+pub async fn branch(env: &Environment, root: &Path) -> Option<String> {
+    let git = on_path(env, "git")?;
+    let words = ["symbolic-ref", "--short", "--quiet", "HEAD"];
+    let said = timeout(TIME, run(&git, env, root, &words, &[])).await;
+    let said = said.ok()?.ok().filter(|said| said.status.success())?;
+    Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
+}
+
 async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>, Refusal> {
     // A file system monitor and a hook are programs, and so is a filter. Also one of the person's own setup: that of
     // Git LFS runs what the repository names. Without it, a file of LFS can count as changed when only its time is new.

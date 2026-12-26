@@ -514,6 +514,9 @@ mod tests {
             ("d", Action::Pick(PickSource::Diagnostics)),
             ("g", Action::Pick(PickSource::Changed)),
             ("q", Action::List),
+            ("w", Action::Comment),
+            ("W", Action::Pick(PickSource::Comments)),
+            ("S", Action::SendComments),
             ("b", Action::Sidebar),
             ("o", Action::Fold),
         ] {
@@ -523,8 +526,8 @@ mod tests {
                 "{written}"
             );
         }
-        // Others need a second key on a German keyboard.
-        let is_easy = |c: char| c.is_ascii_lowercase();
+        // Others can need AltGr on a German keyboard. A capital is only Shift.
+        let is_easy = |c: char| c.is_ascii_alphabetic();
         assert!(
             keys.after
                 .iter()

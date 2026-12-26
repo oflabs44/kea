@@ -211,6 +211,7 @@ impl Search {
             PickSource::Outline => "Find a symbol of this file".to_owned(),
             PickSource::Diagnostics => format!("Find an error or a warning in {place}"),
             PickSource::Changed => format!("Find a changed file in {place}"),
+            PickSource::Comments => format!("Find a comment in {place}"),
             PickSource::List(_) => format!("Find in the list of the editor in {place}"),
             PickSource::Question(_) => String::new(),
         };
@@ -492,8 +493,10 @@ impl Search {
     }
 
     fn wants_preview(&self, has_preview: bool) {
-        let row = self.picked().filter(|_| has_preview && self.previews());
+        let row = self.picked().filter(|_| self.previews());
         let at = row.and_then(|row| self.at_of(row));
+        // A text has its place in each window.
+        let at = at.filter(|at| has_preview || matches!(at, At::Row(..)));
         self.wants.send_if_modified(|wants| {
             let is_new = wants.preview != at;
             wants.preview = at;
