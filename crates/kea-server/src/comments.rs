@@ -373,7 +373,7 @@ async fn is_on_disk(one: Comment) -> bool {
         else {
             return false;
         };
-        let rows = rows.iter().skip((one.first - first) as usize);
+        let rows = rows.iter().skip(one.first.saturating_sub(first) as usize);
         let quote = preview::text(&one.quote);
         rows.clone().next().is_some()
             && (quote.lines().zip(rows)).all(|(line, row)| row.contains(line.trim()))
