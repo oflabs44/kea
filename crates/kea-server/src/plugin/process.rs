@@ -70,8 +70,11 @@ enum What {
         values: Object,
     },
     Notify(Value),
-    /// Nothing takes the word away.
-    Footer(Value),
+    /// Without a word, it takes away what is there.
+    Footer {
+        word: Value,
+        of: Value,
+    },
     /// What the plugin keeps, as JSON in a text.
     Get,
     Set(String),
@@ -93,9 +96,14 @@ impl What {
                 sent.map(|()| Value::Null).map_err(|refusal| refusal.why)
             }
             What::Notify(_) => Err("'notify' takes an object, such as { title }".to_owned()),
-            What::Footer(Value::Null) => super::says(core, name, turn, None),
-            What::Footer(Value::Object(word)) => super::says(core, name, turn, Some(word)),
-            What::Footer(_) => Err("'footer' takes an object, such as { text }".to_owned()),
+            What::Footer { word, of } => {
+                let object = |value| match value {
+                    Value::Null => Ok(None),
+                    Value::Object(object) => Ok(Some(object)),
+                    _ => Err("'footer' takes objects, such as { text }, { project }".to_owned()),
+                };
+                super::says(core, name, turn, object(word)?, object(of)?)
+            }
             What::Get => super::kept(core, name).await.map(Value::from),
             What::Set(value) => (super::keep(core, name, turn, value).await).map(|()| Value::Null),
         }

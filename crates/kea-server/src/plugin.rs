@@ -116,8 +116,8 @@ struct Version {
     turn: u64,
     calls: mpsc::UnboundedSender<Call>,
     by_itself: ByItself,
-    /// What it says in the footer. The next version goes on with it.
-    word: Option<FooterWord>,
+    /// What it says in the footer: for the machine, and for projects. The next version goes on with it.
+    words: BTreeMap<Option<ProjectId>, FooterWord>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -223,6 +223,10 @@ fields! {
         text: String,
         /// How much they matter
         level: Option<Level>,
+    }
+    struct Of {
+        /// The project that the words are for, by its name or number
+        project: ProjectRef,
     }
     struct All {
         /// Each plugin with its state: `starting`, `running`, `faulty` when its commands work but what it does by itself had an error, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last three have the reason
@@ -426,7 +430,11 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         about: plugin.about.clone(),
         off: names(&core, &plugin.off),
         may: shortened(name, may(&plugin.needs)),
-        footer: (plugin.state.answers()).and_then(|version| version.word.clone()),
+        footer: core.look(|model| {
+            let version = plugin.state.answers().into_iter();
+            let words = version.flat_map(|version| version.words.values());
+            words.filter(|word| model.can_say(word)).cloned().collect()
+        }),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
             State::Running(version) | State::Swapping(version) => match &version.by_itself {
@@ -517,14 +525,25 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
     (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
 }
 
-/// Changes what a plugin says in the footer. `turn`: as in [`keep`].
-fn says(core: &Core, name: &str, turn: u64, word: Option<Object>) -> Result<Value, String> {
-    let word = match word.map(Word::read).transpose() {
-        Ok(word) => word,
-        Err(refusal) => return Err(refusal.why),
-    };
+/// Changes what a plugin says in the footer, for the machine or for one project. No word takes away the one of the
+/// project, or all of them. `turn`: as in [`keep`].
+fn says(
+    core: &Core,
+    name: &str,
+    turn: u64,
+    word: Option<Object>,
+    of: Option<Object>,
+) -> Result<Value, String> {
+    let why = |refusal: Refusal| refusal.why;
+    let word = word.map(Word::read).transpose().map_err(why)?;
+    let of = of.map(Of::read).transpose().map_err(why)?;
+    let project = of.map(|Of { project }| {
+        core.look(|model| (model.position(&project)).map(|at| model.projects[at].id))
+    });
+    let project = project.transpose().map_err(why)?;
     let word = word.map(|Word { text, level }| FooterWord {
         plugin: name.to_owned(),
+        project,
         text: harmless(text.trim()),
         level: level.unwrap_or(Level::Info),
     });
@@ -540,7 +559,11 @@ fn says(core: &Core, name: &str, turn: u64, word: Option<Object>) -> Result<Valu
         let plugin = all.get_mut(name);
         let version = plugin.and_then(|plugin| plugin.state.version(turn));
         answers = version.is_some();
-        version.is_some_and(|version| std::mem::replace(&mut version.word, word.clone()) != word)
+        version.is_some_and(|Version { words, .. }| match (word, project) {
+            (Some(word), _) => words.insert(project, word.clone()) != Some(word),
+            (None, Some(_)) => words.remove(&project).is_some(),
+            (None, None) => !std::mem::take(words).is_empty(),
+        })
     });
     match answers {
         true => Ok(Value::Null),
@@ -553,10 +576,14 @@ async fn tell_words(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<String, 
     // An error: the server ends.
     while all.changed().await.is_ok() {
         let words = (all.borrow_and_update().values())
-            .filter_map(|plugin| plugin.state.answers()?.word.clone())
+            .filter_map(|plugin| plugin.state.answers())
+            .flat_map(|version| version.words.values().cloned())
             .collect();
         let Some(core) = core.upgrade() else { return };
-        core.learn(|model| model.footer = words);
+        core.learn(|model| {
+            model.footer = words;
+            model.forget_words();
+        });
         drop(core);
         sleep(WORDS_EACH).await;
     }
@@ -726,12 +753,13 @@ async fn load(
         while plugin.versions.try_join_next().is_some() {}
         plugin.versions.spawn(answers);
         let by_itself = ByItself::Fine;
-        let word = (plugin.state.answers()).and_then(|before| before.word.clone());
+        let before = plugin.state.answers();
+        let words = before.map_or(BTreeMap::new(), |before| before.words.clone());
         plugin.state = State::Running(Version {
             turn,
             calls,
             by_itself,
-            word,
+            words,
         });
     });
     let name = name.to_owned();

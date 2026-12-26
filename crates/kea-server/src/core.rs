@@ -406,6 +406,7 @@ impl Core {
             model.forget_statuses();
             model.forget_panes();
             model.forget_questions();
+            model.forget_words();
         }
         let list = &model.notifications;
         let same_notifications = list.revision == current.model.notifications.revision;

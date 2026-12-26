@@ -1127,8 +1127,9 @@ impl Window {
         };
         // Those of the machine in front, as its folder. Without a connection, nobody knows whether they are still true.
         let work = machine.server.now();
+        let project = self.project().map(|(project, _)| project.id.id);
         let words = Words {
-            all: work.map_or(&[], |work| &work.footer),
+            all: work.map_or(Vec::new(), |work| footer::said(&work.footer, project)),
             width,
         };
         let trouble = self.trouble();
@@ -5019,6 +5020,7 @@ pub mod tests {
         let says = |fake: &mut Fake, count: usize| {
             let word = |at| FooterWord {
                 plugin: format!("p{at}"),
+                project: None,
                 text: format!("The word number {at:02} of them all"),
                 level: if at == 19 {
                     Level::Warning

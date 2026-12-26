@@ -104,6 +104,9 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   a text, so String(number).
 - await footer({ text: "Week: 38% left", level }) shows it at the bottom of the window, in 30
   characters at most, until the next one. footer() takes it away. 'plugin list' has it too.
+  footer({ text }, { project: id }) shows it only while that project is in front, in the place of
+  the one without a project. JSON.parse(output).projects of "kea project list --json" has each
+  project with id, name, and folders. Ask again on a timer: nothing tells you of a new one.
 - These four end with the call that got them. So a timer belongs in 'start'.
 - It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
   in .ts. No types of Kea exist to import: write your own, or none. There are no other files,

@@ -1340,6 +1340,19 @@ impl Model {
         self.person = person;
     }
 
+    /// What plugins say goes with its project.
+    pub fn forget_words(&mut self) {
+        let mut words = std::mem::take(&mut self.footer);
+        words.retain(|word| self.can_say(word));
+        self.footer = words;
+    }
+
+    /// Whether the project of a word is still there.
+    pub fn can_say(&self, word: &FooterWord) -> bool {
+        let is_there = |id| self.position(&ProjectRef::Id(id)).is_ok();
+        word.project.is_none_or(is_there)
+    }
+
     /// The editor that agents see.
     pub fn seen(&self) -> Option<Seen> {
         self.seen_where(|_| true)
