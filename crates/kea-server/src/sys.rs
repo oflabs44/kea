@@ -144,6 +144,56 @@ pub fn session_of(process: u32) -> Option<u32> {
     u32::try_from(unsafe { libc::getsid(process) }).ok()
 }
 
+/// What the system knows of a process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Process {
+    pub parent: u32,
+    /// In ms, on the clock of [`starts_now`]. With it, a number that the system gave away again is another process.
+    pub started: u64,
+}
+
+/// `None`: it is gone.
+#[cfg(target_os = "linux")]
+pub fn process(id: u32) -> Option<Process> {
+    let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
+    // The name before this can have spaces and brackets.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let parent = fields.nth(1)?.parse().ok()?;
+    let ticks: u64 = fields.nth(17)?.parse().ok()?;
+    // SAFETY: It takes a number, and only asks.
+    let in_a_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    let started = ticks * 1000 / in_a_second.max(1);
+    Some(Process { parent, started })
+}
+
+#[cfg(target_os = "macos")]
+pub fn process(id: u32) -> Option<Process> {
+    // SAFETY: It is plain data for which zeros are valid.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let id = i32::try_from(id).ok()?;
+    // SAFETY: Writes to a local, at most as much as `size` says.
+    let got =
+        unsafe { libc::proc_pidinfo(id, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size).then_some(Process {
+        parent: info.pbi_ppid,
+        started: info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000,
+    })
+}
+
+/// What [`Process::started`] would be for one that starts now.
+pub fn starts_now() -> u64 {
+    match cfg!(target_os = "linux") {
+        true => now().0,
+        false => ms_since_1970(),
+    }
+}
+
+fn ms_since_1970() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
+}
+
 /// The shell in the user's record.
 pub fn login_shell() -> Option<OsString> {
     // SAFETY: `passwd` is plain data for which zeros are valid.

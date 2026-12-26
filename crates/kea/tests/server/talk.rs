@@ -43,12 +43,7 @@ pub async fn window(connection: &Connection, pane: &str) -> Window {
 
 pub async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
     if !so(window.screen()) {
-        let what = format!(
-            "{what}, after {:?} and {:?}",
-            window.screen().notes(),
-            window.screen().question()
-        );
-        window.until(&what, so).await;
+        window.until(what, so).await;
     }
 }
 
