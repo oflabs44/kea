@@ -113,7 +113,7 @@ fn editors(folder: &Path, more: &str) -> (Editors, String) {
     (editors, pane)
 }
 
-async fn window(connection: &Connection, pane: &str) -> Window {
+pub async fn window(connection: &Connection, pane: &str) -> Window {
     let draws = vec![Draws::CommandLine, Draws::Messages];
     let own = Some(room((60, 12), (100, 30)));
     let mut window = Window::drawing(connection, pane, own, draws).await;
@@ -124,19 +124,19 @@ async fn window(connection: &Connection, pane: &str) -> Window {
     window
 }
 
-async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
+pub async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool) {
     if !so(window.screen()) {
         let what = format!("{what}, after {:?}", window.screen().card());
         window.until(&what, so).await;
     }
 }
 
-async fn card(window: &mut Window, what: &str, so: impl Fn(&Card) -> bool) -> Card {
+pub async fn card(window: &mut Window, what: &str, so: impl Fn(&Card) -> bool) -> Card {
     sees(window, what, |s| s.card().is_some_and(|card| so(&card))).await;
     window.screen().card().unwrap()
 }
 
-async fn closes(window: &mut Window, what: &str) {
+pub async fn closes(window: &mut Window, what: &str) {
     sees(window, what, |screen| screen.card().is_none()).await;
 }
 

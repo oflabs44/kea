@@ -36,6 +36,17 @@ pub enum Part {
         titles: Vec<String>,
     },
     Said(Said),
+    /// The function that one calls, while one types what it gets.
+    Call {
+        form: Said,
+        /// What is known about each argument, and it can be nothing.
+        about: Vec<Said>,
+        /// The one that the cursor is at, and its bytes in the form.
+        argument: Option<(usize, Range<usize>)>,
+        /// The form is this one, from 1, of so many.
+        nth: usize,
+        of: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +139,23 @@ impl Part {
                     .filter_map(|title| text(Some(title)))
                     .collect(),
             },
+            "call" => {
+                let said = |part: &Value| match Part::read(part) {
+                    Some(Part::Said(said)) => said,
+                    _ => Said::default(),
+                };
+                let form = said(args.first()?);
+                let argument = list(args.get(2));
+                let [at, from, to] = [0, 1, 2].map(|part| index(argument.get(part)));
+                let argument = at.zip(from.zip(to).map(|(from, to)| from..to));
+                Part::Call {
+                    argument: argument.filter(|(_, at)| form.text.get(at.clone()).is_some()),
+                    form,
+                    about: list(args.get(1)).iter().map(said).collect(),
+                    nth: index(args.get(3))?,
+                    of: index(args.get(4))?,
+                }
+            }
             "said" => {
                 let highlights = list(args.get(3)).iter().map(|one| {
                     let one = list(Some(one));
@@ -162,6 +190,18 @@ impl Part {
             Part::Found { text, from, .. } => format!("{text} ({from})"),
             Part::Fixes { titles, .. } => titles.join("\n"),
             Part::Said(said) => said.text.clone(),
+            Part::Call {
+                form,
+                about,
+                argument,
+                ..
+            } => {
+                let argument = argument.as_ref().map(|(at, name)| {
+                    let about = about.get(*at).map_or("", |said| &said.text);
+                    format!("\n{}: {about}", &form.text[name.clone()])
+                });
+                form.text.clone() + &argument.unwrap_or_default()
+            }
         }
     }
 }

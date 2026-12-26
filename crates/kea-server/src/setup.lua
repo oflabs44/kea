@@ -42,6 +42,8 @@ vim.o.smartcase = true
 vim.o.autocomplete = true
 vim.o.complete = 'o,.,w,b'
 vim.o.completeopt = 'menuone,noselect,popup,fuzzy'
+-- Else it can fill the pane, and stand above the line, where the arguments of a function are.
+vim.o.pumheight = 10
 vim.api.nvim_create_autocmd('LspAttach', {
   group = vim.api.nvim_create_augroup('kea_setup', {}),
   callback = function(event)
@@ -55,7 +57,12 @@ vim.api.nvim_create_autocmd('LspAttach', {
 -- Kea draws these itself, see `kea_draws` in `editor.lua`. They are in place before your `init.lua`, so a mapping of yours
 -- that takes one gets Kea's, and what you or a plugin puts there instead stays.
 _G.kea_draws = {}
-for name, owner in pairs({ hover = vim.lsp.buf, open_float = vim.diagnostic, apply_workspace_edit = vim.lsp.util }) do
+for name, owner in pairs({
+  hover = vim.lsp.buf,
+  signature_help = vim.lsp.buf,
+  open_float = vim.diagnostic,
+  apply_workspace_edit = vim.lsp.util,
+}) do
   local neovims = owner[name]
   owner[name] = function(...)
     local own = kea_draws[name]
@@ -64,6 +71,16 @@ for name, owner in pairs({ hover = vim.lsp.buf, open_float = vim.diagnostic, app
     end
   end
 end
+
+-- The arguments of a function show as one types them. Without this group, they show only by `Ctrl+S`.
+vim.api.nvim_create_autocmd({ 'InsertEnter', 'CursorMovedI', 'TextChangedI', 'TextChangedP', 'LspAttach' }, {
+  group = vim.api.nvim_create_augroup('kea_signature', {}),
+  callback = function(event)
+    if kea_editor then
+      kea_editor.typed(event.event)
+    end
+  end,
+})
 
 -- The worst one of a line has the sign, and its line under the word is on top. `]d` and `[d` say what is wrong there.
 vim.diagnostic.config({

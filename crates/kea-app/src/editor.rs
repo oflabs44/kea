@@ -112,6 +112,8 @@ struct Drawn {
     /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
     /// each is there once.
     floats: Vec<Float>,
+    /// Where the menu of a completion is in the window.
+    menu: Option<Rect>,
     /// The command line, while one is open. The window draws it.
     command: Option<CommandLine>,
     /// The row that had the cursor when the command line opened. What lies over the pane does not cover it, and stays
@@ -230,6 +232,7 @@ enum Body {
 
 struct Float {
     placed: Placed,
+    is_menu: bool,
     sheet: Sheet,
     /// Neovim left a cell on each side for a border. Kea draws its own around it.
     has_ring: bool,
@@ -581,7 +584,8 @@ impl Editor {
             w: (to + 1).saturating_sub(from) as f32 * shows.cell.0,
             h: bottom - top,
         };
-        Some(shown.view(id, word, window, shows.theme))
+        let menu = self.drawn.borrow().menu;
+        Some(shown.view(id, word, menu, window, shows.theme))
     }
 
     /// Somebody clicked this choice of the question.
@@ -871,13 +875,20 @@ impl Editor {
             y: own.y - area.y,
             ..own
         });
+        let corner = (area.x, area.y);
         let area = Rect {
             x: 0.0,
             y: 0.0,
             ..area
         };
         let mut drawn = self.drawn.borrow_mut();
-        let Drawn { floats, cursor, .. } = &mut *drawn;
+        let Drawn {
+            floats,
+            cursor,
+            menu,
+            ..
+        } = &mut *drawn;
+        *menu = None;
         let theme = shows.theme;
         let mut over = Vec::new();
         for float in floats {
@@ -886,6 +897,13 @@ impl Editor {
             let Some(place) = place(float.placed, size, pad, own, area, shows.cell) else {
                 continue;
             };
+            if float.is_menu {
+                *menu = Some(Rect {
+                    x: corner.0 + place.x,
+                    y: corner.1 + place.y,
+                    ..place
+                });
+            }
             // The line is around it, so that a chosen row does not cover it.
             let card = el()
                 .absolute(place.x - LINE, place.y - LINE)
@@ -1064,7 +1082,11 @@ impl Drawn {
             false => Vec::new(),
         };
         let floats: Vec<_> = (floats.into_iter())
-            .filter_map(|(id, _)| Some((id, screen.placed(id)?, screen.grid(id)?)))
+            .filter_map(|(id, float)| {
+                // Neovim's menu has no window.
+                let placed = (screen.placed(id)?, float.window == 0);
+                Some((id, placed, screen.grid(id)?))
+            })
             .collect();
         let mode = Mode::of(screen.mode());
         let selects = pane.is_current && matches!(mode, Mode::Visual | Mode::Select);
@@ -1157,7 +1179,7 @@ impl Drawn {
             },
         };
         self.floats = (floats.into_iter())
-            .filter_map(|(id, placed, grid)| {
+            .filter_map(|(id, (placed, is_menu), grid)| {
                 let has_ring = has_ring(grid, &self.looks);
                 let is_veil = |cell: &screen::Cell| {
                     cell.text.trim().is_empty() && self.looks[&cell.highlight].is_veil
@@ -1167,6 +1189,7 @@ impl Drawn {
                 }
                 Some(Float {
                     placed,
+                    is_menu,
                     sheet: sheet(id, grid, grid.rows().len(), has_ring),
                     has_ring,
                 })

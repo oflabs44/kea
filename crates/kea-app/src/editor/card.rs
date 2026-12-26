@@ -3,9 +3,10 @@
 //! How a text is laid out and measured is adapted from Kea v1 (`src/popup.rs`, see `NOTICE.md`).
 
 use std::cell::Cell;
+use std::ops::Range;
 
 use kea_client::{Highlight, PaneId};
-use kea_nvim::card::{Card, Part, Severity};
+use kea_nvim::card::{Card, Part, Said, Severity};
 use kea_nvim::input::Input;
 use rune::text::{Link, RichLayoutOptions, advance, measure, measure_with};
 use rune::{
@@ -52,6 +53,8 @@ pub struct Shown {
     /// What Enter does, when there is something that one can do.
     at: usize,
     stand: Cell<Option<Stand>>,
+    /// The call, and what it and the menu of a completion covered since it is there.
+    taken: Cell<Option<(Rect, Rect)>>,
 }
 
 enum Drawn {
@@ -63,9 +66,21 @@ enum Drawn {
     /// Its number, and its name.
     Fix(usize, String),
     Said(Vec<Block>, Vec<Highlight>),
+    Call(Call),
 }
 
-/// Where it stands. It never goes to the other side, and what comes later goes below what one sees.
+/// The function that one calls.
+struct Call {
+    form: Said,
+    /// What is known about each argument, as a [`Drawn::Said`].
+    about: Vec<Drawn>,
+    /// The one that the cursor is at.
+    argument: Option<(usize, Range<usize>)>,
+    /// `2 of 5`, when it has several forms.
+    count: String,
+}
+
+/// Where it stands. A card of a word never goes to the other side, and what comes later goes below what one sees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stand {
     Below { x: f32, top: f32 },
@@ -178,12 +193,15 @@ impl Shown {
     pub fn new(card: Card, before: Option<Shown>) -> Shown {
         let parts = card.parts.iter().flat_map(Drawn::of).collect();
         let same = before.filter(|before| before.card.number == card.number);
-        let (at, stand) = same.map_or((0, None), |same| (same.at, same.stand.get()));
+        let (at, stand, taken) = same.map_or((0, None, None), |same| {
+            (same.at, same.stand.get(), same.taken.get())
+        });
         Shown {
             card,
             parts,
             at,
             stand: Cell::new(stand),
+            taken: Cell::new(taken),
         }
     }
 
@@ -222,8 +240,15 @@ impl Shown {
         format!("card-{}", self.card.number)
     }
 
-    /// `word`: its place in the window, which has this size.
-    pub fn view(&self, id: On<PaneId>, word: Rect, window: (f32, f32), theme: &Theme) -> El {
+    /// `word`: its place in the window, which has this size. `menu`: that of the menu of a completion.
+    pub fn view(
+        &self,
+        id: On<PaneId>,
+        word: Rect,
+        menu: Option<Rect>,
+        window: (f32, f32),
+        theme: &Theme,
+    ) -> El {
         let most = WIDE.min(window.0 - 2.0 * EDGE);
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
@@ -256,7 +281,33 @@ impl Shown {
             body = body.child(part);
             height += tall;
         }
-        let stand = self.stand.get().unwrap_or_else(|| {
+        let call = self.parts.iter().find_map(|part| match part {
+            Drawn::Call(call) => Some(call),
+            _ => None,
+        });
+        // On the side of the menu, it stands behind it. The menu comes and goes with each word, and the card stays.
+        let word = match &call {
+            Some(_) => {
+                let before = self
+                    .taken
+                    .get()
+                    .filter(|(own, _)| (own.x, own.y) == (word.x, word.y));
+                let taken = [menu, before.map(|(_, taken)| taken)];
+                let taken = taken.into_iter().flatten().fold(word, |all, one| {
+                    let y = all.y.min(one.y);
+                    let h = (all.y + all.h).max(one.y + one.h) - y;
+                    Rect { y, h, ..word }
+                });
+                self.taken.set(Some((word, taken)));
+                taken
+            }
+            None => word,
+        };
+        let stand = self.stand.get().filter(|_| call.is_none());
+        let stand = stand.unwrap_or_else(|| {
+            // It is above the line that one types in, and the menu is below. From argument to argument, it has the room
+            // of the longest one, so the function stays where it is.
+            let room = call.map(|call| call.height(width, theme) + 2.0 * LINE);
             // What comes later can be wider, and then the card does not move.
             let is_whole = matches!(self.parts.last(), Some(Drawn::Said(..)));
             let wide = if is_whole { width } else { most };
@@ -266,7 +317,11 @@ impl Shown {
                 .round();
             let below = window.1 - EDGE - (word.y + word.h + BESIDE);
             let above = word.y - BESIDE - EDGE;
-            match height + 2.0 * LINE <= below || below >= above {
+            let is_below = match room {
+                Some(room) => room > above,
+                None => height + 2.0 * LINE <= below || below >= above,
+            };
+            match is_below {
                 true => Stand::Below {
                     x,
                     top: (word.y + word.h + BESIDE).round(),
@@ -274,7 +329,10 @@ impl Shown {
                 false => Stand::Above {
                     x,
                     bottom: (word.y - BESIDE).round(),
-                    height: height.min(HIGH).min(above - 2.0 * LINE).floor(),
+                    height: (room.map_or(height, |room| room - 2.0 * LINE))
+                        .min(HIGH)
+                        .min(above - 2.0 * LINE)
+                        .floor(),
                 },
             }
         });
@@ -288,8 +346,16 @@ impl Shown {
                     height.min(HIGH).min(room).max(theme.font.line_height),
                 )
             }
-            Stand::Above { x, bottom, height } => (x, bottom - height - 2.0 * LINE, height),
+            Stand::Above {
+                x,
+                bottom,
+                height: room,
+            } => (x, bottom - room - 2.0 * LINE, room.min(height)),
         };
+        if call.is_some() && top + tall > window.1 - EDGE {
+            // The menu leaves no room for it.
+            return el();
+        }
         let width = width.min(window.0 - EDGE - x).max(1.0);
         let key = self.key();
         let body = body.key(key.clone()).h(tall).selection_group(true);
@@ -302,7 +368,7 @@ impl Shown {
         };
         let card = el()
             .role("dialog")
-            .label("About this word")
+            .label(call.map_or("About this word", |_| "The arguments of this call"))
             .absolute(x, top)
             .size(width + 2.0 * LINE, tall + 2.0 * LINE)
             .padding(LINE)
@@ -377,6 +443,26 @@ impl Drawn {
                 }
                 vec![Drawn::Said(blocks, said.highlights.clone())]
             }
+            Part::Call {
+                form,
+                about,
+                argument,
+                nth,
+                of,
+            } => vec![Drawn::Call(Call {
+                form: form.clone(),
+                about: (about.iter())
+                    .flat_map(|said| match said.text.is_empty() {
+                        true => vec![Drawn::Said(Vec::new(), Vec::new())],
+                        false => Drawn::of(&Part::Said(said.clone())),
+                    })
+                    .collect(),
+                argument: argument.clone(),
+                count: match of {
+                    0 | 1 => String::new(),
+                    _ => format!("  {nth} of {of}"),
+                },
+            })],
         }
     }
 
@@ -400,6 +486,11 @@ impl Drawn {
                     Block::Line => 0.0,
                 })
                 .fold(0.0, f32::max),
+            Drawn::Call(call) => {
+                let (form, _) = measure(&call.text(), &[], code(theme), None);
+                let about = call.about.iter().map(|about| about.width(theme));
+                about.fold(form, f32::max)
+            }
         }
     }
 
@@ -459,8 +550,55 @@ impl Drawn {
                 }
                 (part, height)
             }
+            Drawn::Call(call) => {
+                let (form, tall) = call.form(room, theme);
+                let part = col().w_full().pt(ABOVE);
+                let part = part.child(row().px(PAD).child(form));
+                match call.argument.as_ref().and_then(|(at, _)| call.about(*at)) {
+                    Some(about) => {
+                        let (about, more) = about.view(width, theme);
+                        (part.child(about), ABOVE + tall + more)
+                    }
+                    None => (part.pb(ABOVE), tall + 2.0 * ABOVE),
+                }
+            }
             Drawn::Fix(..) => (el(), 0.0),
         }
+    }
+}
+
+impl Call {
+    fn text(&self) -> String {
+        format!("{}{}", self.form.text, self.count)
+    }
+
+    /// What is known about this argument.
+    fn about(&self, at: usize) -> Option<&Drawn> {
+        let about = self.about.get(at)?;
+        matches!(about, Drawn::Said(blocks, _) if !blocks.is_empty()).then_some(about)
+    }
+
+    fn form(&self, room: f32, theme: &Theme) -> (El, f32) {
+        let looks = self.form.highlights.iter();
+        let looks: Vec<_> = looks.map(|one| Look::named(one, theme)).collect();
+        let marks = (self.form.marks.iter())
+            .filter_map(|(at, look)| painted(looks.get(*look)?, at.start, at.end, theme));
+        let text = self.text();
+        let mut spans = vec![Span::new(0, text.len()).color(rgb(theme.ink))];
+        spans.extend(marks);
+        spans.push(Span::new(self.form.text.len(), text.len()).color(rgb(theme.quiet)));
+        let argument = self.argument.iter();
+        let argument = argument.map(|(_, at)| Span::new(at.start, at.end));
+        spans.extend(argument.map(|span| span.color(rgb(theme.active)).bold()));
+        laid(&text, spans, code(theme), room)
+    }
+
+    /// With the argument that needs the most room.
+    fn height(&self, width: f32, theme: &Theme) -> f32 {
+        let about = (0..self.about.len()).filter_map(|at| self.about(at));
+        let about = about.map(|about| about.view(width, theme).1);
+        let (_, form) = self.form(width - 2.0 * PAD, theme);
+        ABOVE + form + about.fold(ABOVE, f32::max)
     }
 }
 
@@ -663,7 +801,7 @@ mod tests {
         };
         let stands = |lines, word, before| {
             let shown = Shown::new(card(1, vec![found(lines)]), before);
-            shown.view(id, word, (800.0, 600.0), &theme);
+            shown.view(id, word, None, (800.0, 600.0), &theme);
             (shown.stand.get().unwrap(), shown)
         };
         let (below, shown) = stands(1, word(100.0, 100.0), None);
@@ -682,5 +820,43 @@ mod tests {
         };
         assert!(bottom <= 560.0 && x + WIDE <= 800.0 && height < 100.0);
         assert_eq!(stands(90, word(780.0, 560.0), Some(shown)).0, above);
+    }
+
+    #[test]
+    fn the_arguments_of_a_call_stay_above_it_and_behind_the_menu() {
+        let theme = Theme::default();
+        let id = crate::machine::HERE.on(PaneId(1));
+        let said = |text: &str| Said {
+            text: text.to_owned(),
+            ..Said::default()
+        };
+        let at = |x, y, h| Rect { x, y, w: 40.0, h };
+        let mut before = None;
+        let mut stands = |argument, word, menu| {
+            let part = Part::Call {
+                form: said("add(a, b)"),
+                about: vec![said("The first."), said("")],
+                argument: Some((argument, 4..5)),
+                nth: 1,
+                of: 1,
+            };
+            let shown = Shown::new(card(1, vec![part]), before.take());
+            shown.view(id, word, menu, (800.0, 600.0), &theme);
+            let stand = shown.stand.get().unwrap();
+            before = Some(shown);
+            stand
+        };
+        let word = at(100.0, 300.0, 20.0);
+        let first = stands(0, word, None);
+        assert!(matches!(first, Stand::Above { bottom: 297.0, .. }));
+        // The other argument needs less room, and the menu is below.
+        assert_eq!(stands(1, word, Some(at(120.0, 320.0, 200.0))), first);
+        let menu = Some(at(120.0, 100.0, 200.0));
+        let behind = stands(1, word, menu);
+        assert!(matches!(behind, Stand::Above { bottom: 97.0, .. }));
+        assert_eq!(stands(1, word, None), behind);
+        // The first line of a file.
+        let top = stands(0, at(100.0, 30.0, 20.0), None);
+        assert!(matches!(top, Stand::Below { top: 53.0, .. }));
     }
 }

@@ -5,6 +5,7 @@ mod agents;
 mod alone;
 mod arrange;
 mod attach;
+mod call;
 mod card;
 mod claude;
 mod client;
