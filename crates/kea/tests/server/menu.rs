@@ -117,6 +117,11 @@ fn it_comes_with_a_letter_or_a_sign_that_means_something_and_never_else() {
         types(window, "co").await;
         let more = menu(window, "two letters", |menu| menu.typed == "co").await;
         assert_eq!((more.row, more.col), (first.row, first.col));
+        window.press(&["ctrl+n"]).await;
+        let chosen = menu(window, "the first one", |menu| menu.chosen == Some(0)).await;
+        assert_eq!(chosen.typed, "co");
+        window.press(&["ctrl+p"]).await;
+        menu(window, "none", |menu| menu.chosen.is_none()).await;
         window.press(&["enter"]).await;
         sees(window, "Enter takes nothing", |s| s.menu().is_none()).await;
         types(window, "c").await;

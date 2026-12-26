@@ -55,6 +55,8 @@ pub(crate) struct Offers {
     place: [u64; 3],
     chosen: Option<usize>,
     typed: String,
+    /// So many signs are before the word, see [`Offers::typed`].
+    signs: usize,
     about: Vec<Value>,
 }
 
@@ -82,13 +84,19 @@ impl Offers {
 
     /// The menu is whole now, and this is what the text has from its place to the cursor.
     pub(crate) fn typed(&mut self, now: String) {
-        let chosen = self
-            .chosen
-            .and_then(|at| list(self.rows.get(at)).first()?.as_str());
+        let text = |at| list(self.rows.get(at)).first()?.as_str();
+        // For some servers the word begins with the `.` before it, and no row shows that.
+        let first = text(0).unwrap_or_default();
+        let is_sign =
+            |c: &char| !c.is_alphanumeric() && !"_$".contains(*c) && !first.starts_with(*c);
+        let signs = now.chars().take_while(is_sign).count();
+        let now: String = now.chars().skip(signs).collect();
+        let chosen = self.chosen.and_then(text);
         // A row that somebody walks to can put its text there.
         if !chosen.is_some_and(|row| row.starts_with(&now)) {
             self.typed = now;
         }
+        self.signs = signs;
     }
 
     pub(crate) fn place(&self) -> Option<[u64; 3]> {
@@ -111,12 +119,13 @@ impl Offers {
             Value::Array(vec![text, kind.into(), from, is_old.into()])
         });
         let rows = Value::Array(rows.collect());
-        let [row, col, _] = self.place.map(Value::from);
+        let [row, col, _] = self.place;
+        let col = col + self.signs as u64;
         let chosen = self.chosen.map_or(Value::Nil, |at| (at as u64).into());
         let [all, before] = [self.rows.len(), before].map(|count| Value::from(count as u64));
         let mut args = vec![
-            row,
-            col,
+            row.into(),
+            col.into(),
             all,
             before,
             chosen,
@@ -152,5 +161,34 @@ impl Menu {
             most: index(args.get(7)).unwrap_or(10),
             about: list(args.get(8)).iter().filter_map(Part::read).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_word_begins_after_a_sign_that_no_row_has() {
+        let row = |text: &str| Value::Array([text, "", "", ""].map(Value::from).to_vec());
+        let menu = |rows: &[&str], typed: &str| {
+            let rows = rows.iter().map(|text| row(text)).collect();
+            let args = [
+                Value::Array(rows),
+                (-1).into(),
+                1.into(),
+                6.into(),
+                2.into(),
+            ];
+            let mut offers = Offers::default();
+            offers.event("popupmenu_show", &args);
+            offers.typed(typed.to_owned());
+            let menu = Menu::read(&offers.args()).unwrap();
+            (menu.col, menu.typed)
+        };
+        assert_eq!(menu(&["map", "some"], ".m"), (7, "m".to_owned()));
+        assert_eq!(menu(&["map", "some"], "m"), (6, "m".to_owned()));
+        assert_eq!(menu(&[".env"], ".e"), (6, ".e".to_owned()));
+        assert_eq!(menu(&["$state"], "$s"), (6, "$s".to_owned()));
     }
 }
