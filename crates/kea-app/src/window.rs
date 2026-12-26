@@ -1196,8 +1196,15 @@ impl Window {
         for (id, asks, mut answer) in asks {
             match (answer.take(), asks) {
                 (None, asks) => self.notices.asks.push((id, asks, answer)),
-                (Some(Ended::Did(_)), For::Does(nth)) => {
+                (Some(Ended::Did(result)), For::Does(nth)) => {
                     self.mark(id.machine, &[id.id], Some(nth));
+                    // The person asked for it, so the keys go there.
+                    let pane = result.get("pane").and_then(Value::as_u64);
+                    let pane = pane.map(|pane| id.machine.on(PaneId(pane)));
+                    let place = pane.and_then(|pane| sidebar::find(&self.machines, pane));
+                    if let Some((Waiting::Shown(tab, pane), ..)) = place {
+                        self.go(tab, Some(pane), tx);
+                    }
                 }
                 (Some(Ended::Did(result)), For::Details) => {
                     let mut placed = self.notices.placed.iter_mut();
@@ -6345,9 +6352,12 @@ pub mod tests {
         assert_eq!(fake.called(), []);
         fake.window.update(|s, tx| s.pick(does, tx));
         fake.called();
-        fake.did(json!({}));
+        // It gives a pane, such as `edit`: the keys go there.
+        assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(1))));
+        fake.did(json!({ "pane": 3 }));
         let mark = json!({ "notifications": [4], "action": 1 });
-        assert_eq!(fake.called(), [("notify.mark", mark)]);
+        let focus = ("pane.focus", json!({ "pane": 3 }));
+        assert_eq!(fake.called(), [("notify.mark", mark), focus]);
         // The cross closes it for all windows, and the server says it.
         fake.window.update(|s, _| s.close_note(None, 3));
         assert_eq!(
