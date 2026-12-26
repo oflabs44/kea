@@ -136,7 +136,12 @@ impl Pipe {
 
     fn open() -> io::Result<Self> {
         let runtime = Builder::new_current_thread().enable_all().build()?;
-        let mut command = Command::new(std::env::current_exe()?);
+        // On Linux this is the program that runs now, also after an update replaced its file.
+        let this = match cfg!(target_os = "linux") {
+            true => "/proc/self/exe".into(),
+            false => std::env::current_exe()?,
+        };
+        let mut command = Command::new(this);
         if cfg!(test) {
             command.args([
                 "--exact",
