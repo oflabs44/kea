@@ -2585,10 +2585,14 @@ impl Window {
                     drop(self.call("comment.restore", pane.machine, focus, args));
                 }
             }
-            Action::Page => {
+            Action::Page | Action::Hints => {
                 if let Some(pane) = focus {
+                    let name = match action {
+                        Action::Hints => "editor.hints",
+                        _ => "editor.page",
+                    };
                     let args = Map::from_iter([("pane".to_owned(), pane.id.0.into())]);
-                    drop(self.call("editor.page", pane.machine, focus, args));
+                    drop(self.call(name, pane.machine, focus, args));
                 }
             }
             Action::Colours => {

@@ -326,6 +326,7 @@ local own_names = vim.split(
   'Question Macro StorageClass Character SpecialComment SpecialKey Tag @attribute @character @constructor @constructor.lua '
     .. '@function.builtin @type.builtin @module.builtin @variable.builtin @punctuation.special @string.special.url '
     .. '@tag @tag.builtin @tag.delimiter @markup @markup.quote @markup.raw @markup.link '
+    .. 'DiagnosticVirtualTextError DiagnosticVirtualTextWarn DiagnosticVirtualTextInfo DiagnosticVirtualTextHint '
     .. 'DiagnosticSignError DiagnosticSignWarn DiagnosticSignInfo DiagnosticSignHint '
     .. 'LspReferenceText LspReferenceRead LspReferenceWrite LspReferenceTarget LspSignatureActiveParameter '
     .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive OilDir',

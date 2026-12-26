@@ -223,6 +223,7 @@ profile = "dev"
 | `kea comment add "Why?" --pane 3` | Writes a comment on the selected lines of an editor. `list`, `remove`, and `restore` belong to it. Only the window sends them |
 | `kea editor page 3` | Shows the Markdown file of an editor as a page to read, or its source again. `--to page` or `--to source` says which |
 | `kea editor colours 3` | Asks the person whether Kea may get the finer colours for the language of this file |
+| `kea editor hints 3` | Shows what the language servers say in the middle of the code, such as types, or takes it away. `--to on` or `--to off` says which |
 | `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |

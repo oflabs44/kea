@@ -1209,6 +1209,13 @@ impl Editor {
         text(&why).map_or(Ok(()), |why| refuse(Reason::Command, why))
     }
 
+    /// The hints in the code of this Neovim. `None`: the other one of on and off.
+    pub async fn turn_hints(&self, on: Option<bool>) -> Result<bool, Refusal> {
+        let on = on.map_or(Value::Nil, Value::from);
+        let is_on = self.asks_only("turn_hints", vec![on]).await?;
+        is_on.as_bool().map_or_else(makes_no_sense, Ok)
+    }
+
     /// The list of `:messages`.
     pub async fn messages(&self) -> Result<String, Refusal> {
         let said = self

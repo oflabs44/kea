@@ -248,6 +248,12 @@ pub fn all() -> Registry {
          the network. Only they say yes. It does not wait for the answer. With a tool that is missing, it says which",
         editor_colours,
     );
+    all.add_work(
+        "editor.hints",
+        "Show what the language servers say in the middle of the code, such as types and names of arguments, or take \
+         it away. It counts for all editors of the same Neovim. Without `--to`, it goes to the other one of the two",
+        editor_hints,
+    );
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
@@ -384,6 +390,7 @@ enum ClaudeLink {
 
 choices! {
     Reads { Page = "page", Source = "source" }
+    Switch { On = "on", Off = "off" }
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
     Toward {
         Left = "left", Right = "right", Up = "up", Down = "down", Next = "next", Previous = "previous",
@@ -764,6 +771,18 @@ fields! {
         pane: PaneRef,
     }
 
+    struct EditorHints {
+        /// The editor pane
+        pane: PaneRef,
+        /// Without it: the other one of the two
+        to: Option<Switch>,
+    }
+
+    struct HasHints {
+        /// Whether they show now
+        hints: bool,
+    }
+
     struct IsPage {
         /// Whether the pane shows the page now
         page: bool,
@@ -896,6 +915,12 @@ fields! {
         /// What is not known. When this is there, an empty list does not mean that all is well
         says: Option<String>,
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    On,
+    Off,
 }
 
 /// How an editor shows a Markdown file.
@@ -1484,6 +1509,13 @@ async fn editor_colours(core: Arc<Core>, args: EditorColours) -> Result<Answer<N
     let (pane, editor) = the_editor_of(&core, &args.pane).await?;
     editor.ask_colours(pane).await?;
     Ok(Nothing {}.into())
+}
+
+async fn editor_hints(core: Arc<Core>, args: EditorHints) -> Result<Answer<HasHints>, Refusal> {
+    let (_, editor) = the_editor_of(&core, &args.pane).await?;
+    let to = args.to.map(|to| to == Switch::On);
+    let hints = editor.turn_hints(to).await?;
+    Ok(HasHints { hints }.into())
 }
 
 async fn editor_messages(
