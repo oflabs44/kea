@@ -880,6 +880,18 @@ fn a_folder_opens_when_a_plugin_gives_it_another_name() {
     }
 }
 
+#[test]
+fn a_file_name_with_a_line_break_runs_nothing() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.lua(&pane, "vim.cmd('command! Ran let g:ran = 1')");
+        // `:edit` is no command of Kea's, so Neovim gets it as a text.
+        let open = "vim.cmd.Kea('edit ' .. vim.fn.fnameescape('x' .. string.char(10) .. 'Ran'))";
+        assert_eq!(editors.lua(&pane, &format!("{open} and vim.g.ran")), "nil");
+    }
+}
+
 /// Counts what Neovim tells the server of its panes.
 const COUNTS: &str = "lua << E
 local notify = vim.rpcnotify

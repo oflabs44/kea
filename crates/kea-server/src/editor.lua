@@ -1945,7 +1945,10 @@ local function takes(typed)
 end
 -- Does what this line does when somebody types it: for a mapping, and for `:Kea`.
 function M.run(typed)
-  if not takes(typed) then
+  if typed:find('[\n\r]') then
+    -- Nobody types that. It is in the name of a file, and the rest of the name would run as a command.
+    complain('Kea runs no command with a line break in it.')
+  elseif not takes(typed) then
     local ok, why = pcall(plainly, vim.cmd, typed)
     if not ok then
       complain(why)
