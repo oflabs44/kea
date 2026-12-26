@@ -2,12 +2,13 @@
 //! ([decision 11](../../../docs/decisions/11-the-picker.md)), and this keeps the rows that one sees and says when nothing
 //! comes. The field is Kea's own, so a letter shows at once, also over a slow line.
 
+mod colours;
 mod view;
 
 use std::pin::Pin;
 
 use kea_client::{
-    Connection, Error, PickRow, PickSource, PickState, Picked, ProjectId, Reason, Text,
+    Colours, Connection, Error, PickRow, PickSource, PickState, Picked, ProjectId, Reason, Text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
@@ -45,6 +46,14 @@ struct At {
     line: Option<u64>,
 }
 
+impl At {
+    fn args(&self) -> Map<String, Value> {
+        let mut args = Map::from_iter([("file".to_owned(), json!(self.file))]);
+        args.extend(self.line.map(|line| ("line".to_owned(), json!(line))));
+        args
+    }
+}
+
 /// What a preview shows.
 #[derive(Debug, Clone, PartialEq)]
 enum Preview {
@@ -62,6 +71,7 @@ enum Told {
     /// For this text.
     Rows(String, Picked),
     Preview(At, Preview),
+    Colours(At, Colours),
     /// The server does not search.
     Failed(String),
     /// The connection ended. When it is back, so are the rows.
@@ -119,6 +129,8 @@ pub struct Search {
     /// The row that was chosen before others came for the same text, and when that was.
     before: Option<(PickRow, f64)>,
     preview: Option<(At, Preview)>,
+    /// They come by themselves, before the lines or after them, or never.
+    colours: Option<(At, Colours)>,
 }
 
 /// The half of the connection.
@@ -170,6 +182,7 @@ impl Search {
             kept: None,
             before: None,
             preview: None,
+            colours: None,
         };
         let reader = Reader {
             source,
@@ -207,6 +220,7 @@ impl Search {
             match told {
                 Told::Rows(text, picked) => is_other |= self.has(text, picked, now),
                 Told::Preview(at, preview) => self.preview = Some((at, preview)),
+                Told::Colours(at, colours) => self.colours = Some((at, colours)),
                 Told::Failed(why) => self.far = Far::Failed(why),
                 Told::Lost => {
                     self.far = Far::Lost;
@@ -399,7 +413,7 @@ pub async fn keep(mut reader: Reader, mut line: watch::Receiver<Line>, wake: Wak
     }
 }
 
-type Reads = Pin<Box<dyn Future<Output = Option<(At, Preview)>> + Send>>;
+type Reads<T> = Pin<Box<dyn Future<Output = Option<(At, T)>> + Send>>;
 
 impl Reader {
     async fn show(&mut self, connection: &Connection, wake: &Wake) -> Stop {
@@ -416,7 +430,9 @@ impl Reader {
         };
         let mut asked = None;
         // One at a time: who holds an arrow key down wants the last one, and not each on the way.
-        let mut reads: Option<Reads> = None;
+        let mut reads: Option<Reads<Preview>> = None;
+        // Nothing waits for them: those of the next row take their place.
+        let mut paints: Option<Reads<Colours>> = None;
         let mut has = None;
         loop {
             let wants = self.wants.borrow_and_update().clone();
@@ -429,10 +445,10 @@ impl Reader {
             }
             if reads.is_none() && has != wants.preview {
                 has.clone_from(&wants.preview);
-                let connection = connection.clone();
-                reads = wants
-                    .preview
-                    .map(|at| -> Reads { Box::pin(read(connection, at)) });
+                let at = wants.preview;
+                reads =
+                    (at.clone()).map(|at| -> Reads<_> { Box::pin(read(connection.clone(), at)) });
+                paints = at.map(|at| -> Reads<_> { Box::pin(paint(connection.clone(), at)) });
             }
             tokio::select! {
                 changed = self.wants.changed() => if changed.is_err() {
@@ -453,6 +469,13 @@ impl Reader {
                         wake();
                     }
                 }
+                paint = async { paints.as_mut().expect("the branch is off").await }, if paints.is_some() => {
+                    paints = None;
+                    if let Some((at, colours)) = paint {
+                        let _ = self.told.send(Told::Colours(at, colours));
+                        wake();
+                    }
+                }
             }
         }
     }
@@ -460,9 +483,7 @@ impl Reader {
 
 /// `None`: the connection ended.
 async fn read(connection: Connection, at: At) -> Option<(At, Preview)> {
-    let mut args = Map::from_iter([("file".to_owned(), json!(at.file))]);
-    args.extend(at.line.map(|line| ("line".to_owned(), json!(line))));
-    let preview = match connection.call("pick.preview".to_owned(), args).await {
+    let preview = match connection.call("pick.preview".to_owned(), at.args()).await {
         Ok(called) => lines(&called.result),
         Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
             Preview::Nothing("The disk does not answer.")
@@ -471,6 +492,14 @@ async fn read(connection: Connection, at: At) -> Option<(At, Preview)> {
         Err(_) => return None,
     };
     Some((at, preview))
+}
+
+/// `None`: there are none.
+async fn paint(connection: Connection, at: At) -> Option<(At, Colours)> {
+    let called = connection.call("pick.colours".to_owned(), at.args()).await;
+    let colours = called.ok()?.result.remove("colours")?;
+    let colours: Colours = serde_json::from_value(colours).ok()?;
+    (!colours.marks.is_empty()).then_some((at, colours))
 }
 
 fn lines(result: &Map<String, Value>) -> Preview {

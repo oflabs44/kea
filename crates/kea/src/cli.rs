@@ -1071,6 +1071,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::Asked => "question".to_owned(),
         Kind::Diagnosis => "diagnosis".to_owned(),
         Kind::Places => "places".to_owned(),
+        Kind::Colours => "colours".to_owned(),
         Kind::Lines => "lines".to_owned(),
         Kind::Choice(values) => values.join("|"),
         Kind::WholeProject => "whole project".to_owned(),

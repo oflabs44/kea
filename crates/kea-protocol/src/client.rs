@@ -481,6 +481,23 @@ pub struct PickRow {
     pub column: Option<u64>,
 }
 
+/// The colours of a preview, by the names that Neovim has for them. A client has its own look for each.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Colours {
+    pub highlights: Vec<Highlight>,
+    /// The row, the first character, the one after the last, and the place in `highlights`, all from 0. A later one
+    /// is on top.
+    pub marks: Vec<(u32, u32, u32, u32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub name: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
 /// Which clipboard a register of Neovim is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -600,6 +617,8 @@ pub enum Kind {
     Diagnosis,
     /// Places in files: [`crate::state::Places`].
     Places,
+    /// The colours of a preview: [`Colours`].
+    Colours,
     /// Lines of a file, as one text. For a person, they are the whole result.
     Lines,
     /// Rows of a terminal: a list of texts. For a person, they are the whole result.

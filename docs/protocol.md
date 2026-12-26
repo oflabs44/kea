@@ -1025,6 +1025,13 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`project.open`** goes to the first project that has a `folder`, or makes one. It gives the `project` and its first `tab`. A new project has the name of the folder. When another project has that name, it gets a number: `shop 2`. Its tab has an empty pane.
 
+**`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy or has no parser for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
+
+| Field of `colours` | What |
+| --- | --- |
+| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
+| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
