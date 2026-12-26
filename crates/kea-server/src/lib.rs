@@ -190,6 +190,7 @@ pub fn run(config: Config) -> io::Result<()> {
         core.start_claude(claude);
         plugin::start(&core);
         tokio::spawn(watch::run(core.clone()));
+        tokio::spawn(watch::agents(core.clone()));
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();

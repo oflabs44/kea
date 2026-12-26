@@ -61,6 +61,8 @@ pub enum Action {
     TurnTasks,
     /// Ends the chosen task of that page.
     EndTask,
+    /// Takes the chosen task there back from its agent.
+    FreeTask,
     /// Asks there whether to take the chosen task away.
     CancelTask,
     /// Shows the page with the settings.
@@ -107,6 +109,11 @@ pub const COMMANDS: &[Command] = &[
         Action::TurnTasks,
     ),
     command("task.done", "End the chosen task", Action::EndTask),
+    command(
+        "task.free",
+        "Take the chosen task back from its agent",
+        Action::FreeTask,
+    ),
     command("task.cancel", "Cancel the chosen task", Action::CancelTask),
     command(
         "comment.add",

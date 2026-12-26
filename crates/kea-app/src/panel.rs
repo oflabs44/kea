@@ -27,7 +27,7 @@ use crate::files;
 use crate::folders::{Folders, HOME};
 use crate::footer;
 use crate::keys::{Typed, key, typed};
-use crate::layout::{LINE, Rect, TITLE, place};
+use crate::layout::{EDGE, LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
 use crate::notices;
@@ -301,8 +301,8 @@ const TOP: f32 = 0.12;
 /// With the line under it.
 pub const FIELD: f32 = 38.0;
 /// From the edge of what floats to its words.
-pub const PAD: f32 = 12.0;
-pub const LINE_HEIGHT: f32 = 32.0;
+pub const PAD: f32 = EDGE;
+pub const LINE_HEIGHT: f32 = crate::layout::ROW;
 /// So many lines have a place. The others come with the arrow keys or the wheel.
 pub const MOST: usize = 9;
 
@@ -773,8 +773,6 @@ pub struct Home {
     pub is_active: bool,
 }
 
-/// A card in a pane stands so far from its edges, and from the line that it leaves free.
-const EDGE: f32 = 12.0;
 const BESIDE: f32 = 6.0;
 /// A narrower pane has no room for a card.
 const NARROW: f32 = 300.0;

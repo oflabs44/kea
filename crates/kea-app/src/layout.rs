@@ -10,8 +10,19 @@ use kea_client::{Axis, Cells, Direction, Layout, Pane, PaneId, Size};
 const WHOLE: f32 = 10_000.0;
 /// The title bar of a pane, with the line under it.
 pub const TITLE: f32 = 38.0;
+/// The distances of the window. Every part takes its edges from them, so that what is near lines up. From the edge of a
+/// part to its words and signs, on both sides.
+pub const EDGE: f32 = 14.0;
+/// Between two things beside each other.
+pub const STEP: f32 = 8.0;
+/// How wide a sign looks, so words after one begin at `EDGE + SIGN + STEP`.
+pub const SIGN: f32 = 16.0;
+/// Its box stands out so far on each side, because some logos need more room.
+pub const OVER: f32 = 2.0;
+/// The height of a row of one line.
+pub const ROW: f32 = 32.0;
 /// The room around the rows of a terminal: top, right, bottom, left.
-pub const ROOM: [f32; 4] = [10.0, 14.0, 12.0, 14.0];
+pub const ROOM: [f32; 4] = [10.0, EDGE, 12.0, EDGE];
 /// The width of a line, and of what one can grab to move it.
 pub const LINE: f32 = 1.0;
 const GRAB: f32 = 7.0;

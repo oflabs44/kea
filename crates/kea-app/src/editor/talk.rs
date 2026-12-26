@@ -10,9 +10,10 @@ use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, WheelEvent, col, el, row, text
 use super::card::EDGE;
 use super::gutter;
 use super::look::{Look, Mark};
+use crate::button::{self, Is, Rank, button};
 use crate::command::Action;
 use crate::draw::{AROUND, floating, rgb};
-use crate::layout::{LINE, Rect, TITLE};
+use crate::layout::{self, LINE, Rect, SIGN, STEP, TITLE};
 use crate::machine::On;
 use crate::notices::Sent;
 use crate::order::Did;
@@ -265,18 +266,14 @@ const WIDE: f32 = 420.0;
 /// Between two cards.
 const BETWEEN_CARDS: f32 = 6.0;
 /// From the edge of a card to its words, and above and below them.
-const SIDE: f32 = 14.0;
+const SIDE: f32 = layout::EDGE;
 const ABOVE: f32 = 12.0;
 /// The place of a sign, and the room after it.
-const SIGN: f32 = 16.0;
-const GAP: f32 = 10.0;
+const GAP: f32 = STEP;
 /// Between the title and the text.
 const UNDER_TITLE: f32 = 6.0;
 /// The most room for the name of the one who says it.
 const WHO: f32 = 130.0;
-/// The row of the buttons, and around the words of one.
-const FOOT: f32 = 36.0;
-const BUTTON: f32 = 8.0;
 
 impl Said {
     pub fn take(&mut self, notes: Notes, now: f64) {
@@ -754,13 +751,15 @@ fn full(
     // ---- The buttons ----
     let mut buttons = Vec::new();
     if let Some(offer) = note.offer {
-        let does = button(offer.says(), theme.active, theme).key(format!("offer-{number}"));
+        let does =
+            button(offer.says(), Rank::Other, Is::Ready, theme).key(format!("offer-{number}"));
         buttons
             .push(does.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, number, tx)));
     }
     for (nth, action) in (1..).zip(sent.iter().flat_map(|sent| &sent.one.actions)) {
         let id = sent.map(|sent| sent.id);
-        let does = button(&action.label, theme.active, theme).key(format!("action-{nth}"));
+        let does =
+            button(&action.label, Rank::Other, Is::Ready, theme).key(format!("action-{nth}"));
         buttons.push(does.on_press(move |s: &mut Window, tx: &mut Tx| {
             let does = id.map(|id| Did::Chose(Choice::Notice(id, Some(nth))));
             does.into_iter().for_each(|did| s.does(did, tx));
@@ -772,13 +771,18 @@ fn full(
         } else {
             "Details"
         };
-        let does = button(says, theme.ink, theme).key("details");
+        let does = button(says, Rank::Other, Is::Ready, theme).key("details");
         buttons.push(does.on_press(move |s: &mut Window, _: &mut Tx| match open {
             Some(_) => s.fold_note(id),
             None => s.open_note(id, number),
         }));
     }
-    let foot = if buttons.is_empty() { 0.0 } else { LINE + FOOT };
+    // Only the details need a line before the buttons.
+    let above = if open.is_some() { LINE + ABOVE } else { 0.0 };
+    let foot = match buttons.is_empty() {
+        true => 0.0,
+        false => above + button::HEIGHT + ABOVE,
+    };
     // ---- The details ----
     if let Some(most) = open
         && !says.details.is_empty()
@@ -813,9 +817,11 @@ fn full(
         tall += LINE + room;
     }
     if !buttons.is_empty() {
-        // The words of the first button begin below those of the title.
-        let row = row().w_full().h(FOOT).pl(SIDE + SIGN + GAP - BUTTON);
-        card = card.child(divides()).child(row.children(buttons));
+        // The first button begins below the words of the title.
+        let row = row().h(button::HEIGHT).ml(SIDE + SIGN + GAP).gap(STEP);
+        let row = row.mt(if open.is_some() { ABOVE } else { 0.0 });
+        card = card.children(open.map(|_| divides()));
+        card = card.child(row.children(buttons));
         tall += foot;
     }
     let card = match open {
@@ -826,19 +832,6 @@ fn full(
             .on_press(move |s: &mut Window, _: &mut Tx| s.open_note(id, number)),
     };
     (card, wide, tall)
-}
-
-fn button(says: &str, color: Rgb, theme: &Theme) -> El {
-    let words = text(says.to_owned())
-        .font(theme.medium)
-        .color(rgb(color))
-        .nowrap();
-    let button = row()
-        .role("button")
-        .label(says.to_owned())
-        .cursor(Cursor::Pointer);
-    let button = button.h_full().px(BUTTON).items_center();
-    button.hover_fill(rgb(theme.selected)).child(words)
 }
 
 #[cfg(test)]

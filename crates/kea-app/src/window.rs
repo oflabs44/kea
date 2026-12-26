@@ -45,7 +45,7 @@ use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
 use crate::footer::{self, Marks, Says};
 use crate::keys::{Typed, key, typed};
-use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
+use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Ended, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
@@ -648,7 +648,7 @@ fn beside_buttons(end: f32) -> f32 {
 fn title_left(buttons: (f32, f32)) -> f32 {
     match buttons.0 > 0.0 {
         true => beside_buttons(buttons.0),
-        false => 12.0,
+        false => EDGE - OVER,
     }
 }
 
@@ -659,7 +659,8 @@ pub fn bar(buttons: (f32, f32), theme: &Theme) -> El {
         .w_full()
         .h(TITLE)
         .pl(title_left(buttons))
-        .pr(8.0 + buttons.1)
+        // The cross ends at the edge, and not its box.
+        .pr(EDGE - 8.0 + buttons.1)
         // The line is not a part of the room.
         .pb(layout::LINE)
         .items_center()
@@ -833,7 +834,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .says()
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
-            .child(at(area).px(24.0).center().children(says))
+            .child(at(area).px(EDGE).center().children(says))
             .children(said)
             .children(over);
     };
@@ -3144,6 +3145,7 @@ impl Window {
             Action::Tasks => self.open_tasks(tx),
             Action::TurnTasks => self.turn_tasks(),
             Action::EndTask => self.end_task(tx),
+            Action::FreeTask => self.free_task(tx),
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
             Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
@@ -3701,7 +3703,7 @@ impl Window {
         // Between the sign and what is right of the name.
         let room = {
             let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-            size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1)
+            size.0 - (left + 20.0 + STEP - OVER) - zoomed - (24.0 + EDGE - 8.0 + buttons.1)
         };
         let room_for_field = room - files.width();
         let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
@@ -3716,7 +3718,7 @@ impl Window {
         };
         let bar = bar(buttons, theme)
             .child(sign)
-            .child(name.ml(8.0))
+            .child(name.ml(STEP - OVER))
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
@@ -3794,7 +3796,7 @@ impl Window {
         let notice = self.notice(terminal, is_active).map(|notice| {
             row()
                 .w_full()
-                .px(14.0)
+                .px(EDGE)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -4473,6 +4475,57 @@ pub mod tests {
     }
 
     #[test]
+    fn the_sidebar_and_the_page_of_the_tasks_share_their_edges() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, json!({ "state": "next" }), 5)]);
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Tasks)), tx));
+        fake.frame();
+        let all = fake.window.elements();
+        // The first one from there with these words: its left and its right end, and its middle.
+        let place = |says: &str, from: f32| {
+            let is_it =
+                |one: &&rune::ElementInfo| one.text.as_deref() == Some(says) && one.rect[0] >= from;
+            let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
+            (x, x + w, y + h / 2.0)
+        };
+        let words_begin = layout::EDGE + layout::SIGN + STEP;
+        assert_eq!(place("shop", 0.0).0, words_begin);
+        assert_eq!(place("Tasks", SIDE).0, SIDE + words_begin);
+        assert_eq!(place("Next", SIDE).0, SIDE + EDGE);
+        assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - EDGE);
+        // The first lines of the columns are level.
+        assert_eq!(place("shop", 0.0).2, place("Next", SIDE).2);
+    }
+
+    /// Its top and its bottom.
+    fn ends(all: &[rune::ElementInfo], key: &str) -> (f32, f32) {
+        let one = all.iter().find(|one| one.key.as_deref() == Some(key));
+        let [_, y, _, h] = one.unwrap_or_else(|| panic!("no {key}")).rect;
+        (y, y + h)
+    }
+
+    #[test]
+    fn the_ground_of_a_row_touches_the_line_beside_it() {
+        let mut fake = Fake::new(1, pane(1));
+        let two = [(1000, "shop", 1), (1001, "bar", 2)]
+            .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
+        fake.has(two.into());
+        fake.has_tasks(&[(1, json!({ "state": "done" }), 5)]);
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Tasks)), tx));
+        fake.frame();
+        let all = fake.window.elements();
+        // The line of the title is its last point, and the one between two projects is one point high.
+        assert_eq!(ends(&all, "project-0-1000").0, TITLE);
+        let (last, next) = (ends(&all, "tab-0-1000").1, ends(&all, "project-0-1001").0);
+        assert_eq!(next - last, layout::LINE);
+        assert_eq!(ends(&all, "tasks-done").0, TITLE);
+        assert_eq!(ends(&all, "page-Tasks").1, ends(&all, "page-Settings").0);
+        assert_eq!(ends(&all, "page-Settings").1, 660.0);
+    }
+
+    #[test]
     fn a_chosen_task_stays_so_when_it_changes_and_another_takes_its_place_when_it_goes() {
         let person =
             json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });
@@ -4566,13 +4619,20 @@ pub mod tests {
         let asks = |fake: &mut Fake| fake.window.update(|s, tx| s.act(Action::CancelTask, tx));
         asks(&mut fake);
         assert!(fake.window.state.asks_to_cancel());
-        // The question was about the first one.
-        fake.system_key(rune::Key::Down);
-        assert!(!fake.window.state.asks_to_cancel());
-        asks(&mut fake);
         fake.system_key(rune::Key::Escape);
         assert!(!fake.window.state.asks_to_cancel());
         assert!(fake.window.state.tasks.is_some());
+        // Enter alone keeps it, and a step goes to the other answer. The server of a test has no commands, so the
+        // window complains when it cancels.
+        asks(&mut fake);
+        fake.system_key(rune::Key::Enter);
+        assert!(!fake.window.state.asks_to_cancel());
+        assert_eq!(fake.window.state.said.borrow().first(), None);
+        asks(&mut fake);
+        fake.system_key(rune::Key::Tab);
+        fake.system_key(rune::Key::Enter);
+        assert!(!fake.window.state.asks_to_cancel());
+        assert!(fake.window.state.said.borrow().first().is_some());
     }
 
     /// Nothing here is written: each held change goes back before its key is up.

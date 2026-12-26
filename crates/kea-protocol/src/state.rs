@@ -218,6 +218,30 @@ pub struct Task {
     /// The end of what the command of its last [`Watch`] printed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// What the server said of an agent that is silent. The state has it not.
+    #[serde(default, skip_serializing_if = "Told::is_nothing")]
+    pub told: Told,
+}
+
+/// It only goes forward, and each new [`TaskState`] begins with `Nothing`. So nobody hears a thing twice, also not
+/// after a new start of the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+    #[default]
+    Nothing,
+    /// The agent itself was asked, at this second since 1970.
+    Agent { at: u64 },
+    /// The pane that gave the task heard that the agent rests, or waits for the person.
+    Rests,
+    /// It heard that the agent ended.
+    Ended,
+}
+
+impl Told {
+    pub fn is_nothing(&self) -> bool {
+        *self == Told::Nothing
+    }
 }
 
 impl Task {
@@ -251,8 +275,8 @@ impl Task {
 }
 
 /// ```text
-/// Next -> Working <-> Waits
-///            |----------|---> Done
+/// Next <-> Working <-> Waits ---> Next
+///             |----------|------> Done
 /// ```
 ///
 /// One that is not `Done` can also be cancelled. Then it is gone.

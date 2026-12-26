@@ -22,7 +22,7 @@ use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{Model, Refusal, refuse};
 use crate::pick::{harmless, turns_or_hides};
-use crate::registry::{Answer, Lines, Registry, choices, fields};
+use crate::registry::{Answer, Fields, Lines, Object, Registry, choices, fields};
 
 /// Beside `state.json`.
 pub const NAME: &str = "notifications.json";
@@ -446,7 +446,8 @@ fn raw(text: &str) -> String {
 }
 
 /// The commands of the window, `settings`, and `theme` are none of the server.
-fn check(core: &Core, action: &Action) -> Result<(), Refusal> {
+/// `plugin`: the one that sends it.
+fn check(core: &Core, action: &Action, plugin: Option<&str>) -> Result<(), Refusal> {
     let Action { label, command } = action;
     let wrong = |why: &str| refuse(Reason::InvalidParams, format!("`action` {label:?} {why}"));
     let is_safe = |text: &String| harmless(text) == *text;
@@ -461,20 +462,33 @@ fn check(core: &Core, action: &Action) -> Result<(), Refusal> {
     let names: Vec<_> = (1..=command.len()).map(name).collect();
     let is_it = |name: &String| names.contains(name);
     let mut all = core.commands().into_iter();
-    match all.any(|one| is_it(&one.name) || one.short.as_ref().is_some_and(is_it)) {
-        true => Ok(()),
-        false => wrong("is no command of the server"),
+    if !all.any(|one| is_it(&one.name) || one.short.as_ref().is_some_and(is_it)) {
+        return wrong("is no command of the server");
+    }
+    match plugin {
+        Some(name) if !core.plugins.offers(name, command) => wrong(
+            "is nothing that this plugin may do. It can be a command of the plugin, or a line that begins with 'kea' \
+             in \"run\" of its plugin.json, but not 'notify'",
+        ),
+        _ => Ok(()),
     }
 }
 
 /// Kea itself tells the person of a task that no agent hears of. The next one of this task takes its place.
-pub async fn of_task(core: &Arc<Core>, task: u64, project: ProjectId, title: &str, text: String) {
+pub async fn of_task(
+    core: &Arc<Core>,
+    (task, project): (u64, ProjectId),
+    level: Level,
+    title: &str,
+    text: String,
+) {
     let new = Notification {
         key: Some(format!("task/{task}")),
         title: cut(title, LONGEST_TITLE),
         text: Some(cut(&text, LONGEST_TEXT)),
         from: Sender::Kea { pane: None },
         project: Some(project),
+        level,
         ..empty()
     };
     let added = change(core, |all, _| {
@@ -506,6 +520,25 @@ async fn change<R>(
 }
 
 async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
+    let chain = Caller::chain();
+    // It could be a program of a plugin, and nobody can tell any more.
+    if chain.is_empty() && Caller::is_known() {
+        return refuse(Reason::System, "the program that sent this is gone");
+    }
+    let plugin = core.plugins.of_program(&chain);
+    send_from(&core, args, plugin).await
+}
+
+pub async fn send_for_plugin(core: &Arc<Core>, name: &str, args: Object) -> Result<(), Refusal> {
+    let sent = send_from(core, Send::read(args)?, Some(name.to_owned())).await;
+    sent.map(drop)
+}
+
+async fn send_from(
+    core: &Arc<Core>,
+    args: Send,
+    plugin: Option<String>,
+) -> Result<Answer<Number>, Refusal> {
     let title = args
         .title
         .lines()
@@ -518,7 +551,7 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
     if actions.len() > MOST_ACTIONS {
         return refuse(Reason::InvalidParams, "there are more than three actions");
     }
-    actions.iter().try_for_each(|action| check(&core, action))?;
+    (actions.iter()).try_for_each(|action| check(core, action, plugin.as_deref()))?;
     let text = args.text.map(|text| {
         let lines: Vec<_> = text.trim().lines().map(harmless).collect();
         lines.join("\n")
@@ -540,8 +573,10 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
         text.push('…');
     }
     let chain = Caller::chain();
-    let sent = change(&core, |all, model| {
-        if let Some(pane) = chain.iter().find_map(|id| model.pane_of_process(*id)) {
+    let sent = change(core, |all, model| {
+        if let Some(name) = plugin {
+            new.from = Sender::Plugin { name };
+        } else if let Some(pane) = chain.iter().find_map(|id| model.pane_of_process(*id)) {
             let name = model.name_of(pane);
             new.from = Sender::Pane { pane, name };
             new.project = project_of(model, pane);

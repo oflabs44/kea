@@ -20,6 +20,7 @@ Tells an agent how to work with the panes and files of this Kea.
 Usage: kea guide [--json]
        kea guide claude
        kea guide pi
+       kea guide plugin
        kea guide hello
 
 In a pane of Kea, it also says which pane that is.
@@ -33,10 +34,12 @@ once on each machine, and again after an update of Kea.
 
 'kea guide pi' writes an extension for Pi in the same folder, and says which line
 to add to the settings of Pi. Then a Pi in a pane shows the file that you look at
-above its input, and hears of it with each message. Run it again after an update.
+above its input, hears of it with each message, and knows Kea from its start. Run it again after an update.
+
+'kea guide plugin' says how to write a plugin, which adds commands to Kea.
 
 'kea guide hello' prints the few words that an agent gets at its start. The
-plugin runs it, so they are always those of the Kea that is installed.
+plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
 /// Behind the words about a command of a plugin.
@@ -54,8 +57,52 @@ Neovim. To choose or make one: \"$KEA_BIN\" theme --help
 
 /// What an agent hears at its start.
 pub const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
-                     Run \"$KEA_BIN\" guide before you open panes or files. When the person says \
-                     this, here, or the selected code, \"$KEA_BIN\" editor show has what they see.";
+                     Run \"$KEA_BIN\" guide before you open panes or files, give work to another \
+                     agent, or wait for something. When the person says this, here, or the \
+                     selected code, \"$KEA_BIN\" editor show has what they see.";
+
+/// `kea guide plugin`: enough to write one. The rest is in the help of the commands, and in what goes wrong.
+pub const FOR_PLUGINS: &str = r#"A plugin adds commands to Kea, and can work by itself. It is a folder with two files.
+You write it while Kea runs, and nobody is asked anything.
+
+  "$KEA_BIN" plugin new hello      writes one that works, says its folder, and runs it
+  "$KEA_BIN" hello greet Ada       its command
+  "$KEA_BIN" plugin load hello     after each change. An error has the file and the line, and
+                                   then the version before goes on
+  "$KEA_BIN" plugin list           what runs, and why one does not
+
+plugin.json says what there is, and what the plugin may do outside its folder:
+  { "name": "pr", "about": "Watches pull requests",
+    "run": ["gh pr view {number} --repo {repo} --json title", "kea edit {file}"],
+    "network": false,
+    "commands": [{ "name": "watch", "about": "Watch one", "changes": true, "args": [
+      { "name": "repo", "type": "text", "about": "Such as owner/name" },
+      { "name": "number", "type": "number", "about": "Its number", "optional": true }] }] }
+A type is text, number, or flag. A name has small letters, digits, and _, but the name of the
+plugin itself has - and not _.
+
+background.ts exports a function for each command, and 'start' if it works by itself:
+  export async function watch({ repo, number }, { run, state, notify }) { return "a text, or JSON"; }
+  export function start({ run, state, notify }) { setInterval(() => look(run).catch(tell), 60_000); }
+'start' runs when a version takes over: after a load, and with Kea. What the old one did by
+itself ends then. An error in it, also in a timer, comes after 'plugin load' is done: look
+with 'plugin list'. The commands go on. Catch what can fail for a moment, such as the network.
+
+- await run("gh pr view {number} --repo {repo} --json title", { number, repo }) gives
+  { output, errors, code }. The line is the same text as in "run". No shell reads it. A word
+  in { } is one whole argument. It has 30 seconds, and ends with the call that it is for.
+- await state.get() is the one JSON value that you kept, or null. To change it:
+  await state.change((old) => [...(old ?? []), repo]), which gives the new value. The function
+  is not async. 64 KB at most. It stays over a load, a crash, and a restart. 'plugin remove'
+  deletes it.
+- await notify({ title, text, level, key, action: [{ label, command: ["pr", "watch", "o/r"] }] })
+  tells the person. Only 'title' must be there. A level is info, warning, or error. An action
+  is a command of this plugin, or a 'kea' line in "run", as words without 'kea'. Each word is
+  a text, so String(number).
+- These three end with the call that got them. So a timer belongs in 'start'.
+- It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
+  in .ts. There are no other files, programs, or variables. console.log goes nowhere.
+"#;
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and
 /// not the text: the plugin stays when Kea changes.
@@ -275,7 +322,7 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent. 'task new' gives the 28, and 'task show 28' the report later. 'task wait' wakes you when something is ready. More: 'task --help'",
+        "Give work to a new agent. 'task new' gives the 28, and you get a line when it is done or stuck. 'task wait' wakes you when something is ready. More: 'task --help'",
         "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),

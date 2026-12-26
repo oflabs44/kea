@@ -12,10 +12,11 @@ use rune::text::installed_families;
 use rune::{Cursor, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
 use crate::agent::{DOT, PLUS};
+use crate::button::{self, Is, Rank, button};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
-use crate::layout::{LINE, ROOM, Rect, TITLE};
+use crate::layout::{EDGE, LINE, OVER, ROOM, Rect, STEP, TITLE};
 use crate::order::Did;
 use crate::pane::Pane;
 use crate::panel::{Choice, step};
@@ -41,19 +42,17 @@ static MINUS: Icon = Icon::svg(
 const WAITS: Duration = Duration::from_millis(400);
 const AGAIN: Duration = Duration::from_millis(60);
 
-const PAD: f32 = 20.0;
+const PAD: f32 = EDGE;
 /// The column with the names of the groups.
 const GROUP: f32 = 84.0;
 const ROW: f32 = 36.0;
 /// With a line of quiet text under the name.
 const HIGH_ROW: f32 = 52.0;
-/// Above and below the rows of a group.
-const ABOUT: f32 = 10.0;
 /// From the edge of a row to its words.
-const INSIDE: f32 = 12.0;
+const INSIDE: f32 = EDGE;
 /// The lines at the top and at the end, about the files.
 const FILE: f32 = 44.0;
-const CONTROL: f32 = 26.0;
+const CONTROL: f32 = button::HEIGHT;
 /// The name of a font or a theme gets cut at this width.
 const LONGEST: f32 = 168.0;
 /// The rows get tight below the first one, and the way from a name to its control gets long above the second.
@@ -342,7 +341,7 @@ impl Window {
         let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
         let bar = bar(buttons, theme)
             .child(sidebar::sign_of_page(Which::Settings, theme.ink))
-            .child(title.ml(8.0))
+            .child(title.ml(STEP - OVER))
             .child(spacer())
             .child(close);
         let (rows, card) = widths(at.w);
@@ -381,12 +380,11 @@ impl Window {
                 row
             });
             let rows = col().w(width - GROUP).children(rows);
-            needs += 2.0 * ABOUT + LINE;
+            needs += LINE;
             groups.push(
                 row()
                     .w(width)
-                    .py(ABOUT)
-                    .pt(ABOUT + LINE)
+                    .pt(LINE)
                     .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
                     .child(name)
                     .child(rows),
@@ -455,10 +453,10 @@ impl Window {
                 (Takes::Switch, _) => "off",
                 (_, usual) => usual,
             };
-            let says = quiet(format!("Reset to {says}")).group_color(rgb(theme.ink));
-            let reset = row().key("reset").hover_group().focusable(false).shrink();
-            reset
-                .child(says.shrink().truncate())
+            button("Reset", Rank::Other, Is::Ready, theme)
+                .key("reset")
+                .label(format!("Reset to {says}"))
+                .help(format!("To {says}"))
                 .on_press(move |s: &mut Window, _: &mut Tx| {
                     s.go_to_row(at);
                     s.set_setting(setting, &usual);

@@ -20,7 +20,7 @@ use crate::agent::{self, Files, Sign, word};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer::short;
-use crate::layout::{LINE, Rect, TITLE, place};
+use crate::layout::{EDGE, LINE, OVER, ROW, Rect, SIGN, STEP, TITLE, place};
 use crate::link::{Server, Work};
 use crate::machine::{At, HERE, Machine, On, works};
 use crate::order::Did;
@@ -33,9 +33,8 @@ use crate::window::{Which, Window};
 
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
-const MACHINE_ROW: f32 = 30.0;
-/// The room above the rows of a machine. The last one touches the line, so that its ground does too when it is chosen.
-const ABOVE: f32 = 6.0;
+/// The room below a line. It is inside the row that follows, so that the ground of each row touches its lines.
+pub const ABOVE: f32 = 6.0;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
 /// The pages have rows at the bottom, in this order.
@@ -60,25 +59,25 @@ static MAC: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3.25h10v5.5l-1.5 1.5H3zM1 12.75h14"/></svg>"#,
 );
 
-/// Left of the name of a tab: the space, its sign, and the space after it.
-const TAB: f32 = 33.0;
-const SIGN: f32 = 20.0;
-const GAP: f32 = 8.0;
-/// Left of the name of a project: the space, its chevron, and the space after it.
-const PROJECT: f32 = 14.0 + 16.0 + 5.0;
-/// Left of the sign of an agent below its orchestrator.
-const AGENT: f32 = TAB + SIGN;
+/// Each level begins below the words of the one before it, so all signs and words stand on four lines.
+const LEVEL: f32 = SIGN + STEP;
+/// Left of the name of a project.
+const PROJECT: f32 = EDGE + LEVEL;
+/// Left of the box of the sign of a tab, the box, and the space after it.
+const TAB: f32 = PROJECT - OVER;
+const BOX: f32 = SIGN + 2.0 * OVER;
+const GAP: f32 = STEP - OVER;
+/// Left of the box of an agent below its orchestrator.
+const AGENT: f32 = TAB + LEVEL;
 /// The line from an orchestrator to its agents: below the middle of its sign.
-const BRANCH: f32 = TAB + SIGN / 2.0 - LINE;
+const BRANCH: f32 = TAB + BOX / 2.0 - LINE;
 /// The part of it that goes to an agent begins beside it: two that lie on each other would be darker.
 const ACROSS: f32 = AGENT - BRANCH - LINE;
 /// Where the sign of a tab ends in its row, and the middle of a row.
-const BELOW: f32 = 24.0;
-const MIDDLE: f32 = Is::TAB / 2.0;
+const BELOW: f32 = MIDDLE + SIGN / 2.0 + 1.0;
+const MIDDLE: f32 = ROW / 2.0;
 /// What stands beside a name has at least so much room, or it is not there.
 const LEAST: f32 = 24.0;
-/// The space at the right end of a row.
-const AFTER: f32 = 14.0;
 
 /// How wide the band of light is, with its soft sides.
 const BAND: f32 = 40.0;
@@ -607,10 +606,11 @@ impl Sidebar<'_> {
         });
         let sections = sections.map(|section| {
             let machine = self.has_own_row(section);
-            let machine = machine.then(|| section.machine(theme).h(MACHINE_ROW));
+            let machine = machine.then(|| section.machine(theme).h(ROW));
+            let is_first = machine.is_none();
             col()
                 .w_full()
-                .pt(ABOVE)
+                .pt(if is_first { 0.0 } else { ABOVE })
                 .pb(LINE)
                 .border_sides([0.0, 0.0, LINE, 0.0], line)
                 .children(machine)
@@ -618,7 +618,7 @@ impl Sidebar<'_> {
                     col()
                         .w_full()
                         .opacity(if section.is_old { 0.5 } else { 1.0 })
-                        .children(section.lines(theme, self.shimmer)),
+                        .children(section.lines(is_first, theme, self.shimmer)),
                 )
         });
         let rest = col().w_full().grow(1.0).min_h(0.0).key("projects");
@@ -661,16 +661,16 @@ impl Sidebar<'_> {
     fn fits(&self) -> bool {
         let sections = self.sections.iter().map(|section| {
             let machine = match self.has_own_row(section) {
-                true => MACHINE_ROW,
+                true => ROW,
                 false => 0.0,
             };
-            let rows = section.spaced().map(|(space, row)| {
-                let space = space.map_or(0.0, |(above, below)| above + LINE + below);
-                space + row.is.height()
+            let rows = section.divided().map(|(is_divided, _)| match is_divided {
+                true => LINE + ABOVE + ROW,
+                false => ROW,
             });
             ABOVE + machine + rows.sum::<f32>() + LINE
         });
-        let pages = LINE + PAGES.len() as f32 * Is::TAB;
+        let pages = LINE + PAGES.len() as f32 * ROW;
         TITLE + sections.sum::<f32>() + pages <= self.height
     }
 }
@@ -704,9 +704,10 @@ impl Section<'_> {
         line.expanded(is_open)
             .w_full()
             .items_center()
-            .gap(9.0)
-            .pl(14.0)
-            .pr(12.0)
+            .gap(STEP)
+            .pl(EDGE)
+            // The chevron ends there, and not its box.
+            .pr(EDGE - 4.0)
             .hover_group()
             .press_on_down()
             .on_press(move |s: &mut Window| s.folded.turn_machine(at))
@@ -716,28 +717,24 @@ impl Section<'_> {
             .child(end)
     }
 
-    /// Each row, and the space above and below the quiet line before it: one is between two projects.
-    fn spaced(&self) -> impl Iterator<Item = (Option<(f32, f32)>, &Row<'_>)> {
+    /// Each row, and whether the quiet line between two projects is before it.
+    fn divided(&self) -> impl Iterator<Item = (bool, &Row<'_>)> {
         let before = self.rows.iter().map(|row| Some(row.is));
         let before = std::iter::once(None).chain(before);
         self.rows.iter().zip(before).map(|(row, before)| {
-            let space = match (before, row.is) {
-                (None, _) | (_, Is::Tab(..) | Is::Agent { .. } | Is::Hidden(_)) => None,
-                (Some(Is::Tab(..) | Is::Agent { .. } | Is::Hidden(_)), _) => Some((0.0, 6.0)),
-                (Some(Is::Open(_) | Is::Folded(_)), _) => Some((5.0, 5.0)),
-            };
-            (space, row)
+            let is_project = matches!(row.is, Is::Open(_) | Is::Folded(_));
+            (is_project && before.is_some(), row)
         })
     }
 
-    fn lines(&self, theme: &Theme, shimmer: Shimmer) -> Vec<El> {
+    /// `is_first`: nothing but the line is above them.
+    fn lines(&self, is_first: bool, theme: &Theme, shimmer: Shimmer) -> Vec<El> {
         let mut lines = Vec::new();
-        for (space, row) in self.spaced() {
-            lines.extend(space.map(|(above, below)| {
-                let line = el().w_full().h(LINE).fill(rgb(theme.line).alpha(0.55));
-                line.mt(above).mb(below)
-            }));
-            lines.push(row.view(theme, shimmer));
+        for (nth, (is_divided, row)) in self.divided().enumerate() {
+            let line = || el().w_full().h(LINE).fill(rgb(theme.line).alpha(0.55));
+            lines.extend(is_divided.then(line));
+            let follows_line = is_divided || (nth == 0 && is_first);
+            lines.push(row.view(if follows_line { ABOVE } else { 0.0 }, theme, shimmer));
         }
         lines
     }
@@ -758,18 +755,21 @@ fn page_row(page: Which, is_shown: bool, needs_you: usize, theme: &Theme) -> El 
         .role("button")
         .label(label)
         .w_full()
-        .h(Is::TAB)
+        .h(ROW)
         // Level with the machines: it has all of them.
-        .pl(14.0 - (SIGN - 16.0) / 2.0)
-        .pr(AFTER)
-        .gap(9.0 - (SIGN - 16.0) / 2.0)
+        .pl(EDGE - OVER)
+        .pr(EDGE)
+        .gap(GAP)
         .items_center()
         .hover_group()
         .press_on_down()
         .on_press(move |s: &mut Window, tx: &mut Tx| s.does(Did::Chose(Choice::Act(action)), tx));
     let (line, font, color) = match is_shown {
         true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
-        false => (line, theme.font, theme.quiet),
+        false => {
+            let line = line.hover_fill(rgb(theme.selected).alpha(0.5));
+            (line, theme.font, theme.quiet)
+        }
     };
     let name = named(name, font, theme.ink);
     let count = (needs_you > 0).then(|| {
@@ -792,22 +792,12 @@ pub fn sign_of_page(page: Which, color: Rgb) -> El {
         Which::Tasks => &tasks::SIGN,
     };
     let sign = icon(sign, 16.0).color(rgb(color));
-    el().size(SIGN, SIGN).center().child(sign)
-}
-
-impl Is {
-    const TAB: f32 = 30.0;
-
-    fn height(self) -> f32 {
-        match self {
-            Is::Open(_) | Is::Folded(_) => 28.0,
-            Is::Tab(..) | Is::Agent { .. } | Is::Hidden(_) => Is::TAB,
-        }
-    }
+    el().size(BOX, BOX).center().child(sign)
 }
 
 impl Row<'_> {
-    fn view(&self, theme: &Theme, shimmer: Shimmer) -> El {
+    /// `above`: more room, inside of it. Only a project follows a line.
+    fn view(&self, above: f32, theme: &Theme, shimmer: Shimmer) -> El {
         let mut label = self.name.to_string();
         for more in [self.status.map(word), self.beside.as_deref()] {
             label.extend(more.map(|more| format!(", {more}")));
@@ -815,7 +805,8 @@ impl Row<'_> {
         let line = row()
             .label(label + self.files.word())
             .w_full()
-            .h(self.is.height())
+            .h(above + ROW)
+            .pt(above)
             .items_center()
             .hover_group()
             .press_on_down();
@@ -828,24 +819,26 @@ impl Row<'_> {
                 let is_open = matches!(self.is, Is::Open(_));
                 line.key(format!("project-{}-{}", id.machine.0, id.id.0))
                     .expanded(is_open)
-                    .pl(14.0)
-                    .gap(5.0)
+                    .pl(EDGE)
+                    .gap(STEP)
                     .on_press(move |s: &mut Window| s.folded.turn(id))
                     .child(chevron(is_open, theme))
             }
             Is::Tab(id, pane, team) => {
                 let turn = (team != Team::None).then(|| {
                     // At the place of the one of a project, and as high as the row.
-                    let turn = el().absolute(8.0, 0.0).size(TAB - 8.0, Is::TAB);
+                    let turn = el().absolute(0.0, 0.0).size(TAB, ROW);
                     turn.key(format!("team-{}-{}", id.machine.0, id.id.0))
                         .label("Its agents")
                         .expanded(team == Team::Open)
                         .press_on_down()
                         .on_press(move |s: &mut Window| s.folded.turn_team(id))
-                        .child(chevron(team == Team::Open, theme).absolute(6.0, 7.0))
+                        .child(
+                            chevron(team == Team::Open, theme).absolute(EDGE, (ROW - SIGN) / 2.0),
+                        )
                 });
                 let branch = (team == Team::Open)
-                    .then(|| branch(theme, (BRANCH, BELOW), (LINE, Is::TAB - BELOW)));
+                    .then(|| branch(theme, (BRANCH, BELOW), (LINE, ROW - BELOW)));
                 self.active(line, theme)
                     .key(tab_key(id))
                     .pl(TAB)
@@ -856,7 +849,7 @@ impl Row<'_> {
                     .children(turn)
             }
             Is::Agent { at, is_last } => {
-                let end = if is_last { MIDDLE + LINE } else { Is::TAB };
+                let end = if is_last { MIDDLE + LINE } else { ROW };
                 let line = self.active(line, theme).pl(AGENT).gap(GAP);
                 let line = match at {
                     Waiting::Shown(tab, pane) => line
@@ -875,7 +868,7 @@ impl Row<'_> {
             }
             Is::Hidden(id) => line
                 .key(format!("hidden-{}-{}", id.machine.0, id.id.0))
-                .pl(TAB + SIGN + GAP)
+                .pl(TAB + BOX + GAP)
                 .hover_fill(rgb(theme.selected).alpha(0.5))
                 .on_press(move |s: &mut Window| s.find(Lists::Hidden(id))),
         };
@@ -883,16 +876,16 @@ impl Row<'_> {
         // Without the gap of the row between them.
         let name = row().grow(1.0).min_w(0.0).items_center();
         let (written, room) = self.name(theme, shimmer);
-        let room = room - dot.as_ref().map_or(0.0, |_| agent::DOT + GAP) - GAP;
+        let room = room - dot.as_ref().map_or(0.0, |_| agent::DOT + STEP) - STEP;
         let fits = |text: &&String| measure(text, &[], theme.font, None).0.ceil() <= room;
         let whole = self.beside.as_ref().filter(fits);
         let cut = self.short.as_ref().or(self.beside.as_ref());
         let beside = whole.or(cut).filter(|_| room >= LEAST);
         let beside = beside.map(|beside| {
             let beside = named(beside, theme.font, theme.quiet);
-            el().ml(GAP).max_w(room).child(beside)
+            el().ml(STEP).max_w(room).child(beside)
         });
-        line.pr(AFTER)
+        line.pr(EDGE)
             .child(
                 name.child(written)
                     .children(self.files.view(theme))
@@ -917,15 +910,15 @@ impl Row<'_> {
     /// And the room that is left after it.
     fn name(&self, theme: &Theme, shimmer: Shimmer) -> (El, f32) {
         let (before, font, color) = match self.is {
-            Is::Agent { .. } if self.is_current => (AGENT + SIGN + GAP, theme.medium, theme.ink),
-            Is::Agent { .. } => (AGENT + SIGN + GAP, theme.font, theme.ink),
-            Is::Tab(..) if self.is_current => (TAB + SIGN + GAP, theme.medium, theme.ink),
-            Is::Tab(..) => (TAB + SIGN + GAP, theme.font, theme.ink),
-            Is::Hidden(_) => (TAB + SIGN + GAP, theme.font, theme.quiet),
+            Is::Agent { .. } if self.is_current => (AGENT + BOX + GAP, theme.medium, theme.ink),
+            Is::Agent { .. } => (AGENT + BOX + GAP, theme.font, theme.ink),
+            Is::Tab(..) if self.is_current => (TAB + BOX + GAP, theme.medium, theme.ink),
+            Is::Tab(..) => (TAB + BOX + GAP, theme.font, theme.ink),
+            Is::Hidden(_) => (TAB + BOX + GAP, theme.font, theme.quiet),
             Is::Open(_) | Is::Folded(_) if self.is_current => (PROJECT, theme.font, theme.ink),
             Is::Open(_) | Is::Folded(_) => (PROJECT, theme.font, theme.quiet),
         };
-        let room = WIDTH - LINE - before - AFTER - self.files.width();
+        let room = WIDTH - LINE - before - EDGE - self.files.width();
         let rest = room - measure(&self.name, &[], font, None).0.ceil();
         let name = match self.status {
             Some(ProgramStatus::Working) => shimmer.over(&self.name, font, theme.ink, room),

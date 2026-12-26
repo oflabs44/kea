@@ -40,7 +40,7 @@ use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::files::File;
 use crate::footer::Says;
 use crate::glide::{Ends, Glide, NOTCH, Step};
-use crate::layout::{self, LINE, ROOM, Rect};
+use crate::layout::{self, EDGE, LINE, ROOM, Rect};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -1069,7 +1069,7 @@ impl Editor {
                 // The window draws a question and a command line.
                 let hint = "Esc or Enter mostly ends that.".to_owned();
                 let hint = says.then(|| line(hint, theme.quiet).mt(8.0));
-                let lines = col().items_center().px(24.0).child(line(why, theme.ink));
+                let lines = col().items_center().px(EDGE).child(line(why, theme.ink));
                 let lines = lines.children(hint);
                 return (all.center().child(lines), None);
             }
