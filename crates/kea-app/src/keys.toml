@@ -40,7 +40,8 @@ leader = "space"
 [shortcuts]
 
 # What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
-# your shell. A new pane or tab is empty and shows this list. Nothing starts before you press a letter.
+# your shell. With action = "pick.files", you pick a file of the project, and it opens in the pane.
+# A new pane or tab is empty and shows this list. Nothing starts before you press a letter.
 # Pi gets a sentence that tells it where it runs. For Claude Code, run once: kea guide claude
 # A letter starts at once. If you type a command right after a new tab, use digits: almost no command begins with one.
 [[new_pane]]
@@ -56,3 +57,8 @@ command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a developm
 [[new_pane]]
 key = "t"
 name = "Terminal"
+
+[[new_pane]]
+key = "o"
+name = "Open a file"
+action = "pick.files"

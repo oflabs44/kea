@@ -6,6 +6,7 @@ use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
 use crate::files::File;
+use crate::shortcuts::Runs;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
@@ -108,8 +109,12 @@ impl Sign {
     }
 
     /// Before it runs, only its command says what it is.
-    pub fn opens(command: Option<&[String]>) -> Self {
-        let program = command.and_then(|command| command.first());
+    pub fn opens(runs: &Runs) -> Self {
+        let program = match runs {
+            Runs::Shell => None,
+            Runs::Program(command) => command.first(),
+            Runs::File => return Self::File(File::of("")),
+        };
         let name = program.and_then(|program| std::path::Path::new(program).file_name());
         match name.and_then(|name| name.to_str()) {
             Some("pi") => Self::Pi,

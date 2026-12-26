@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
-    ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId,
+    ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId, Text,
     look::ReduceMotion,
 };
 use rune::text::{advance, measure};
@@ -42,7 +42,7 @@ use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
-use crate::shortcuts::{self, Keys, Read};
+use crate::shortcuts::{self, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, ROUND_ROW, Theme};
@@ -96,6 +96,7 @@ pub struct Window {
     shortcuts: Kept<Keys>,
     settings: Kept<Settings>,
     changes: Changes,
+    paths: Paths,
     hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
     pub sought: String,
@@ -127,6 +128,12 @@ pub struct Window {
 struct Changes {
     keys: mpsc::Receiver<Read>,
     settings: mpsc::Receiver<Result<Settings, String>>,
+}
+
+/// Where these files are, on the machine of the window.
+struct Paths {
+    keys: PathBuf,
+    settings: PathBuf,
 }
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
@@ -291,6 +298,10 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let read = move |path: &Path| read_settings(path, &of);
     let (read, settings) = follow::follow(profile.settings()?, read, wake.clone());
     let changes = Changes { keys, settings };
+    let paths = Paths {
+        keys: profile.keys()?,
+        settings: profile.settings()?,
+    };
     let settings = Kept::new(read, Settings::default);
     if machine.is_some() {
         // Else a file that is wrong would look like one without this machine.
@@ -312,6 +323,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         shortcuts,
         settings,
         changes,
+        paths,
     );
     #[cfg(not(feature = "timing"))]
     let app = app.on_frame_drawn(|_| crate::glide::drawn());
@@ -763,10 +775,12 @@ impl Window {
         shortcuts: Kept<Keys>,
         settings: Kept<Settings>,
         changes: Changes,
+        paths: Paths,
     ) -> Window {
         Window {
             shortcuts,
             changes,
+            paths,
             machines,
             others,
             theme: Theme::new(&settings.now),
@@ -1069,8 +1083,12 @@ impl Window {
         if !self.asks() || self.focus() != Some(pane) {
             return;
         }
+        // The pane is still empty, so the file comes into it, and Escape goes back to the list.
+        if entry.runs == Runs::File {
+            return self.search(PickSource::Files, tx);
+        }
         let mut args = about(pane.id);
-        if let Some(program) = &entry.command {
+        if let Some(program) = entry.program() {
             args.insert("program".to_owned(), json!(program));
         }
         let not_connected = format!("{} did not start: Not connected.", entry.name);
@@ -1288,6 +1306,13 @@ impl Window {
             if let Some(why) = why {
                 return self.did_not_start(pane, is_taken, why, kept, tx);
             }
+            self.empty = None;
+        }
+        // This window put it there, so what one typed since then is meant for it.
+        if let (End::Goes(.., Some(pane)), Some(empty)) = (&end, &self.empty)
+            && empty.pane == *pane
+            && matches!(empty.does, Does::Taken { .. })
+        {
             self.empty = None;
         }
         let is_there = match end {
@@ -1674,6 +1699,40 @@ impl Window {
         self.wait(To::NewPane, pane.machine, answer, tx);
     }
 
+    /// Opens a file that this window reads, in the shown tab. Only this machine has it, so when the window shows
+    /// another one, or no tab, it goes to the first tab here. Without any, the folder of the file becomes a project.
+    fn edit_own(&mut self, file: PathBuf, tx: &mut Tx) {
+        let folder = file.parent().unwrap_or(&file).as_os_str().to_owned();
+        let edit = Edit {
+            machine: HERE,
+            file: file.into_os_string().into(),
+            line: None,
+            column: None,
+            is_split: false,
+        };
+        if self.at().is_some_and(|tab| tab.machine == HERE) {
+            return self.edit(edit, tx);
+        }
+        let work = self.machines[HERE.0].server.now();
+        let Some(tab) = work.map(|work| tabs(work).next().map(|tab| tab.id)) else {
+            let why = "This file is on the machine of the window, and its Kea is not connected.";
+            return self.complain(why, tx.clock());
+        };
+        match tab {
+            Some(tab) => {
+                self.go(HERE.on(tab), None, tx);
+                self.edit(edit, tx);
+            }
+            None => {
+                let args = [("folder".to_owned(), json!(Text::from(folder)))];
+                let answer = self.call("project.open", HERE, None, Map::from_iter(args));
+                self.wait(To::NewTab, HERE, answer, tx);
+                // It is kept until the tab is there.
+                self.does(Did::Chose(Choice::Edit(edit)), tx);
+            }
+        }
+    }
+
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
@@ -1932,6 +1991,8 @@ impl Window {
                     self.folded.turn(project);
                 }
             }
+            Action::Settings => self.edit_own(self.paths.settings.clone(), tx),
+            Action::Keys => self.edit_own(self.paths.keys.clone(), tx),
         }
     }
 
@@ -2703,6 +2764,10 @@ pub mod tests {
                 Changes {
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
+                },
+                Paths {
+                    keys: "/me/.config/kea-dev/keys.toml".into(),
+                    settings: "/me/.config/kea-dev/settings.toml".into(),
                 },
             );
             let env = rune::Env::new(true, 1.0);
@@ -4060,7 +4125,7 @@ pub mod tests {
     const ESC: kea_term::Key = kea_term::Key::ESCAPE;
 
     /// The panes 1 and 2 have programs. The pane 3 is empty, and the person went there by a split.
-    /// The list is the one of the starting file: `c`, `p`, and `t`.
+    /// The list is the one of the starting file: `c`, `p`, `t`, and `o`.
     fn asking() -> Fake {
         let mut fake = fake_shop();
         fake.presses("^v");
@@ -4098,8 +4163,8 @@ pub mod tests {
         let mut args = json!({ "pane": 3 });
         if let Some(program) = program {
             let opens = Keys::read(START).unwrap().opens;
-            let mut commands = opens.into_iter().filter_map(|entry| entry.command);
-            args["program"] = json!(commands.find(|command| command[0] == program));
+            let mut programs = opens.iter().filter_map(|entry| entry.program());
+            args["program"] = json!(programs.find(|command| command[0] == program));
         }
         ("pane.start", args)
     }
@@ -4457,9 +4522,82 @@ pub mod tests {
             let mut fake = asking();
             focus_is(&mut fake, focus);
             // The third line. The pane is from 200 to 1000.
-            fake.mouse((600.0, 398.0), (600.0, 398.0));
+            fake.mouse((600.0, 381.0), (600.0, 381.0));
             assert_eq!(fake.called().last(), Some(&starts(None)), "{focus}");
         }
+    }
+
+    fn picks(file: &str, machine: At) -> Choice {
+        Choice::Edit(Edit {
+            machine,
+            file: Text::Utf8(file.to_owned()),
+            line: None,
+            column: None,
+            is_split: false,
+        })
+    }
+
+    fn edits(pane: u64, file: &str) -> (&'static str, Value) {
+        let args = json!({ "pane": pane, "file": file, "reuse": true });
+        ("pane.edit", args)
+    }
+
+    #[test]
+    fn a_file_comes_into_the_empty_pane_that_asked_for_it() {
+        let mut fake = asking();
+        fake.presses("o");
+        assert!(fake.window.state.searches().is_some());
+        // Esc goes back to the list, where a letter chooses again.
+        fake.system_key(rune::Key::Escape);
+        assert!(fake.window.state.searches().is_none());
+        assert!(fake.window.state.asks());
+        assert_eq!(fake.called(), []);
+        // The last line does the same, also in a pane without the keys.
+        focus_is(&mut fake, 1);
+        fake.mouse((600.0, 415.0), (600.0, 415.0));
+        assert!(fake.window.state.searches().is_some());
+        fake.called();
+        fake.window
+            .update(|s, tx| s.pick(picks("/shop/a.rs", HERE), tx));
+        assert_eq!(fake.called(), [edits(3, "/shop/a.rs")]);
+        // What one types before the file is there is for the editor, and chooses nothing.
+        fake.types("c");
+        fake.has_editor(shop(&[3], &[]), 3);
+        fake.did(json!({ "pane": 3 }));
+        assert_eq!(fake.called(), []);
+        assert!(fake.window.state.empty.is_none());
+        assert!(!fake.window.state.order.waits());
+    }
+
+    #[test]
+    fn the_files_of_the_window_open_on_its_own_machine() {
+        let settings = "/me/.config/kea-dev/settings.toml";
+        let keys = "/me/.config/kea-dev/keys.toml";
+        let act = |fake: &mut Fake, action| {
+            fake.window.update(|s, tx| s.pick(Choice::Act(action), tx));
+        };
+        let mut fake = fake_shop();
+        fake.called();
+        act(&mut fake, Action::Settings);
+        assert_eq!(fake.called(), [edits(1, settings)]);
+
+        // From a pane of another machine, whose file would not count.
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.called();
+        fake.other_called();
+        act(&mut fake, Action::Keys);
+        assert!(fake.other_called().1.is_empty());
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        assert_eq!(fake.called().last(), Some(&edits(1, keys)));
+
+        // Without a project here, their folder becomes one.
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        act(&mut fake, Action::Settings);
+        assert_eq!(fake.called(), opens("/me/.config/kea-dev"));
+        fake.has_empty(vec![project(1, "kea-dev", vec![tab(10, &[7])])], &[7]);
+        fake.did(json!({ "project": 1, "tab": 10 }));
+        assert_eq!(fake.called(), [edits(7, settings)]);
     }
 
     #[test]
