@@ -347,7 +347,7 @@ fn a_plugin_gets_through_no_door() {
     assert_eq!(reached, (false, false));
     assert!(!written);
     // What the sandbox and the system set themselves.
-    let own = ["PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
+    let own = ["TZ", "PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
     let mut variables = got["variables"].as_array().unwrap().iter();
     assert!(
         variables.all(|name| own.contains(&name.as_str().unwrap())),
@@ -661,7 +661,9 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
 #[test]
 fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     let home = home_with_node();
-    let _server = home.serve();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("TZ", "Asia/Tokyo");
+    let _server = Server::start(serve, home.socket());
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/claude-week");
     home.call(&["plugin", "add", folder]);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -685,8 +687,11 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     assert_eq!(heard(5, ends - 7 * 24 * 3600), says(9, Some(9)));
     let left = home.call(&["claude-week", "left"])["text"].to_string();
     assert!(left.contains("\\\"left\\\":9"), "{left}");
-    let next = ends + 7 * 24 * 3600;
+    // A Thursday, 14:00 in Tokyo and 05:00 in UTC.
+    let next = 4_070_926_800;
     assert_eq!(heard(85, next), says(15, Some(15)));
+    let told = home.call(&["notify", "list"])["notifications"][0]["text"].to_string();
+    assert!(told.contains("begins Thursday 14:00."), "{told}");
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

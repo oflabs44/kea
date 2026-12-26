@@ -22,11 +22,11 @@ const now = () => Math.floor(Date.now() / 1000);
 const percent = (week: Week) => Math.max(0, 100 - week.used);
 const day = (time: number) => new Date(time * 1000).toISOString();
 
-/** For a person. A plugin does not know their time zone. */
-function wait(week: Week) {
-	const hours = Math.max(1, Math.round((week.resets - now()) / 3600));
-	return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
-}
+/** For a person, such as `Monday 14:00`. A plugin has their time zone. */
+const begins = (week: Week) => {
+	const time = new Date(week.resets * 1000);
+	return time.toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+};
 
 /** Of the week that goes on. After its end nobody knows the number until Claude answers again. */
 const current = (week: Week | null): Week | null => (week !== null && week.resets > now() ? week : null);
@@ -56,7 +56,7 @@ export async function heard({ used, resets }: { used: number; resets: number }, 
 		await kea.notify({
 			key: "week",
 			title: `${percent(week)}% of the Claude week is left`,
-			text: `The new week begins in ${wait(week)}. Start fewer agents until then.`,
+			text: `The new week begins ${begins(week)}. Start fewer agents until then.`,
 			level: level(week),
 		});
 	}

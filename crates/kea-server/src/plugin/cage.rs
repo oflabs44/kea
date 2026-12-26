@@ -1,5 +1,5 @@
-//! The sandbox around a plugin: no files but its own folder, no other program, no variable, and the network only
-//! for one that asks for it.
+//! The sandbox around a plugin: no files but its own folder, no other program, no variable but the time zone, and
+//! the network only for one that asks for it.
 //! There is no way around it here: without one, no plugin runs. Adapted from trial 1 (decision 1).
 //!
 //! Two gaps on Linux: a socket in the folder of a plugin can be reached, and only Node's own switch refuses it. With
@@ -8,6 +8,8 @@
 use std::path::Path;
 
 use tokio::process::Command;
+
+use crate::sys;
 
 /// Where a plugin sees its folder.
 pub fn seen(folder: &Path) -> &Path {
@@ -61,6 +63,9 @@ async fn fill(
     command.arg("--ro-bind").args([node, node]);
     command.arg("--ro-bind").args([folder, seen(folder)]);
     command.arg("--chdir").arg(seen(folder));
+    if let Some(zone) = sys::time_zone() {
+        command.args(["--setenv", "TZ", &zone]);
+    }
     if network {
         command.arg("--share-net");
         // How the system finds the address of a name. Node has its own certificates.
@@ -103,6 +108,9 @@ async fn fill(
     let rules = [RULES, if network { NETWORK } else { "" }].concat();
     command.arg("-p").arg(rules).current_dir(folder);
     command.env("HOME", "/var/empty");
+    if let Some(zone) = sys::time_zone() {
+        command.env("TZ", zone);
+    }
     Ok(())
 }
 
