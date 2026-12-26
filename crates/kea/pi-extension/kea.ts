@@ -2,9 +2,10 @@
 // model of it with each prompt, and puts the messages of other agents in. It asks Kea with its commands.
 import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 
@@ -155,6 +156,9 @@ export default function (pi: ExtensionAPI) {
 		on.told = now;
 		return { customType: "kea", content, display: false };
 	}
+
+	// The skill that `kea guide pi` wrote beside this file.
+	pi.on("resources_discover", () => ({ skillPaths: [join(dirname(fileURLToPath(import.meta.url)), "skills")] }));
 
 	pi.on("session_start", async (_event, ctx) => {
 		// Not in `pi -p` and the like, which a program starts.

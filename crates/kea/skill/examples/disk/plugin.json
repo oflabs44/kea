@@ -1,0 +1,7 @@
+{
+  "name": "disk",
+  "about": "Watches how full the disk is",
+  "view": "view.tsx",
+  "run": ["df -kP /"],
+  "commands": [{ "name": "look", "about": "Look at the disk now", "changes": true }]
+}

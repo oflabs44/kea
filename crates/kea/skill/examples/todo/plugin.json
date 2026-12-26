@@ -1,0 +1,9 @@
+{
+  "name": "todo",
+  "about": "A list of things to do",
+  "view": "view.tsx",
+  "commands": [
+    { "name": "add", "about": "Add a thing", "changes": true, "args": [{ "name": "what", "type": "text", "about": "What to do" }] },
+    { "name": "done", "about": "Take one away", "changes": true, "args": [{ "name": "at", "type": "number", "about": "Its place, from 0" }] }
+  ]
+}

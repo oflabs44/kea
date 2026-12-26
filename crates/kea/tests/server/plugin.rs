@@ -1382,6 +1382,25 @@ export const end = () => process.exit(1);"#;
     eventually("it goes with the plugin", || footer().is_empty());
 }
 
+/// What `kea guide examples` gives an agent to copy.
+#[test]
+fn the_examples_of_the_guide_run() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/examples");
+    for name in ["todo", "disk"] {
+        home.run(&["plugin", "add", examples.join(name).to_str().unwrap()]);
+    }
+    let added = home.kea(&["todo", "add", "Milk"]);
+    assert_eq!(String::from_utf8_lossy(&added.stdout), "Added: Milk\n");
+    home.run(&["todo", "done", "0"]);
+    let looked = home.kea(&["disk", "look"]);
+    let looked = String::from_utf8_lossy(&looked.stdout);
+    assert!(looked.ends_with(" GB free\n"), "{looked}");
+    let footer = state(&home, "disk")["footer"][0]["text"].clone();
+    assert!(footer.as_str().unwrap().starts_with("Disk: "), "{footer}");
+}
+
 /// A plugin with a view, which adds the numbers that it gets.
 fn with_view(home: &Home, name: &str) -> PathBuf {
     let code = "export const add = ({ number }, { state }) => state.change((old) => (old ?? 0) + number).then(String);";
