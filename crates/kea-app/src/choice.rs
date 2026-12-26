@@ -292,7 +292,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
             .child(el().h(MARGIN)),
     };
     let list = list.opacity(if is_active { 1.0 } else { QUIET });
-    let place = col().key("choice").w_full().h_full().clip_x().clip_y();
+    let place = col().key("choice").w_full().h_full().clip_corners([0.0; 4]);
     place.child(bar).child(list)
 }
 

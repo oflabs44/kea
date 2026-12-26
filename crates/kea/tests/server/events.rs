@@ -325,6 +325,7 @@ fn changed(revision: u64) -> Changed {
         notifications: None,
         tasks: None,
         footer: Vec::new(),
+        views: Vec::new(),
     }
 }
 

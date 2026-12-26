@@ -2,7 +2,8 @@
 
 use kea_protocol::client::Changed;
 use kea_protocol::state::{
-    FooterWord, Notification, PaneStatus, Position, Project, Question, Seen, Task, Worker,
+    FooterWord, Notification, PaneStatus, PluginView, Position, Project, Question, Seen, Task,
+    Worker,
 };
 
 use crate::Error;
@@ -21,6 +22,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         notifications,
         tasks,
         footer,
+        views,
     } = after;
     for old in before.changed {
         if projects.contains(&old.id) && changed.iter().all(|new| new.id != old.id) {
@@ -38,6 +40,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         notifications: notifications.or(before.notifications),
         tasks: tasks.or(before.tasks),
         footer,
+        views,
     }
 }
 
@@ -54,6 +57,7 @@ pub struct StateCopy {
     notifications: Vec<Notification>,
     tasks: Vec<Task>,
     footer: Vec<FooterWord>,
+    views: Vec<PluginView>,
 }
 
 impl StateCopy {
@@ -99,6 +103,11 @@ impl StateCopy {
         &self.footer
     }
 
+    /// What the plugins that run can show in a pane.
+    pub fn views(&self) -> &[PluginView] {
+        &self.views
+    }
+
     /// An error leaves the copy as it was. Then only everything again helps.
     pub fn apply(&mut self, changed: Changed) -> Result<(), Error> {
         let Changed {
@@ -112,6 +121,7 @@ impl StateCopy {
             notifications,
             tasks,
             footer,
+            views,
         } = changed;
         // The new ones come first, so they win.
         let find = |id| changed.iter().chain(&self.projects).find(|p| p.id == id);
@@ -127,6 +137,7 @@ impl StateCopy {
         self.seen = seen.map(|seen| *seen);
         self.questions = questions;
         self.footer = footer;
+        self.views = views;
         if let Some(notifications) = notifications {
             self.notifications = notifications;
         }

@@ -63,6 +63,7 @@ use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
+use crate::view::View;
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -145,6 +146,9 @@ pub struct Window {
     pub renamed: Renamed,
     /// The panes of the tab that have a terminal or an editor.
     running: Vec<Running>,
+    /// Those that this window showed, also in other tabs.
+    pub views: Vec<View>,
+    pub view_numbers: u64,
     /// The size of the window, and the pixels of a point. `None` until the first layout.
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
@@ -172,7 +176,7 @@ pub struct Window {
 pub struct Changes {
     /// Whose files they are.
     pub profile: Profile,
-    wake: Wake,
+    pub wake: Wake,
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
@@ -324,6 +328,8 @@ pub enum Hears {
     Name(Box<Naming>),
     /// The card for a comment on lines of an editor.
     Comment(Box<Writing>),
+    /// A field in the view of a plugin, by its name.
+    Field(On<PaneId>, String),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -557,6 +563,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.take_notices(tx);
     is_new |= s.take_tasks();
+    is_new |= s.take_views(tx);
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -751,7 +758,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let hints = s.editor_hints();
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Name(_) | Hears::Comment(_) => None,
+        Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let own = &s.said;
@@ -768,8 +775,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let window = el()
         .w_full()
         .h_full()
-        .clip_x()
-        .clip_y()
+        .clip_corners([0.0; 4])
         // A terminal does not fade between two screens, and a pane is there at once.
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
@@ -872,7 +878,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(lines)
         .children(active)
         .children(grabs)
-        .child(at(area).clip_x().clip_y().children(floats))
+        .child(at(area).clip_corners([0.0; 4]).children(floats))
         .children(cards)
         .children(said)
         .children(over)
@@ -909,13 +915,14 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
         Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) => Leader::Off,
+        Hears::Field(..) if press.is_repeat && event.key == rune::Key::Enter => return true,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
     if matches!(
         s.hears,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
     ) && then == Then::Program
     {
         return false;
@@ -1013,6 +1020,8 @@ impl Window {
             moving: Moving::No,
             renamed: Renamed::No,
             running: Vec::new(),
+            views: Vec::new(),
+            view_numbers: 0,
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
@@ -1029,7 +1038,7 @@ impl Window {
     }
 
     /// `None`: there is nothing to show, and [`Window::says`] has the reason.
-    fn tab(&self) -> Option<&Tab> {
+    pub fn tab(&self) -> Option<&Tab> {
         let Shown::Tab(shown) = self.shown else {
             return None;
         };
@@ -1049,7 +1058,7 @@ impl Window {
     }
 
     /// A pane of the shown tab.
-    fn on(&self, pane: &kea_client::Pane) -> On<PaneId> {
+    pub fn on(&self, pane: &kea_client::Pane) -> On<PaneId> {
         self.shown.machine().on(pane.id)
     }
 
@@ -1561,7 +1570,7 @@ impl Window {
     fn dress(&mut self) -> bool {
         let looks_at = match &self.hears {
             Hears::Panel(panel) => panel.colours(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -1691,7 +1700,10 @@ impl Window {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
-            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) | Hears::Comment(_) => {}
+            Hears::Leader(Leader::Off | Leader::Ended)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..) => {}
         }
     }
 
@@ -1794,7 +1806,10 @@ impl Window {
             Some(pane) => match &pane.content {
                 Content::Empty => In::Nothing,
                 Content::Terminal(terminal) if terminal.state == Life::Starting => In::Starting,
-                Content::Terminal(_) | Content::Editor(_) | Content::Unknown(_) => In::Program,
+                Content::Terminal(_)
+                | Content::Editor(_)
+                | Content::View(_)
+                | Content::Unknown(_) => In::Program,
             },
             None => In::Program,
         }
@@ -2166,7 +2181,7 @@ impl Window {
             .filter_map(|(pane, _)| match &pane.content {
                 Content::Terminal(terminal) => Some((machine.on(pane.id), terminal.program, false)),
                 Content::Editor(editor) => Some((machine.on(pane.id), editor.program, true)),
-                Content::Empty | Content::Unknown(_) => None,
+                Content::Empty | Content::View(_) | Content::Unknown(_) => None,
             });
         let programs: Vec<_> = programs.collect();
         self.running.retain(|t| {
@@ -2303,7 +2318,7 @@ impl Window {
     fn takes_text(&self, now: f64) -> bool {
         if matches!(
             self.hears,
-            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
         ) {
             return true;
         }
@@ -2313,6 +2328,11 @@ impl Window {
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
             None if matches!(self.shown, Shown::Page(..)) => false,
+            // Its fields hear the keys by themselves.
+            None if self.focus().is_some_and(|pane| self.has_view(pane)) => {
+                let view = self.focus().and_then(|pane| self.view_in(pane));
+                view.is_some_and(View::is_lost)
+            }
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -2434,7 +2454,7 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -2495,7 +2515,7 @@ impl Window {
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -2624,7 +2644,7 @@ impl Window {
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         }
     }
 
@@ -3324,6 +3344,9 @@ impl Window {
     /// Sends what somebody typed.
     fn send(&mut self, mut did: Did, tx: &mut Tx) {
         self.stop();
+        if let Some(pane) = self.focus().filter(|pane| self.has_view(*pane)) {
+            return self.view_hears(pane, &did, tx);
+        }
         let does = match &did {
             Did::Key(key) => self.shortcuts.now.in_list(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
@@ -3689,8 +3712,7 @@ impl Window {
         let frame = col()
             .w_full()
             .h_full()
-            .clip_x()
-            .clip_y()
+            .clip_corners([0.0; 4])
             .hover_group()
             .press_on_down()
             .on_press(move |s: &mut Window, tx: &mut Tx| {
@@ -3762,7 +3784,7 @@ impl Window {
         let terminal = self.running.iter().find(|terminal| terminal.id == id);
         let body = terminal.map(|running| {
             let shows = self.shows(running, is_active, shows);
-            let body = el().w_full().grow(1.0).min_h(0.0).clip_x().clip_y();
+            let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
             let opacity = if is_active { 1.0 } else { choice::QUIET };
             match &running.what {
                 What::Terminal(terminal) => {
@@ -3808,19 +3830,32 @@ impl Window {
                 }
             }
         });
-        let notice = self.notice(terminal, is_active).map(|notice| {
+        let view = self.view_in(id).filter(|_| self.has_view(id));
+        let body = body.or_else(|| {
+            let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
+            let typing = match &self.hears {
+                Hears::Field(pane, name) if *pane == id => Some(&name[..]),
+                _ => None,
+            };
+            Some(body.child(view?.view(is_active, typing, theme)))
+        });
+        let notice = self.notice(terminal, is_active);
+        let notice = notice.or_else(|| view?.notice().map(Cow::from));
+        let notice = notice.map(|notice| {
+            let says = text(notice.into_owned())
+                .font(theme.font)
+                .color(rgb(theme.ink));
             row()
                 .w_full()
                 .px(EDGE)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
-                .child(
-                    text(notice.into_owned())
-                        .font(theme.font)
-                        .color(rgb(theme.ink))
-                        .truncate(),
-                )
+                .child(match view {
+                    // What helps stands at its end.
+                    Some(_) => says.wrap().w_full(),
+                    None => says.truncate(),
+                })
         });
         // Above what the pane says about itself, and never over it.
         let below = match notice {
@@ -4487,6 +4522,421 @@ pub mod tests {
                 .text()
                 .contains(says)
         }
+    }
+
+    /// The number of its load, and how many times its plugin kept something.
+    fn has_view(fake: &mut Fake, load: u64, kept: u64) {
+        let mut layout = pane(1);
+        let Layout::Pane(own) = &mut layout else {
+            unreachable!()
+        };
+        let plugin = "pulls".to_owned();
+        own.content = Content::View(kea_client::View {
+            plugin: plugin.clone(),
+        });
+        let tab = Tab {
+            layout,
+            ..tab(10, &[1])
+        };
+        let off = Vec::new();
+        let work = Work {
+            projects: vec![project(1, "shop", vec![tab])],
+            views: vec![kea_client::PluginView {
+                plugin,
+                load,
+                kept,
+                off,
+            }],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+    }
+
+    /// What the window told the server last of the view.
+    fn told_words(fake: &mut Fake) -> Option<Value> {
+        let called = fake.called();
+        let mut shows = called
+            .into_iter()
+            .filter(|(name, _)| *name == "plugin.shows");
+        shows.next_back().map(|(_, args)| args)
+    }
+
+    /// The press ends the writing, and the box that it takes is still the same one.
+    #[test]
+    fn a_drag_in_a_view_begins_also_while_somebody_writes() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r##"import { Field } from "@kea/view";
+let went = 0;
+export const render = () => <><box fill="#ff0000" w={300} h={200} onDrag={(drag) => { went = drag.dx; }}><text>{went}</text></box>
+<Field name="find" /></>;"##;
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        let area = fake.window.state.area().unwrap().0;
+        let from = (area.x + 50.0, area.y + 100.0);
+        let to = (from.0 + 60.0, from.1);
+        // The first one shows where the keys are.
+        fake.gets(rune::Key::Enter, false);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+        fake.gets(rune::Key::Enter, false);
+        fake.writes("a");
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.mouse(from, to);
+        assert!(!matches!(fake.window.state.hears, Hears::Field(..)));
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "60\nfind: [a]");
+    }
+
+    /// What somebody writes in a view is not a key of the view, and it stays over a load.
+    #[test]
+    fn a_field_in_a_view_has_the_keys_until_escape() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r#"import { call, Field, field, Item, List, setField, Text } from "@kea/view";
+export const render = () => <><Field name="find" onEnter={() => { call("add", { what: field("find") }); setField("find", ""); }} />
+<List><Item key="a"><Text>Ada {field("find")}</Text></Item><Item key="b"><Text>Bo</Text></Item></List></>;"#;
+        let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
+        fake.did(gives(7));
+        fake.frame();
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        // The key that opened it is still down.
+        fake.gets(rune::Key::Enter, true);
+        fake.writes("jk");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [jk]\nAda jk\nBo"
+        );
+        assert_eq!(fake.window.state.views[0].spot(), 0);
+
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8));
+        fake.frame();
+        fake.writes("l");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [jkl]\nAda jkl\nBo"
+        );
+        fake.system_key(rune::Key::Enter);
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(pressed.unwrap().1["args"], "{\"what\":\"jkl\"}");
+        fake.writes("m");
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            "find: [m]\nAda m\nBo"
+        );
+
+        fake.system_key(rune::Key::Escape);
+        fake.presses("j");
+        assert_eq!(fake.window.state.views[0].spot(), 1);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+    }
+
+    const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
+let open = false;
+export const save = () => ({ open });
+export const restore = (old) => { open = old.open; };
+export const render = (state) => <>
+  <Row><Text>VERSION</Text><Space /><Button onPress={() => { open = true; }}>Open</Button></Row>
+  {open && <List>{state.map((n) => <Item key={n} onPress={() => call("show", { n })}><Text>Pull {n}</Text></Item>)}</List>}
+</>;"#;
+
+    #[test]
+    fn a_view_hears_keys_and_keeps_what_it_remembers_over_a_load() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = |version: &str| PULLS.replace("VERSION", version);
+        let gives = |load: u64, kept: u64, code: Option<String>, state: &str| json!({"plugin": "pulls", "load": load, "kept": kept, "state": state, "code": code});
+        fake.did(gives(7, 0, Some(code("one")), "[4, 5]"));
+        fake.frame();
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "one  [Open]");
+        let enter = rune::Key::Enter;
+        fake.presses("k");
+        fake.gets(enter.clone(), false);
+        let opened = "one  [Open]\nPull 4\nPull 5";
+        assert_eq!(told_words(&mut fake).unwrap()["words"], opened);
+
+        // A new version has what the one before remembered, and a new state comes without the code.
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8, 0, Some(code("two")), "[4, 5]"));
+        fake.frame();
+        assert_eq!(
+            told_words(&mut fake).unwrap()["words"],
+            opened.replace("one", "two")
+        );
+        fake.presses("jj");
+        has_view(&mut fake, 8, 1);
+        let asked = fake.called();
+        let asked = asked
+            .iter()
+            .find(|(name, _)| *name == "plugin.view")
+            .unwrap();
+        assert_eq!(asked.1["has"], 8);
+        fake.did(gives(8, 1, None, "[3, 4, 5]"));
+        fake.frame();
+        told_words(&mut fake);
+        // The keys were on number 5, which is a row further down now.
+        fake.gets(enter, false);
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        let expected = json!({"pane": 1, "command": "show", "args": "{\"n\":5}"});
+        assert_eq!(pressed.unwrap().1, expected);
+
+        // A broken one says so, and the pane goes on with the one before.
+        has_view(&mut fake, 9, 1);
+        fake.did(gives(
+            9,
+            1,
+            Some("export const render = () => <div />;".to_owned()),
+            "[]",
+        ));
+        fake.frame();
+        let wrong = told_words(&mut fake).unwrap()["wrong"].to_string();
+        assert!(wrong.contains("view.tsx:1:"), "{wrong}");
+        let all = fake.window.elements();
+        assert!(all.iter().any(|one| one.text.as_deref() == Some("Pull 5")));
+
+        // The next state goes to the newest code again, not to the one that the pane still shows.
+        has_view(&mut fake, 9, 2);
+        fake.did(gives(9, 2, None, "[6]"));
+        fake.frame();
+        assert!(told_words(&mut fake).unwrap().get("wrong").is_some());
+
+        // Nothing asks and nothing is told while nothing changes.
+        fake.called();
+        fake.waits_for(2.0);
+        assert!(fake.called().is_empty());
+    }
+
+    /// A pane with this view, which drew this state.
+    fn shows_view(code: &str, state: &str) -> Fake {
+        let mut fake = Fake::new(1, pane(1));
+        // As in a real window: only what an input changed moves by itself.
+        fake.window.core_mut().enable_motion_needs_cause();
+        has_view(&mut fake, 7, 0);
+        gives_view(&mut fake, 7, 0, Some(code), state);
+        fake
+    }
+
+    fn gives_view(fake: &mut Fake, load: u64, kept: u64, code: Option<&str>, state: &str) {
+        has_view(fake, load, kept);
+        fake.did(
+            json!({"plugin": "pulls", "load": load, "kept": kept, "state": state, "code": code}),
+        );
+        fake.frame();
+    }
+
+    /// The place, and how much of it one sees, of all with this name.
+    fn drawn(fake: &Fake, label: &str) -> Vec<([f32; 4], f32)> {
+        let all = fake.window.elements().into_iter();
+        let own = all.filter(|one| one.label.as_deref() == Some(label));
+        own.map(|one| (one.rect, one.opacity)).collect()
+    }
+
+    /// Also for a state that comes from the server, where no person did anything.
+    #[test]
+    fn what_a_view_says_moves_and_nothing_else() {
+        let code = r##"import { Item, List, Text } from "@kea/view";
+export const render = (n) => <>
+  <box h={50}>{n % 2 ? <box label="fades" key="f" w={50} h={50} fill="#ff0000" enter="fade spring:1" exit="fade spring:1">
+    <box label="inside" w={9} h={9} /></box> : null}</box>
+  <box label="slides" key={n} w={50} h={50} fill="#ff0000" enter="slide-left:300 spring:1" />
+  {n % 2 ? <box label="still" w={50} h={50} fill="#00ff00" /> : null}
+  <List><Item key={n}><Text>{n}</Text></Item></List></>;"##;
+        let mut fake = shows_view(code, "2");
+        let rest = drawn(&fake, "slides")[0].0[0];
+        assert!(
+            !fake.window.animating(),
+            "it is there at once when the pane shows"
+        );
+        gives_view(&mut fake, 7, 1, None, "3");
+        let (fades, slides) = (drawn(&fake, "fades"), drawn(&fake, "slides"));
+        assert!(fades[0].1 < 0.5, "{fades:?}");
+        assert!(slides[0].0[0] > rest + 100.0, "{slides:?}");
+        assert_eq!(drawn(&fake, "still")[0].1, 1.0);
+        assert_eq!((drawn(&fake, "2").len(), drawn(&fake, "3")[0].1), (0, 1.0));
+        fake.waits_for(4.0);
+        assert_eq!(drawn(&fake, "fades")[0].1, 1.0);
+        assert_eq!(drawn(&fake, "slides")[0].0[0], rest);
+        assert!(!fake.window.animating());
+        gives_view(&mut fake, 7, 2, None, "4");
+        let goes = drawn(&fake, "fades");
+        assert!(goes.len() == 1 && goes[0].1 > 0.5, "{goes:?}");
+        assert!(drawn(&fake, "still").is_empty());
+        fake.waits_for(4.0);
+        assert!(drawn(&fake, "fades").is_empty() && !fake.window.animating());
+    }
+
+    /// What comes into an element later has no motion, when only the element has one.
+    #[test]
+    fn what_is_in_an_element_that_moves_does_not_fade() {
+        let code = r##"export const render = (n) => <box w={90} h={90} enter="fade spring:1">
+  {n > 1 ? <box label="later" w={9} h={9} fill="#ff0000" /> : null}</box>;"##;
+        let mut fake = shows_view(code, "1");
+        gives_view(&mut fake, 7, 1, None, "2");
+        assert_eq!(drawn(&fake, "later")[0].1, 1.0);
+        gives_view(&mut fake, 7, 2, None, "1");
+        assert!(drawn(&fake, "later").is_empty());
+        assert!(!fake.window.animating());
+    }
+
+    /// With `grow`, a card with more padding is wider than the others.
+    #[test]
+    fn equal_columns_do_not_depend_on_what_is_in_them() {
+        let code = r##"export const render = (w) => <col w={w}><box minCol={220} gap={12}>{[0, 16, 60].map((pad) =>
+  <col label="card" pad={pad} border="line"><text>{"word ".repeat(pad)}</text></col>)}</box></col>;"##;
+        let mut fake = shows_view(code, "640");
+        let cards = |fake: &Fake| -> Vec<_> {
+            let all = drawn(fake, "card").into_iter();
+            all.map(|([x, _, w, _], _)| (x - SIDE, w)).collect()
+        };
+        assert_eq!(cards(&fake), [(0.0, 314.0), (326.0, 314.0), (0.0, 314.0)]);
+        gives_view(&mut fake, 7, 1, None, "400");
+        assert_eq!(cards(&fake), [(0.0, 400.0)].repeat(3));
+    }
+
+    #[test]
+    fn a_loop_in_a_view_moves() {
+        let code = r##"export const render = () => <box label="turns" w={50} h={50} fill="#ff0000" loop="slide:1:1:0" />;"##;
+        let mut fake = shows_view(code, "1");
+        let place = |fake: &Fake| drawn(fake, "turns")[0].0[0];
+        let from = place(&fake);
+        fake.waits_for(0.4);
+        // It goes as far as it is wide.
+        let went = place(&fake) - from;
+        assert!((5.0..50.0).contains(&went), "{went}");
+    }
+
+    #[test]
+    fn a_press_after_one_without_an_end_works() {
+        let code = r#"import { Button } from "@kea/view";
+let n = 0;
+export const render = () => <><Button onPress={() => { for (;;); }}>Hangs</Button><Button onPress={() => { n++; }}>{n}</Button></>;"#;
+        let mut fake = shows_view(code, "1");
+        let enter = rune::Key::Enter;
+        fake.presses("k");
+        fake.gets(enter.clone(), false);
+        let says = told_words(&mut fake).unwrap()["words"].to_string();
+        assert!(says.contains("did not work"), "{says}");
+        fake.presses("j");
+        fake.gets(enter, false);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "[Hangs]\n[1]");
+    }
+
+    /// Somebody who writes and does not look must not press what comes to the place of the field.
+    #[test]
+    fn keys_after_a_field_that_went_press_nothing() {
+        let code = r#"import { Button, call, Field } from "@kea/view";
+let open = true;
+export const render = () => <>{open && <Field name="who" onEnter={() => { open = false; }} />}
+<Button onPress={() => call("delete")}>Delete</Button></>;"#;
+        let mut fake = shows_view(code, "1");
+        let enter = rune::Key::Enter;
+        fake.gets(enter.clone(), false);
+        fake.gets(enter.clone(), false);
+        fake.writes("a");
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        for _ in 0..3 {
+            fake.gets(enter.clone(), false);
+        }
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "[Delete]");
+        // Space is the leader in a view, and G goes to the last one.
+        fake.presses(" G");
+        fake.gets(enter.clone(), false);
+        assert!(matches!(
+            fake.window.state.hears,
+            Hears::Leader(Leader::Ended | Leader::Off)
+        ));
+        let pressed = |fake: &mut Fake| {
+            fake.called()
+                .iter()
+                .any(|(name, _)| *name == "plugin.press")
+        };
+        assert!(!pressed(&mut fake));
+        fake.presses("j");
+        fake.gets(enter, false);
+        assert!(pressed(&mut fake));
+    }
+
+    #[test]
+    fn a_new_version_begins_again_when_it_cannot_take_what_the_old_one_remembered() {
+        let old = r#"import { Button } from "@kea/view";
+export const save = () => ({ n: 5 });
+export const render = () => <Button onPress={() => { throw new Error("oh"); }}>old</Button>;"#;
+        let mut fake = shows_view(old, "1");
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        let says = |fake: &mut Fake| {
+            told_words(fake).unwrap()["words"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(says(&mut fake).contains("did not work"));
+        // An error of the old version is none of the new one.
+        gives_view(&mut fake, 8, 0, Some(&old.replace("old<", "newer<")), "1");
+        assert_eq!(says(&mut fake), "[newer]");
+        let new = r#"let n = 1;
+export const restore = (old) => { n = old; };
+export const render = () => <text>{n.toFixed(1)}</text>;"#;
+        gives_view(&mut fake, 9, 0, Some(new), "1");
+        let words = says(&mut fake);
+        assert!(
+            words.starts_with("1.0\n") && words.contains("the old one remembered"),
+            "{words}"
+        );
+        let notice = fake.window.state.views[0].notice().unwrap();
+        assert!(notice.contains("the old one remembered"), "{notice}");
+    }
+
+    /// It goes away from the mouse and comes back, each time because of what it hears.
+    #[test]
+    fn a_mouse_that_does_not_move_is_heard_once() {
+        let code = r##"let over = false, times = 0;
+export const render = () => <box h={300}><text>{times}</text><box label="shy" pin={{ left: over ? 500 : 0, top: 0 }} w={100} h={100}
+  fill="#ff0000" onHover={(on) => { over = on; times++; }} /></box>;"##;
+        let mut fake = shows_view(code, "1");
+        let area = fake.window.state.area().unwrap().0;
+        let (x, y) = (area.x + 50.0, area.y + 80.0);
+        fake.window.pointer_move(x, y);
+        fake.waits_for(1.0);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "1\nshy");
+        // What it did not hear comes with the next move.
+        fake.window.pointer_move(x + 1.0, y);
+        fake.waits_for(1.0);
+        assert_eq!(told_words(&mut fake).unwrap()["words"], "2\nshy");
+        // One move can bring the mouse there and out of the pane.
+        fake.window.pointer_move(x, y);
+        fake.frame();
+        fake.window.pointer_move(5.0, y);
+        fake.waits_for(1.0);
+        assert!(drawn(&fake, "shy")[0].0[0] < x);
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_again_when_the_connection_ended() {
+        let mut fake = shows_view(
+            r#"export const render = () => <picture src="a.png" />;"#,
+            "1",
+        );
+        let asks = |fake: &mut Fake| {
+            fake.called()
+                .iter()
+                .any(|(name, _)| *name == "plugin.picture")
+        };
+        assert!(asks(&mut fake));
+        fake.frame();
+        assert!(!asks(&mut fake));
+        fake.waits.clear();
+        fake.frame();
+        fake.frame();
+        assert!(asks(&mut fake));
     }
 
     #[test]
@@ -5607,7 +6057,7 @@ pub mod tests {
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
+                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
             }
         }
     }

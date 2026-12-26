@@ -183,7 +183,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -209,6 +209,14 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         (
             format!(r#"{{"name":"tool","claude":"../other",{command}}}"#),
             "'claude' is a folder in that of the plugin",
+        ),
+        (
+            format!(r#"{{"name":"tool","view":"../../secret",{command}}}"#),
+            "'view' is always \"view.tsx\"",
+        ),
+        (
+            format!(r#"{{"name":"tool","view":"view.tsx",{command}}}"#),
+            "view.tsx: No such file",
         ),
     ];
     for (text, named) in cases {
@@ -1372,4 +1380,224 @@ export const end = () => process.exit(1);"#;
     eventually("it is mended", || footer().len() == 1);
     home.call(&["plugin", "remove", "week"]);
     eventually("it goes with the plugin", || footer().is_empty());
+}
+
+/// A plugin with a view, which adds the numbers that it gets.
+fn with_view(home: &Home, name: &str) -> PathBuf {
+    let code = "export const add = ({ number }, { state }) => state.change((old) => (old ?? 0) + number).then(String);";
+    let folder = PathBuf::from(write(home, name, &[], code));
+    let manifest = json!({"name": name, "about": "Test", "view": "view.tsx", "commands": [
+        {"name": "add", "about": "Test", "args": [{"name": "number", "type": "number", "about": "Test"}]}]});
+    fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    let view = "export const render = (sum) => <text>Sum {sum ?? 0}</text>;";
+    fs::write(folder.join("view.tsx"), view).unwrap();
+    folder
+}
+
+#[test]
+fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
+    let home = home_with_node();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    // It can say that the view is not checked: `kea-app` can be missing here, or be an old one.
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success());
+    let other = write(&home, "other", &["run"], "export const run = () => 'x';");
+    home.call(&["plugin", "add", &other]);
+
+    let open = |plugin| ["tab", "new", "shop", "--view", plugin];
+    let refused = |plugin| home.fails(&open(plugin)).2;
+    assert!(refused("nobody").contains("kea plugin add"));
+    assert!(refused("other").contains("\"view\": \"view.tsx\""));
+    let both = home.fails(&[&open("sums")[..], &["--app", "empty"]].concat());
+    assert_eq!(both.1, "invalid_params");
+    let pane = home.run(&open("sums"))["pane"].as_u64().unwrap();
+
+    let mut window = server.client();
+    let shown = window.call("plugin.view", json!({"pane": pane})).unwrap();
+    assert_eq!(shown.result["state"], "null");
+    assert!(shown.result["code"].as_str().unwrap().contains("Sum {sum"));
+    let load = shown.result["load"].clone();
+    let press =
+        |command: &str| json!({"pane": pane, "command": command, "args": "{\"number\": 5}"});
+    let pressed = window.call("plugin.press", press("add")).unwrap();
+    assert_eq!(pressed.result["text"], "5");
+    // Neither those of others, nor those of Kea.
+    for command in ["run", "other.run", "../other.run", "pane.close"] {
+        let refused = window.call("plugin.press", press(command)).err();
+        assert_eq!(refused, Some(Reason::UnknownCommand), "{command}");
+    }
+    eventually("the state says so", || {
+        window
+            .state()
+            .views
+            .first()
+            .is_some_and(|view| view.kept == 1)
+    });
+    let args = json!({"pane": pane, "has": load});
+    let after = window.call("plugin.view", args).unwrap().result;
+    assert_eq!((&after["state"], after.get("code")), (&json!("5"), None));
+
+    // What the window says counts until there is something newer, and is safe to print.
+    let says = json!({"pane": pane, "load": load, "kept": 1, "words": "Sum 5\n\u{1b}[2J"});
+    window.call("plugin.shows", says).unwrap();
+    let screen = home.call(&["pane", "capture", &pane.to_string()])["screen"].clone();
+    assert_eq!(screen, json!(["Sum 5", "\u{fffd}[2J"]));
+    // An agent is not the person who presses.
+    let id = pane.to_string();
+    let agent = home.fails(&["plugin", "press", &id, "add", "{}"]);
+    assert_eq!(agent.1, "invalid_params");
+
+    // The pane stays when the plugin does not, and says what helps.
+    let words = || home.call(&["pane", "capture", &id])["screen"].to_string();
+    home.call(&["plugin", "off", "sums", "--project", "shop"]);
+    assert!(words().contains("kea plugin on sums"), "{}", words());
+    home.call(&["plugin", "on", "sums", "--project", "shop"]);
+    home.call(&["plugin", "remove", "sums"]);
+    assert!(words().contains("kea plugin add"), "{}", words());
+    drop(server);
+    let _server = home.serve();
+    assert!(words().contains("kea plugin add"), "{}", words());
+}
+
+/// A view shows pictures from its own folder, and nothing else that is on the machine.
+#[test]
+fn a_view_gets_only_the_pictures_of_its_plugin() {
+    let home = home_with_node();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    fs::write(folder.join("logo.png"), png).unwrap();
+    fs::write(folder.join("words.png"), "words").unwrap();
+    fs::write(
+        folder.join("large.png"),
+        [&png[..], &vec![0; 2 << 20]].concat(),
+    )
+    .unwrap();
+    let outside = folder.with_file_name("outside.png");
+    fs::write(&outside, png).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("link.png")).unwrap();
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success());
+    let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].clone();
+    let get = |name| {
+        let asks = json!({"pane": pane, "name": name});
+        server.client().call("plugin.picture", asks)
+    };
+    assert_eq!(
+        get("logo.png").unwrap().result["picture"],
+        "iVBORw0KGgpyZXN0"
+    );
+    let pane = pane.to_string();
+    for (name, says) in [
+        ("words.png", "is no PNG and no JPEG"),
+        ("large.png", "is larger than 2 MB"),
+        ("link.png", "is not in the folder of the plugin"),
+        ("../outside.png", "is not in the folder of the plugin"),
+        (
+            outside.to_str().unwrap(),
+            "is not in the folder of the plugin",
+        ),
+        ("none.png", "No such file"),
+    ] {
+        let why = home.fails(&["plugin", "picture", &pane, name]).2;
+        assert!(why.contains(says), "{name}: {why}");
+    }
+}
+
+/// The program of the window checks a view. Here it is a script, because a test of `kea` has no window: whether the
+/// real one is right, `kea-app` tests.
+#[test]
+fn a_view_that_does_not_draw_changes_nothing() {
+    let home = home_with_node();
+    let programs = home.path.join("programs");
+    fs::create_dir(&programs).unwrap();
+    let kea = programs.join("kea");
+    fs::copy(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+    let app = programs.join("kea-app");
+    let script = r#"#!/bin/sh
+read -r asks || true
+case "$1 $asks" in
+"--check-view "*DEEP*) kill -ABRT $$ ;;
+"--check-view "*SLOW*) exec sleep 30 ;;
+"--check-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
+"--check-view "*'"null"'*) echo '{"words":"Sum 0"}' ;;
+"--check-view "*) echo '{"words":"Sum 5"}' ;;
+# The picture that it gives is the one that the view shows, so the server read it.
+"--picture-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
+"--picture-view "*'"picture":"'*) p=${asks##*'"picture":"'}; echo "{\"png\":\"${p%%\"*}\"}" ;;
+"--picture-view "*) echo '{"need":["sun.png"]}' ;;
+esac
+"#;
+    fs::write(&app, script).unwrap();
+    let runs = Command::new("chmod").arg("700").arg(&app).status();
+    assert!(runs.unwrap().success());
+    let mut serves = home.command(kea.to_str().unwrap());
+    serves.arg("serve");
+    let _server = Server::start(serves, home.socket());
+
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    home.call(&["plugin", "add", folder.to_str().unwrap()]);
+    let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].to_string();
+    let seen = || {
+        let captured = home.kea(&["pane", "capture", &pane, "--json"]);
+        serde_json::from_slice::<Value>(&captured.stdout).unwrap()["screen"].clone()
+    };
+    home.call(&["sums", "add", "5"]);
+    assert_eq!(seen(), json!(["Sum 5"]));
+
+    // A picture of it.
+    let sun = b"\x89PNG\r\n\x1a\nthe sun";
+    fs::write(folder.join("sun.png"), sun).unwrap();
+    let file = home.path.join("page.png");
+    let picture = [
+        "pane",
+        "capture",
+        &pane,
+        "--picture",
+        file.to_str().unwrap(),
+    ];
+    fs::write(&file, "a letter").unwrap();
+    assert!(home.fails(&picture).2.contains("stays"));
+    assert_eq!(fs::read(&file).unwrap(), b"a letter");
+    fs::write(&file, b"\x89PNG\r\n\x1a\nan old one").unwrap();
+    home.call(&picture);
+    assert_eq!(fs::read(&file).unwrap(), sun);
+    let mut with_state = picture.to_vec();
+    with_state.extend(["--state", "\"BROKEN\""]);
+    let why = home.fails(&with_state).2;
+    assert!(why.contains("cannot be drawn: view.tsx:1:1: no"), "{why}");
+
+    let new = home.call(&["plugin", "new", "names", "--view"])["folder"].clone();
+    let new = Path::new(new.as_str().unwrap());
+    assert!(new.join("view.tsx").exists());
+    home.call(&["names", "greet", "Ada"]);
+    home.run(&["tab", "new", "shop", "--view", "names"]);
+
+    let good = fs::read_to_string(folder.join("view.tsx")).unwrap();
+    fs::write(folder.join("view.tsx"), "BROKEN").unwrap();
+    let why = home.fails(&["plugin", "load", "sums"]).2;
+    assert!(
+        why.contains("view.tsx:1:1: no") && why.ends_with("goes on"),
+        "{why}"
+    );
+    assert_eq!(state(&home, "sums")["state"], "last_good");
+    assert_eq!(seen(), json!(["Sum 5"]));
+    // The window must not get what ends or stops the check.
+    for (code, says) in [("DEEP", "ended the program"), ("SLOW", "in 10 seconds")] {
+        fs::write(folder.join("view.tsx"), code).unwrap();
+        let why = home.fails(&["plugin", "load", "sums"]).2;
+        assert!(why.contains(says) && why.ends_with("goes on"), "{why}");
+    }
+    fs::write(folder.join("view.tsx"), good).unwrap();
+    home.call(&["plugin", "load", "sums"]);
+    assert_eq!(state(&home, "sums")["state"], "running");
+    let other = home.run(&["tab", "new", "shop"])["pane"].to_string();
+    let why = home
+        .fails(&["pane", "capture", &other, "--picture", "page.png"])
+        .2;
+    assert!(why.contains("only a view"), "{why}");
 }

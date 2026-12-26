@@ -473,6 +473,9 @@ pub struct State {
     /// By the names of the plugins. Each has one word at most for the machine, and one for each project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub footer: Vec<FooterWord>,
+    /// Those of the plugins that run, by their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PluginView>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose
@@ -597,10 +600,33 @@ pub enum Content {
     Empty,
     Terminal(Terminal),
     Editor(Editor),
+    /// What a plugin shows.
+    View(View),
     /// From a newer server, as it came. A client shows the pane in its place, without what is in
     /// it. A server never has one.
     #[serde(untagged)]
     Unknown(Value),
+}
+
+/// A pane with the view of a plugin. The pane stays when the plugin goes, and says so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    /// The name of the plugin.
+    pub plugin: String,
+}
+
+/// A view that a plugin has now. When a number is another one, there is something new to show, which `plugin.view`
+/// gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginView {
+    pub plugin: String,
+    /// The load of the plugin that it is from. No other load has this number, also not of another server.
+    pub load: u64,
+    /// The plugin kept something so many times.
+    pub kept: u64,
+    /// Where the plugin is off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<ProjectId>,
 }
 
 /// A pane with a program.

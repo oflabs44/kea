@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. An agent needs only `kea guide plugin`, which is shorter than this page. Views and files outside its folder are not built yet.
+A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. An agent needs only `kea guide plugin`, which is shorter than this page. Files outside its folder are not built yet.
 
 ## The weekly limit of Claude
 
@@ -25,7 +25,7 @@ kea plugin remove hello         stops it, and forgets it and its state. The file
 kea plugin off hello --project shop     `on` is the way back. A new one is on everywhere
 ```
 
-`plugin new` says where it wrote the folder. It has two files.
+`plugin new` says where it wrote the folder. It has two files, and a third one with a [view](#show-something-in-a-pane).
 
 `plugin.json` says which commands there are:
 
@@ -146,6 +146,100 @@ export function start({ notify }: Kea) {
 - **Times are those of the person.** `new Date(time).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })` gives `Monday 14:00`. The zone is that of the machine where the plugin runs, as it was at the last load.
 - **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds, and the plugin itself decides when it looks again. After an error that nobody catches, also in a timer, the commands go on: `plugin list` says `faulty`, with the last error, until the next load.
 - **`start` belongs to no project.** So `kea plugin off` in one project does not stop it: it only refuses the commands there. `kea plugin remove` ends it.
+
+## Show something in a pane
+
+```text
+kea plugin new hello --view     as `plugin new`, with a view
+kea split --view hello          a pane that shows it. Also for `kea tab new` and `kea pane start`
+kea pane capture 7              its words, as the pane has them now, or why it cannot be drawn
+kea capture 7 --picture p.png   how it looks, as a PNG
+```
+
+**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
+
+`plugin.json` says `"view": "view.tsx"`, which is always the name of the file:
+
+```tsx
+import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
+
+type Pull = { number: number; title: string; checks: "done" | "failed" };
+
+let onlyFailed = false;
+export const save = () => ({ onlyFailed });
+export const restore = (old: { onlyFailed: boolean }) => {
+	onlyFailed = old.onlyFailed;
+};
+
+export function render(pulls: Pull[] | null) {
+	const shown = (pulls ?? []).filter((pull) => !onlyFailed || pull.checks === "failed");
+	return (
+		<>
+			<Row>
+				<Text strong>{shown.length} open</Text>
+				<Space />
+				<Button onPress={() => { onlyFailed = !onlyFailed; }}>{onlyFailed ? "All" : "Only failed"}</Button>
+				<Button main onPress={() => call("refresh")}>Refresh</Button>
+			</Row>
+			<Section title="Pull requests">
+				<List>
+					{shown.map((pull) => (
+						<Item key={pull.number} onPress={() => call("open", { number: pull.number })}>
+							<Text color="quiet">#{pull.number}</Text>
+							<Text>{pull.title}</Text>
+							<Space />
+							<Text color={pull.checks}>{pull.checks}</Text>
+						</Item>
+					))}
+				</List>
+			</Section>
+		</>
+	);
+}
+```
+
+- **`render` gets the state of the plugin,** the value of `state.get()`, and `null` before the first change. It runs again after each change of the state and after each press. So `background.ts` reads and works, and the view shows.
+- **`call("open", { number })`** runs a command of this plugin, and of no other: the server checks that. It works only in an `onPress`, so that nothing happens without the person. It gives nothing back. The command changes the state, or it fails, and then the pane says why.
+- **A variable in the file** is for what only the view needs, such as what is open. `save` gives it to `restore` of the next version, and both can be missing. It stays while you look at another tab, and goes with the window.
+- **You choose who decides about the look.** Names with a capital are Kea's parts, from `@kea/view`: they look like the rest of Kea with no work. Names in lower case are drawn as you say, in any design. Both can be in one view, and a function of yours can be an element. There is no HTML, no CSS, no hook, and no import but `@kea/view`.
+- **The keys and the scrolling work by themselves,** for both: the keys of a card and of a list in `keys.toml`, and Enter. They go to each thing that one can press. The leader needs no Ctrl there.
+
+Kea's parts:
+
+| Element | Takes | Can have in it |
+| --- | --- | --- |
+| `<Text>` | `color`: `quiet`, `active`, `done`, `warning`, or `failed`. `strong` | words. By itself it has as many lines as it needs |
+| `<Row>` | | words, `<Text>`, `<Space>`, `<Button>`. It goes on below when there is too little room |
+| `<Space>` | | nothing. What comes after it is at the right end |
+| `<Section>` | `title` | all but another `<Section>` |
+| `<List>` | | `<Item>` |
+| `<Item>` | `onPress`, which Enter does too | words, `<Text>`, `<Space>` |
+| `<Button>` | `onPress`, `main` for the one that one mostly wants | words |
+| `<Field>` | `name`, `placeholder`, `onEnter`, `plain` for one without a frame | nothing |
+
+A design of your own:
+
+| Element | Is |
+| --- | --- |
+| `<row>`, `<col>`, `<box>`, `<spacer>` | a place for others: side by side, from top to bottom, and a plain one, and the room that is left. A child with `pin` lies over the others |
+| `<text>`, `<rich items>` | words with one look, and with more than one |
+| `<shape d viewBox>` | the path of an SVG, with `fill`, `stroke`, and `strokeWidth`: a chart or an icon |
+| `<picture src>` | a PNG or JPEG in the folder of the plugin, at most 2 MB |
+
+```tsx
+<col gap={4} pad={16} fill="floats" border="line" hover="selected" onPress={() => call("refresh")}>
+	<text color="quiet">Sold today</text>
+	<text size={40} weight="bold">{sold}</text>
+</col>
+```
+
+- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are square, as everywhere in Kea. One that does not exist is an error with its line.
+- **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `#rrggbb` is the same in both.
+- **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
+- **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
+- **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
+- **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
+- **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
 
 ## A new version
 

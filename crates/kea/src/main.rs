@@ -6,6 +6,7 @@ mod connect;
 mod events;
 mod guide;
 mod machines;
+mod picture;
 mod settings;
 mod tasks;
 mod theme;
@@ -252,6 +253,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         }
         Some("guide") if matches!(&words[1..], [plugin] if plugin == "plugin") => {
             Ok(Invocation::Say(guide::FOR_PLUGINS.to_owned()))
+        }
+        Some("guide") if matches!(&words[1..], [view] if view == "view") => {
+            Ok(Invocation::Say(guide::FOR_VIEWS.to_owned()))
         }
         Some("guide") => {
             let agent = match &words[1..] {

@@ -632,6 +632,8 @@ async fn once(
             return Ok(Done::said(format!("{own}{text}")));
         }
     };
+    // Before the work: a file that must stay costs no picture.
+    let picture = crate::picture::file(command, &args).map_err(Failure::Other)?;
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
         None => patiently(line.connection(), command, args, json).await,
@@ -659,9 +661,16 @@ async fn once(
         // One that this program does not know is as good as unknown.
         exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
     });
-    let value = called.result.get("value").and_then(Value::as_str);
+    let mut result = called.result;
+    if let Some(file) = picture {
+        let wrote = crate::picture::write(&file, &mut result).map_err(Failure::Other)?;
+        if !json {
+            return Ok(Done::said(wrote));
+        }
+    }
+    let value = result.get("value").and_then(Value::as_str);
     let (code, value) = match gives_answer(command) {
-        true if called.result.get("answer") == Some(&json!("no")) => (SAID_NO, Some(String::new())),
+        true if result.get("answer") == Some(&json!("no")) => (SAID_NO, Some(String::new())),
         // A script goes on with it as it was given. A terminal would obey what is hidden in it.
         true if io::stdout().is_terminal() => {
             (0, value.map(|value| format!("{}\n", clean_lines(value))))
@@ -671,9 +680,9 @@ async fn once(
     };
     let mut text = String::new();
     match json {
-        true => text = format!("{}\n", Value::Object(called.result)),
+        true => text = format!("{}\n", Value::Object(result)),
         false if let Some(value) = value => text = value,
-        false => show_result(&mut text, command, called.result, place.is_far()),
+        false => show_result(&mut text, command, result, place.is_far()),
     }
     Ok(Done { text, code })
 }
@@ -1580,6 +1589,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
                 Content::Empty => "  empty".to_owned(),
                 Content::Terminal(terminal) => format!("  {}", program(&terminal)),
                 Content::Editor(shown) => format!("  {}", editor(&shown)),
+                Content::View(view) => format!("  the view of {}", clean(&view.plugin)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
             let name = name.map_or(String::new(), |name| format!(": {}", clean(name.as_str())));

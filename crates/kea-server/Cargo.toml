@@ -19,6 +19,7 @@ grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
 libc.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

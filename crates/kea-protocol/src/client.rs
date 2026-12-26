@@ -15,8 +15,8 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
-    FooterWord, Notification, PaneId, PaneStatus, Position, Project, ProjectId, Question,
-    QuestionId, Seen, TabId, Task, Worker,
+    FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
+    Question, QuestionId, Seen, TabId, Task, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -662,6 +662,9 @@ pub struct Changed {
     /// What plugins say in the footer, always all of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub footer: Vec<FooterWord>,
+    /// The views of plugins, always all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PluginView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

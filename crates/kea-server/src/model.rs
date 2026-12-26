@@ -13,8 +13,8 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Axis, Content, Direction, Editor, FooterWord, HiddenPane, Label, Layout, Life, Pane,
-    PaneId, PaneStatus, Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Task,
-    Terminal, Was, Window, Worker, WorkerId, WorkerState,
+    PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState, Seen, Tab,
+    TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -76,11 +76,15 @@ pub fn refuse<T>(reason: Reason, why: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::new(reason, why))
 }
 
-/// What a new pane will run.
+/// What a new pane will have.
 #[derive(Clone)]
-pub struct Runs {
-    pub command: Text,
-    pub interactive: bool,
+pub enum Runs {
+    Program {
+        command: Text,
+        interactive: bool,
+    },
+    /// The view of this plugin.
+    View(String),
 }
 
 /// Which project a command means.
@@ -191,6 +195,8 @@ pub struct Model {
     pub tasks: Arc<Vec<Task>>,
     /// What plugins say in the footer. It is never saved: they say it again.
     pub footer: Vec<FooterWord>,
+    /// What plugins can show in a pane. It is never saved.
+    pub views: Vec<PluginView>,
 }
 
 impl Model {
@@ -266,7 +272,8 @@ impl Model {
     fn content(&mut self, runs: Option<Runs>) -> Content {
         match runs {
             None => Content::Empty,
-            Some(Runs {
+            Some(Runs::View(plugin)) => Content::View(View { plugin }),
+            Some(Runs::Program {
                 command,
                 interactive,
             }) => Content::Terminal(Terminal {
@@ -513,7 +520,7 @@ impl Model {
         let (place, pane) = self.find(id)?;
         let at = place.project();
         let state = match &pane.content {
-            Content::Empty => None,
+            Content::Empty | Content::View(_) => None,
             Content::Terminal(terminal) => Some(terminal.state),
             // Neovim closed the window before, or the worker forgot the program already.
             Content::Editor(editor) => match editor.state {
@@ -556,7 +563,7 @@ impl Model {
         let at = self.find(pane)?.0.project();
         let mut editors = (self.panes_in(at)).filter_map(|pane| match &pane.content {
             Content::Editor(editor) => Some(editor),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => None,
         });
         let lives = |editor: &&Editor| match editor.state {
             Life::Starting | Life::Running { .. } => true,
@@ -616,7 +623,7 @@ impl Model {
         let panes = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
         let shown = panes.filter_map(|pane| match &pane.content {
             Content::Editor(editor) => Some(&editor.file),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => None,
         });
         self.person.files().chain(shown).cloned().collect()
     }
@@ -668,7 +675,7 @@ impl Model {
         let (place, pane) = self.find(id)?;
         let is_last = match &pane.content {
             Content::Editor(editor) => self.sharing(place.project(), editor.program) == 1,
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => false,
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => false,
         };
         match is_last && self.runs_editor(id) {
             true => self.hide(id).map(|()| Closed::Hidden),
@@ -940,7 +947,9 @@ impl Model {
                     .map(|pane| pane.id)
                     .collect()
             }
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => vec![id],
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => {
+                vec![id]
+            }
         };
         for id in all {
             // It was just found.
@@ -1305,7 +1314,7 @@ impl Model {
         self.find(pane).is_ok_and(|(_, pane)| match &pane.content {
             Content::Terminal(terminal) => has_status(terminal.state),
             Content::Editor(editor) => !matches!(editor.state, Life::Ended(_) | Life::Lost),
-            Content::Empty | Content::Unknown(_) => false,
+            Content::Empty | Content::View(_) | Content::Unknown(_) => false,
         })
     }
 
@@ -1351,6 +1360,15 @@ impl Model {
     pub fn can_say(&self, word: &FooterWord) -> bool {
         let is_there = |id| self.position(&ProjectRef::Id(id)).is_ok();
         word.project.is_none_or(is_there)
+    }
+
+    /// The view that a pane has, and its project. An error for each other pane.
+    pub fn view_in(&self, pane: PaneId) -> Result<(&View, &Project), Refusal> {
+        let (place, pane) = self.find(pane)?;
+        match &pane.content {
+            Content::View(view) => Ok((view, &self.projects[place.project()])),
+            _ => refuse(Reason::InvalidParams, "this pane has no view of a plugin"),
+        }
     }
 
     /// The editor that agents see.
@@ -1519,7 +1537,7 @@ impl Model {
                     editor.program,
                     editor.state,
                 )),
-                Content::Empty | Content::Unknown(_) => None,
+                Content::Empty | Content::View(_) | Content::Unknown(_) => None,
             })
             .collect()
     }
@@ -1548,7 +1566,7 @@ impl Model {
         let (pane, _) = self.terminal(worker, program)?;
         match &self.find(pane).ok()?.1.content {
             Content::Terminal(terminal) => deaths::takes(terminal.screen),
-            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::View(_) | Content::Unknown(_) => None,
         }
     }
 
@@ -1581,7 +1599,7 @@ impl Model {
                     }
                 }
             }
-            Content::Empty | Content::Unknown(_) => {}
+            Content::Empty | Content::View(_) | Content::Unknown(_) => {}
         }
     }
 
@@ -1596,7 +1614,7 @@ impl Model {
         };
         match &mut pane?.content {
             Content::Terminal(terminal) => Some(terminal),
-            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::View(_) | Content::Unknown(_) => None,
         }
     }
 
@@ -1823,7 +1841,10 @@ impl Model {
                     Content::Editor(editor) if neovims.insert(editor.program) => {
                         fine &= is_new(editor.program.0);
                     }
-                    Content::Empty | Content::Editor(_) | Content::Unknown(_) => {}
+                    Content::Empty
+                    | Content::Editor(_)
+                    | Content::View(_)
+                    | Content::Unknown(_) => {}
                 }
             }
             fine &= (project.worker.as_ref()).is_none_or(|worker| workers.insert(worker));
@@ -2406,6 +2427,7 @@ mod tests {
             notifications: Arc::default(),
             tasks: Arc::default(),
             footer: Vec::new(),
+            views: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2442,9 +2464,10 @@ mod tests {
                 notifications: Arc::default(),
                 tasks: Arc::default(),
                 footer: Vec::new(),
+                views: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
-            let runs = Runs {
+            let runs = Runs::Program {
                 command: Text::Utf8("sh".to_owned()),
                 interactive: true,
             };

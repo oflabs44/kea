@@ -1,0 +1,825 @@
+//! A pane with the view of a plugin. The server has the code and what the plugin keeps, and says when there is
+//! something new. The window draws it, and tells the server which words are there, for `kea pane capture`.
+
+mod draw;
+mod engine;
+mod hover;
+mod look;
+mod parts;
+mod picture;
+mod still;
+
+use std::cell::Cell;
+
+use kea_client::{Content, Layout, PaneId, PluginView};
+use kea_term::harmless;
+use rune::{El, ScrollSpec, TextEdit, Tx, col, memo, text};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+use draw::{Drawing, key_of};
+pub use engine::check;
+use engine::{Call, Engine};
+use hover::{Hovers, Over};
+use parts::{Does, Event, Part, Texts, any, spots, words};
+use picture::{Picture, Pictures};
+pub use still::still;
+
+use crate::draw::rgb;
+use crate::layout::{self, EDGE, place};
+use crate::leader::Leader;
+use crate::link::{Answer, Ended, Wake, about, clean};
+use crate::machine::On;
+use crate::order::Did;
+use crate::panel::step;
+use crate::shortcuts::InList;
+use crate::theme::Theme;
+use crate::window::{Hears, Window};
+
+/// The server keeps no more words of a view, in bytes.
+const MOST_WORDS: usize = 256 << 10;
+/// In one field, in characters.
+const MOST_TYPED: usize = 10_000;
+/// A view that gives new names to its fields again and again keeps only those that show.
+const MOST_FIELDS: usize = 200;
+
+pub struct View {
+    pub id: On<PaneId>,
+    plugin: String,
+    asks: Asks,
+    /// The newest code, and the load that it is from.
+    code: Option<(u64, String)>,
+    /// What the plugin keeps, and how many times it did.
+    state: (u64, String),
+    shows: Shows,
+    /// The spot that the keys are on, and its own key.
+    at: (usize, Option<String>),
+    mark: Mark,
+    /// Goes up with each draw while somebody writes.
+    writes: Cell<u64>,
+    /// What presses called.
+    calls: Vec<Answer>,
+    failed: Option<Failed>,
+    hovers: Hovers,
+    /// By their names. They stay over a load.
+    fields: BTreeMap<String, TextEdit>,
+    /// The texts that the view drew with.
+    texts: Texts,
+    pictures: Pictures,
+    /// What the server knows of it.
+    told: Map<String, Value>,
+}
+
+/// Whether one sees the spot that the keys are on. The first key only shows it, so that Enter does nothing unseen, and
+/// a click hides it, so that it is no part of a free design.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Hidden,
+    Shown,
+    /// The field that somebody wrote in went away. What they still type is for nobody, until a key moves the mark, or
+    /// the mouse or another pane is used. Then it is `Hidden` or `Shown` again.
+    Lost,
+}
+
+/// What went wrong, while the pane shows the newest view.
+enum Failed {
+    /// What a press did not do, and why.
+    Press(String),
+    /// It could not take what the version before remembered.
+    Memory(String),
+}
+
+impl Failed {
+    /// For the person who looks at the pane.
+    fn says(&self) -> String {
+        match self {
+            Failed::Press(why) => why.clone(),
+            Failed::Memory(why) => format!(
+                "The new version of the view cannot take what the old one remembered, so it began again without that: {why}"
+            ),
+        }
+    }
+}
+
+/// What the window asks the server about a view. `Never` and `Knows` become `Waits`, and that becomes `Knows`, or
+/// `Never` when the connection ends.
+enum Asks {
+    Never,
+    /// `of`: what the server had then. When that is another one, the window asks again.
+    Waits {
+        of: Option<PluginView>,
+        answer: Answer,
+    },
+    Knows {
+        of: Option<PluginView>,
+    },
+}
+
+/// Each can become each other one, with what the server answers or with a press.
+enum Shows {
+    Nothing,
+    /// There is no view, and the server says why.
+    Gone(String),
+    Drawn(Drawn),
+    /// The newest does not work. `before`: what the pane showed until then goes on.
+    Wrong {
+        why: String,
+        before: Option<Drawn>,
+    },
+}
+
+struct Drawn {
+    engine: Engine,
+    /// That of its code.
+    load: u64,
+    parts: Vec<Part>,
+    /// No other one has it, so Rune knows when to draw again.
+    number: u64,
+}
+
+impl View {
+    pub fn new(id: On<PaneId>, plugin: String) -> View {
+        View {
+            id,
+            plugin,
+            asks: Asks::Never,
+            code: None,
+            state: (0, "null".to_owned()),
+            shows: Shows::Nothing,
+            at: (0, None),
+            mark: Mark::Hidden,
+            writes: Cell::new(0),
+            calls: Vec::new(),
+            failed: None,
+            hovers: Hovers::default(),
+            fields: BTreeMap::new(),
+            texts: Texts::new(),
+            pictures: Pictures::new(),
+            told: Map::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn spot(&self) -> usize {
+        self.at.0
+    }
+
+    fn parts(&self) -> &[Part] {
+        match &self.shows {
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } => &drawn.parts,
+            _ => &[],
+        }
+    }
+
+    /// `known`: what the server has now. What to ask it, if anything.
+    fn wants(&self, known: Option<&PluginView>) -> Option<Map<String, Value>> {
+        let is_known = match &self.asks {
+            Asks::Never => false,
+            Asks::Waits { .. } => true,
+            Asks::Knows { of } => of.as_ref() == known,
+        };
+        if is_known {
+            return None;
+        }
+        let mut args = about(self.id.id);
+        if let Some((load, _)) = &self.code {
+            args.insert("has".to_owned(), json!(load));
+        }
+        Some(args)
+    }
+
+    /// Takes what came. Whether there is something to draw, and what to tell the server.
+    /// `has`: what the pictures of all views need.
+    fn take(
+        &mut self,
+        numbers: &mut u64,
+        has: usize,
+        wake: &Wake,
+    ) -> (bool, Option<Map<String, Value>>) {
+        let mut is_new = false;
+        // Each letter draws the view again.
+        if self
+            .fields
+            .iter()
+            .any(|(name, typed)| self.texts.get(name) != Some(&typed.text))
+        {
+            self.draw(numbers);
+            is_new = true;
+        }
+        if picture::take(&mut self.pictures, has, wake) {
+            *numbers += 1;
+            if let Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } = &mut self.shows
+            {
+                drawn.number = *numbers;
+            }
+            is_new = true;
+        }
+        let mut failed = None;
+        self.calls.retain_mut(|call| match call.take() {
+            None => true,
+            Some(Ended::Did(_)) => false,
+            Some(Ended::Refused(why)) => {
+                failed = Some(Failed::Press(clean(&why.why)));
+                false
+            }
+            Some(Ended::Lost) => {
+                let why = "The connection ended, so nobody knows if it was done.";
+                failed = Some(Failed::Press(why.to_owned()));
+                false
+            }
+        });
+        if failed.is_some() {
+            (self.failed, is_new) = (failed, true);
+        }
+        let Asks::Waits { of, answer } = &mut self.asks else {
+            return (is_new, None);
+        };
+        let Some(ended) = answer.take() else {
+            return (is_new, None);
+        };
+        let of = of.take();
+        self.asks = match ended {
+            Ended::Lost => Asks::Never,
+            _ => Asks::Knows { of },
+        };
+        match ended {
+            Ended::Lost => (is_new, None),
+            Ended::Refused(why) => {
+                self.shows = Shows::Gone(clean(&why.why));
+                (true, None)
+            }
+            Ended::Did(result) => {
+                let text = |name: &str| Some(result.get(name)?.as_str()?.to_owned());
+                let number = |name: &str| result.get(name).and_then(Value::as_u64);
+                let (Some(load), Some(kept), Some(state)) =
+                    (number("load"), number("kept"), text("state"))
+                else {
+                    self.shows = Shows::Gone("This needs a newer Kea.".to_owned());
+                    return (true, None);
+                };
+                if let Some(code) = text("code") {
+                    self.code = Some((load, code));
+                    self.failed = None;
+                    // The files can be new too.
+                    self.pictures.clear();
+                }
+                self.state = (kept, state);
+                self.draw(numbers);
+                (true, self.says())
+            }
+        }
+    }
+
+    /// Draws the newest state with the newest code. When that code failed before, it gets another try.
+    fn draw(&mut self, numbers: &mut u64) {
+        let Some((load, code)) = &self.code else {
+            return;
+        };
+        let texts = (self.fields.iter()).map(|(name, typed)| (name.clone(), typed.text.clone()));
+        self.texts = texts.collect();
+        let texts = &self.texts;
+        let mut before = match std::mem::replace(&mut self.shows, Shows::Nothing) {
+            Shows::Drawn(drawn) => Some(drawn),
+            Shows::Wrong { before, .. } => before,
+            Shows::Nothing | Shows::Gone(_) => None,
+        };
+        *numbers += 1;
+        let number = *numbers;
+        let is_newest = |old: &Drawn| old.load == *load && !old.engine.is_dead();
+        let goes_on = before.as_ref().is_some_and(is_newest);
+        if goes_on && let Some(mut old) = before.take() {
+            self.shows = match old.engine.draw(&self.state.1, texts) {
+                Ok(parts) => Shows::Drawn(Drawn {
+                    parts,
+                    number,
+                    ..old
+                }),
+                Err(why) => Shows::Wrong {
+                    why,
+                    before: Some(old),
+                },
+            };
+        } else {
+            // One that cannot say what it had gives nothing to the new one.
+            let kept = before.as_mut().and_then(|old| old.engine.save().ok());
+            let begin = |kept: Option<&str>| {
+                let mut engine = Engine::start(code)?;
+                if let Some(kept) = kept {
+                    engine.restore(kept)?;
+                }
+                let parts = engine.draw(&self.state.1, texts)?;
+                Ok::<_, String>(Drawn {
+                    engine,
+                    load: *load,
+                    parts,
+                    number,
+                })
+            };
+            let drawn = begin(kept.as_deref()).or_else(|why| {
+                let drawn = kept.as_ref().map_or(Err(why.clone()), |_| begin(None))?;
+                self.failed = Some(Failed::Memory(why));
+                Ok(drawn)
+            });
+            self.shows = match drawn {
+                Ok(drawn) => Shows::Drawn(drawn),
+                Err(why) => Shows::Wrong { why, before },
+            };
+        }
+        self.keep_spot();
+        self.keep_fields();
+        self.keep_pictures();
+    }
+
+    /// Each field that shows has a text.
+    fn keep_fields(&mut self) {
+        let spots = spots(self.parts());
+        let shown = spots.iter().filter_map(|spot| match spot.does {
+            Does::Types(name) => Some(name.to_owned()),
+            Does::Nothing | Does::Press(_) => None,
+        });
+        let shown: Vec<_> = shown.collect();
+        if self.fields.len() > MOST_FIELDS {
+            self.fields.retain(|name, _| shown.contains(name));
+        }
+        for name in shown {
+            self.texts.entry(name.clone()).or_default();
+            self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+        }
+    }
+
+    /// Only those that show need memory.
+    fn keep_pictures(&mut self) {
+        let shown = parts::pictures(self.parts());
+        let shown: Vec<_> = shown.into_iter().map(str::to_owned).collect();
+        self.pictures.retain(|name, _| shown.contains(name));
+    }
+
+    /// Whether something in it moves when it comes or goes.
+    fn moves(&self) -> bool {
+        any(self.parts(), &|own| own.moves())
+    }
+
+    /// The keys do nothing here, also no leader.
+    pub fn is_lost(&self) -> bool {
+        self.mark == Mark::Lost
+    }
+
+    /// The keys stay on the same item, also when others came before it.
+    fn keep_spot(&mut self) {
+        let (nth, key) = &self.at;
+        let spots = spots(self.parts());
+        let same = (key.as_deref()).and_then(|key| spots.iter().position(|s| s.id == Some(key)));
+        let nth = same.unwrap_or_else(|| (*nth).min(spots.len().saturating_sub(1)));
+        let key = spots.get(nth).and_then(|spot| spot.id).map(str::to_owned);
+        self.at = (nth, key);
+    }
+
+    fn choose(&mut self, nth: usize) {
+        self.at = (nth, None);
+        self.keep_spot();
+    }
+
+    /// Runs a function of the view. `may`: a person pressed something, so it can run commands.
+    fn event(&mut self, at: u64, arg: Value, may: bool, numbers: &mut u64) -> Vec<Call> {
+        self.failed = None;
+        let (Shows::Drawn(drawn)
+        | Shows::Wrong {
+            before: Some(drawn),
+            ..
+        }) = &mut self.shows
+        else {
+            return Vec::new();
+        };
+        match drawn.engine.event(at, arg, may, &self.texts) {
+            Ok(engine::Did { calls, set }) => {
+                for (name, text) in set {
+                    let text: String = safe(&text).chars().take(MOST_TYPED).collect();
+                    let end = text.len();
+                    let typed = self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+                    let focused = typed.focused;
+                    *typed = TextEdit::new(&text);
+                    typed.set_selection(end, end);
+                    typed.focused = focused;
+                }
+                // It can have changed what the view remembers.
+                self.draw(numbers);
+                calls
+            }
+            Err(why) => {
+                let is_dead = drawn.engine.is_dead();
+                self.failed = Some(Failed::Press(why));
+                // Else no press would work until something changes.
+                if is_dead {
+                    self.draw(numbers);
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// For `plugin.shows`, when it is something new.
+    fn says(&mut self) -> Option<Map<String, Value>> {
+        let (load, _) = self.code.as_ref()?;
+        let mut args = about(self.id.id);
+        args.insert("load".to_owned(), json!(load));
+        args.insert("kept".to_owned(), json!(self.state.0));
+        let (name, mut says) = match &self.shows {
+            Shows::Wrong { why, .. } => ("wrong", why.clone()),
+            _ => ("words", words(self.parts())),
+        };
+        // Else the agent that wrote it hears nothing of it.
+        if let Some(why) = self.failed.as_ref().filter(|_| name == "words") {
+            says.truncate(says.floor_char_boundary(MOST_WORDS / 2));
+            let why = match why {
+                Failed::Press(why) => format!("The last press did not work: {why}"),
+                Failed::Memory(_) => why.says(),
+            };
+            says = format!("{says}\n{}", safe(&why));
+        }
+        says.truncate(says.floor_char_boundary(MOST_WORDS));
+        args.insert(name.to_owned(), json!(says));
+        if args == self.told {
+            return None;
+        }
+        self.told.clone_from(&args);
+        Some(args)
+    }
+
+    /// What stands at the bottom of the pane.
+    pub fn notice(&self) -> Option<String> {
+        match &self.shows {
+            Shows::Wrong { why, before } => {
+                let goes_on = match before {
+                    Some(_) => " This is what it showed before.",
+                    None => "",
+                };
+                let plugin = &self.plugin;
+                Some(safe(&format!(
+                    "The view does not work: {why}.{goes_on} When it is mended: kea plugin load {plugin}"
+                )))
+            }
+            _ => self.failed.as_ref().map(|failed| safe(&failed.says())),
+        }
+    }
+
+    /// `is_active`: the keys go to this pane. `typing`: the field that somebody writes in.
+    pub fn view(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> El {
+        let body = col().key(key(self.id)).w_full().h_full();
+        let drawn = match &self.shows {
+            Shows::Nothing => return body,
+            Shows::Gone(why) => {
+                let says = text(safe(why)).font(theme.font).color(rgb(theme.quiet));
+                return body.px(EDGE).py(EDGE).child(says.wrap().w_full());
+            }
+            Shows::Wrong { before: None, .. } => return body,
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } => drawn,
+        };
+        let at = (is_active && self.mark == Mark::Shown).then_some(self.at.0);
+        let font = (theme.font.size.to_bits(), theme.font.family);
+        let typing = typing.and_then(|name| Some((name, self.fields.get(name)?)));
+        // The caret moves also when no letter changes, so then it is always a new one.
+        let writes = typing.map(|_| {
+            self.writes.set(self.writes.get() + 1);
+            self.writes.get()
+        });
+        let version = (drawn.number, at, font, &theme.colours, writes);
+        let rows = || {
+            let mut drawing = Drawing {
+                pane: self.id,
+                at,
+                theme,
+                pictures: &self.pictures,
+                typing,
+                count: 0,
+            };
+            // What is there when the pane shows does not come: only what changes later moves.
+            let rows = col().w_full().mount_whole();
+            rows.children(drawing.all(&drawn.parts))
+        };
+        // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
+        let rows = memo(format!("{}-rows", key(self.id)), version, rows);
+        let body = body.child(rows).scroll(ScrollSpec::default());
+        let pane = self.id;
+        match any(&drawn.parts, &|own| own.hears(Event::Hover).is_some()) {
+            true => body
+                .on_pointer_move_local(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx))
+                // The mouse can go out of the pane with one move.
+                .on_hover_change(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx)),
+            false => body,
+        }
+    }
+}
+
+/// What scrolls.
+fn key(pane: On<PaneId>) -> String {
+    format!("view-{}-{}", pane.machine.0, pane.id.0)
+}
+
+/// A text of a plugin, on one line, that nothing obeys.
+fn safe(text: &str) -> String {
+    harmless(&text.replace(['\n', '\t'], " "))
+}
+
+impl Window {
+    /// The view in this pane of the shown tab.
+    pub fn view_in(&self, pane: On<PaneId>) -> Option<&View> {
+        self.views.iter().find(|view| view.id == pane)
+    }
+
+    pub fn has_view(&self, pane: On<PaneId>) -> bool {
+        let pane = self.shown_pane(pane);
+        pane.is_some_and(|pane| matches!(pane.content, Content::View(_)))
+    }
+
+    /// Keeps the views of the shown tab up to date. One of another tab stays as it is, and asks when it shows again.
+    pub fn take_views(&mut self, tx: &mut Tx) -> bool {
+        let shown = self.shown_views();
+        let mut views = std::mem::take(&mut self.views);
+        views.retain(|view| self.still_has(view));
+        for (id, plugin) in &shown {
+            if !views.iter().any(|view| view.id == *id) {
+                views.push(View::new(*id, plugin.clone()));
+            }
+        }
+        let mut is_new = false;
+        let focus = self.focus();
+        for nth in 0..views.len() {
+            let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
+            let view = &mut views[nth];
+            let moved = view.moves();
+            let (changed, mut says) =
+                view.take(&mut self.view_numbers, pictures, &self.changes.wake);
+            is_new |= changed;
+            // Rune moves only what an input changed, and this came from the server.
+            if changed && (moved || view.moves()) {
+                tx.animated();
+            }
+            if view.mark == Mark::Lost && focus != Some(view.id) {
+                view.mark = Mark::Hidden;
+            }
+            if changed && says.is_none() {
+                says = view.says();
+            }
+            if let Some(says) = says {
+                self.call("plugin.shows", view.id.machine, None, says);
+            }
+            if !shown.iter().any(|(id, _)| *id == view.id) {
+                continue;
+            }
+            // One that is away gives no answer. Its state comes again with the connection.
+            let Some(work) = self.machines[view.id.machine.0].server.now() else {
+                continue;
+            };
+            let known = work.views.iter().find(|known| known.plugin == view.plugin);
+            if let Some(args) = view.wants(known)
+                && let Some(answer) = self.call("plugin.view", view.id.machine, None, args)
+            {
+                let of = known.cloned();
+                view.asks = Asks::Waits { of, answer };
+            }
+            let (machine, pane) = (view.id.machine, view.id.id);
+            if let Some(name) = picture::next(&view.pictures, &parts::pictures(view.parts())) {
+                let name = name.to_owned();
+                let mut args = about(pane);
+                args.insert("name".to_owned(), json!(name));
+                if let Some(answer) = self.call("plugin.picture", machine, None, args) {
+                    view.pictures.insert(name, Picture::Waits(answer));
+                }
+            }
+        }
+        self.views = views;
+        self.keep_typing();
+        is_new
+    }
+
+    fn shown_views(&self) -> Vec<(On<PaneId>, String)> {
+        let places = self
+            .tab()
+            .map(|tab| place(&tab.layout, layout::Rect::default()));
+        let panes = places.into_iter().flat_map(|places| places.panes);
+        let views = panes.filter_map(|(pane, _)| match &pane.content {
+            Content::View(view) => Some((self.on(pane), view.plugin.clone())),
+            _ => None,
+        });
+        views.collect()
+    }
+
+    /// What it remembers stays while a person looks at another tab.
+    fn still_has(&self, view: &View) -> bool {
+        fn has(layout: &Layout, view: &View) -> bool {
+            match layout {
+                Layout::Pane(pane) => {
+                    let is_it = |of: &kea_client::View| of.plugin == view.plugin;
+                    pane.id == view.id.id && matches!(&pane.content, Content::View(of) if is_it(of))
+                }
+                Layout::Split { parts, .. } => parts.iter().any(|part| has(&part.layout, view)),
+            }
+        }
+        let Some(work) = self.machines[view.id.machine.0].server.last() else {
+            return true;
+        };
+        let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
+        tabs.any(|tab| has(&tab.layout, view))
+    }
+
+    /// A key while such a pane has the keys.
+    pub fn view_hears(&mut self, pane: On<PaneId>, did: &Did, tx: &mut Tx) {
+        let does = match did {
+            Did::Key(key) => self.shortcuts.now.in_card(key),
+            Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+        };
+        let line = f64::from(self.theme.font.line_height);
+        let is_held = tx.key_repeat();
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        let last = spots(view.parts()).len().checked_sub(1);
+        if view.mark == Mark::Lost {
+            // Somebody can still be writing. Of the letters, only those that go one further, such as j, end this.
+            let types = matches!(did, Did::Key(key) if key.types().is_some());
+            match does {
+                Some(InList::Next | InList::Previous) => view.mark = Mark::Hidden,
+                Some(does)
+                    if !types
+                        && !matches!(does, InList::Take | InList::TakeBeside | InList::Close) =>
+                {
+                    view.mark = Mark::Hidden;
+                }
+                _ => return,
+            }
+        }
+        let shows = matches!(
+            does,
+            Some(InList::Take | InList::TakeBeside | InList::Next | InList::Previous)
+        );
+        if shows && last.is_some() && view.mark == Mark::Hidden {
+            view.mark = Mark::Shown;
+            return tx.scroll_into_view(key_of(pane, view.at.0, view.at.1.as_deref()));
+        }
+        let lines = match (does, last) {
+            (None | Some(InList::Close), _) => return,
+            (Some(InList::Take | InList::TakeBeside), _) => {
+                if !is_held {
+                    let nth = view.at.0;
+                    self.press_view(pane, nth, tx);
+                }
+                return;
+            }
+            (Some(InList::HalfDown), _) => 10.0,
+            (Some(InList::HalfUp), _) => -10.0,
+            (Some(InList::PageDown), _) => 20.0,
+            (Some(InList::PageUp), _) => -20.0,
+            (Some(does), Some(last)) => {
+                let Some(by) = does.steps() else { return };
+                let nth = step(view.at.0, by, last);
+                view.choose(nth);
+                view.mark = Mark::Shown;
+                // What is above the first one has no other way to come back.
+                let to = key_of(pane, nth, view.at.1.as_deref());
+                return match nth {
+                    0 => tx.scroll_to_y(key(pane), 0.0),
+                    _ => tx.scroll_into_view(to),
+                };
+            }
+            (Some(InList::First), None) => -1e6,
+            (Some(InList::Last), None) => 1e6,
+            (Some(InList::Previous), None) => -3.0,
+            (Some(InList::Next | InList::Into), None) => 3.0,
+        };
+        tx.scroll_by_f64(key(pane), None, Some(lines * line));
+    }
+
+    /// The mouse did it.
+    pub fn click_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+        if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
+            view.mark = Mark::Hidden;
+        }
+        self.press_view(pane, nth, tx);
+    }
+
+    /// `nth`: the spot.
+    fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        view.choose(nth);
+        let (press, field) = match spots(view.parts()).get(view.at.0).map(|spot| spot.does) {
+            Some(Does::Press(at)) => (Some(at), None),
+            Some(Does::Types(name)) => (None, Some(name.to_owned())),
+            Some(Does::Nothing) | None => (None, None),
+        };
+        self.click_pane(pane, tx);
+        if let Some(at) = press {
+            self.view_event(pane, at, Value::Null, true, tx);
+        }
+        if let Some(name) = field {
+            self.hear(Hears::Field(pane, name.clone()));
+            if let Some(typed) = self.field_of_view(pane, &name) {
+                typed.set_selection(typed.text.len(), typed.text.len());
+                typed.focused = true;
+            }
+        }
+    }
+
+    pub fn field_of_view(&mut self, pane: On<PaneId>, name: &str) -> Option<&mut TextEdit> {
+        let view = self.views.iter_mut().find(|view| view.id == pane)?;
+        view.fields.get_mut(name)
+    }
+
+    /// The field that somebody writes in can go, with its pane or with the next state of the view.
+    fn keep_typing(&mut self) {
+        let Hears::Field(pane, name) = &self.hears else {
+            return;
+        };
+        let is_active = self.focus() == Some(*pane);
+        let view = self.views.iter_mut().find(|view| view.id == *pane);
+        let has_field = |view: &View| {
+            let spots = spots(view.parts());
+            spots.iter().any(|spot| spot.does == Does::Types(name))
+        };
+        match view {
+            Some(view) if has_field(view) => {
+                if is_active {
+                    return;
+                }
+            }
+            Some(view) => view.mark = Mark::Lost,
+            None => {}
+        }
+        self.hear(Hears::Leader(Leader::Ended));
+    }
+
+    pub fn hover_view(&mut self, pane: On<PaneId>, over: Over, tx: &mut Tx) {
+        let view = self.views.iter_mut().find(|view| view.id == pane);
+        match view.and_then(|view| view.hovers.hear(over)) {
+            Some(over) => self.view_event(pane, over.at, json!(over.is_on), false, tx),
+            None => tx.live_only(),
+        }
+    }
+
+    /// The mouse moved in the pane, or out of it.
+    fn moved_over_view(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        let view = self.views.iter_mut().find(|view| view.id == pane);
+        let waits = view.map(|view| view.hovers.moved()).unwrap_or_default();
+        if waits.is_empty() {
+            return tx.live_only();
+        }
+        for over in waits {
+            let mut views = self.views.iter();
+            let view = views.find(|view| view.id == pane);
+            if view.is_some_and(|view| hover::is_there(view.parts(), &over)) {
+                self.view_event(pane, over.at, json!(over.is_on), false, tx);
+            }
+        }
+    }
+
+    /// `at`: the number of the function in the view. `may`: a person pressed something, so it can run commands.
+    pub fn view_event(&mut self, pane: On<PaneId>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
+        let mut numbers = self.view_numbers;
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
+        let moved = view.moves();
+        let calls = view.event(at, arg, may, &mut numbers);
+        // Rune does not move what a drag changed.
+        if moved || view.moves() {
+            tx.animated();
+        }
+        let says = view.says();
+        self.view_numbers = numbers;
+        if let Some(says) = says {
+            self.call("plugin.shows", pane.machine, None, says);
+        }
+        let answers: Vec<_> = calls
+            .into_iter()
+            .map(|Call { command, args }| {
+                let mut asks = about(pane.id);
+                asks.insert("command".to_owned(), json!(command));
+                asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
+                self.call("plugin.press", pane.machine, None, asks)
+            })
+            .collect();
+        if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
+            for answer in answers {
+                match answer {
+                    Some(answer) => view.calls.push(answer),
+                    None => view.failed = Some(Failed::Press("Not connected.".to_owned())),
+                }
+            }
+        }
+        // The next key can come before the next frame.
+        self.keep_typing();
+    }
+}

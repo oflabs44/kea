@@ -6,6 +6,7 @@ mod manifest;
 mod needs;
 mod node;
 mod process;
+pub mod view;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{FooterWord, Level, PaneId, ProjectId};
+use kea_protocol::state::{FooterWord, Level, PaneId, Project, ProjectId};
 use kea_protocol::text::{Environment, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,6 +79,8 @@ pub struct Plugins {
     programs: std::sync::Mutex<BTreeMap<u32, (u64, String)>>,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
+    /// What the windows show of the views, by the pane.
+    shown: std::sync::Mutex<BTreeMap<PaneId, view::Shown>>,
 }
 
 struct Plugin {
@@ -91,6 +94,8 @@ struct Plugin {
     commands: Vec<Command>,
     /// Which load this is. What an older one still says does not count.
     turn: u64,
+    /// It kept something so many times.
+    kept: u64,
     state: State,
     /// All that run, also an old one that ends its last calls. They end when this is dropped.
     versions: JoinSet<()>,
@@ -123,6 +128,8 @@ struct Version {
     by_itself: ByItself,
     /// What it says in the footer: for the machine, and for projects. The next version goes on with it.
     words: BTreeMap<Option<ProjectId>, FooterWord>,
+    /// The code of its view.
+    view: Option<Arc<str>>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -191,6 +198,12 @@ fields! {
     struct Named {
         /// The name of the plugin
         name: String,
+    }
+    struct New {
+        /// The name of the plugin
+        name: String,
+        /// Also with a view, which a pane shows with 'kea split --view'
+        view: Option<bool>,
     }
     struct Add {
         /// The folder of the plugin, with its plugin.json. It stays where it is
@@ -280,11 +293,12 @@ pub fn add_to(all: &mut Registry) {
         "Show the plugins, what each may do, and what is wrong with a broken one",
         list,
     );
+    view::add_to(all);
 }
 
 // ---- Commands ----
 
-async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Refusal> {
+async fn new(core: Arc<Core>, New { name, view }: New) -> Result<Answer<Runs>, Refusal> {
     can_be_called(&name).or_else(|why| refuse(Reason::InvalidParams, why))?;
     let around = core.settings.with_file_name("plugins");
     let folder = around.join(&name);
@@ -292,9 +306,19 @@ async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Ref
     let write = move || {
         (DirBuilder::new().recursive(true).mode(0o700)).create(&around)?;
         fs::create_dir(&own)?;
-        let manifest = include_str!("plugin/new/plugin.json").replace("NAME", &name);
+        let mut manifest = include_str!("plugin/new/plugin.json").replace("NAME", &name);
+        let mut code = include_str!("plugin/new/background.ts");
+        if view == Some(true) {
+            manifest = manifest.replacen(
+                "  \"commands\"",
+                "  \"view\": \"view.tsx\",\n  \"commands\"",
+                1,
+            );
+            code = include_str!("plugin/new/background-with-view.ts");
+            let view = include_str!("plugin/new/view.tsx").replace("NAME", &name);
+            fs::write(own.join("view.tsx"), view)?;
+        }
         fs::write(own.join("plugin.json"), manifest)?;
-        let code = include_str!("plugin/new/background.ts");
         fs::write(own.join("background.ts"), code)
     };
     let failed = |e: io::Error| format!("cannot make {}: {e}", folder.display());
@@ -520,7 +544,7 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
     if core.plugins.is_old(name, turn) {
         return Err(IS_OLD.to_owned());
     }
-    let (around, name) = (core.starter.folder.clone(), name.to_owned());
+    let (own, around, name) = (name, core.starter.folder.clone(), name.to_owned());
     let write = move || {
         let _alone = alone;
         if !read_list(&around)?.contains_key(&name) {
@@ -530,7 +554,14 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
         (DirBuilder::new().recursive(true).mode(0o700)).create(&folder)?;
         file::swap(&folder, &format!("{name}.json"), value.as_bytes())
     };
-    (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
+    (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))?;
+    // Its view draws it now.
+    (core.plugins.all).send_modify(|all| {
+        if let Some(plugin) = all.get_mut(own) {
+            plugin.kept += 1;
+        }
+    });
+    Ok(())
 }
 
 /// Changes what a plugin says in the footer, for the machine or for one project. No word takes away the one of the
@@ -606,6 +637,14 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
 
 /// Runs what was added, when the server starts. Nothing waits for it but [`Plugins::known_commands`].
 pub fn start(core: &Arc<Core>) {
+    // So that no load of this server has the number of one of another server, which a window can know.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |since| since.as_millis() as u64);
+    core.plugins.turns.store(now, Ordering::Relaxed);
+    tokio::spawn(view::tell(
+        Arc::downgrade(core),
+        core.plugins.all.subscribe(),
+    ));
     tokio::spawn(tell_words(
         Arc::downgrade(core),
         core.plugins.all.subscribe(),
@@ -711,7 +750,7 @@ async fn load(
             let why = "its folder is a link now. To run what is there, remove it and add it again";
             return Err(why.to_owned());
         }
-        let needs = manifest.needs();
+        let (needs, view) = (manifest.needs(), manifest.code.clone());
         let (about, help) = (manifest.about.clone(), manifest.help.clone());
         let commands = described(manifest);
         let own = commands.clone();
@@ -739,6 +778,10 @@ async fn load(
             }
         });
         let folder = PathBuf::from(OsString::from(real));
+        let notices = match &view {
+            Some(code) => view::check_new(core, name, code, &folder).await?,
+            None => Vec::new(),
+        };
         let node = node(core).await?;
         let process = Process::start(&node, name, &folder, &commands, needs.clone(), turn);
         let process = in_time(process).await?;
@@ -758,7 +801,7 @@ async fn load(
             shows(plugin);
             plugin.needs = needs;
         };
-        Ok((process, shows, may))
+        Ok((process, shows, may, view, notices))
     };
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
@@ -767,7 +810,7 @@ async fn load(
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
-    let (process, shows, may) = match started {
+    let (process, shows, may, view, notices) = match started {
         Ok(started) => started,
         Err(why) => {
             let mut goes_on = "";
@@ -821,10 +864,12 @@ async fn load(
             calls,
             by_itself,
             words,
+            view,
         });
     });
     let name = name.to_owned();
-    Ok(Runs { name, folder, may }.into())
+    let result = Runs { name, folder, may };
+    Ok(Answer { result, notices })
 }
 
 impl Plugin {
@@ -846,6 +891,7 @@ impl Plugins {
                 help: String::new(),
                 commands: Vec::new(),
                 turn,
+                kept: 0,
                 state: State::Starting,
                 versions: JoinSet::new(),
             };
@@ -987,14 +1033,18 @@ pub fn caller(core: &Core) -> Option<PaneId> {
 }
 
 /// Refuses a command of a plugin that is off in the project of the caller.
-pub fn is_on(core: &Core, own: &Command, from: Option<PaneId>) -> Result<(), Refusal> {
+pub fn can_call(core: &Core, own: &Command, from: Option<PaneId>) -> Result<(), Refusal> {
     let name = own.name.split('.').next().unwrap_or_default();
     let project = from.and_then(|pane| {
         core.look(|model| Some(model.projects[model.project_with(pane).ok()?].clone()))
     });
+    project.map_or(Ok(()), |project| is_on(core, name, &project))
+}
+
+pub fn is_on(core: &Core, name: &str, project: &Project) -> Result<(), Refusal> {
     let all = core.plugins.all.borrow();
-    match (project, all.get(name)) {
-        (Some(project), Some(plugin)) if plugin.off.contains(&project.id) => {
+    match all.get(name) {
+        Some(plugin) if plugin.off.contains(&project.id) => {
             let (own, id) = (&project.name, project.id.0);
             let why = format!(
                 "{name} is off in the project '{own}'. To turn it on: kea plugin on {name} --project {id}"

@@ -285,7 +285,7 @@ impl Core {
                     let own = own.clone();
                     Ok(Box::pin(async move {
                         let from = plugin::caller(&core);
-                        plugin::is_on(&core, &own, from)?;
+                        plugin::can_call(&core, &own, from)?;
                         core.plugins.call(own, args, from).await
                     }))
                 }))
@@ -418,6 +418,7 @@ impl Core {
             && model.questions == current.model.questions
             && model.tasks == current.model.tasks
             && model.footer == current.model.footer
+            && model.views == current.model.views
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -674,6 +675,7 @@ impl Core {
             notifications: current.model.notifications.list.clone(),
             tasks: current.model.shown_tasks(),
             footer: current.model.footer.clone(),
+            views: current.model.views.clone(),
         }
     }
 
@@ -705,6 +707,7 @@ impl Core {
                 .is_none_or(|after| current.tasks_changed > after.revision)
                 .then(|| current.model.shown_tasks()),
             footer: current.model.footer.clone(),
+            views: current.model.views.clone(),
         }
     }
 }
