@@ -803,7 +803,10 @@ fn a_plugin_waits_for_node_and_says_so_and_the_rest_goes_on() {
         assert!(!add.is_finished() && !call.is_finished());
 
         // Its end is the end of the download too.
-        let asked = fs::read_to_string(home.path.join("asked")).unwrap();
+        let asked = || fs::read_to_string(home.path.join("asked")).unwrap_or_default();
+        // A Mac can hold a new program for seconds before its first line runs.
+        eventually("the download begins", || asked().ends_with('\n'));
+        let asked = asked();
         drop(server);
         eventually("the download ends", || {
             let there = Command::new("kill").args(["-0", asked.trim()]).output();
