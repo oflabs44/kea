@@ -17,7 +17,7 @@ kea task list --mine                              # those that my pane gave or d
 
 | State | What | Goes to |
 | --- | --- | --- |
-| `next` | Nobody does it yet | `working`, by `take` or `split --task` |
+| `next` | Nobody does it yet | `working`, by `take`, or by `--task` of `split` and `tab new` |
 | `working` | A pane does it | `waits`, `done` |
 | `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done` |
 | `done` | With its report. The last 200 stay | |
@@ -34,4 +34,21 @@ kea task list --mine                              # those that my pane gave or d
 - **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
 - **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
 - **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
-- **A window gets the tasks with the state,** without their long texts. The view of them comes next.
+- **A window gets the tasks with the state,** without their long texts.
+
+## The page
+
+**The page "Tasks"** (`tasks.show`: the leader and `T`, or the sign beside the bell) has the tasks of all projects and machines: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
+**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
+
+## In the sidebar
+
+A pane that does a task of another pane stands below that one, with a line between them. Nobody sorts by hand.
+
+- **The newest open task counts,** or else the newest one that is done. So an agent stays there after `done`, until its pane is closed. One that was done before Kea kept its pane does not count.
+- **A task from the person** makes no connection, and in a circle the newest task makes none.
+- **When the pane of the orchestrator is closed,** its agents stand by themselves again.
+- **An agent in another project,** or one of a hidden orchestrator, stays where it is and says "for" and the name.
+- **A hidden agent** has its row there too, and a click brings it back. It still counts in "2 hidden".
+- **A task that waits for the person** gives its agent the orange dot, also when its program says that it is done. "Next waiting agent" goes there.
+- **The keys** for the next tab and the next waiting agent follow the order that one sees.

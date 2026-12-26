@@ -43,7 +43,7 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
-use crate::footer::{self, Says};
+use crate::footer::{self, Marks, Says};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
@@ -59,6 +59,8 @@ use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
+use crate::tasks::Tasks;
+use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 
@@ -98,9 +100,9 @@ const SAID: WakeKey = WakeKey::new(5);
 
 pub struct Window {
     /// This one first.
-    machines: Vec<Machine>,
+    pub machines: Vec<Machine>,
     others: Others,
-    theme: Theme,
+    pub theme: Theme,
     shown: Shown,
     pub folded: Folded,
     /// A person can take it away.
@@ -108,7 +110,7 @@ pub struct Window {
     /// Of each tab that has a zoomed pane.
     zooms: HashMap<On<TabId>, Zoom>,
     /// In seconds since 1970, as the footer counts.
-    time: u64,
+    pub time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
@@ -124,6 +126,8 @@ pub struct Window {
     pub paths: Paths,
     /// The tab with the settings, while it is open. It stays when the person goes to another tab.
     pub page: Option<Page>,
+    /// The same for the tab with the tasks.
+    pub tasks: Option<Tasks>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
     /// The same while no pane has the keys, in cards like the notes of a pane.
@@ -184,7 +188,7 @@ pub struct Paths {
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
 /// `With` and `First` become `Tab` when there is such a tab. When it goes, `Tab` becomes the one that takes
-/// its place in the project, or `First`. `Settings` stays until the person goes elsewhere.
+/// its place in the project, or `First`. `Page` stays until the person goes elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shown {
     /// The one that has this pane.
@@ -194,8 +198,15 @@ enum Shown {
     /// The first one of this machine, whose last tab went. Never one of another machine by itself.
     FirstOf(At),
     Tab(On<TabId>),
-    /// The page with the settings, which no server knows.
-    Settings(Before),
+    /// A page of the window, which no server knows.
+    Page(Which, Before),
+}
+
+/// The pages that are a tab of this window alone.
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum Which {
+    Settings,
+    Tasks,
 }
 
 /// Where the person was before the page.
@@ -218,7 +229,7 @@ impl Shown {
             Shown::First => HERE,
             Shown::FirstOf(at) => at,
             Shown::Tab(tab) => tab.machine,
-            Shown::Settings(before) => before.machine,
+            Shown::Page(_, before) => before.machine,
         }
     }
 
@@ -231,7 +242,7 @@ impl Shown {
             Shown::With(pane) => tabs.find(|tab| has(&tab.layout, pane.id)),
             Shown::First => return first(machines).map_or(self, Shown::Tab),
             Shown::FirstOf(_) => tabs.next(),
-            Shown::Settings(_) => return self,
+            Shown::Page(..) => return self,
             Shown::Tab(shown) => {
                 // While its machine is away, the tab stays as it was.
                 let Some(now) = now else { return self };
@@ -545,6 +556,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         }
     }
     is_new |= s.take_notices(tx);
+    is_new |= s.take_tasks();
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -697,8 +709,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
-            page: (s.page.is_some()).then_some(matches!(s.shown, Shown::Settings(_))),
+            sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
+            pages: s.pages(),
             has_top: buttons.height > 0.0,
             height: area.h,
             shimmer,
@@ -788,8 +800,16 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .size(beside_buttons(buttons.leading), TITLE)
             .window_drag()
     });
-    if let (Shown::Settings(_), Some(page)) = (s.shown, &s.page) {
-        let page = s.page_view(page, area, taken(&area), &shows);
+    let page = match (s.shown, &s.page, &s.tasks) {
+        (Shown::Page(Which::Settings, _), Some(page), _) => {
+            Some(s.page_view(page, area, taken(&area), &shows))
+        }
+        (Shown::Page(Which::Tasks, _), _, Some(page)) => {
+            Some(s.tasks_view(page, area, taken(&area)))
+        }
+        _ => None,
+    };
+    if let Some(page) = page {
         return window
             .child(at(area).child(page))
             .children(handle)
@@ -967,6 +987,7 @@ impl Window {
             changes,
             paths,
             page: None,
+            tasks: None,
             failed: mpsc::channel(),
             said: RefCell::default(),
             notices: Notices::default(),
@@ -1037,7 +1058,7 @@ impl Window {
                 Server::Away { since, .. } => Some(since),
                 _ => None,
             });
-        away.collect()
+        away.chain(self.tasks_count_from()).collect()
     }
 
     /// What the program of this pane says that it does.
@@ -1096,7 +1117,11 @@ impl Window {
         };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         let has_missed = self.notices().any(|(at, one)| self.is_missed(at, one));
-        footer::view(other, folder, says, self.trouble(), has_missed, &self.theme)
+        let marks = Marks {
+            has_missed,
+            has_task: self.has_task_for_person(),
+        };
+        footer::view(other, folder, says, self.trouble(), marks, &self.theme)
     }
 
     // ---- The notifications ----
@@ -1195,8 +1220,20 @@ impl Window {
         for (id, asks, mut answer) in asks {
             match (answer.take(), asks) {
                 (None, asks) => self.notices.asks.push((id, asks, answer)),
-                (Some(Ended::Did(_)), For::Does(nth)) => {
+                (Some(Ended::Did(result)), For::Does(nth, focus, since)) => {
                     self.mark(id.machine, &[id.id], Some(nth));
+                    let pane = result.get("pane").and_then(Value::as_u64);
+                    let pane = pane.map(|pane| id.machine.on(PaneId(pane)));
+                    let place = pane.and_then(|pane| sidebar::find(&self.machines, pane));
+                    // The person asked for it, so the keys go there. But a late answer takes them away from nothing
+                    // that the person does meanwhile.
+                    let is_idle =
+                        self.typed_at <= since && self.focus() == focus && !self.order.waits();
+                    if let Some((Waiting::Shown(tab, pane), ..)) = place
+                        && is_idle
+                    {
+                        self.go(tab, Some(pane), tx);
+                    }
                 }
                 (Some(Ended::Did(result)), For::Details) => {
                     let mut placed = self.notices.placed.iter_mut();
@@ -1305,7 +1342,11 @@ impl Window {
         };
         let words: Vec<_> = action.command.iter().map(OsString::from).collect();
         match self.ask_server(&words, id.machine, pane, tx) {
-            Ok(Some(answer)) => self.notices.asks.push((id, For::Does(nth), answer)),
+            Ok(Some(answer)) => {
+                self.notices
+                    .asks
+                    .push((id, For::Does(nth, self.focus(), tx.clock()), answer))
+            }
             Ok(None) => self.mark(id.machine, &[id.id], Some(nth)),
             Err(why) => self.complain(&clean(&why), tx.clock()),
         }
@@ -1416,7 +1457,7 @@ impl Window {
             Shown::With(pane) => format!("There is no pane {}.", pane.id.0),
             // The window has a row for it.
             _ if self.has_nothing().is_some() => return None,
-            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) | Shown::Settings(_) => {
+            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) | Shown::Page(..) => {
                 match &self.shortcuts.now.ways(Action::NewTab)[..] {
                     "" => "There is no tab. Open one with 'kea tab new <project>'.".to_owned(),
                     keys => format!("There is no tab. Open one with {keys}."),
@@ -1427,7 +1468,7 @@ impl Window {
 
     /// The machine that shows, when it has no project yet. Enter opens a folder there.
     fn has_nothing(&self) -> Option<At> {
-        let is_elsewhere = matches!(self.shown, Shown::With(_) | Shown::Settings(_));
+        let is_elsewhere = matches!(self.shown, Shown::With(_) | Shown::Page(..));
         let is_waiting = is_elsewhere || self.order.says().is_some();
         let work = self.server().now().filter(|_| !is_waiting)?;
         work.projects.is_empty().then(|| self.shown.machine())
@@ -1524,27 +1565,60 @@ impl Window {
     /// Whether the card of the page has a cursor that a person sees blink.
     fn page_blinks(&self) -> bool {
         let area = self.area().map(|(area, _)| area.w);
-        matches!(self.shown, Shown::Settings(_))
+        matches!(self.shown, Shown::Page(Which::Settings, _))
             && self.is_in_front
             && matches!(self.hears, Hears::Leader(Leader::Off | Leader::Ended))
             && area.is_some_and(|width| page::widths(width).1.is_some())
     }
 
     /// Goes to the page, from the tab that shows now.
-    pub fn show_page(&mut self, now: f64) {
-        if !matches!(self.shown, Shown::Settings(_)) {
-            let (machine, tab) = (self.shown.machine(), self.at().map(|tab| tab.id));
-            self.stop();
-            // A key that is still held is not for the page. A name that one types is whole.
-            self.hear(Hears::Leader(Leader::Ended));
-            self.show(Shown::Settings(Before { machine, tab }), now);
-            self.keep_empty(now);
+    pub fn show_page(&mut self, page: Which, now: f64) {
+        let before = match self.shown {
+            Shown::Page(shown, _) if shown == page => return,
+            Shown::Page(_, before) => before,
+            _ => Before {
+                machine: self.shown.machine(),
+                tab: self.at().map(|tab| tab.id),
+            },
+        };
+        self.stop();
+        // A key that is still held is not for the page. A name that one types is whole.
+        self.hear(Hears::Leader(Leader::Ended));
+        self.show(Shown::Page(page, before), now);
+        self.keep_empty(now);
+    }
+
+    /// The cross of the shown page, and Escape in it.
+    pub fn close_page(&mut self, tx: &mut Tx) {
+        let Shown::Page(page, _) = self.shown else {
+            return;
+        };
+        self.leave_page(tx);
+        match page {
+            Which::Settings => self.page = None,
+            Which::Tasks => self.tasks = None,
         }
+    }
+
+    /// The open ones, and whether each one shows.
+    fn pages(&self) -> Vec<(Which, bool)> {
+        let open = [
+            (Which::Tasks, self.tasks.is_some()),
+            (Which::Settings, self.page.is_some()),
+        ];
+        let open = open.into_iter().filter(|(_, is_open)| *is_open);
+        open.map(|(page, _)| {
+            (
+                page,
+                matches!(self.shown, Shown::Page(shown, _) if shown == page),
+            )
+        })
+        .collect()
     }
 
     /// Goes back to the tab from before the page, or to the first one of its machine.
     pub fn leave_page(&mut self, tx: &mut Tx) {
-        let Shown::Settings(before) = self.shown else {
+        let Shown::Page(_, before) = self.shown else {
             return;
         };
         let now = tx.clock();
@@ -1896,12 +1970,24 @@ impl Window {
                 }
             }
         }
-        if matches!(self.shown, Shown::Settings(_)) && !matches!(did, Did::Chose(_)) {
-            let does = match &did {
-                Did::Key(key) => self.shortcuts.now.in_list(key),
+        if let Shown::Page(page, _) = self.shown
+            && !matches!(did, Did::Chose(_))
+        {
+            let key = match &did {
+                Did::Key(key) => Some(key),
                 Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
             };
-            return self.page_hears(&did, does, tx);
+            let keys = &self.shortcuts.now;
+            return match page {
+                Which::Settings => {
+                    let does = key.and_then(|key| keys.in_list(key));
+                    self.page_hears(&did, does, tx)
+                }
+                Which::Tasks => {
+                    let does = key.and_then(|key| keys.in_card(key));
+                    self.tasks_hear(does, tx)
+                }
+            };
         }
         if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
             return self.open_folder(machine, tx);
@@ -2197,7 +2283,7 @@ impl Window {
     }
 
     /// Without the sidebar and the footer, and the pixels of a point.
-    fn area(&self) -> Option<(Rect, f32)> {
+    pub fn area(&self) -> Option<(Rect, f32)> {
         let (size, scale) = self.size?;
         Some((beside(size, self.has_sidebar, self.footer_height()), scale))
     }
@@ -2216,7 +2302,7 @@ impl Window {
         }
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
-            None if matches!(self.shown, Shown::Settings(_)) => false,
+            None if matches!(self.shown, Shown::Page(..)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -2722,7 +2808,7 @@ impl Window {
         }
     }
 
-    /// A link in a text that a language server wrote.
+    /// A link in a text that a language server wrote, or in a file.
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if markdown::is_link(url) && tx.open_url(url).is_err() {
             self.complain("This link is not whole.", tx.clock());
@@ -2857,7 +2943,7 @@ impl Window {
     }
 
     /// The keys wait when they go to another pane, and nobody else then. `focus`: "this pane". An error is for the person.
-    fn ask_server(
+    pub fn ask_server(
         &mut self,
         words: &[OsString],
         machine: At,
@@ -2932,7 +3018,7 @@ impl Window {
                     self.went(tx.clock());
                 }
             }
-            Action::Close if matches!(self.shown, Shown::Settings(_)) => self.close_page(tx),
+            Action::Close if matches!(self.shown, Shown::Page(..)) => self.close_page(tx),
             Action::Close => {
                 if let Some(pane) = focus {
                     self.close(pane, tx);
@@ -3054,11 +3140,16 @@ impl Window {
             }
             Action::Fold => {
                 if let Some((project, _)) = self.project() {
+                    let team = self.work_and_focus();
+                    let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
                     let project = project.machine.on(project.id.id);
-                    self.folded.turn(project);
+                    self.folded.turn_here(project, team);
                 }
             }
             Action::Settings => self.open_page(tx),
+            Action::Tasks => self.open_tasks(tx),
+            Action::EndTask => self.end_task(tx),
+            Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
             Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
         }
@@ -3069,7 +3160,7 @@ impl Window {
     pub fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
         let shown = match self.shown {
-            Shown::Settings(before) => before.tab,
+            Shown::Page(_, before) => before.tab,
             _ => self.tab().map(|tab| tab.id),
         };
         let mut projects = (self.server().last().into_iter()).flat_map(|work| &work.projects);
@@ -3083,31 +3174,37 @@ impl Window {
         found.or_else(|| works.find_map(|(at, _, work)| Some((at.on(work.projects.first()?), 0))))
     }
 
-    /// Goes to a tab of the same project. After the last one comes the first.
+    /// Of the machine that shows.
+    fn work_and_focus(&self) -> Option<(&Work, Option<PaneId>)> {
+        let focus = self.focus().map(|pane| pane.id);
+        Some((self.server().last()?, focus))
+    }
+
+    /// Goes to the next row of the same project in the sidebar: a tab, or an agent below its orchestrator. After the
+    /// last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
         // The page is beside the tab from before.
-        if matches!(self.shown, Shown::Settings(_)) {
+        if matches!(self.shown, Shown::Page(..)) {
             return self.leave_page(tx);
         }
-        let next = self.project().and_then(|(project, at)| {
-            let count = project.id.tabs.len() as isize;
-            let next = (at as isize + by).checked_rem_euclid(count)?;
-            let tab = project.id.tabs.get(next as usize)?;
-            Some(project.machine.on(tab.id))
+        let next = self.project().and_then(|(project, _)| {
+            let (work, focus) = self.work_and_focus()?;
+            let (tab, pane) = team::step(work, project.id, focus, by)?;
+            let on = project.machine;
+            Some((on.on(tab), pane.map(|pane| on.on(pane))))
         });
-        if let Some(tab) = next {
-            self.go(tab, None, tx);
+        if let Some((tab, pane)) = next {
+            self.go(tab, pane, tx);
         }
     }
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
     pub fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         let work = self.machines[tab.machine.0].server.last();
+        let before = self.shown;
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
-            let before = self.shown;
             self.show(Shown::Tab(tab), tx.clock());
             self.keep_zoom();
-            self.reveal(before, tx);
         }
         let is_there = |pane: &On<PaneId>| {
             let layout = self.tab().map(|tab| &tab.layout);
@@ -3116,6 +3213,7 @@ impl Window {
         if let Some(pane) = pane.filter(is_there) {
             self.choose(pane);
         }
+        self.reveal(before, tx);
         self.keep_empty(tx.clock());
         if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
             self.went(tx.clock());
@@ -3152,7 +3250,7 @@ impl Window {
         if let Shown::Tab(tab) = self.shown
             && self.shown != before
         {
-            tx.scroll_into_view(sidebar::tab_key(tab));
+            tx.scroll_into_view(sidebar::key(&self.machines, tab, self.focus()));
         }
     }
 
@@ -3304,7 +3402,10 @@ impl Window {
                         self.search(PickSource::List(pane.id), tx);
                     }
                 }
-                Asks::List => {}
+                Asks::Link(url) if self.is_in_front && self.focus() == Some(pane) => {
+                    self.open_link(&url, tx);
+                }
+                Asks::List | Asks::Link(_) => {}
                 // It hears that the answer went, and pastes nothing.
                 Asks::Paste(..) if !self.pastes(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
@@ -3993,8 +4094,7 @@ pub mod tests {
             let work = Work {
                 projects,
                 statuses,
-                questions: Vec::new(),
-                notifications: Vec::new(),
+                ..Work::default()
             };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
@@ -4340,13 +4440,122 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, shown);
         assert!(fake.window.state.page.is_some());
         act(&mut fake, Action::Settings);
-        assert!(matches!(fake.window.state.shown, Shown::Settings(_)));
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
         // The tab behind it goes meanwhile.
         fake.has(vec![project(1000, "shop", vec![tab(101, &[2])])]);
         fake.system_key(rune::Key::Escape);
         assert_eq!(fake.window.state.at(), Some(HERE.on(TabId(101))));
         assert!(fake.window.state.page.is_none());
         assert_eq!(fake.called(), []);
+    }
+
+    impl Fake {
+        /// The first machine has these tasks: each with its number, its state, and since when.
+        fn has_tasks(&mut self, tasks: &[(u64, Value, u64)]) {
+            let task = |(id, state, since): &(u64, Value, u64)| {
+                let mut task = json!({ "id": id, "project": 1000, "title": "t", "since": since });
+                let state = state.as_object().unwrap().clone();
+                task.as_object_mut().unwrap().extend(state);
+                serde_json::from_value(task).unwrap()
+            };
+            let work = Work {
+                tasks: tasks.iter().map(task).collect(),
+                ..Work::clone(self.window.state.machines[0].server.now().unwrap())
+            };
+            self.server.send_replace(Server::Known(Arc::new(work)));
+            self.frame();
+        }
+
+        fn sees(&self, says: &str) -> bool {
+            self.window
+                .state
+                .tasks
+                .as_ref()
+                .unwrap()
+                .text()
+                .contains(says)
+        }
+    }
+
+    #[test]
+    fn a_chosen_task_stays_so_when_it_changes_and_another_takes_its_place_when_it_goes() {
+        let person =
+            json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });
+        let [next, done] = ["next", "done"].map(|state| json!({ "state": state }));
+        let works = json!({ "state": "working", "pane": 1 });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[
+            (1, done.clone(), 1),
+            (2, next.clone(), 2),
+            (3, works.clone(), 9),
+            (4, works.clone(), 3),
+            (5, person.clone(), 7),
+        ]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(fake.window.state.chosen_id());
+            fake.system_key(rune::Key::Down);
+        }
+        // What needs the person is first, the oldest before the others, and what is done is folded.
+        assert_eq!(seen, [Some(5), Some(4), Some(3), Some(2), None]);
+        // After the last one comes the first.
+        fake.system_key(rune::Key::Down);
+        assert_eq!(fake.window.state.chosen_id(), Some(4));
+        // It ends, and what is done is still folded.
+        let rest = [(2, next, 2), (3, works, 9), (5, person, 7)];
+        fake.has_tasks(&[&rest[..], &[(4, done, 10)]].concat());
+        assert_eq!(fake.window.state.chosen_id(), Some(4));
+        fake.system_key(rune::Key::Up);
+        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+        fake.has_tasks(&[rest[1].clone(), rest[2].clone()]);
+        assert_eq!(fake.window.state.chosen_id(), Some(3));
+    }
+
+    #[test]
+    fn a_late_text_of_a_task_is_not_that_of_the_one_chosen_since_then() {
+        let next = json!({ "state": "next" });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, next.clone(), 1), (2, next, 2)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.system_key(rune::Key::Down);
+        let shows = |id| ("task.show", json!({ "task": id }));
+        assert_eq!(fake.called(), [shows(1), shows(2)]);
+        let says = |fake: &mut Fake, nth: usize, id: u64, about: &str| {
+            let task = json!({ "id": id, "project": 1000, "title": "t", "since": id, "state": "next", "about": about });
+            let Value::Object(result) = json!({ "task": task }) else {
+                unreachable!()
+            };
+            let _ = fake.waits.remove(nth).send(Ok(result));
+            fake.frame();
+        };
+        says(&mut fake, 0, 1, "the first");
+        assert!(!fake.sees("the first"));
+        says(&mut fake, 0, 2, "the second");
+        assert!(fake.sees("the second"));
+    }
+
+    #[test]
+    fn a_task_is_cancelled_only_after_a_yes() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[
+            (1, json!({ "state": "next" }), 1),
+            (2, json!({ "state": "next" }), 2),
+        ]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let asks = |fake: &mut Fake| fake.window.update(|s, tx| s.act(Action::CancelTask, tx));
+        asks(&mut fake);
+        assert!(fake.window.state.asks_to_cancel());
+        // The question was about the first one.
+        fake.system_key(rune::Key::Down);
+        assert!(!fake.window.state.asks_to_cancel());
+        asks(&mut fake);
+        fake.system_key(rune::Key::Escape);
+        assert!(!fake.window.state.asks_to_cancel());
+        assert!(fake.window.state.tasks.is_some());
     }
 
     /// Nothing here is written: each held change goes back before its key is up.
@@ -4542,6 +4751,36 @@ pub mod tests {
         press(&mut fake, 97.0);
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn a_click_on_an_agent_or_its_orchestrator_gives_the_keys_to_that_one_of_the_split() {
+        let mut fake = Fake::empty();
+        let mut projects = vec![project(1, "shop", vec![tab(10, &[1, 2])])];
+        projects[0].tabs[0].focus = Some(PaneId(2));
+        let task = json!({ "id": 1, "project": 1, "title": "Prices", "from": 1, "since": 0, "state": "working", "pane": 2 });
+        let work = Work {
+            projects,
+            tasks: vec![serde_json::from_value(task).unwrap()],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        // The rows: the tab from 72, and the agent from 102.
+        for (y, pane) in [(87.0, 1), (117.0, 2)] {
+            fake.mouse((-100.0, y), (-100.0, y));
+            assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(pane))));
+        }
+        // The arrow before the sign only folds.
+        fake.called();
+        fake.mouse((-218.0, 87.0), (-218.0, 87.0));
+        assert_eq!(fake.called(), []);
+        fake.mouse((-100.0, 117.0), (-100.0, 117.0));
+        assert_eq!(
+            fake.window.state.focus(),
+            Some(HERE.on(PaneId(2))),
+            "no row is there"
+        );
     }
 
     #[test]
@@ -5645,9 +5884,7 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
         fake.other_is(Server::Known(Arc::new(Work {
             projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
-            statuses: Vec::new(),
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         })));
         let there = On {
             machine: At(1),
@@ -5658,7 +5895,7 @@ pub mod tests {
         fake.window.update(|s, tx| s.open_page(tx));
         tell.send_replace(Some(TabId(10)));
         fake.frame();
-        assert!(matches!(fake.window.state.shown, Shown::Settings(_)));
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
         fake.window.update(|s, tx| s.leave_page(tx));
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(there));
@@ -5756,8 +5993,7 @@ pub mod tests {
         Server::Known(Arc::new(Work {
             projects,
             statuses,
-            questions: Vec::new(),
-            notifications: Vec::new(),
+            ..Work::default()
         }))
     }
 
@@ -6307,11 +6543,23 @@ pub mod tests {
         assert_eq!(fake.called().len(), 1);
         fake.refuses();
         assert_eq!(fake.called(), []);
-        fake.window.update(|s, tx| s.pick(does, tx));
-        fake.called();
-        fake.did(json!({}));
+        // It gives a pane, such as `edit`. The keys go there, but not from under somebody who types meanwhile.
         let mark = json!({ "notifications": [4], "action": 1 });
-        assert_eq!(fake.called(), [("notify.mark", mark)]);
+        let focus = ("pane.focus", json!({ "pane": 3 }));
+        for (typed, calls) in [
+            ("a", vec![("notify.mark", mark.clone())]),
+            ("", vec![("notify.mark", mark), focus]),
+        ] {
+            fake.window.update(|s, tx| s.pick(does.clone(), tx));
+            fake.called();
+            fake.frame();
+            if !typed.is_empty() {
+                fake.types(typed);
+            }
+            assert_eq!(fake.window.state.focus(), pane);
+            fake.did(json!({ "pane": 3 }));
+            assert_eq!(fake.called(), calls);
+        }
         // The cross closes it for all windows, and the server says it.
         fake.window.update(|s, _| s.close_note(None, 3));
         assert_eq!(
@@ -6386,7 +6634,7 @@ pub mod tests {
             projects,
             statuses: panes.map(blocked).collect(),
             questions: questions.collect(),
-            notifications: Vec::new(),
+            ..Work::default()
         })));
         fake.frame();
     }
