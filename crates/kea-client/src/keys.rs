@@ -15,6 +15,8 @@ pub struct KeysFile {
     pub leader_map: Vec<(Placed<String>, Placed<String>)>,
     /// A key without the leader, and the command.
     pub shortcuts: Vec<(Placed<String>, Placed<String>)>,
+    /// A key in a list, and what it does there.
+    pub list_keys: Vec<(Placed<String>, Placed<String>)>,
     pub new_pane: Vec<NewPane>,
 }
 
@@ -52,6 +54,8 @@ struct Raw {
     leader_map: Table,
     #[serde(default)]
     shortcuts: Table,
+    #[serde(default)]
+    list_keys: Table,
     #[serde(default)]
     new_pane: Vec<Entry>,
 }
@@ -108,6 +112,7 @@ impl KeysFile {
             leader_anywhere: placed(raw.leader_anywhere, line),
             leader_map: table(raw.leader_map),
             shortcuts: table(raw.shortcuts),
+            list_keys: table(raw.list_keys),
             new_pane: new_pane.collect(),
         })
     }

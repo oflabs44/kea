@@ -2,7 +2,6 @@
 //! has the lines of the panel (`panel.rs`), so that all of them look the same.
 
 use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question};
-use kea_term::Key;
 use rune::text::measure;
 use rune::{Cursor, El, Tx, col, el, row, text};
 
@@ -12,7 +11,8 @@ use crate::draw::{floating, rgb};
 use crate::layout::{LINE, TITLE};
 use crate::machine::On;
 use crate::order::Did;
-use crate::panel::{LINE_HEIGHT, PAD};
+use crate::panel::{LINE_HEIGHT, PAD, step};
+use crate::shortcuts::InList;
 use crate::theme::Theme;
 use crate::window::Window;
 use kea_client::PaneId;
@@ -135,23 +135,17 @@ impl Asked {
         }
     }
 
-    pub fn hears(&mut self, did: &Did, now: f64) -> Heard {
-        let is_key = |name: &str| matches!(did, Did::Key(key) if name.parse::<Key>().is_ok_and(|named| named == *key));
-        let steps = [
-            ("down", 1),
-            ("tab", 1),
-            ("ctrl+n", 1),
-            ("up", -1),
-            ("shift+tab", -1),
-            ("ctrl+p", -1),
-        ];
-        let step = steps.iter().find(|(name, _)| is_key(name));
-        let leaves = is_key("escape") || is_key("ctrl+c") || is_key("ctrl+[");
+    /// `does`: what the key does in a list.
+    pub fn hears(&mut self, did: &Did, does: Option<InList>, now: f64) -> Heard {
+        // One that types a character can be the letter of an answer, also of one that nobody has read yet.
+        let types = !matches!(did, Did::Key(key) if key.types().is_none());
         match self.state {
             State::Answered { since } if now < since + LOST => return Heard::Nothing,
             State::Unread { since } if now < since + UNREAD => {
                 // One can leave it at once, or look around.
-                if !leaves && step.is_none() {
+                let is_safe =
+                    does.is_some_and(|does| does == InList::Close || does.steps().is_some());
+                if types || !is_safe {
                     return Heard::Nothing;
                 }
             }
@@ -160,17 +154,6 @@ impl Asked {
         let Answer::Choice { choices, .. } = &self.question.answer else {
             return Heard::Passes;
         };
-        if let Some((_, by)) = step {
-            let count = choices.len() as isize;
-            self.at = (self.at as isize + by).rem_euclid(count.max(1)) as usize;
-            return Heard::Nothing;
-        }
-        if leaves {
-            return self.answers(None, now);
-        }
-        if is_key("enter") {
-            return self.answers(Some(self.at), now);
-        }
         let typed = match did {
             Did::Text(text) => text.to_lowercase(),
             Did::Key(key) => key.to_string().to_lowercase(),
@@ -180,8 +163,18 @@ impl Asked {
             " " => "space",
             typed => typed,
         };
-        let Some(at) = choices.iter().position(|one| one.key == typed) else {
-            return Heard::Nothing;
+        let at = choices.iter().position(|one| one.key == typed);
+        let Some(at) = at else {
+            let last = choices.len().saturating_sub(1);
+            return match (does, does.and_then(InList::steps)) {
+                (None, _) => Heard::Nothing,
+                (_, Some(by)) => {
+                    self.at = step(self.at, by, last);
+                    Heard::Nothing
+                }
+                (Some(InList::Close), _) => self.answers(None, now),
+                (Some(_), None) => self.answers(Some(self.at), now),
+            };
         };
         // `1` of 12 can be the begin of another one, so Enter takes it.
         let is_begin = |key: &str| key.len() > typed.len() && key.starts_with(typed);
@@ -474,6 +467,8 @@ mod tests {
     use super::*;
     use kea_nvim::talk::Choice;
 
+    use crate::shortcuts::{Keys, start};
+
     fn question(number: u64, is_replace: bool, keys: &[&str]) -> Question {
         let choices = keys.iter().map(|key| Choice {
             label: format!("Choice {key}"),
@@ -495,6 +490,14 @@ mod tests {
         Did::Key(name.parse().unwrap())
     }
 
+    fn hears(asked: &mut Asked, did: &Did, now: f64) -> Heard {
+        let does = match did {
+            Did::Key(key) => start().in_list(key),
+            _ => None,
+        };
+        asked.hears(did, does, now)
+    }
+
     fn typed(text: &str) -> Did {
         Did::Text(text.to_owned())
     }
@@ -504,18 +507,27 @@ mod tests {
         let open = |now| Asked::next(None, Some(question(1, false, &["y", "n"])), None, now);
         let mut asked = open(10.0).unwrap();
         for early in [typed("y"), key("y"), key("enter")] {
-            assert_eq!(asked.hears(&early, 10.39), Heard::Nothing);
+            assert_eq!(hears(&mut asked, &early, 10.39), Heard::Nothing);
         }
         assert_eq!(asked.picks(0, 10.39), Heard::Nothing);
         // The arrows do nothing that one cannot take back, and leaving is always safe.
-        assert_eq!(asked.hears(&key("up"), 10.1), Heard::Nothing);
-        assert_eq!(asked.hears(&key("enter"), 10.41), Heard::Answers(Some(0)));
+        assert_eq!(hears(&mut asked, &key("up"), 10.1), Heard::Nothing);
+        assert_eq!(
+            hears(&mut asked, &key("enter"), 10.41),
+            Heard::Answers(Some(0))
+        );
         // The next Enter is not for what comes after it.
-        assert_eq!(asked.hears(&key("enter"), 10.5), Heard::Nothing);
+        assert_eq!(hears(&mut asked, &key("enter"), 10.5), Heard::Nothing);
         let mut asked = open(10.0).unwrap();
-        assert_eq!(asked.hears(&key("escape"), 10.1), Heard::Answers(None));
+        assert_eq!(
+            hears(&mut asked, &key("escape"), 10.1),
+            Heard::Answers(None)
+        );
         let mut asked = open(10.0).unwrap();
-        assert_eq!(asked.hears(&typed("N"), 11.0), Heard::Answers(Some(1)));
+        assert_eq!(
+            hears(&mut asked, &typed("N"), 11.0),
+            Heard::Answers(Some(1))
+        );
     }
 
     #[test]
@@ -523,25 +535,51 @@ mod tests {
         let after = |is_replace| {
             let first = Asked::next(None, Some(question(1, is_replace, &["y"])), None, 0.0);
             let mut first = first.unwrap();
-            assert_eq!(first.hears(&typed("y"), 1.0), Heard::Answers(Some(0)));
+            assert_eq!(hears(&mut first, &typed("y"), 1.0), Heard::Answers(Some(0)));
             // For a moment there is none.
             let between = Asked::next(Some(first), None, None, 1.01);
             assert_eq!(between.is_some(), is_replace);
             let next = Asked::next(between, Some(question(2, is_replace, &["y"])), None, 1.02);
-            next.unwrap().hears(&typed("y"), 1.05)
+            hears(&mut next.unwrap(), &typed("y"), 1.05)
         };
         assert_eq!(after(true), Heard::Answers(Some(0)));
         assert_eq!(after(false), Heard::Nothing);
     }
 
     #[test]
+    fn the_file_says_which_keys_a_question_hears_and_a_letter_of_an_answer_wins() {
+        let file = "leader_anywhere = 'ctrl+b'\n[list_keys]\n'j' = 'next'\n'y' = 'close'\n'x' = 'close'\n'ctrl+t' = 'take'";
+        let keys = Keys::read(file).unwrap();
+        let hears = |asked: &mut Asked, name: &str, now| {
+            let key = name.parse().unwrap();
+            let does = keys.in_list(&key);
+            asked.hears(&Did::Key(key), does, now)
+        };
+        let open =
+            || Asked::next(None, Some(question(1, false, &["y", "n", "a"])), None, 0.0).unwrap();
+        let mut asked = open();
+        // A letter can be meant for something else, until one read the question.
+        assert_eq!(hears(&mut asked, "x", 0.1), Heard::Nothing);
+        assert_eq!(hears(&mut asked, "ctrl+n", 1.0), Heard::Nothing);
+        assert_eq!(asked.at, 1);
+        hears(&mut asked, "j", 1.0);
+        assert_eq!(asked.at, 2);
+        assert_eq!(hears(&mut asked, "ctrl+t", 1.0), Heard::Answers(Some(2)));
+        assert_eq!(hears(&mut open(), "y", 1.0), Heard::Answers(Some(0)));
+        assert_eq!(hears(&mut open(), "x", 1.0), Heard::Answers(None));
+    }
+
+    #[test]
     fn a_number_that_begins_a_longer_one_waits_for_enter() {
         let keys = ["1", "2", "12"];
         let mut asked = Asked::next(None, Some(question(1, false, &keys)), None, 0.0).unwrap();
-        assert_eq!(asked.hears(&typed("1"), 1.0), Heard::Nothing);
-        assert_eq!(asked.hears(&key("enter"), 1.1), Heard::Answers(Some(0)));
+        assert_eq!(hears(&mut asked, &typed("1"), 1.0), Heard::Nothing);
+        assert_eq!(
+            hears(&mut asked, &key("enter"), 1.1),
+            Heard::Answers(Some(0))
+        );
         let mut asked = Asked::next(None, Some(question(2, false, &keys)), None, 0.0).unwrap();
-        assert_eq!(asked.hears(&typed("2"), 1.0), Heard::Answers(Some(1)));
+        assert_eq!(hears(&mut asked, &typed("2"), 1.0), Heard::Answers(Some(1)));
     }
 
     #[test]
@@ -556,9 +594,9 @@ mod tests {
             },
         };
         let mut asked = Asked::next(None, Some(question), None, 0.0).unwrap();
-        assert_eq!(asked.hears(&key("enter"), 0.2), Heard::Nothing);
-        assert_eq!(asked.hears(&key("escape"), 0.2), Heard::Passes);
-        assert_eq!(asked.hears(&typed("a"), 0.5), Heard::Passes);
+        assert_eq!(hears(&mut asked, &key("enter"), 0.2), Heard::Nothing);
+        assert_eq!(hears(&mut asked, &key("escape"), 0.2), Heard::Passes);
+        assert_eq!(hears(&mut asked, &typed("a"), 0.5), Heard::Passes);
     }
 
     fn note(number: u64, level: Level) -> Note {

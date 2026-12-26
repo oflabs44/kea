@@ -12,6 +12,7 @@ use kea_term::Key;
 use crate::command::{self, Action, Command};
 use crate::follow;
 use crate::link::Wake;
+use crate::panel::MOST;
 
 pub const START: &str = include_str!("keys.toml");
 
@@ -22,6 +23,7 @@ pub struct Keys {
     /// In the order of the file.
     after: Vec<(Vec<Combo>, &'static Command)>,
     direct: Vec<(Combo, &'static Command)>,
+    lists: Vec<(Combo, InList)>,
     pub opens: Vec<Opens>,
 }
 
@@ -30,6 +32,57 @@ pub struct Keys {
 struct Combo {
     key: Key,
     written: String,
+}
+
+/// What a key does in a list: in the panel, a picker, the folders, and a question of an editor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InList {
+    Next,
+    Previous,
+    PageDown,
+    PageUp,
+    /// Looks into the chosen folder. In a list without folders, it is `Next`.
+    Into,
+    Take,
+    /// A file gets a pane of its own. For all else, it is `Take`.
+    TakeBeside,
+    Close,
+}
+
+/// Their names in the file.
+const IN_LIST: [(&str, InList); 8] = [
+    ("next", InList::Next),
+    ("previous", InList::Previous),
+    ("page-down", InList::PageDown),
+    ("page-up", InList::PageUp),
+    ("look-into", InList::Into),
+    ("take", InList::Take),
+    ("take-beside", InList::TakeBeside),
+    ("close", InList::Close),
+];
+
+impl InList {
+    /// How many rows down it goes, if it does.
+    pub fn steps(self) -> Option<isize> {
+        match self {
+            InList::Next | InList::Into => Some(1),
+            InList::Previous => Some(-1),
+            InList::PageDown => Some(MOST as isize),
+            InList::PageUp => Some(-(MOST as isize)),
+            InList::Take | InList::TakeBeside | InList::Close => None,
+        }
+    }
+}
+
+/// These work in each list whatever the file says, so that nobody is locked in. They are the only keys in the code.
+fn always(key: &Key) -> Option<InList> {
+    match &key.to_string()[..] {
+        "enter" => Some(InList::Take),
+        "escape" => Some(InList::Close),
+        "down" => Some(InList::Next),
+        "up" => Some(InList::Previous),
+        _ => None,
+    }
 }
 
 /// One thing that a new pane can open.
@@ -112,6 +165,12 @@ impl Keys {
             direct.push((combo, called(call)?));
         }
 
+        let taken = |key: &Key| {
+            let leader = key == &anywhere.key;
+            leader || direct.iter().any(|(combo, _)| combo.key == *key)
+        };
+        let lists = lists(&file.list_keys, taken)?;
+
         let mut opens: Vec<Opens> = Vec::new();
         for entry in file.new_pane {
             let line = entry.key.line;
@@ -127,6 +186,7 @@ impl Keys {
             plain,
             after,
             direct,
+            lists,
             opens,
         })
     }
@@ -134,6 +194,19 @@ impl Keys {
     pub fn is_leader(&self, key: &Key, takes_text: bool) -> bool {
         let plain = self.plain.as_ref().filter(|_| !takes_text);
         *key == self.anywhere.key || plain.is_some_and(|plain| *key == plain.key)
+    }
+
+    /// What this key does in a list.
+    pub fn in_list(&self, key: &Key) -> Option<InList> {
+        let mut lists = self.lists.iter();
+        let found = lists.find(|(combo, _)| combo.key == *key);
+        found.map(|(_, does)| *does).or_else(|| always(key))
+    }
+
+    /// The first key that does this in a list, for a hint.
+    pub fn list_key(&self, does: InList) -> Option<&str> {
+        let found = self.lists.iter().find(|(_, other)| *other == does);
+        found.map(|(combo, _)| &combo.written[..])
     }
 
     /// What this key does without the leader.
@@ -189,6 +262,50 @@ impl Keys {
         let direct = direct.map(|(combo, _)| combo.written.clone());
         after.chain(direct).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// The keys of the lists: those of the person, and for each action without one, those that Kea starts with. A key of
+/// the person wins over the same one of Kea. `taken`: what never comes to a list.
+fn lists(
+    file: &[(Placed<String>, Placed<String>)],
+    taken: impl Fn(&Key) -> bool,
+) -> Result<Vec<(Combo, InList)>, Wrong> {
+    let read = |(key, does): &(Placed<String>, Placed<String>)| {
+        let combo = combo(key)?;
+        let found = IN_LIST.iter().find(|(name, _)| *name == does.is);
+        let Some((_, does)) = found else {
+            let names = IN_LIST.map(|(name, _)| name).join(", ");
+            let why = format!("a list has no '{}'. It has: {names}", does.is);
+            return wrong(does.line, why);
+        };
+        Ok((combo, *does))
+    };
+    let mut lists: Vec<(Combo, InList)> = Vec::new();
+    for entry in file {
+        let (key, line) = (&entry.0.is, entry.0.line);
+        let (combo, does) = read(entry)?;
+        if always(&combo.key).is_some() {
+            return wrong(line, format!("'{key}' does the same in each list always"));
+        }
+        if taken(&combo.key) {
+            let why = format!("'{key}' is the leader or a shortcut, so no list gets it");
+            return wrong(line, why);
+        }
+        if lists.iter().any(|(other, _)| other.key == combo.key) {
+            return wrong(line, format!("the key '{key}' is there twice"));
+        }
+        lists.push((combo, does));
+    }
+    let own = lists.len();
+    let start = KeysFile::read(START).expect("a test reads the starting file");
+    for entry in &start.list_keys {
+        let (combo, does) = read(entry)?;
+        let mut mine = lists[..own].iter();
+        if !mine.any(|(other, did)| other.key == combo.key || *did == does) {
+            lists.push((combo, does));
+        }
+    }
+    Ok(lists)
 }
 
 fn wrong<T>(line: usize, why: impl Into<String>) -> Result<T, Wrong> {
@@ -443,6 +560,14 @@ mod tests {
             ("[shortcuts]\n't' = 'tab.new'", 4, "nobody can type it"),
             ("[shortcuts]\n'enter' = 'tab.new'", 4, "nobody can type it"),
             ("[shortcuts]\n'ctrl+a t' = 'tab.new'", 4, "no key"),
+            ("[list_keys]\n'ctrl+j' = 'down'", 4, "page-down"),
+            ("[list_keys]\n'esc' = 'next'", 4, "always"),
+            ("[list_keys]\n'ctrl+b' = 'next'", 4, "leader"),
+            (
+                "[list_keys]\n'ctrl+j' = 'next'\n'ctrl+J' = 'close'",
+                5,
+                "twice",
+            ),
             (
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\n[[new_pane]]\nkey = 'c'\nname = 'B'",
                 7,
@@ -479,6 +604,39 @@ mod tests {
         }
         assert!(Keys::read("").is_err());
         assert_eq!(Keys::read("leader_anywhere = 'b'").err().unwrap().line, 1);
+    }
+
+    #[test]
+    fn a_list_keeps_the_key_of_each_action_that_the_file_leaves_out() {
+        let with =
+            |table: &str| Keys::read(&format!("leader_anywhere = 'ctrl+b'\n{table}")).unwrap();
+        let does = |keys: &Keys, key: &str| keys.in_list(&key.parse().unwrap());
+        // A file from before there was this table, and an empty one.
+        for keys in [with(""), with("[list_keys]")] {
+            for (key, action) in [
+                ("ctrl+n", InList::Next),
+                ("shift+tab", InList::Previous),
+                ("ctrl+p", InList::Previous),
+                ("pagedown", InList::PageDown),
+                ("pageup", InList::PageUp),
+                ("tab", InList::Into),
+                ("ctrl+enter", InList::TakeBeside),
+                ("ctrl+c", InList::Close),
+                ("ctrl+[", InList::Close),
+            ] {
+                assert_eq!(does(&keys, key), Some(action), "{key}");
+            }
+        }
+        // `ctrl+p` was for `previous`, which still has its other key.
+        let keys = with("[list_keys]\n'ctrl+j' = 'next'\n'ctrl+p' = 'close'");
+        assert_eq!(does(&keys, "ctrl+j"), Some(InList::Next));
+        assert_eq!(does(&keys, "ctrl+n"), None);
+        assert_eq!(does(&keys, "ctrl+p"), Some(InList::Close));
+        assert_eq!(does(&keys, "ctrl+c"), None);
+        assert_eq!(does(&keys, "shift+tab"), Some(InList::Previous));
+        assert_eq!(does(&keys, "enter"), Some(InList::Take));
+        assert_eq!(does(&keys, "escape"), Some(InList::Close));
+        assert_eq!(does(&keys, "up"), Some(InList::Previous));
     }
 
     #[test]

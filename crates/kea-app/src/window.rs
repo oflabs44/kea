@@ -18,7 +18,7 @@ use kea_client::{
 use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
 use rune::{
-    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, Key, KeyEvent, KeyboardDispatch,
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
     Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
     col, el, icon, row, spacer, text,
 };
@@ -35,7 +35,7 @@ use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
 use crate::footer;
-use crate::keys::{Typed, typed};
+use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
@@ -46,7 +46,7 @@ use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
-use crate::shortcuts::{self, Keys, Read, Runs};
+use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme};
@@ -97,7 +97,7 @@ pub struct Window {
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
-    shortcuts: Kept<Keys>,
+    pub shortcuts: Kept<Keys>,
     settings: Kept<Settings>,
     colours: Kept<Colours>,
     changes: Changes,
@@ -740,10 +740,11 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.does(did, tx);
         return true;
     }
+    let does = key(event).and_then(|key| s.shortcuts.now.in_list(&key));
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
-        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key) => return true,
+        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
         Hears::Panel(_) | Hears::Name(_) => Leader::Off,
     };
@@ -766,7 +767,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         None => return false,
         Some(Typed::Copy) => s.copy(tx),
         // Nobody holds a key to answer a question.
-        Some(Typed::Text(_) | Typed::Key(_)) if press.is_repeat && s.ignores(&event.key) => {}
+        Some(Typed::Text(_) | Typed::Key(_)) if press.is_repeat && s.ignores(does) => {}
         // A key that is still held from before chooses nothing.
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
@@ -1727,7 +1728,7 @@ impl Window {
         }
     }
 
-    /// Tab in the panel.
+    /// Goes on in the folder that is chosen in the panel.
     pub fn look_into_chosen(&mut self, tx: &mut Tx) {
         if let Some(folder) = self.folders().and_then(Folders::into) {
             self.pick(Choice::Into(folder), tx);
@@ -1892,16 +1893,15 @@ impl Window {
     }
 
     /// Whether a key that somebody still holds does nothing in the pane that has the keys.
-    fn ignores(&self, key: &Key) -> bool {
+    fn ignores(&self, does: Option<InList>) -> bool {
         let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
         let Some(What::Editor(editor)) = running.map(|running| &running.what) else {
             return false;
         };
         let asked = editor.asked.as_ref();
-        asked.is_some_and(|asked| match key {
-            Key::Up | Key::Down | Key::Tab => false,
-            Key::Enter | Key::Escape => true,
-            _ => asked.ignores_repeats(),
+        asked.is_some_and(|asked| match does {
+            Some(does) => does.steps().is_none(),
+            None => asked.ignores_repeats(),
         })
     }
 
@@ -1947,7 +1947,7 @@ impl Window {
     pub fn leave_command(&mut self) {
         let now = self.typed_at;
         if let Some(What::Editor(editor)) = self.focus().and_then(|pane| self.what(pane)) {
-            editor.send(Did::Key(kea_term::Key::ESCAPE), now);
+            editor.send(Did::Key(kea_term::Key::ESCAPE), None, now);
         }
     }
 
@@ -2227,9 +2227,13 @@ impl Window {
     /// Sends what somebody typed.
     fn send(&mut self, did: Did, tx: &mut Tx) {
         self.stop();
+        let does = match &did {
+            Did::Key(key) => self.shortcuts.now.in_list(key),
+            Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+        };
         if let Some(terminal) = self.focused() {
             let now = tx.clock();
-            terminal.send(did, now);
+            terminal.send(did, does, now);
             if let What::Editor(editor) = &terminal.what
                 && let Some(asked) = &editor.asked
             {
@@ -3971,6 +3975,68 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         let (command, args) = fake.called().remove(0);
         assert_eq!((command, &args["pane"]), ("pane.start", &json!(1)));
+    }
+
+    #[test]
+    fn a_list_hears_the_keys_of_the_file_and_enter_and_the_arrows_always() {
+        use rune::Key::{Command, Down, Enter, Escape, Tab, Up};
+        let table =
+            "'ctrl+j' = 'next'\n'ctrl+k' = 'previous'\n'ctrl+d' = 'page-down'\n'ctrl+u' = 'page-up'
+            'ctrl+o' = 'look-into'\n'ctrl+y' = 'take'\n'ctrl+q' = 'close'\n'j' = 'close'";
+        let file = format!("leader_anywhere = 'ctrl+b'\n[list_keys]\n{table}");
+        // Which folder opens after these keys.
+        let after = |keys: &[(rune::Key, bool)]| {
+            let mut fake = Fake::empty();
+            fake.window.state.take_keys(Ok(Keys::read(&file).unwrap()));
+            fake.has(vec![]);
+            fake.system_key(Enter);
+            fake.lists("/me", &["a", "b", "c"]);
+            fake.called();
+            for (key, ctrl) in keys {
+                let mods = rune::Mods {
+                    ctrl: *ctrl,
+                    ..rune::Mods::NONE
+                };
+                fake.window.key(KeyEvent {
+                    key: key.clone(),
+                    mods,
+                });
+                fake.frame();
+            }
+            let folder = |(_, args): &(&str, Value)| args["folder"].as_str().unwrap().to_owned();
+            (fake.called().first().map(folder), fake.in_field())
+        };
+        let ctrl = |c| (Command(c), true);
+        let enter = (Enter, false);
+        let opens = |keys: &[(rune::Key, bool)]| after(keys).0.unwrap();
+        assert_eq!(opens(&[ctrl('j'), ctrl('j'), enter.clone()]), "/me/b");
+        assert_eq!(
+            opens(&[ctrl('j'), ctrl('j'), ctrl('k'), ctrl('y')]),
+            "/me/a"
+        );
+        assert_eq!(opens(&[ctrl('d'), enter.clone()]), "/me/c");
+        assert_eq!(opens(&[ctrl('d'), ctrl('u'), enter.clone()]), "/me");
+        assert_eq!(after(&[ctrl('j'), ctrl('o')]).1.unwrap(), "~/a/");
+        assert_eq!(after(&[ctrl('q')]).1, None);
+        // The field takes a letter, and the keys from before do nothing.
+        assert_eq!(
+            after(&[(rune::Key::Text("j".into()), false)]).1.unwrap(),
+            "~/j"
+        );
+        assert_eq!(
+            opens(&[
+                ctrl('n'),
+                (Tab, false),
+                (rune::Key::PageDown, false),
+                enter.clone()
+            ]),
+            "/me"
+        );
+        assert_eq!(
+            opens(&[(Down, false), (Down, false), (Up, false), enter]),
+            "/me/a"
+        );
+        assert_eq!(after(&[(Escape, false)]).1, None);
     }
 
     #[test]

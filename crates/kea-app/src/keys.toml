@@ -39,6 +39,23 @@ leader = "space"
 # "ctrl+shift+t" = "tab.new"
 [shortcuts]
 
+# The keys in each list: the panel, the pickers, the folders, and a question of the editor. Enter takes a row, Esc
+# closes, and the arrow keys move, always. An action that has no line here keeps its key from this first file.
+# A key that types a character works only where no field takes it: in a question, and there a letter of an answer wins.
+# The names: next previous page-down page-up take take-beside close look-into
+# take-beside opens a file in a pane of its own. look-into opens the chosen folder in the list of folders, and is
+# next in the other lists.
+[list_keys]
+"ctrl+n" = "next"
+"ctrl+p" = "previous"
+"shift+tab" = "previous"
+"pagedown" = "page-down"
+"pageup" = "page-up"
+"tab" = "look-into"
+"ctrl+enter" = "take-beside"
+"ctrl+c" = "close"
+"ctrl+[" = "close"
+
 # What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
 # your shell. With action = "pick.files", you pick a file of the project, and it opens in the pane.
 # A new pane or tab is empty and shows this list. Nothing starts before you press a letter.

@@ -37,6 +37,7 @@ use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
+use crate::shortcuts::InList;
 use crate::terminal::{Shows, unfinished};
 use crate::theme::Theme;
 use crate::window::cell;
@@ -453,7 +454,7 @@ impl Editor {
     pub fn copy(&mut self, now: f64) {
         let drawn = self.drawn.get_mut();
         if drawn.mode == Mode::Visual && drawn.keys != Keys::Other {
-            self.send(Did::Text("\"+y".to_owned()), now);
+            self.send(Did::Text("\"+y".to_owned()), None, now);
         }
     }
 
@@ -465,10 +466,10 @@ impl Editor {
         }
     }
 
-    /// Sends what somebody typed.
-    pub fn send(&mut self, did: Did, now: f64) {
+    /// Sends what somebody typed. `does`: what the key does in a list.
+    pub fn send(&mut self, did: Did, does: Option<InList>, now: f64) {
         if let Some(asked) = &mut self.asked {
-            let heard = asked.hears(&did, now);
+            let heard = asked.hears(&did, does, now);
             if heard != Heard::Passes {
                 return self.answer(heard);
             }
@@ -1523,7 +1524,7 @@ mod tests {
                 Some(Typed::Text(text)) => Did::Text(text),
                 other => panic!("{notation}: {other:?}"),
             };
-            Editor::new(pane).send(did, 0.0);
+            Editor::new(pane).send(did, None, 0.0);
             let heard = reader.heard();
             let [Input::Keys(names)] = &heard[..] else {
                 panic!("{heard:?}")

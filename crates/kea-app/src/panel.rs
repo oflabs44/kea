@@ -20,12 +20,12 @@ use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
 use crate::folders::{Folders, HOME};
-use crate::keys::{Typed, typed};
+use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
 use crate::search::{self, Search};
-use crate::shortcuts::Keys;
+use crate::shortcuts::{InList, Keys};
 use crate::terminal::Shows;
 use crate::theme::Theme;
 use crate::window::Window;
@@ -316,9 +316,12 @@ impl Lines {
 
 impl Panel {
     /// The key that opened it is still held, and does nothing in it.
-    pub fn is_held(&self, key: &Key) -> bool {
-        // Enter opened it, and would open the first folder too.
-        if matches!((key, &self.has), (Key::Enter, Has::Folders(_))) {
+    pub fn is_held(&self, key: &Key, does: Option<InList>) -> bool {
+        // It chose the row that opened this list, and would open the first folder too.
+        if matches!(
+            (does, &self.has),
+            (Some(InList::Take | InList::TakeBeside), Has::Folders(_))
+        ) {
             return true;
         }
         let is_new = self.typed.range() == (0, self.typed.text.len());
@@ -560,18 +563,22 @@ impl Panel {
                     });
                     return true;
                 }
-                if event.key == Key::Enter && event.mods.ctrl && s.searches().is_some() {
-                    s.pick_found(true, tx);
-                    return true;
-                }
-                if event.key == Key::Tab && s.folders().is_some() {
-                    s.look_into_chosen(tx);
-                    return true;
-                }
-                let (Some(by), Some(panel)) = (steps(event), s.panel()) else {
+                let Some(key) = key(event).filter(|key| key.types().is_none()) else {
                     return false;
                 };
-                panel.step(by, tx);
+                let Some(does) = s.shortcuts.now.in_list(&key) else {
+                    return false;
+                };
+                match (does, does.steps()) {
+                    (InList::Into, _) if s.folders().is_some() => s.look_into_chosen(tx),
+                    (_, Some(by)) => {
+                        if let Some(panel) = s.panel() {
+                            panel.step(by, tx);
+                        }
+                    }
+                    (InList::Close, _) => s.close_panel(),
+                    (does, None) => s.pick_found(does == InList::TakeBeside, tx),
+                }
                 true
             })
             .on_submit(|s: &mut Window, tx| s.pick_found(false, tx));
@@ -969,22 +976,6 @@ fn offer(list: &List, at: usize, says: &str, shows: &Shows) -> El {
     let line = one_of(line, list.chosen == Some(at), theme);
     let line = line.children(sign.map(|sign| el().size(20.0, 20.0).center().child(sign)));
     line.child(says.grow(1.0).min_w(0.0).truncate())
-}
-
-/// The arrow keys, Page Up and Page Down, and Ctrl+N and Ctrl+P. A Mac gives the last two as text.
-fn steps(event: &KeyEvent) -> Option<isize> {
-    let has_ctrl = event.mods.ctrl;
-    match &event.key {
-        Key::Down => Some(1),
-        Key::Up => Some(-1),
-        Key::PageDown => Some(MOST as isize),
-        Key::PageUp => Some(-(MOST as isize)),
-        Key::Command('n') if has_ctrl => Some(1),
-        Key::Command('p') if has_ctrl => Some(-1),
-        Key::Text(text) if has_ctrl && text == "n" => Some(1),
-        Key::Text(text) if has_ctrl && text == "p" => Some(-1),
-        _ => None,
-    }
 }
 
 impl Line {
