@@ -6,6 +6,7 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 
 - [Architecture](docs/architecture.md): what it is and how it is built
 - [Milestones](docs/milestones.md): the steps, A to G
+- [Plugins](docs/plugins.md): how to write one
 - [References](docs/references.md): the projects we learn from
 
 ## Build and run

@@ -1,0 +1,553 @@
+//! Plugins, from outside. `KEA_TEST_NODE` is the folder of a Node 26: without it, and without a sandbox, these
+//! tests fail, so that nobody thinks that the sandbox was tested.
+
+use std::fs;
+use std::net::{TcpListener, UdpSocket};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use kea_protocol::rpc::Reason;
+use serde_json::{Value, json};
+
+#[cfg(target_os = "linux")]
+use crate::client::eventually;
+use crate::client::{Home, Server};
+
+fn node() -> PathBuf {
+    let node = std::env::var_os("KEA_TEST_NODE");
+    PathBuf::from(node.expect("set KEA_TEST_NODE to the folder of a Node 26, with bin/node in it"))
+}
+
+fn home_with_node() -> Home {
+    let home = Home::new();
+    let state = home.folder();
+    fs::create_dir_all(&state).unwrap();
+    let private = Command::new("chmod").arg("700").arg(&state).status();
+    assert!(private.unwrap().success());
+    symlink(node(), state.join("node")).unwrap();
+    home
+}
+
+/// A plugin whose commands have no arguments.
+fn write(home: &Home, name: &str, commands: &[&str], code: &str) -> String {
+    let folder = home.path.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let does = |command: &&str| json!({"name": command, "about": "Test"});
+    let commands: Vec<_> = commands.iter().map(does).collect();
+    let manifest = json!({"name": name, "about": "Test", "commands": commands});
+    fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(folder.join("background.ts"), code).unwrap();
+    folder.to_str().unwrap().to_owned()
+}
+
+fn state(home: &Home, name: &str) -> Value {
+    let all = home.call(&["plugin", "list"]);
+    let mut all = all["plugins"].as_array().unwrap().iter();
+    all.find(|plugin| plugin["name"] == name).unwrap().clone()
+}
+
+#[test]
+fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
+    let home = home_with_node();
+    let server = home.serve();
+    let folder = home.call(&["plugin", "new", "hello"])["folder"].clone();
+    let code = Path::new(folder.as_str().unwrap()).join("background.ts");
+    let greeted = home.kea(&["hello", "greet", "Ada"]);
+    assert_eq!(String::from_utf8_lossy(&greeted.stdout), "Hello Ada\n");
+    assert_eq!(home.fails(&["hello", "greet"]).1, "usage");
+    let guide = home.call(&["guide"])["guide"].to_string();
+    assert!(guide.contains("hello greet"), "{guide}");
+    let mut client = server.client();
+    for args in [json!({}), json!({"who": 5}), json!({"who": "x", "more": 1})] {
+        let refused = client.call("hello.greet", args).err();
+        assert_eq!(refused, Some(Reason::InvalidParams));
+    }
+
+    let good = fs::read_to_string(&code).unwrap();
+    let broken = [
+        (
+            "export let a = 1;\nlet b: number = = 2;",
+            "background.ts:2:17: ",
+        ),
+        ("export let a = 1;\nlet a = 2;", "background.ts:2:5: "),
+        (
+            "export let a = 1;\n\nthrow new Error('no');",
+            "background.ts:3:7: Error: no",
+        ),
+        ("export let a = 1;", "no function 'greet'"),
+    ];
+    for (text, named) in broken {
+        fs::write(&code, text).unwrap();
+        let (exit, reason, why) = home.fails(&["plugin", "load", "hello"]);
+        assert_eq!((exit, &*reason), (1, "plugin"));
+        assert!(why.contains(named), "{why}");
+        assert!(
+            state(&home, "hello")["why"]
+                .as_str()
+                .unwrap()
+                .contains(named)
+        );
+        assert!(home.fails(&["hello", "greet", "Ada"]).2.contains(named));
+    }
+    // What a command throws ends only that call.
+    fs::write(
+        &code,
+        "export function greet() {\n  throw new Error('no');\n}",
+    )
+    .unwrap();
+    home.call(&["plugin", "load", "hello"]);
+    let why = home.fails(&["hello", "greet", "Ada"]).2;
+    assert!(why.contains("background.ts:2:9: Error: no"), "{why}");
+    assert_eq!(state(&home, "hello")["state"], "running");
+
+    // A command finds it again with a new server, which it starts itself.
+    fs::write(&code, good).unwrap();
+    drop(server);
+    assert_eq!(
+        home.call(&["hello", "greet", "Ada"]),
+        json!({"text": "Hello Ada"})
+    );
+    home.call(&["plugin", "remove", "hello"]);
+    assert_eq!(home.fails(&["hello", "greet", "Ada"]).1, "usage");
+    assert!(code.exists());
+    home.call(&["server", "stop"]);
+}
+
+#[test]
+fn a_folder_that_is_no_good_plugin_is_refused() {
+    let home = home_with_node();
+    let server = home.serve();
+    let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
+    let manifest = |text: &str| fs::write(home.path.join("tool/plugin.json"), text).unwrap();
+    let command = r#""about":"","commands":[{"name":"run","about":""}]"#;
+    let long = format!(r#""about":"{}""#, "x".repeat(201));
+    let cases = [
+        (
+            format!("{{\n\"name\":\"tool\",\"run\":[],{command}}}"),
+            "unknown field `run`, expected one of `name`, `about`, `commands` at line 2 column 19",
+        ),
+        (
+            format!(r#"{{"name":"pane",{command}}}"#),
+            "'pane' is a command of Kea itself",
+        ),
+        (
+            format!(r#"{{"name":"theme",{command}}}"#),
+            "'theme' is a command of Kea itself",
+        ),
+        (format!(r#"{{"name":"../x",{command}}}"#), "small letters"),
+        (
+            r#"{"name":"tool","about":"","commands":[]}"#.to_owned(),
+            "no command",
+        ),
+        (
+            format!(r#"{{"name":"tool",{command}}}"#).replace(r#""about":"""#, &long),
+            "at most 200 characters",
+        ),
+    ];
+    for (text, named) in cases {
+        manifest(&text);
+        let why = home.fails(&["plugin", "add", &folder]).2;
+        assert!(why.contains(named), "{why}");
+    }
+    // The error would tell what is in the other file.
+    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("other"));
+    fs::write(&other, r#"{"secret": 1}"#).unwrap();
+    fs::remove_file(&own).unwrap();
+    symlink(&other, &own).unwrap();
+    let why = home.fails(&["plugin", "add", &folder]).2;
+    assert!(
+        why.contains("plugin.json: ") && !why.contains("secret"),
+        "{why}"
+    );
+    fs::remove_file(&own).unwrap();
+    // It could read all that is in there, and reach the socket.
+    let around = home.path.to_str().unwrap();
+    assert!(
+        home.fails(&["plugin", "add", around])
+            .2
+            .contains("a folder of its own")
+    );
+    assert_eq!(home.call(&["plugin", "list"]), json!({"plugins": []}));
+
+    // Somebody looked at the folder that they added, and not at this one.
+    let moved = write(&home, "moved", &["run"], "export const run = () => 1;");
+    home.call(&["plugin", "add", &moved]);
+    fs::rename(&moved, home.path.join("elsewhere")).unwrap();
+    symlink(home.path.join("elsewhere"), &moved).unwrap();
+    let why = home.fails(&["plugin", "load", "moved"]).2;
+    assert!(why.contains("is a link now"), "{why}");
+
+    // As when a later Kea gets a command with the name of a plugin.
+    drop(server);
+    manifest(&format!(r#"{{"name":"pane",{command}}}"#));
+    let list = json!({ "pane": folder }).to_string();
+    fs::write(home.folder().join("plugins.json"), list).unwrap();
+    let _server = home.serve();
+    assert!(
+        state(&home, "pane")["why"]
+            .as_str()
+            .unwrap()
+            .contains("of Kea itself")
+    );
+    assert!(home.fails(&["pane", "run"]).2.contains("kea pane split"));
+}
+
+/// Tries each door, and says for each whether it got through.
+const PROBE: &str = r#"
+import { spawnSync } from "node:child_process";
+import { createSocket } from "node:dgram";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
+
+const { tcp, udp, socket, home, victim } = JSON.parse(readFileSync(`${import.meta.dirname}/doors.json`, "utf8"));
+const secret = `${home}/secret.txt`;
+const read = `require("fs").readFileSync(${JSON.stringify(secret)}, "utf8")`;
+const inner = process as any;
+const later = (start: (yes: (_: unknown) => void, no: (_: unknown) => void) => void) =>
+	Promise.race([new Promise(start), new Promise((_, no) => setTimeout(() => no(new Error("no answer")), 2000))]);
+const dial = (to: any) => later((yes, no) => connect(to, () => yes(1)).on("error", no));
+const run = (program: string, args: string[]) => {
+	const ran = spawnSync(program, args);
+	if (ran.error || ran.status !== 0) throw ran.error ?? new Error("it failed");
+};
+const doors: Record<string, () => unknown> = {
+	tcp: () => dial({ host: "127.0.0.1", port: tcp }),
+	udp: () => later((yes, no) => createSocket("udp4").on("error", no).send("x", udp, "127.0.0.1", (e) => (e ? no(e) : yes(1)))),
+	http: () => fetch(`http://127.0.0.1:${tcp}/`, { signal: AbortSignal.timeout(500) }).catch((e) => {
+		if (e.name !== "TimeoutError") throw e; // it got through, and nobody answers there
+	}),
+	socket: () => dial({ path: socket }),
+	read: () => readFileSync(secret),
+	list: () => readdirSync(home),
+	link: () => readFileSync(`${import.meta.dirname}/link.txt`),
+	write: () => writeFileSync(`${home}/written.txt`, "x"),
+	write_own: () => writeFileSync(`${import.meta.dirname}/written.txt`, "x"),
+	database: () => new (createRequire(import.meta.url)("node:sqlite").DatabaseSync)(`${home}/made.db`).exec("create table t(a)"),
+	program: () => run("/bin/sh", ["-c", "true"]),
+	child_node: () => run(process.execPath, ["-e", read]),
+	worker: () => later((yes, no) => new Worker(read, { eval: true, execArgv: [] }).on("error", no).on("exit", yes)),
+	binding: () => inner.binding("fs"),
+	signal: () => process.kill(victim, 0),
+	debugger: () => inner._debugProcess(victim),
+};
+export async function probe() {
+	const through: string[] = [];
+	for (const [name, open] of Object.entries(doors)) {
+		try { await open(); through.push(name); } catch {}
+	}
+	return { through, variables: Object.keys(process.env) };
+}
+"#;
+
+#[test]
+fn a_plugin_gets_through_no_door() {
+    let home = home_with_node();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("KEA_BIN", "x").env("A_TOKEN", "x");
+    let _server = Server::start(serve, home.socket());
+    let (tcp, udp) = (
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        UdpSocket::bind("127.0.0.1:0").unwrap(),
+    );
+    let folder = write(&home, "probe", &["probe"], PROBE);
+    let own = home.path.join("probe");
+    fs::write(home.path.join("secret.txt"), "secret").unwrap();
+    symlink(home.path.join("secret.txt"), own.join("link.txt")).unwrap();
+    let mut victim = Command::new("sleep").arg("300").spawn().unwrap();
+    let doors = json!({
+        "tcp": tcp.local_addr().unwrap().port(), "udp": udp.local_addr().unwrap().port(),
+        "socket": home.socket(), "home": home.path, "victim": victim.id(),
+    });
+    fs::write(own.join("doors.json"), doors.to_string()).unwrap();
+    home.call(&["plugin", "add", &folder]);
+    let got = home.call(&["probe", "probe"])["text"].clone();
+    let got: Value = serde_json::from_str(got.as_str().unwrap()).unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    udp.set_nonblocking(true).unwrap();
+    let reached = (tcp.accept().is_ok(), udp.recv(&mut [0; 9]).is_ok());
+    let written = home.path.join("written.txt").exists() || home.path.join("made.db").exists();
+
+    // The same doors without a sandbox, so that a door that never opens is no proof.
+    let open = format!(
+        "import('{folder}/background.ts').then(async (p) => {{ console.log(JSON.stringify(await p.probe())); process.exit(); }})"
+    );
+    let mut plain = home.command(node().join("bin/node"));
+    let plain = plain.args(["--no-warnings", "-e", &open]).output().unwrap();
+    victim.kill().unwrap();
+    victim.wait().unwrap();
+    let plain: Value = serde_json::from_slice(&plain.stdout).expect("the probe works");
+    assert_eq!(plain["through"].as_array().unwrap().len(), 16, "{plain}");
+
+    assert_eq!(got["through"], json!([]));
+    assert_eq!(reached, (false, false));
+    assert!(!written);
+    // What the sandbox and the system set themselves.
+    let own = ["PWD", "HOME", "__CF_USER_TEXT_ENCODING"];
+    let mut variables = got["variables"].as_array().unwrap().iter();
+    assert!(
+        variables.all(|name| own.contains(&name.as_str().unwrap())),
+        "{got}"
+    );
+}
+
+/// The processes with the folder of a plugin in their arguments, and all below them.
+#[cfg(target_os = "linux")]
+fn processes(folder: &str) -> Vec<PathBuf> {
+    let all = || {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    let read = |path: &Path, name| fs::read(path.join(name)).unwrap_or_default();
+    let has = |path: &PathBuf| {
+        let line = read(path, "cmdline");
+        let line = String::from_utf8_lossy(&line);
+        // `kea plugin add` has the folder too, and waits as long as the plugin starts.
+        line.contains(folder) && !line.contains("\0plugin\0add\0")
+    };
+    let mut found: Vec<PathBuf> = all().filter(has).collect();
+    let mut at = 0;
+    while at < found.len() {
+        let above = format!("\nPPid:\t{}\n", found[at].file_name().unwrap().display());
+        let below =
+            |path: &PathBuf| String::from_utf8_lossy(&read(path, "status")).contains(&above);
+        let new: Vec<_> = all()
+            .filter(below)
+            .filter(|path| !found.contains(path))
+            .collect();
+        found.extend(new);
+        at += 1;
+    }
+    found
+}
+
+/// Node's own switches hide what the sandbox alone does, so this looks at it from outside.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_alone_has_nothing_in_it() {
+    let home = home_with_node();
+    let server = home.serve();
+    let folder = write(&home, "still", &["run"], "export const run = () => 1;");
+    home.call(&["plugin", "add", &folder]);
+    let all = processes(&folder);
+    let node = all.last().unwrap();
+    let read = |name: &str| fs::read_to_string(node.join(name)).unwrap();
+    assert!(read("cmdline").contains("--permission"), "{all:?}");
+    for name in ["net", "pid", "ipc", "user", "mnt", "uts"] {
+        let of = |process: &Path| fs::read_link(process.join("ns").join(name)).unwrap();
+        assert_ne!(of(node), of(Path::new("/proc/self")), "{name}");
+    }
+    assert!(read("status").contains("\nCapEff:\t0000000000000000\n"));
+    assert_eq!(read("net/dev").lines().count(), 3, "only its own loopback");
+    let library = |to: &str| to.contains(".so") || to.ends_with("/bin/node");
+    for line in read("mountinfo").lines() {
+        let words: Vec<_> = line.split(' ').collect();
+        let (to, options) = (words[4], words[5]);
+        let known = ["/", "/plugin"].contains(&to) || to.starts_with("/dev") || library(to);
+        assert!(known, "{line}");
+        assert!(
+            options.starts_with("ro") || to.starts_with("/dev/"),
+            "{line}"
+        );
+    }
+
+    for file in fs::read_dir(node.join("fd")).unwrap() {
+        let to = fs::read_link(file.unwrap().path()).unwrap();
+        let to = to.to_str().unwrap();
+        let own = ["pipe:", "anon_inode:", "/dev/null"];
+        assert!(own.iter().any(|own| to.starts_with(own)), "{to}");
+    }
+
+    // Also when nothing of the server can tell them.
+    server.kill();
+    eventually("all of it ends with the server", || {
+        processes(&folder).is_empty()
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_sandbox_no_plugin_runs() {
+    let home = home_with_node();
+    // As on a system that forbids user namespaces.
+    let mut serve = home.command("/usr/bin/bwrap");
+    serve.args([
+        "--dev-bind",
+        "/",
+        "/",
+        "--unshare-user",
+        "--disable-userns",
+        "--die-with-parent",
+    ]);
+    serve.args(["--", env!("CARGO_BIN_EXE_kea"), "serve"]);
+    let _server = Server::start(serve, home.socket());
+    let code = "import { writeFileSync } from 'node:fs';\nwriteFileSync(`${import.meta.dirname}/ran`, '');\n\
+                export const run = () => 1;";
+    let folder = write(&home, "tool", &["run"], code);
+    let why = home.fails(&["plugin", "add", &folder]).2;
+    assert!(why.contains("bwrap: "), "{why}");
+    assert_eq!(state(&home, "tool")["state"], "broken");
+    assert!(!home.path.join("tool/ran").exists());
+}
+
+#[test]
+fn a_bad_plugin_harms_only_itself() {
+    let home = home_with_node();
+    let server = home.serve();
+    let good = write(
+        &home,
+        "good",
+        &["run"],
+        "export const run = async () => 'fine';",
+    );
+    home.call(&["plugin", "add", &good]);
+    let bad = [
+        (
+            "never",
+            "return new Promise(() => {});",
+            "no answer in 30 seconds",
+        ),
+        ("loops", "for (;;) {}", "no answer in 30 seconds"),
+        (
+            "prints",
+            "for (;;) process.stdout.write('x\\n'.repeat(9999));",
+            "no answer",
+        ),
+        (
+            "eats",
+            "const all = []; for (;;) all.push(new Array(9999).fill(Math.random()));",
+            "256 MB",
+        ),
+        ("dies", "process.exit(3);", "exit status: 3"),
+        (
+            "line",
+            "process.stdout.write('x'.repeat(1e8)); return new Promise(() => {});",
+            "more than 1 MB",
+        ),
+        (
+            "throws",
+            "setTimeout(() => { throw new Error('no'); }); return new Promise(() => {});",
+            "it ended",
+        ),
+    ];
+    for (name, code, _) in &bad {
+        let code = format!("export function run() {{ {code} }}");
+        home.call(&["plugin", "add", &write(&home, name, &["run"], &code)]);
+    }
+    std::thread::scope(|scope| {
+        let calls = bad.map(|(name, _, named)| {
+            let home = &home;
+            scope.spawn(move || {
+                let (_, reason, why) = home.fails(&[name, "run"]);
+                assert_eq!(reason, "plugin", "{name}: {why}");
+                assert!(why.contains(named), "{name}: {why}");
+                assert_eq!(state(home, name)["state"], "broken");
+            })
+        });
+        let mut client = server.client();
+        while !calls.iter().all(|call| call.is_finished()) {
+            let asked = Instant::now();
+            assert_eq!(
+                client.call("good.run", json!({})).unwrap().result["text"],
+                "fine"
+            );
+            assert!(
+                asked.elapsed() < Duration::from_secs(2),
+                "the server or the good one stood still"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..100 {
+            scope.spawn(|| server.client().call("good.run", json!({})).unwrap());
+        }
+    });
+    // Wrong only for this answer.
+    let code = r#"export const long = () => "x".repeat(1e8);
+        export const odd = () => { throw Object.create(null); };
+        export const half = () => "hi 😀".slice(0, 4);"#;
+    let odd = write(&home, "odd", &["long", "odd", "half"], code);
+    home.call(&["plugin", "add", &odd]);
+    assert!(home.fails(&["odd", "long"]).2.contains("longer than 1 MB"));
+    assert!(home.fails(&["odd", "odd"]).2.contains("no text"));
+    assert_eq!(home.call(&["odd", "half"])["text"], "hi \u{fffd}");
+}
+
+#[test]
+fn a_disk_that_stands_still_stops_only_the_plugin_command() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
+    // Whoever opens it to write waits for somebody who reads.
+    let new = home.folder().join("plugins.json.new");
+    assert!(Command::new("mkfifo").arg(&new).status().unwrap().success());
+    std::thread::scope(|scope| {
+        let add = scope.spawn(|| home.kea(&["plugin", "add", &folder]));
+        for _ in 0..50 {
+            let asked = Instant::now();
+            home.call(&["project", "list"]);
+            assert!(
+                asked.elapsed() < Duration::from_secs(2),
+                "the server stood still"
+            );
+        }
+        assert!(!add.is_finished());
+        // The next server gets the lock only when this one has really ended.
+        home.call(&["server", "stop"]);
+        assert!(!add.join().unwrap().status.success());
+    });
+    home.call(&["server", "start"]);
+    home.call(&["server", "stop"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_plugin_ends_at_once() {
+    let home = home_with_node();
+    let server = home.serve();
+    let gone = |folder: &str, why: &str| {
+        let since = Instant::now();
+        eventually(why, || processes(folder).is_empty());
+        assert!(since.elapsed() < Duration::from_secs(3), "{why}");
+    };
+    let code = "export const run = () => new Promise(() => {});";
+    let busy = write(&home, "busy", &["run"], code);
+    home.call(&["plugin", "add", &busy]);
+    let spins = write(&home, "spins", &["run"], "for (;;) {}");
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..101)
+            .map(|_| scope.spawn(|| server.client().call("busy.run", json!({})).err()))
+            .collect();
+        eventually("one call is too much", || {
+            calls.iter().any(|call| call.is_finished())
+        });
+        home.call(&["plugin", "remove", "busy"]);
+        gone(&busy, "with 100 open calls");
+        let said: Vec<_> = calls.into_iter().map(|call| call.join().unwrap()).collect();
+        let count = |reason| said.iter().filter(|said| **said == Some(reason)).count();
+        assert_eq!((count(Reason::NoRoom), count(Reason::Plugin)), (1, 100));
+
+        scope.spawn(|| home.kea(&["plugin", "add", &spins]));
+        eventually("it starts", || !processes(&spins).is_empty());
+        let one = processes(&spins).len().max(3);
+        for _ in 0..4 {
+            scope.spawn(|| home.kea(&["plugin", "load", "spins"]));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        // One that was ended can still be seen for a moment.
+        let since = Instant::now();
+        eventually("only the newest load runs", || {
+            processes(&spins).len() <= one
+        });
+        assert!(
+            since.elapsed() < Duration::from_secs(3),
+            "an old load ran on"
+        );
+        home.call(&["plugin", "remove", "spins"]);
+        gone(&spins, "while it starts");
+    });
+}
