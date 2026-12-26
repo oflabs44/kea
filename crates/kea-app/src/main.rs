@@ -38,6 +38,7 @@ mod terminal;
 mod theme;
 #[cfg(feature = "timing")]
 mod timing;
+mod view;
 mod window;
 
 use std::ffi::OsString;
@@ -65,6 +66,14 @@ The window writes that file when it is not there. A change works when you save i
 ";
 
 fn main() -> ExitCode {
+    // For the server: `kea plugin load` runs it, and `kea pane capture`.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-view")
+    {
+        let says = view::check();
+        return ExitCode::from(std::io::stdout().write_all(says.as_bytes()).is_err() as u8);
+    }
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "timing")]
     let args = timing::press::args(args);

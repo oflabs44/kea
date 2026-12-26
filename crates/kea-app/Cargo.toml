@@ -19,6 +19,8 @@ kea-nvim.workspace = true
 kea-term.workspace = true
 rune.workspace = true
 rune-markdown.workspace = true
+rune-psychoscript = { workspace = true, features = ["serde"] }
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

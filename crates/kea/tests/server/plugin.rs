@@ -1460,3 +1460,53 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     let _server = home.serve();
     assert!(words().contains("kea plugin add"), "{}", words());
 }
+
+/// The program of the window checks a view. Here it is a script, because a test of `kea` has no window: whether the
+/// real one is right, `kea-app` tests.
+#[test]
+fn a_view_that_does_not_draw_changes_nothing() {
+    let home = home_with_node();
+    let programs = home.path.join("programs");
+    fs::create_dir(&programs).unwrap();
+    let kea = programs.join("kea");
+    fs::copy(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+    let app = programs.join("kea-app");
+    let script = r#"#!/bin/sh
+read -r asks || true
+case "$1 $asks" in
+"--check-view "*BROKEN*) echo '{"wrong":"view.tsx:1:1: no"}' ;;
+"--check-view "*'"null"'*) echo '{"words":"Sum 0"}' ;;
+"--check-view "*) echo '{"words":"Sum 5"}' ;;
+esac
+"#;
+    fs::write(&app, script).unwrap();
+    let runs = Command::new("chmod").arg("700").arg(&app).status();
+    assert!(runs.unwrap().success());
+    let mut serves = home.command(kea.to_str().unwrap());
+    serves.arg("serve");
+    let _server = Server::start(serves, home.socket());
+
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    home.call(&["plugin", "add", folder.to_str().unwrap()]);
+    let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].to_string();
+    let seen = || {
+        let captured = home.kea(&["pane", "capture", &pane, "--json"]);
+        serde_json::from_slice::<Value>(&captured.stdout).unwrap()["screen"].clone()
+    };
+    home.call(&["sums", "add", "5"]);
+    assert_eq!(seen(), json!(["Sum 5"]));
+
+    let good = fs::read_to_string(folder.join("view.tsx")).unwrap();
+    fs::write(folder.join("view.tsx"), "BROKEN").unwrap();
+    let why = home.fails(&["plugin", "load", "sums"]).2;
+    assert!(
+        why.contains("view.tsx:1:1: no") && why.ends_with("goes on"),
+        "{why}"
+    );
+    assert_eq!(state(&home, "sums")["state"], "last_good");
+    assert_eq!(seen(), json!(["Sum 5"]));
+    fs::write(folder.join("view.tsx"), good).unwrap();
+    home.call(&["plugin", "load", "sums"]);
+    assert_eq!(state(&home, "sums")["state"], "running");
+}
