@@ -7,7 +7,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
@@ -655,6 +655,38 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
     };
     assert_eq!(gets("shop"), format!("~/mine:{}:{}\n", mods[0], mods[1]));
     assert_eq!(gets("other"), format!("~/mine:{}\n", mods[0]));
+}
+
+/// The one that comes with Kea. Each call of `heard` is one of its mod in a Claude Code.
+#[test]
+fn the_weekly_limit_warns_once_and_believes_no_old_number() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/claude-week");
+    home.call(&["plugin", "add", folder]);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ends = now.as_secs() + 3 * 24 * 3600;
+    let heard = |used: u64, ends: u64| {
+        home.call(&["claude-week", "heard", &used.to_string(), &ends.to_string()]);
+        let footer = state(&home, "claude-week")["footer"]["text"].clone();
+        let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
+        (footer, told)
+    };
+    let says = |left: u64, told: Option<u64>| {
+        let told = told.map(|told| format!("{told}% of the Claude week is left"));
+        (json!(format!("Week: {left}% left")), json!(told))
+    };
+    assert_eq!(heard(62, ends), says(38, None));
+    assert_eq!(heard(81, ends), says(19, Some(19)));
+    // The end of the same week can differ a little.
+    assert_eq!(heard(82, ends + 1), says(18, Some(19)));
+    assert_eq!(heard(91, ends), says(9, Some(9)));
+    // From a Claude that waited since last week.
+    assert_eq!(heard(5, ends - 7 * 24 * 3600), says(9, Some(9)));
+    let left = home.call(&["claude-week", "left"])["text"].to_string();
+    assert!(left.contains("\\\"left\\\":9"), "{left}");
+    let next = ends + 7 * 24 * 3600;
+    assert_eq!(heard(85, next), says(15, Some(15)));
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

@@ -2,6 +2,17 @@
 
 A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. An agent needs only `kea guide plugin`, which is shorter than this page. Views and files outside its folder are not built yet.
 
+## The weekly limit of Claude
+
+[`plugins/claude-week`](../plugins/claude-week) comes with this repository. It is of use, and it is an example of a whole plugin: a command, `state`, a notification, a text in the footer, and a mod for Claude Code.
+
+```text
+kea plugin add plugins/claude-week     once on each machine
+kea claude-week left                   how much is left, and when the new week begins
+```
+
+Each Claude Code that starts in a new pane then tells it how much of the week is used, and the footer shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and Claude Code 2.1.356 or later. Kea runs the plugin from this folder, so leave it there.
+
 ## Make one
 
 ```text
