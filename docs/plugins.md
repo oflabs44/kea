@@ -69,7 +69,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 
 Nothing outside. Each plugin runs in a process of its own in a sandbox: no network, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it keeps in memory is gone after each load.
 
-- **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names in `/`, and the names of the user, the machine, and its network cards.
+- **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons, so add only plugins whose author you trust.
 - **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. So add no folder that has sockets, such as `~/.ssh`.
 - **Only the folder that you added runs.** When it becomes a link to another one, the plugin does not load.
 - **Only what somebody added runs.** Kea never looks for plugins in a project, so a project that you clone starts none.

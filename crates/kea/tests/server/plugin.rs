@@ -533,7 +533,15 @@ fn an_old_plugin_ends_at_once() {
             scope.spawn(|| home.kea(&["plugin", "load", "spins"]));
         }
         std::thread::sleep(Duration::from_secs(1));
-        assert!(processes(&spins).len() <= one, "only the newest load runs");
+        // One that was ended can still be seen for a moment.
+        let since = Instant::now();
+        eventually("only the newest load runs", || {
+            processes(&spins).len() <= one
+        });
+        assert!(
+            since.elapsed() < Duration::from_secs(3),
+            "an old load ran on"
+        );
         home.call(&["plugin", "remove", "spins"]);
         gone(&spins, "while it starts");
     });
