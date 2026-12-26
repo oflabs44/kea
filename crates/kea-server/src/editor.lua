@@ -3166,13 +3166,8 @@ end
 -- function, and never has the keys. A letter asks nothing. A sign that a language server named does, and while the card
 -- is open also a bracket, a comma, and another line. The server says which call it is, and when it is over.
 local SIGNATURE = 'textDocument/signatureHelp'
--- In bytes: what it says about one argument. In lines: how far back the name of the function can be.
-local MOST_ABOUT, CALL_LINES = 240, 200
--- What makes it code, so that it gets the colours of a function: the servers of these leave it out.
-local HEADS = { go = 'func ', python = 'def ', php = 'function ' }
-for _, kind in ipairs({ 'typescript', 'typescriptreact', 'javascript', 'javascriptreact', 'svelte', 'vue' }) do
-  HEADS[kind] = 'function '
-end
+-- In bytes: the text of a function, and what it says about one argument. In lines: how far back its name can be.
+local MOST_FORM, MOST_ABOUT, MOST_ARGUMENTS, CALL_LINES = 4096, 240, 100, 200
 -- Holds the name of the function. When somebody deletes it, the call is gone.
 local call_space, CALL = api.nvim_create_namespace('kea_call'), 1
 -- What was before the cursor when it was looked at last, and the signs of the language servers there.
@@ -3235,18 +3230,6 @@ end
 
 local function show_call(own)
   local form = own.forms[own.nth]
-  if not own.colours[form.label] then
-    local kind = vim.bo[own.buf].filetype
-    local fence = '```' .. kind .. '\n' .. (HEADS[kind] or '')
-    local highlights, marks = colours_of_code(fence .. form.label .. '\n```')
-    marks = vim.tbl_filter(function(mark)
-      return mark[1] >= #fence
-    end, marks)
-    for _, mark in ipairs(marks) do
-      mark[1], mark[2] = mark[1] - #fence, mark[2] - #fence
-    end
-    own.colours[form.label] = { 'said', form.label, false, false, highlights, marks }
-  end
   local parameters, nth = form.parameters or {}, form.activeParameter or own.argument or 0
   local argument = {}
   if parameters[nth + 1] then
@@ -3257,7 +3240,7 @@ local function show_call(own)
     last_card = last_card + 1
     own.number = last_card
   end
-  own.parts = { { 'call', own.colours[form.label], vim.tbl_map(about, parameters), argument, own.nth, #own.forms } }
+  own.parts = { { 'call', form.label, vim.tbl_map(about, vim.list_slice(parameters, 1, MOST_ARGUMENTS)), argument, own.nth, #own.forms } }
   pcall(vim.rpcnotify, channel, 'kea_card', own.number, false, own.place, own.parts)
 end
 
@@ -3267,6 +3250,7 @@ local function hear_call(own, help)
   own.forms, own.argument = help.signatures, help.activeParameter
   own.nth = own.forms[(help.activeSignature or 0) + 1] and (help.activeSignature or 0) + 1 or 1
   for nth, form in ipairs(own.forms) do
+    form.label = cut(form.label, MOST_FORM)
     own.nth = form.label == own.chosen and nth or own.nth
     is_same = is_same or form.label == before
   end
@@ -3275,7 +3259,10 @@ local function hear_call(own, help)
     local name = own.forms[own.nth].label:match('([%w_$\128-\255]+)%s*[(<]') or ''
     local first = math.max(1, line - CALL_LINES)
     local at = name ~= '' and vim.fn.searchpos('\\V\\C\\<' .. name .. '\\>\\s\\*\\[(<]', 'bnW', first, 10) or { 0, 0 }
-    -- Without its name, such as after another one in an `import`, the call is where one types.
+    if at[1] == 0 then
+      -- It has another name here, such as after an `import`, or the server names none. Then the call is at its bracket.
+      name, at = '(', vim.fn.searchpairpos('(', '', ')', 'bnW', '', first, 10)
+    end
     local is_there = at[1] > 0
     at = is_there and at or { line, math.max(byte, 1) }
     if is_there and dismissed == own.buf and vim.deep_equal(held(own.buf), at) then
@@ -3293,7 +3280,14 @@ local function ask_call(own, context)
   cancel(own)
   local asked, waits = own.asked, 0
   context.isRetrigger = own.number ~= nil
-  for _, client in ipairs(own.client and { own.client } or vim.lsp.get_clients({ bufnr = own.buf, method = SIGNATURE })) do
+  local function knows_none()
+    close_card()
+    if own.says then
+      vim.notify('No arguments are known here')
+    end
+  end
+  local knows = own.client and not own.client:is_stopped() and { own.client }
+  for _, client in ipairs(knows or vim.lsp.get_clients({ bufnr = own.buf, method = SIGNATURE })) do
     local params = vim.lsp.util.make_position_params(own.win, client.offset_encoding)
     params.context = context
     local ok, id = client:request(SIGNATURE, params, function(_, help)
@@ -3306,16 +3300,16 @@ local function ask_call(own, context)
         own.client = client
         hear_call(own, help)
       elseif waits == 0 then
-        close_card()
-        if own.says then
-          vim.notify('No arguments are known here')
-        end
+        knows_none()
       end
     end, own.buf)
     if ok then
       waits = waits + 1
       asked[#asked + 1] = { client = client, id = id }
     end
+  end
+  if #asked == 0 then
+    return knows_none()
   end
   vim.defer_fn(function()
     if card == own and own.asked == asked and own.number then
@@ -3326,24 +3320,30 @@ local function ask_call(own, context)
   end, CARD_WAITS)
 end
 
+-- A snippet goes through Normal mode to select its next place, so this looks after the keys that are there.
+local leaves_text = vim.schedule_wrap(function(own, by_hand)
+  if card == own and not takes_text() then
+    -- When the keys only go to another pane, they come back, and from `Ctrl+O` and `Ctrl+R` `=` too.
+    close_card(by_hand and not kept.paused[kept.pane] and api.nvim_get_mode().mode == 'n')
+  end
+end)
+
 local function open_call(context, says)
   close_card()
   local own = { kind = 'call', win = api.nvim_get_current_win(), buf = api.nvim_get_current_buf(), says = says }
-  own.asked, own.fixes, own.colours = {}, {}, {}
+  own.asked, own.fixes = {}, {}
   card = own
   local function on(events, does)
     api.nvim_create_autocmd(events, {
       group = card_group,
-      callback = function()
+      callback = function(event)
         if card == own then
-          does()
+          does(event.event)
         end
       end,
     })
   end
-  on({ 'CursorMoved', 'CursorMovedI', 'TextChangedI', 'TextChangedP' }, function()
-    M.typed('')
-  end)
+  on({ 'CursorMoved', 'CursorMovedI', 'TextChangedI', 'TextChangedP', 'ModeChanged' }, M.typed)
   function own.follows()
     if own.number and not vim.deep_equal(place_of_call(own), own.place) then
       show_call(own)
@@ -3353,12 +3353,6 @@ local function open_call(context, says)
   on({ 'BufLeave', 'WinLeave' }, function()
     close_card()
   end)
-  on('ModeChanged', function()
-    if not takes_text() and not vim.v.event.old_mode:find('^c') then
-      -- When the keys only go to another pane, they come back.
-      close_card(not kept.paused[kept.pane])
-    end
-  end)
   ask_call(own, context)
 end
 
@@ -3367,7 +3361,7 @@ function M.typed(event)
   local own = card and card.kind == 'call' and card or nil
   -- Its event comes just before the mode.
   if not takes_text() and event ~= 'InsertEnter' then
-    return own and close_card()
+    return own and leaves_text(own, event == 'ModeChanged')
   end
   local buf, at, tick = api.nvim_get_current_buf(), api.nvim_win_get_cursor(0), vim.b.changedtick
   local before = typed

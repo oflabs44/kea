@@ -38,7 +38,7 @@ pub enum Part {
     Said(Said),
     /// The function that one calls, while one types what it gets.
     Call {
-        form: Said,
+        form: String,
         /// What is known about each argument, and it can be nothing.
         about: Vec<Said>,
         /// The one that the cursor is at, and its bytes in the form.
@@ -144,12 +144,12 @@ impl Part {
                     Some(Part::Said(said)) => said,
                     _ => Said::default(),
                 };
-                let form = said(args.first()?);
+                let form = text(args.first())?;
                 let argument = list(args.get(2));
                 let [at, from, to] = [0, 1, 2].map(|part| index(argument.get(part)));
                 let argument = at.zip(from.zip(to).map(|(from, to)| from..to));
                 Part::Call {
-                    argument: argument.filter(|(_, at)| form.text.get(at.clone()).is_some()),
+                    argument: argument.filter(|(_, at)| form.get(at.clone()).is_some()),
                     form,
                     about: list(args.get(1)).iter().map(said).collect(),
                     nth: index(args.get(3))?,
@@ -198,9 +198,9 @@ impl Part {
             } => {
                 let argument = argument.as_ref().map(|(at, name)| {
                     let about = about.get(*at).map_or("", |said| &said.text);
-                    format!("\n{}: {about}", &form.text[name.clone()])
+                    format!("\n{}: {about}", &form[name.clone()])
                 });
-                form.text.clone() + &argument.unwrap_or_default()
+                form.clone() + &argument.unwrap_or_default()
             }
         }
     }

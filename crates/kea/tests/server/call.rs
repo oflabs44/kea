@@ -15,7 +15,8 @@ use crate::pictures::Window;
 use crate::streams::{block_on, open};
 use crate::turns::on_each;
 
-/// A language server that knows each function by its brackets. `many` has three forms, and `late` takes its time.
+/// A language server that knows each function by its brackets. `many` has three forms, `late` takes its time, `long` has a
+/// megabyte, and `alias` is another name of `own`. `Stop()` ends it.
 const INIT: &str = r#"
 Signs, Asked, Late = Signs or { '(', ',' }, 0, 600
 local function help(params)
@@ -40,16 +41,24 @@ local function help(params)
   end
   local forms = {}
   for nth = 1, call.name == 'many' and 3 or 1 do
-    forms[nth] = { label = call.name .. '(a, b): ' .. nth, parameters = {
-      { label = 'a', documentation = 'The first.\n\nMore.' }, { label = { #call.name + 4, #call.name + 5 } } } }
+    local name = call.name == 'alias' and 'own' or call.name
+    forms[nth] = { label = name .. '(a, b): ' .. nth .. (name == 'long' and ('w'):rep(1000000) or ''), parameters = {
+      { label = 'a', documentation = 'The first.\n\nMore.' }, { label = { #name + 4, #name + 5 } } } }
   end
   return { signatures = forms, activeSignature = 0, activeParameter = call.at }, call.name == 'late' and Late
 end
 function Start(name, signs)
-  vim.lsp.start({ name = name, root_dir = vim.fn.getcwd(), cmd = function()
-    local id = 0
+  vim.lsp.start({ name = name, root_dir = vim.fn.getcwd(), cmd = function(dispatchers)
+    local id, has_ended = 0, false
+    function Stop()
+      has_ended = true
+      dispatchers.on_exit(0, 0)
+    end
     return {
       request = function(method, params, callback)
+        if has_ended then
+          return false
+        end
         id = id + 1
         local this, result, late = id, vim.NIL, nil
         if method == 'initialize' then
@@ -61,7 +70,7 @@ function Start(name, signs)
         return true, this
       end,
       notify = function() return true end,
-      is_closing = function() return false end,
+      is_closing = function() return has_ended end,
       terminate = function() end,
     }
   end })
@@ -115,10 +124,8 @@ fn call(card: &Card) -> Option<(&str, &str, (usize, usize))> {
     else {
         return None;
     };
-    let argument = argument
-        .as_ref()
-        .map_or("", |(_, at)| &form.text[at.clone()]);
-    Some((&form.text, argument, (*nth, *of)))
+    let argument = argument.as_ref().map_or("", |(_, at)| &form[at.clone()]);
+    Some((form, argument, (*nth, *of)))
 }
 
 async fn shows(window: &mut Window, form: &str, argument: &str) -> Card {
@@ -282,5 +289,60 @@ fn without_its_group_it_comes_only_by_hand() {
         shows(window, "add(a, b): 1", "a").await;
         types(window, "x,").await;
         shows(window, "add(a, b): 1", "b").await;
+    });
+}
+
+#[test]
+fn a_snippet_has_it_at_each_place_and_only_escape_silences_a_call() {
+    let own =
+        "vim.keymap.set('i', '!', function() vim.snippet.expand('add(${1:one}, ${2:two})$0') end)";
+    typing(own, async |_, window| {
+        types(window, "!").await;
+        shows(window, "add(a, b): 1", "a").await;
+        types(window, "x").await;
+        window.press(&["tab"]).await;
+        shows(window, "add(a, b): 1", "b").await;
+        window.press(&["y", "tab"]).await;
+        closes(window, "the end of the snippet").await;
+        types(window, " sub(").await;
+        shows(window, "sub(a, b): 1", "a").await;
+        window.press(&["ctrl+o"]).await;
+        closes(window, "one key in Normal mode").await;
+        window.press(&["$", "1", ","]).await;
+        shows(window, "sub(a, b): 1", "b").await;
+    });
+}
+
+#[test]
+fn a_call_by_another_name_stays_quiet_after_escape_too() {
+    typing("", async |_, window| {
+        types(window, "alias(").await;
+        let first = shows(window, "own(a, b): 1", "a").await;
+        types(window, "one,").await;
+        assert_eq!(shows(window, "own(a, b): 1", "b").await.cols, first.cols);
+        window.press(&["escape", "A", "x", ","]).await;
+        sees(window, "the letters", has("alias(one,x,")).await;
+        window.settle().await;
+        assert_eq!(window.screen().card(), None);
+    });
+}
+
+#[test]
+fn it_comes_back_with_the_language_server_and_a_megabyte_is_cut() {
+    let own = "vim.keymap.set('i', '!', function() Stop() end) \
+        vim.keymap.set('i', '?', function() Start('one', Signs) end)";
+    typing(own, async |_, window| {
+        types(window, "add(").await;
+        shows(window, "add(a, b): 1", "a").await;
+        types(window, "!1,").await;
+        closes(window, "nobody knows it").await;
+        types(window, "?").await;
+        window.settle().await;
+        types(window, ") long(").await;
+        let long = card(window, "a long one", |card| {
+            card.parts[0].plain().starts_with("long(")
+        })
+        .await;
+        assert!(call(&long).unwrap().0.len() < 5000);
     });
 }

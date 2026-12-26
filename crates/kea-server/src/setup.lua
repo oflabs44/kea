@@ -160,8 +160,9 @@ for name, owner in pairs({
   end
 end
 
--- The arguments of a function show as one types them. Without this group, they show only by `Ctrl+S`.
-vim.api.nvim_create_autocmd({ 'InsertEnter', 'CursorMovedI', 'TextChangedI', 'TextChangedP', 'LspAttach' }, {
+-- The arguments of a function show as one types them, also in a snippet (`ModeChanged`). Without this group, they show
+-- only by `Ctrl+S`.
+vim.api.nvim_create_autocmd({ 'InsertEnter', 'ModeChanged', 'CursorMovedI', 'TextChangedI', 'TextChangedP', 'LspAttach' }, {
   group = vim.api.nvim_create_augroup('kea_signature', {}),
   callback = function(event)
     if kea_editor then
