@@ -79,6 +79,7 @@ Machine: pc
 | **Server** | Projects, tabs, layout, hidden panes, the screen state of each terminal, the command registry, events, access, connections | The app closing |
 | **Plugin host**, one Node process per plugin, in a sandbox | The background part of that plugin | Nothing: it can restart at any time |
 | **App** | Drawing, input, the leader and its hints, theme, fonts, clipboard | Nothing |
+| **View program**, one per pane with a view, started by the app | The code of one view and what it remembers | Nothing: it can end at any time |
 
 ### The worker is small on purpose
 
@@ -360,7 +361,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 | --- | --- | --- |
 | **Commands** | plugin host, on the server's machine | You and your agents |
 | **Background work** | plugin host | Watching something, also with no window open |
-| **Views** | the app, in a sandboxed script engine | Showing it |
+| **Views** | a program of its own beside the window, in a sandboxed script engine | Showing it |
 
 - **A view is optional.** A plugin that only agents use has none.
 - **A view has no powers.** It shows the plugin's state and calls its commands. So an agent can always do what the view can do.
@@ -379,7 +380,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - The manifest says what it needs: network, files, command lines to run, control of panes. To add or load the plugin gives it exactly that, with no question, and `kea plugin list` says it in plain words. A list that grew on the disk counts only after `kea plugin load` ([decision 14](decisions/14-no-question-for-plugins.md)).
 - Network and files are enforced by the sandbox, and no program runs in it. Without a sandbox, no plugin runs. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
 - A view is checked when the plugin loads, also with no window open: the server starts the app's program for it, without a window. `kea pane capture --picture` makes a picture of a view in the same way.
-- **Decided on 26 December 2026, not built yet:** the code of a view runs in a program of its own beside the window, so a view that hangs cannot stop the window.
+- **The code of a view never runs in the window** ([decision 15](decisions/15-views-run-beside-the-window.md)). The app starts itself as a program without a window, one for each pane with a view, with an empty environment and no core dump. What a view draws is data, so only data goes over its pipes, one JSON line each, and the window checks it all again. The window never waits. A program with no answer in 1 second is ended: the pane says why and keeps what it showed, and the next state or load starts a new one. After 3 in a row with nothing drawn, only a load does. The program ends with the window, also after a crash.
 - **A program with the person's login, such as `gh`, runs by whole command lines.** The manifest has the line, such as `gh pr list --repo {repo}`, and Kea runs exactly that, outside the sandbox. The plugin only fills in the words in `{ }`. The line does all that it says, and the plugin sees all that comes back.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
