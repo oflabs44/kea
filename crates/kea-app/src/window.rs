@@ -4446,6 +4446,115 @@ pub mod tests {
         assert_eq!(fake.called(), []);
     }
 
+    impl Fake {
+        /// The first machine has these tasks: each with its number, its state, and since when.
+        fn has_tasks(&mut self, tasks: &[(u64, Value, u64)]) {
+            let task = |(id, state, since): &(u64, Value, u64)| {
+                let mut task = json!({ "id": id, "project": 1000, "title": "t", "since": since });
+                let state = state.as_object().unwrap().clone();
+                task.as_object_mut().unwrap().extend(state);
+                serde_json::from_value(task).unwrap()
+            };
+            let work = Work {
+                tasks: tasks.iter().map(task).collect(),
+                ..Work::clone(self.window.state.machines[0].server.now().unwrap())
+            };
+            self.server.send_replace(Server::Known(Arc::new(work)));
+            self.frame();
+        }
+
+        fn sees(&self, says: &str) -> bool {
+            self.window
+                .state
+                .tasks
+                .as_ref()
+                .unwrap()
+                .text()
+                .contains(says)
+        }
+    }
+
+    #[test]
+    fn a_chosen_task_stays_so_when_it_changes_and_another_takes_its_place_when_it_goes() {
+        let person =
+            json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });
+        let [next, done] = ["next", "done"].map(|state| json!({ "state": state }));
+        let works = json!({ "state": "working", "pane": 1 });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[
+            (1, done.clone(), 1),
+            (2, next.clone(), 2),
+            (3, works.clone(), 9),
+            (4, works.clone(), 3),
+            (5, person.clone(), 7),
+        ]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(fake.window.state.chosen_id());
+            fake.system_key(rune::Key::Down);
+        }
+        // What needs the person is first, the oldest before the others, and what is done is folded.
+        assert_eq!(seen, [Some(5), Some(4), Some(3), Some(2), None]);
+        // After the last one comes the first.
+        fake.system_key(rune::Key::Down);
+        assert_eq!(fake.window.state.chosen_id(), Some(4));
+        // It ends, and what is done is still folded.
+        let rest = [(2, next, 2), (3, works, 9), (5, person, 7)];
+        fake.has_tasks(&[&rest[..], &[(4, done, 10)]].concat());
+        assert_eq!(fake.window.state.chosen_id(), Some(4));
+        fake.system_key(rune::Key::Up);
+        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+        fake.has_tasks(&[rest[1].clone(), rest[2].clone()]);
+        assert_eq!(fake.window.state.chosen_id(), Some(3));
+    }
+
+    #[test]
+    fn a_late_text_of_a_task_is_not_that_of_the_one_chosen_since_then() {
+        let next = json!({ "state": "next" });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, next.clone(), 1), (2, next, 2)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.system_key(rune::Key::Down);
+        let shows = |id| ("task.show", json!({ "task": id }));
+        assert_eq!(fake.called(), [shows(1), shows(2)]);
+        let says = |fake: &mut Fake, nth: usize, id: u64, about: &str| {
+            let task = json!({ "id": id, "project": 1000, "title": "t", "since": id, "state": "next", "about": about });
+            let Value::Object(result) = json!({ "task": task }) else {
+                unreachable!()
+            };
+            let _ = fake.waits.remove(nth).send(Ok(result));
+            fake.frame();
+        };
+        says(&mut fake, 0, 1, "the first");
+        assert!(!fake.sees("the first"));
+        says(&mut fake, 0, 2, "the second");
+        assert!(fake.sees("the second"));
+    }
+
+    #[test]
+    fn a_task_is_cancelled_only_after_a_yes() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[
+            (1, json!({ "state": "next" }), 1),
+            (2, json!({ "state": "next" }), 2),
+        ]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let asks = |fake: &mut Fake| fake.window.update(|s, tx| s.act(Action::CancelTask, tx));
+        asks(&mut fake);
+        assert!(fake.window.state.asks_to_cancel());
+        // The question was about the first one.
+        fake.system_key(rune::Key::Down);
+        assert!(!fake.window.state.asks_to_cancel());
+        asks(&mut fake);
+        fake.system_key(rune::Key::Escape);
+        assert!(!fake.window.state.asks_to_cancel());
+        assert!(fake.window.state.tasks.is_some());
+    }
+
     /// Nothing here is written: each held change goes back before its key is up.
     #[test]
     fn a_held_setting_shows_at_once_and_no_news_of_the_file_takes_it_back() {

@@ -8,7 +8,7 @@ use serde_json::{Map, json};
 use crate::agent::DOT;
 use crate::draw::rgb;
 use crate::editor::page::part;
-use crate::footer::ago;
+use crate::footer::{ago, passed};
 use crate::layout::{LINE, Rect, TITLE};
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, Machine, On};
@@ -28,6 +28,7 @@ pub static SIGN: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m1.5 4 1.5 1.5L5.5 3M8 4.25h6.5M1.5 11 3 12.5 5.5 10M8 11.25h6.5"/></svg>"#,
 );
 
+const LIST_KEY: &str = "tasks-list";
 const PAD: f32 = 20.0;
 const ROW: f32 = 48.0;
 const HEAD: f32 = 36.0;
@@ -330,7 +331,11 @@ impl Window {
             let nth = step(page.nth, by, spots.len().saturating_sub(1));
             if let Some(at) = spots.get(nth) {
                 page.choose(*at, Does::Chooses);
-                tx.scroll_into_view(key_of(*at));
+                match nth {
+                    // With the name of its group.
+                    0 => tx.scroll_by_f64(LIST_KEY, None, Some(-1e5)),
+                    _ => tx.scroll_into_view(key_of(*at)),
+                }
                 self.take_tasks();
             }
             return;
@@ -411,14 +416,23 @@ impl Window {
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
+        let is_narrow = at.w < WIDE;
+        let back = (is_narrow && page.does != Does::Chooses).then(|| {
+            let back = button("All tasks", theme).mr(8.0);
+            back.on_press(|s: &mut Window| {
+                if let Some(page) = &mut s.tasks {
+                    page.does = Does::Chooses;
+                }
+            })
+        });
         let bar = bar(buttons, theme)
             .child(sidebar::sign_of_page(Which::Tasks, theme.ink))
             .child(title.ml(8.0))
             .child(spacer())
+            .children(back)
             .child(close);
         let groups = groups(&self.machines);
         let body = row().w_full().h(at.h - TITLE);
-        let is_narrow = at.w < WIDE;
         let body = if groups.is_empty() {
             let says =
                 "No tasks yet. An agent writes one down with “kea task new”, and it shows here.";
@@ -470,16 +484,14 @@ impl Window {
                 let who = who(teams[id.machine.0].as_ref(), task);
                 let title = text(task.title.clone()).font(theme.font);
                 let title = title.color(rgb(theme.ink)).min_w(0.0).truncate();
-                let project = quiet(self.project_of(id, task))
-                    .max_w(width * 0.3)
-                    .truncate();
+                let project = quiet(self.project_of(id, task)).nowrap();
                 let first = row().w_full().gap(8.0).child(title).child(project);
                 let first = first
                     .child(spacer())
                     .child(quiet(ago(task.since, self.time)));
                 let wanted = self.wanted(id, task).map(|wanted| match group {
                     Group::NeedsYou => quiet(wanted).color(rgb(theme.ink)),
-                    _ => quiet(format!("waits for {wanted}")),
+                    _ => quiet(format!("waits for “{wanted}”")),
                 });
                 let second = row().w_full().gap(8.0).child(quiet(who.clone()));
                 let second = second.children(wanted.map(|wanted| wanted.min_w(0.0).truncate()));
@@ -501,7 +513,7 @@ impl Window {
                 );
             }
         }
-        let list = col().key("tasks").role("listbox").label(NAME);
+        let list = col().key(LIST_KEY).role("listbox").label(NAME);
         let list = list.w(width).h_full().py(6.0).children(rows);
         list.scroll(ScrollSpec::default())
     }
@@ -526,7 +538,7 @@ impl Window {
         Some(match on {
             WaitsFor::Person(wanted) | WaitsFor::Outside(wanted) => wanted.title.clone(),
             WaitsFor::Task { task } => match self.task(id.machine.on(*task)) {
-                Some(other) => format!("“{}”", other.title),
+                Some(other) => other.title.clone(),
                 None => format!("task {task}"),
             },
         })
@@ -546,9 +558,13 @@ impl Window {
             None => "You".to_owned(),
             Some(pane) => called(teams.as_ref(), pane),
         };
-        let since = ago(task.since, self.time);
+        let passed = passed(task.since, self.time);
+        let state = match group {
+            Group::Done => format!("{state}, {passed} ago"),
+            _ => format!("{state}, for {passed}"),
+        };
         let facts = [
-            ("State", Some(format!("{state}, {since}"))),
+            ("State", Some(state)),
             ("Waits for", self.wanted(id, task)),
             ("Agent", Some(who(teams.as_ref(), task))),
             ("From", Some(from)),
@@ -564,6 +580,7 @@ impl Window {
         });
         let title = text(task.title.clone()).font(theme.question);
         let number = says(format!("Task {}", task.id), theme.quiet).nowrap();
+        let number = number.font(theme.font.lh(theme.question.line_height));
         let title = row()
             .w_full()
             .gap(PAD)
@@ -651,6 +668,28 @@ impl Window {
             });
             col().gap(28.0).children(parts)
         }))
+    }
+}
+
+#[cfg(test)]
+impl Tasks {
+    /// What to do, as the page has it.
+    pub fn text(&self) -> &str {
+        let whole = self.whole().and_then(Result::ok);
+        whole.and_then(|task| task.about.as_deref()).unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+impl Window {
+    pub fn chosen_id(&self) -> Option<u64> {
+        self.chosen_task().map(|(id, _)| id.id)
+    }
+
+    pub fn asks_to_cancel(&self) -> bool {
+        self.tasks
+            .as_ref()
+            .is_some_and(|page| page.does == Does::Asks)
     }
 }
 

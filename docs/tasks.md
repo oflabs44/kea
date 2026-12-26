@@ -30,6 +30,11 @@ kea task list --mine                              # those that my pane gave or d
 - **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
 - **A window gets the tasks with the state,** without their long texts.
 
+## The page
+
+**The page "Tasks"** (`tasks.show`: the leader and `T`, or the sign beside the bell) has the tasks of all projects and machines: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
+**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
+
 ## In the sidebar
 
 A pane that does a task of another pane stands below that one, with a line between them. Nobody sorts by hand.
