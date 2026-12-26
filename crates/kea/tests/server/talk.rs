@@ -643,7 +643,8 @@ fn of_two_lost_editors_each_text_comes_back_and_no_name_runs_a_command() {
                 window.command("bwipe #").await;
                 window.settle().await;
                 assert_eq!(fs::read_to_string(&file).unwrap(), format!("{text}\n"));
-                assert_eq!(copies().len(), 2);
+                // This editor's own one goes with `bwipe`, and both old ones stay.
+                eventually("two copies", || copies().len() == 2);
             }
         });
         let ran = |one: &PathBuf| one.join("ran").exists();

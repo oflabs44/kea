@@ -4,6 +4,7 @@
 //!
 //! Adapted from Kea v1 (`src/theme.rs` and `src/cells.rs`, see `NOTICE.md`).
 
+use kea_client::Highlight;
 use kea_client::look::CurrentLine;
 use kea_nvim::screen::Screen;
 use kea_nvim::{Value, field};
@@ -204,7 +205,29 @@ impl Look {
         }
     }
 
-    fn over(self, below: Look) -> Look {
+    /// The look of a highlight that comes by its name alone, and not in the picture of an editor.
+    pub fn named(highlight: &Highlight, theme: &Theme) -> Look {
+        let look = Look::of_group(&highlight.name, theme);
+        Look {
+            bold: look.bold.or(highlight.bold.then_some(true)),
+            italic: look.italic.or(highlight.italic.then_some(true)),
+            underline: Lines {
+                under: match highlight.underline {
+                    true => Underline::Single,
+                    false => Underline::None,
+                },
+                through: false,
+            },
+            ..look
+        }
+    }
+
+    /// Without what Neovim has for it. Nothing, when Kea does not know the group.
+    pub fn of_group(name: &str, theme: &Theme) -> Look {
+        role(name).map_or_else(Look::default, |role| role.look(theme))
+    }
+
+    pub fn over(self, below: Look) -> Look {
         let covers = self.background.is_some();
         Look {
             color: self.color.or(below.color),
@@ -217,6 +240,10 @@ impl Look {
             is_beyond: self.is_beyond || below.is_beyond,
             part: self.part.or(below.part),
             sign: self.sign.or(below.sign),
+            underline: match self.underline == Lines::default() {
+                true => below.underline,
+                false => self.underline,
+            },
             ..self
         }
     }
@@ -293,7 +320,7 @@ pub fn mix(color: Rgb, on: Rgb, share: f32) -> Rgb {
 }
 
 /// The colour, or one nearer to `ink` that one can read there.
-fn readable(color: Rgb, behind: Rgb, ink: Rgb) -> Rgb {
+pub fn readable(color: Rgb, behind: Rgb, ink: Rgb) -> Rgb {
     let steps = (0u8..=10).map(|step| mix(ink, color, f32::from(step) / 10.0));
     let is_clear = |color: &Rgb| contrast(*color, behind) >= CONTRAST;
     match steps.clone().find(is_clear) {

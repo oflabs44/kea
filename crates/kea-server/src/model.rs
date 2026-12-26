@@ -4,6 +4,7 @@
 //! also checks what was on disk. So a rule is in one place, and a refused command changes nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -174,6 +175,28 @@ impl Model {
             worker: None,
         }));
         id
+    }
+
+    /// A free name for a project of this folder: that of the folder, with a number when another project has it.
+    pub fn name_for(&self, folder: &Path) -> String {
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        let name = name.to_string_lossy();
+        let name = name.replace(char::is_control, "\u{fffd}");
+        let name = match name.trim() {
+            "" => "Folder",
+            name => name,
+        };
+        // With room for the number.
+        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
+        let name = match name.bytes().all(|b| b.is_ascii_digit()) {
+            // Only digits are an ID.
+            true => format!("Folder {name}"),
+            false => name.to_owned(),
+        };
+        let is_free = |name: &String| self.projects.iter().all(|project| project.name != *name);
+        let numbered = (2..).map(|number| format!("{name} {number}"));
+        let mut names = std::iter::once(name.clone()).chain(numbered);
+        names.find(is_free).expect("there is always a next number")
     }
 
     fn new_pane(&mut self, folder: Text, runs: Option<Runs>) -> Pane {
@@ -585,6 +608,18 @@ impl Model {
         found
     }
 
+    /// The Neovim that runs for the deepest folder around a file.
+    pub fn neovim_around(&self, file: &Path) -> Option<(WorkerId, ProgramId)> {
+        let folder = |(worker, program): &(WorkerId, ProgramId)| {
+            let (_, editor) = self.editors(worker, *program).into_iter().next()?;
+            let folder = PathBuf::from(OsString::from(editor.root?));
+            file.starts_with(&folder)
+                .then(|| folder.components().count())
+        };
+        let around = (self.neovims().into_iter()).filter_map(|one| Some((folder(&one)?, one)));
+        around.max_by_key(|(depth, _)| *depth).map(|(_, one)| one)
+    }
+
     /// The panes of a Neovim.
     pub fn editors(&self, worker: &WorkerId, program: ProgramId) -> Vec<(PaneId, Editor)> {
         let panes = self.project_of(worker).map(|at| self.panes_in(at));
@@ -827,9 +862,20 @@ impl Model {
     }
 
     /// Takes over what a worker says that it has. It is the truth for what runs. Gives the
-    /// programs that somebody wanted to end.
-    pub fn worker_has(&mut self, id: &WorkerId, pid: u32, listed: Vec<Listed>) -> Vec<ProgramId> {
+    /// programs that somebody wanted to end. `is_new`: this server just started the worker, so its first
+    /// program is still to come.
+    pub fn worker_has(
+        &mut self,
+        id: &WorkerId,
+        pid: u32,
+        listed: Vec<Listed>,
+        is_new: bool,
+    ) -> Vec<ProgramId> {
         let project = self.project_of(id);
+        // Of a silent worker, the start was refused, and nothing comes any more.
+        let is_awaited = is_new
+            && (self.workers.iter())
+                .any(|worker| worker.id == *id && worker.state == WorkerState::Connecting);
         let mut others = listed;
         let mut ending = Vec::new();
         for (pane, program, state) in project.map_or_else(Vec::new, |at| self.terminals(at)) {
@@ -848,6 +894,7 @@ impl Model {
                 }
                 // It is there, and this server cannot read more about it.
                 (Some(Listed::Unreadable { .. }), _) => {}
+                (None, Life::Starting) if is_awaited => {}
                 (None, state) => self.lose_one(pane, state),
             }
         }
@@ -1924,6 +1971,37 @@ mod tests {
             .collect();
         assert_eq!(hidden, [3, 5]);
         assert_eq!(project.tabs, [tab(6, pane(7))]);
+    }
+
+    /// A window that sees a lost program does not ask for its screen again.
+    #[test]
+    fn the_first_program_of_a_new_worker_is_not_lost_before_it_comes() {
+        for (state, is_new, expected) in [
+            (WorkerState::Connecting, true, Life::Starting),
+            (WorkerState::Silent, true, Life::Lost),
+            (WorkerState::Connecting, false, Life::Lost),
+        ] {
+            let mut model = Model {
+                next_id: 1,
+                projects: Vec::new(),
+                workers: Vec::new(),
+                statuses: Vec::new(),
+                person: Person::default(),
+            };
+            let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
+            let runs = Runs {
+                command: Text::Utf8("sh".to_owned()),
+                interactive: true,
+            };
+            let folder = Text::Utf8("/".to_owned());
+            let (_, pane) = model.new_tab(&shop, None, folder, Some(runs)).ok().unwrap();
+            let id = WorkerId::try_from("0123abcd".to_owned()).ok().unwrap();
+            let worker = model.worker_for(pane, id).ok().unwrap();
+            model.worker_is(&worker, state);
+            model.worker_has(&worker, 7, Vec::new(), is_new);
+            let (_, _, life) = model.terminals(0)[0];
+            assert_eq!(life, expected, "{state:?}, {is_new}");
+        }
     }
 
     /// Such a tab must still be allowed, or its panes could not be closed.

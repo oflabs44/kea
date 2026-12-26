@@ -7,6 +7,7 @@ mod draw;
 mod earlier;
 mod editor;
 mod files;
+mod folders;
 mod follow;
 mod footer;
 mod glide;

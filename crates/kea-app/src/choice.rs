@@ -3,13 +3,14 @@
 use kea_client::{Cause, PaneId, Reason, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
-use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::agent::{DOT, Sign};
 use crate::draw::rgb;
+use crate::files::FOLDER;
 use crate::layout::TITLE;
 use crate::link::plain;
-use crate::machine::On;
+use crate::machine::{At, On};
 use crate::order::Did;
 use crate::shortcuts::Opens;
 use crate::theme::{ROUND_ROW, Theme};
@@ -214,6 +215,10 @@ pub struct Shown<'a> {
 pub const NAME: &str = "New pane";
 /// How strong a pane without the keys shows.
 pub const QUIET: f32 = 0.8;
+static ENTER: Icon = Icon::svg(
+    "enter",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M13 3.5v5H3.5M6.5 5.5l-3 3 3 3"/></svg>"#,
+);
 const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
@@ -297,6 +302,63 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
     place.child(bar).child(list)
 }
 
+/// The window without a project: what it says, and the one row that opens a folder of this machine. `name`: of the
+/// machine, when the window has several. `has_keys`: nothing is over it, so Enter takes the row. `size`: of the place.
+pub fn start(
+    machine: At,
+    name: Option<&str>,
+    has_keys: bool,
+    (w, h): (f32, f32),
+    theme: &Theme,
+) -> El {
+    let width = (w - 2.0 * MARGIN).clamp(0.0, WIDTH);
+    let says = match name {
+        Some(name) => format!("No project on {name} yet"),
+        None => "No project yet".to_owned(),
+    };
+    let (says, height) = words(says, theme.question, theme.ink, width - 2.0 * INSIDE);
+    let opens = "Open a folder";
+    let line = entry(
+        icon(&ENTER, 16.0).color(rgb(theme.active)),
+        el().size(20.0, 20.0).center().child(icon(&FOLDER, 16.0)),
+        opens,
+        theme,
+    );
+    let line = line
+        .key("open-folder")
+        .role("button")
+        .w(width)
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.open_folder(machine, tx));
+    let line = match has_keys {
+        true => line.fill(rgb(theme.selected)),
+        false => line,
+    };
+    let top = ((h - height - UNDER - ROW) / 2.0).floor().max(MARGIN);
+    col()
+        .w_full()
+        .h_full()
+        .pl(((w - width) / 2.0).floor())
+        .pt(top)
+        .child(says.mx(INSIDE).mb(UNDER))
+        .child(line)
+}
+
+/// A row of the list: the key, a sign, and what it opens.
+fn entry(key: El, sign: El, name: &str, theme: &Theme) -> El {
+    let written = text(name.to_owned()).font(theme.font);
+    row()
+        .label(name.to_owned())
+        .h(ROW)
+        .px(INSIDE)
+        .gap(GAP)
+        .items_center()
+        .radius(ROUND_ROW)
+        .hover_fill(rgb(theme.selected))
+        .child(el().w(16.0).child(key))
+        .child(sign)
+        .child(written.color(rgb(theme.ink)).truncate())
+}
+
 /// Text in as many lines as it needs, and how high that is.
 fn words(says: String, font: TextStyle, color: Rgb, width: f32) -> (El, f32) {
     let width = width.max(0.0);
@@ -334,20 +396,10 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
     let written = text(key.to_string())
         .font(theme.key)
         .color(rgb(theme.active));
-    let name = text(opens.name.clone()).font(theme.font);
-    let line = row()
+    let sign = Sign::opens(opens.command.as_deref()).view(None, true, theme);
+    let line = entry(written, sign, &opens.name, theme)
         .key(format!("opens-{key}"))
         .role("menuitem")
-        .label(opens.name.clone())
-        .h(ROW)
-        .px(INSIDE)
-        .gap(GAP)
-        .items_center()
-        .radius(ROUND_ROW)
-        .hover_fill(rgb(theme.selected))
-        .child(el().w(16.0).child(written))
-        .child(Sign::opens(opens.command.as_deref()).view(None, true, theme))
-        .child(name.color(rgb(theme.ink)).truncate())
         .on_press(move |s: &mut Window, tx: &mut Tx| s.pick_in(pane, key, tx));
     match chosen == Some(key) {
         true => line.fill(rgb(theme.selected)),

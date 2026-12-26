@@ -23,8 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Cells, Changed, Command, Commands, Draws, EARLIER_ROWS, Earlier, EditorRoom,
-    Field, Kind, MOST_COPIED, PaneName, PickRow, PickSource, PickState, Picked, Register, Role,
+    Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
+    EditorRoom, Field, Highlight, Kind, MOST_COPIED, PaneName, PickRow, PickSource, PickState,
+    Picked, Register, Role,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
