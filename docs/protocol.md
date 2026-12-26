@@ -1148,7 +1148,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 - **`message.send`** gives `text` (16 KiB at most) to the agent in `pane`. It waits 3 seconds at most for the agent to take it, and gives the number of the `message` and its `state`: `waiting`, `taken`, or `not_delivered`, when the program of the pane ended. When the server stops meanwhile, it is `waiting`, and the next server has it. With `answer`, it answers a message that came from that pane to the own one.
 - **`message.list`** gives those that wait, and the last 100 others, each with the start of its text. With `message`, only that one, whole.
-- **`message.next`** is for the link in an agent, and only at its prompt. It waits a minute at most, or `timeout`, and gives the oldest `message` that waits and the `text` to put in. It changes nothing. **`message.taken`** says that it is in the conversation. When the link ends between the two, the message comes again with the same number. Both are only for the link: the process that asked first, for as long as it lives. Any other program in the pane, such as a tool of the agent, is refused with `no_link`.
+- **`message.next`** is for the link in an agent, and only at its prompt. It waits a minute at most, or `timeout`, and gives the oldest `message` that waits and the `text` to put in. Lines of Kea about tasks that follow each other come together, with the number of the last one. It changes nothing. **`message.taken`** says that it is in the conversation, with those that came with it. When the link ends between the two, the message comes again with the same number. Both are only for the link: the process that asked first, for as long as it lives. Any other program in the pane, such as a tool of the agent, is refused with `no_link`.
 - **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, also over `--on` and in `tmux`, the message is from "an unknown program".
 - **The first line of `text` is the server's.** Each line of the sender begins with `> `, and characters that end a line or hide are replaced.
 - **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
@@ -1158,11 +1158,12 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 ### Tasks
 
-[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
+[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, `task.free`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
 - **`task.wait`** takes `for`, or one of `until` (with `folder` and `limit`), `at`, and `in`. In `task.show` and `task.list`, `on` then has `watch`: `until` is `time` with `at`, or `command` with `run`, `folder`, `limit` in seconds, `told` (the agent heard that it still waits), and `next`, when it runs again. Without `next`, it runs now. The state and its events have no `watch`.
 - **`output`** in `task.show` is the end of what the command printed.
-- **The message that wakes an agent** has `task` and no `from`: it is from Kea. A notification about a task is from `kea` without a pane, with the key `task/` and the number.
+- **`told`** in `task.show` and `task.list` is what the server said of a silent agent in this state of the task: `{"agent": {"at": …}}` (it was asked), `rests`, or `ended`. The state has it not.
+- **A message about a task** has `task` and no `from`: it is from Kea. A notification about a task is from `kea` without a pane, with the key `task/` and the number.
 
 ### Notifications
 

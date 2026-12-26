@@ -382,3 +382,236 @@ fn what_hangs_ends_and_what_does_not_come_is_said_once() {
         "{at}"
     );
 }
+
+// ---- Who gave it hears of it ----
+
+/// A pane whose shell has a link, as an agent has one.
+fn agent(home: &Home) -> u64 {
+    let pane = tab(home, DOES);
+    asks(
+        home,
+        pane,
+        &format!("link{pane}"),
+        "message next --timeout 0",
+    )();
+    is_linked(home, pane);
+    pane
+}
+
+/// A task from this pane, which the other one does.
+fn between(home: &Home, lead: u64, worker: u64, title: &str) -> u64 {
+    let new = asks(
+        home,
+        lead,
+        &format!("new {title}"),
+        &format!("task new {title}"),
+    )();
+    let task = new["task"].as_u64().unwrap();
+    does(home, worker, &format!("task take {task}"));
+    task
+}
+
+/// Each time in a file of its own.
+fn does(home: &Home, pane: u64, command: &str) -> Value {
+    let name = (0..).map(|n| format!("does{n}"));
+    let name = { name }.find(|name| !home.path.join(name).exists());
+    asks(home, pane, &name.unwrap(), command)()
+}
+
+fn says(home: &Home, pane: u64, status: &str) {
+    let line = format!(r"printf '\033]7501;state={status}\033\\'");
+    home.run(&["pane", "send", &pane.to_string(), &line, "--enter"]);
+}
+
+/// Long enough for many looks at the agents.
+fn looks_go_by() {
+    std::thread::sleep(Duration::from_millis(2500));
+}
+
+fn ends(lines: &[String], with: &[&str]) {
+    let is_so = |(line, part): (&String, &&str)| line.contains(part);
+    let same = lines.len() == with.len() && lines.iter().zip(with).all(is_so);
+    assert!(same, "{lines:#?} are not {with:#?}");
+}
+
+#[test]
+fn who_gave_a_task_hears_once_what_somebody_else_did_with_it() {
+    let (home, server) = home();
+    let (lead, worker) = (agent(&home), agent(&home));
+    let first = between(&home, lead, worker, "first");
+    let wait = format!("task wait {first} --for person --title 'Merge 88'");
+    does(&home, worker, &wait);
+    does(&home, worker, &wait);
+    ends(&lines(&home, lead), &["waits for the person: \"Merge 88\""]);
+    does(
+        &home,
+        worker,
+        &format!("task wait {first} --for outside --title CI"),
+    );
+    ends(&lines(&home, lead), &[]);
+    does(&home, worker, &format!("task done {first}"));
+
+    // What it does itself is no news, and a line that wakes it is enough.
+    let own = between(&home, lead, worker, "own");
+    does(
+        &home,
+        lead,
+        &format!("task wait {own} --for person --title Look"),
+    );
+    does(&home, lead, &format!("task done {own}"));
+    let (part, whole) = (
+        between(&home, lead, worker, "part"),
+        between(&home, lead, lead, "whole"),
+    );
+    does(&home, lead, &format!("task wait {whole} --for {part}"));
+    does(&home, worker, &format!("task done {part}"));
+    let heard = [
+        &*format!("task {first} \"first\" is done. More"),
+        &format!("task {whole} \"whole\" goes on: task {part} is done"),
+    ];
+    ends(&lines(&home, lead), &heard);
+    server.kill();
+    let _server = home.serve();
+    eventually("the lead is back", || {
+        let to = lead.to_string();
+        (home.kea(&["pane", "send", &to, "", "--enter"]).status).success()
+    });
+
+    // Both are one turn, and neither comes again.
+    let next = does(&home, lead, "message next");
+    let text = next["text"].as_str().unwrap();
+    assert!(heard.iter().all(|line| text.contains(line)), "{text}");
+    does(&home, lead, &format!("message taken {}", next["message"]));
+    let again = does(&home, lead, "message next --timeout 0");
+    assert_eq!(again.get("message"), None, "{again}");
+    assert_eq!(list(&home), Vec::<Value>::new(), "no cards");
+}
+
+#[test]
+fn an_agent_that_rests_is_asked_first_and_then_its_lead_hears_it_once() {
+    let (home, server) = home();
+    drop(server);
+    let server = serve_faster(&home, 100);
+    let lead = agent(&home);
+    let [rests, blocked, asked, works, of_person] = [(); 5].map(|()| agent(&home));
+    let task = between(&home, lead, rests, "rests");
+    between(&home, lead, blocked, "blocked");
+    between(&home, lead, asked, "asked");
+    between(&home, lead, works, "works");
+    let new = home.run(&["task", "new", "Mine", "--project", "shop"]);
+    does(&home, of_person, &format!("task take {}", new["task"]));
+    does(&home, asked, &format!("send {lead} 'Which rounding?'"));
+    for pane in [rests, asked, of_person] {
+        says(&home, pane, "idle");
+    }
+    says(&home, works, "working");
+    eventually("it is asked", || !lines(&home, rests).is_empty());
+    assert!(
+        !lines(&home, lead)
+            .iter()
+            .any(|line| line.contains("\"rests\""))
+    );
+    says(&home, blocked, "blocked:kind=permission");
+    let of = |title: &str| {
+        let title = format!("\"{title}\"");
+        let all = lines(&home, lead).into_iter();
+        all.filter(|line| line.contains(&title)).collect::<Vec<_>>()
+    };
+    eventually("the lead hears of both", || {
+        !of("rests").is_empty() && !of("blocked").is_empty()
+    });
+    server.kill();
+    let server = serve_faster(&home, 100);
+    looks_go_by();
+    let all_once = || {
+        ends(&of("rests"), &["is at its prompt"]);
+        ends(&of("blocked"), &["its agent waits for the person"]);
+        ends(&lines(&home, rests), &["your task"]);
+        assert_eq!(lines(&home, lead).len(), 3, "with the question");
+        for pane in [blocked, asked, works, of_person] {
+            ends(&lines(&home, pane), &[]);
+        }
+    };
+    all_once();
+    assert_eq!(list(&home), Vec::<Value>::new());
+
+    // Its end is another thing. It comes while no server looks.
+    home.run(&["pane", "end", &of_person.to_string()]);
+    home.run(&["pane", "end", &works.to_string()]);
+    server.kill();
+    let _server = serve_faster(&home, 100);
+    eventually("both hear of the end", || {
+        !of("works").is_empty() && !list(&home).is_empty()
+    });
+    looks_go_by();
+    ends(&of("works"), &["is not done, and its agent ended"]);
+    let cards = list(&home);
+    assert_eq!(
+        (cards.len(), &cards[0]["times"]),
+        (1, &json!(1)),
+        "{cards:?}"
+    );
+    assert_eq!(cards[0]["level"], "warning");
+    // A new state is a new thing.
+    does(
+        &home,
+        rests,
+        &format!("task wait {task} --for outside --title CI"),
+    );
+    ends(&of("rests"), &[]);
+    does(&home, rests, &format!("task take {task}"));
+    eventually("it is asked again", || !lines(&home, rests).is_empty());
+}
+
+#[test]
+fn a_task_is_taken_back_by_those_who_may_and_its_agent_hears_it() {
+    let (home, _server) = home();
+    let (lead, worker, other) = (agent(&home), agent(&home), agent(&home));
+    let task = between(&home, lead, worker, "Prices");
+    let free = format!("task free {task}");
+    let refused = does(&home, other, &free)["error"].clone();
+    assert_eq!(refused["reason"], "not_your_task");
+    assert_eq!(state(&home, task)["state"], "working");
+
+    does(&home, lead, &free);
+    assert_eq!(state(&home, task)["state"], "next");
+    assert_eq!(does(&home, lead, &free)["error"]["reason"], "task_state");
+    // It has not read this yet when another one takes the task.
+    does(&home, other, &format!("task take {task}"));
+    ends(&lines(&home, worker), &["is not yours any more"]);
+    ends(&lines(&home, lead), &[]);
+
+    does(&home, other, &free);
+    ends(&lines(&home, other), &[]);
+    ends(&lines(&home, lead), &["nobody does it any more"]);
+    does(&home, other, &format!("task take {task}"));
+    home.run(&["task", "free", &task.to_string()]);
+    ends(&lines(&home, other), &["is not yours any more"]);
+    ends(&lines(&home, lead), &["nobody does it any more"]);
+    assert_eq!(list(&home), Vec::<Value>::new());
+}
+
+#[test]
+fn an_agent_that_changes_a_task_for_ever_wakes_its_lead_60_times_in_an_hour_at_most() {
+    let (home, _server) = home();
+    let (lead, worker) = (agent(&home), agent(&home));
+    let task = between(&home, lead, worker, "Prices");
+    let turns = |count: u32| {
+        let turn = format!(
+            r#""$KEA_BIN" task take {task}; "$KEA_BIN" task wait {task} --for person --title "Look $i""#
+        );
+        let all = format!("i=0; while [ $i -lt {count} ]; do i=$((i+1)); {turn}; done");
+        home.run(&["pane", "send", &worker.to_string(), &all, "--enter"]);
+        eventually("it did all", || {
+            state(&home, task)["on"]["title"] == format!("Look {count}")
+        });
+    };
+    turns(60);
+    ends(&lines(&home, lead), &["Look 60"]);
+    assert_eq!(list(&home), Vec::<Value>::new());
+    turns(1);
+    ends(&lines(&home, lead), &[]);
+    eventually("the person hears it in place of the lead", || {
+        list(&home).len() == 1
+    });
+}

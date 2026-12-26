@@ -11,6 +11,7 @@ kea task take 28                                  # and it goes on
 kea task wait 28 --for 27                         # goes on by itself when task 27 is done
 kea task wait 28 --at 9:00                        # or --in 30m, or --until '<command>'
 kea task done 28 --report - < report.md
+kea task free 28                                  # take it back, so that another one can do it
 kea task show 28                                  # what to do, and the report
 kea task list --mine                              # those that my pane gave or does
 ```
@@ -18,12 +19,19 @@ kea task list --mine                              # those that my pane gave or d
 | State | What | Goes to |
 | --- | --- | --- |
 | `next` | Nobody does it yet | `working`, by `take`, or by `--task` of `split` and `tab new` |
-| `working` | A pane does it | `waits`, `done` |
-| `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done` |
+| `working` | A pane does it | `waits`, `done`, or `next` by `free` |
+| `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done`, or `next` by `free` |
 | `done` | With its report. The last 200 stay | |
 
 `cancel` takes a task away that is not done. Each other way is refused, and the refusal names the command that helps.
 
+- **The pane that gave a task hears of it,** in one line each: it is done, it waits for the person, its agent ended, nobody does it any more, or its agent is silent. It hears nothing of what it did itself, nor when a task waits for something else. When its own task waits for this one, the line that wakes it is the only one.
+- **A silent agent** is at its prompt for 2 minutes, and its task still says `working`. First the agent itself is asked. After 2 more minutes, the pane that gave the task hears it. When the agent waits for the person, such as for a permission, that pane hears it at once after the first 2 minutes. An agent that asked that pane something with `kea send` waits for the answer, and nobody hears more.
+- **Kea cannot see work in the background,** such as the helpers of an agent or a long command. Then "at its prompt" is no error, and the line says so. `kea task wait 28 --for outside --title 'The tests'` keeps it quiet.
+- **Once for each state of the task,** also over a new start of the server. A line that nobody read yet goes when the task has a new state. Those that wait for one agent come together, as one turn.
+- **When no agent there can hear it, or the task is yours,** you get a notification. You get none for a silent agent, because its dot says it, and none for what you did yourself.
+- **Two agents cannot wake each other for ever:** each line about a task needs a command of somebody or the end of an agent, or comes once for a state. Those that one pane causes for another count with its messages, 60 in an hour at most. After that, the person hears it.
+- **`free` takes a task back.** Its agent gets one line that it is not its task any more. What runs in the pane goes on.
 - **Kea wakes the agent** when the other task is done, the time has come, or the command of `--until` ends with 0. The task is `working` again, and its agent gets one line, in the way of [`kea send`](agents.md): its number and title, what happened, and `kea task show 28`. Both are one step on the disk, so it happens once. What the command printed is only in `kea task show`, its last 5 lines.
 - **`--until` runs a command now and then,** first at once, then after a quarter of the time that the task has waited: 15 seconds at least, 10 minutes at most. `kea task wait --help` has one for a merge and one for checks. It runs in your folder with the environment of your login shell, for 60 seconds at most, and 4 of them run at the same time. The command is saved, but no variable is.
 - **After a day (`--limit`)** the agent hears once that it still waits, and Kea looks on: a merge can take a week. It hears it at once when the shell cannot find the command.
@@ -39,7 +47,7 @@ kea task list --mine                              # those that my pane gave or d
 ## The page
 
 **The page "Tasks"** (`tasks.show`: the leader and `T`, or the sign beside the bell) has the tasks of all projects and machines: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
-**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
+**"Done" ends a task that waits for you, "Take back" makes it `next` again, and "Cancel" takes one away** after a yes. They are commands of the panel too (`task.done`, `task.free`, `task.cancel`), so a key can have them. When the machine of the task is not connected, a line in their place says so.
 
 ## In the sidebar
 

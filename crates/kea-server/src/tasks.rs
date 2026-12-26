@@ -229,7 +229,8 @@ enum News {
 /// Of the agent that does a task.
 #[derive(Clone, Copy, PartialEq)]
 enum Silence {
-    /// It ended its turn, and the task still says that it works.
+    /// It ended its turn, and the task still says that it works. It can have helpers or commands in the background:
+    /// nothing tells the server of those.
     Rests,
     /// It waits for the person, such as for a permission.
     Blocked,
@@ -276,7 +277,7 @@ fn tell(
             )
         }
         News::Silent(Silence::Rests) => {
-            ("still says 'working', but its agent rests".to_owned(), None)
+            ("still says 'working', and its agent is at its prompt. That is no error when it has work in the background".to_owned(), None)
         }
         News::Silent(Silence::Blocked) => {
             let what = "still says 'working', but its agent waits for the person";
@@ -367,7 +368,7 @@ fn break_silence(
     };
     let is_first = silence == Silence::Rests && saved.tasks[at].told == Told::Nothing;
     let ask = format!(
-        "your task {id} {:?} still says 'working', and you rest. Say what is so: \"$KEA_BIN\" task done {id}, or what it waits for: \"$KEA_BIN\" task wait {id} --for",
+        "your task {id} {:?} still says 'working', and you are at your prompt. Say what is so: \"$KEA_BIN\" task done {id}, or what it waits for, also when that is your own work in the background: \"$KEA_BIN\" task wait {id} --for outside --title '…'",
         saved.tasks[at].title
     );
     let told = match silence {
