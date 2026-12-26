@@ -451,7 +451,7 @@ impl Said {
 }
 
 /// The one that the gutter has too, in the same colour.
-fn sign(level: Level, theme: &Theme) -> Option<El> {
+pub fn sign(level: Level, theme: &Theme) -> Option<El> {
     let (mark, group) = match level {
         Level::Error => (Mark::Error, "DiagnosticError"),
         Level::Warning => (Mark::Warning, "DiagnosticWarn"),

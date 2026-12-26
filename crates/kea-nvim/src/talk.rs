@@ -47,7 +47,7 @@ const RESTART: &str = "restart";
 const MOST_OUTPUT: usize = 1 << 20;
 const MOST_ROWS: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// It stays until it is done.
     Progress,

@@ -428,7 +428,7 @@ impl Panel {
             let ago = format!("{title}, {} ago", footer::passed(notice.came, time));
             let name = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
             Line {
-                sign: Some(Sign::of(&pane.content, None)),
+                sign: Some(Sign::Note(note.level)),
                 status: None,
                 place: match note.offer {
                     Some(offer) => format!("{}, {ago}", offer.says()),
