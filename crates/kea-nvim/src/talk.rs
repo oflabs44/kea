@@ -34,6 +34,10 @@ const LONGEST: usize = 4 << 10;
 const OLD: Duration = Duration::from_secs(10);
 /// The begin of the ID that `editor.lua` gives a note about text that no pane shows. The number of its buffer follows.
 const HIDDEN: &str = "kea_hidden_";
+/// The ID of the note that the setup changed.
+const SETUP: &str = "kea_setup";
+/// The name of [`Offer::Restart`] for a client.
+const RESTART: &str = "restart";
 /// The most that is kept of what one command wrote, in bytes, and the most rows of messages for an older client.
 const MOST_OUTPUT: usize = 1 << 20;
 const MOST_ROWS: usize = 200;
@@ -77,8 +81,27 @@ pub struct Note {
     pub text: String,
     /// So many times in a row.
     pub times: u64,
+    /// What the person can do about it.
+    pub offer: Option<Offer>,
+}
+
+/// The one choice that a note has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
     /// It is about the text in this buffer, which no pane shows. [`crate::input::Input::Show`] brings it back.
-    pub hidden: Option<u64>,
+    Show(u64),
+    /// The setup changed, and [`crate::input::Input::Restart`] makes it count.
+    Restart,
+}
+
+impl Offer {
+    /// By the ID that `editor.lua` gives the note.
+    fn of(id: &str) -> Option<Offer> {
+        match id.strip_prefix(HIDDEN) {
+            Some(buffer) => buffer.parse().ok().map(Offer::Show),
+            None => (id == SETUP).then_some(Offer::Restart),
+        }
+    }
 }
 
 /// The last ones, the newest at the end.
@@ -162,6 +185,8 @@ fn shows(kind: &str, id: &str, typed: bool, level: Level, text: &str) -> Shows {
         "list_cmd" | "shell_out" | "shell_err" | "shell_ret" | "verbose" | "wildlist" => {
             Shows::Output
         }
+        // It comes from a `:w` that somebody typed, and is not what that wrote.
+        _ if id == SETUP => Shows::Note(level),
         _ if typed && level <= Level::Info => Shows::Output,
         // "3 lines yanked", "2 fewer lines", "--No lines in buffer--".
         "" if text.starts_with(|c: char| c.is_ascii_digit() || c == '-') => Shows::Nothing,
@@ -245,7 +270,7 @@ fn plain(text: &str) -> &str {
     let mut text = text.trim();
     loop {
         let before = text;
-        for begin in ["Lua: ", "Lua :", "Error in ", "Vim:"] {
+        for begin in ["Lua: ", "Lua chunk: ", "Lua :", "Error in ", "Vim:"] {
             text = text.strip_prefix(begin).unwrap_or(text);
         }
         if let Some((code, rest)) = text.split_once(": ") {
@@ -263,10 +288,17 @@ fn plain(text: &str) -> &str {
     }
 }
 
+/// `/home/me/init.lua:2: boom`: the file, the line, and the rest.
+fn at_line(text: &str) -> Option<(&str, u32, &str)> {
+    let (before, rest) = text.split_once(": ")?;
+    let (file, n) = before.rsplit_once(':')?;
+    Some((file, n.parse().ok()?, rest))
+}
+
 /// The words of an error, and after them the file and the line where it was. Neovim says those first, with the whole
 /// path, and a list of calls at the end.
 fn fault(text: &str) -> String {
-    let text = text.split("\nstack traceback:").next().unwrap_or(text);
+    let (text, calls) = text.split_once("\nstack traceback:").unwrap_or((text, ""));
     let mut lines = text.trim().lines();
     let mut place = None;
     let mut says = Vec::new();
@@ -284,17 +316,23 @@ fn fault(text: &str) -> String {
             continue;
         }
         let mut line = plain(line);
-        line = line.strip_prefix("Lua chunk: ").unwrap_or(line);
         // `/home/me/init.lua:2: `, or `...me/init.lua:2: `.
         if says.is_empty()
             && line.starts_with(['/', '.', '~'])
-            && let Some((before, rest)) = line.split_once(": ")
-            && let Some((file, n)) = before.rsplit_once(':')
-            && let Ok(n) = n.parse()
+            && let Some((file, n, rest)) = at_line(line)
         {
             (place, line) = (Some((file, Some(n))), rest);
         }
         says.push(line.to_owned());
+    }
+    // Lua of Neovim itself found it, such as `vim.keymap.set`: the line that called it is the one to mend.
+    if let Some((_, None)) = place {
+        let mut calls = calls.lines().map(str::trim);
+        let own = calls.find_map(|call| {
+            let (file, n, _) = at_line(call.strip_prefix(['/', '.', '~']).and(Some(call))?)?;
+            (!file.contains("/nvim/runtime/")).then_some((file, Some(n)))
+        });
+        place = own.or(place);
     }
     if let Some((file, at)) = place {
         let file = file.rsplit('/').next().unwrap_or(file);
@@ -427,15 +465,16 @@ impl Talk {
             && last.note.level == level
             && last.since.elapsed() < OLD
         {
-            last.note.times += 1;
+            // Several saves are one change of the setup.
+            if last.note.offer != Some(Offer::Restart) {
+                last.note.times += 1;
+            }
             last.since = Instant::now();
             return;
         }
         let is_named = id.as_str().is_some();
         self.notes.retain(|kept| !is_named || kept.id != id);
-        let hidden = id
-            .as_str()
-            .and_then(|id| id.strip_prefix(HIDDEN)?.parse().ok());
+        let offer = id.as_str().and_then(Offer::of);
         self.last += 1;
         self.notes.push_back(Kept {
             note: Note {
@@ -443,7 +482,7 @@ impl Talk {
                 level,
                 text: text.to_owned(),
                 times: 1,
-                hidden,
+                offer,
             },
             id,
             since: Instant::now(),
@@ -500,7 +539,7 @@ impl Talk {
             level: Level::Progress,
             text: says.clone(),
             times: 1,
-            hidden: None,
+            offer: None,
         });
         let is_own = |kept: &&Kept| kept.pane == Some(pane) && kept.note.number >= first;
         let own = self.notes.iter().filter(is_own);
@@ -835,7 +874,11 @@ impl Notes {
                 note.level.name().into(),
                 note.text.as_str().into(),
                 note.times.into(),
-                note.hidden.map_or(Value::Nil, Value::from),
+                match note.offer {
+                    None => Value::Nil,
+                    Some(Offer::Show(buffer)) => buffer.into(),
+                    Some(Offer::Restart) => RESTART.into(),
+                },
             ])
         });
         event(NOTES, notes.collect())
@@ -851,7 +894,10 @@ impl Notes {
                 level: Level::of(level.as_str()?),
                 text: text.as_str()?.to_owned(),
                 times: times.as_u64()?,
-                hidden: more.first().and_then(Value::as_u64),
+                offer: more.first().and_then(|offer| match offer.as_u64() {
+                    Some(buffer) => Some(Offer::Show(buffer)),
+                    None => (offer.as_str() == Some(RESTART)).then_some(Offer::Restart),
+                }),
             })
         });
         Notes(notes.collect())
@@ -931,6 +977,8 @@ mod tests {
         assert_eq!(plain("Error: no such host"), "Error: no such host");
         let lua = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
         assert_eq!(fault(lua), "boom (init.lua, line 2)");
+        let inside = "Error in /a/init.lua:\nE5113: Lua chunk: [string \"vim/keymap\"]:67: modes: expected string\nstack traceback:\n\t[C]: in function 'error'\n\t[string \"vim/keymap\"]:67: in function 'set'\n\t/a/init.lua:3: in main chunk";
+        assert_eq!(fault(inside), "modes: expected string (init.lua, line 3)");
         let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
         assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
         assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");

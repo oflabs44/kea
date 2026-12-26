@@ -1,7 +1,7 @@
 //! What Neovim says and asks, as Kea draws it: notes in a corner of the pane, and one form for every question. The form
 //! has the lines of the panel (`panel.rs`), so that all of them look the same.
 
-use kea_nvim::talk::{Answer, Level, Note, Notes, Question};
+use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question};
 use kea_term::Key;
 use rune::text::measure;
 use rune::{Cursor, El, Tx, col, el, row, text};
@@ -356,7 +356,9 @@ impl Said {
                 row().h(line_height).items_center().child(dot)
             });
             let times = (note.times > 1).then(|| format!("{}\u{d7}", note.times));
-            let beside = dot.as_ref().map_or(0.0, |_| DOT + SIDE)
+            // Only a note with a color has one.
+            let beside_dot = dot.as_ref().map_or(0.0, |_| DOT + SIDE);
+            let beside = beside_dot
                 + times.as_ref().map_or(0.0, |times| {
                     rune::text::advance(times, theme.font).ceil() + SIDE
                 });
@@ -367,7 +369,7 @@ impl Said {
             let says = text(note.text.clone()).font(theme.font);
             let says = says.color(rgb(theme.ink)).wrap().max_lines(MOST_LINES);
             let times = times.map(|times| text(times).font(theme.font).color(rgb(theme.quiet)));
-            let hidden = note.hidden;
+            let offer = note.offer;
             let note = row()
                 .key(format!("note-{}", note.number))
                 .role("status")
@@ -379,15 +381,19 @@ impl Said {
                 .child(says.grow(1.0).min_w(0.0).flex_basis(0.0))
                 .children(times);
             lines.push(note);
-            if let Some(buffer) = hidden {
-                let action = text("Show it").font(theme.medium).color(rgb(theme.active));
+            if let Some(offer) = offer {
+                let (says, key) = match offer {
+                    Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
+                    Offer::Restart => ("Restart the editor", "restart".to_owned()),
+                };
+                let action = text(says).font(theme.medium).color(rgb(theme.active));
                 let action = action
-                    .key(format!("show-{buffer}"))
+                    .key(key)
                     .role("button")
                     // Under the text, right of the dot.
-                    .ml(DOT + SIDE)
+                    .ml(beside_dot)
                     .cursor(Cursor::Pointer);
-                let shows = move |s: &mut Window, tx: &mut Tx| s.show_hidden(id, buffer, tx);
+                let shows = move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx);
                 lines.push(action.on_press(shows));
                 height += theme.medium.line_height + GAP;
             }
@@ -536,7 +542,7 @@ mod tests {
             level,
             text: format!("Note {number}"),
             times: 1,
-            hidden: None,
+            offer: None,
         }
     }
 
