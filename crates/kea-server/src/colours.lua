@@ -54,7 +54,8 @@ local function is_too_long(buf)
   return vim.bo[buf].filetype == 'svelte' and api.nvim_buf_line_count(buf) > MOST_SVELTE
 end
 
--- Neovim's own indent looks at the older colours, so they stay on below the new ones.
+-- Neovim's own indent looks at the older colours, so they stay on below the new ones. Only `ON` in capitals does that:
+-- with `on` there are none, and no error.
 local function start(buf)
   local kind = KINDS[vim.bo[buf].filetype]
   if kind and is_there(kind) and not is_theirs(buf) and not is_too_long(buf) then
@@ -96,9 +97,11 @@ local function missing()
   return not (version and vim.version.ge(version, '0.26.1')) and 'tree-sitter 0.26.1 or newer' or nil
 end
 
-local function about(kind)
-  return ('Get the finer colours for %s? Kea gets the parser from github.com, compiles it, and puts it into %s.'):format(
+-- `between`: a line end in a question, so that the rest is quiet text below it.
+local function about(kind, between)
+  return ('Get the finer colours for %s?%sKea gets the parser from github.com, compiles it, and puts it into %s.'):format(
     kind[1],
+    between,
     vim.fn.fnamemodify(own, ':~')
   )
 end
@@ -140,7 +143,7 @@ function M.colours_ask(pane)
     return ('the finer colours for %s need %s, which is not on the PATH of your login shell'):format(kind[1], tool)
   end
   vim.schedule(function()
-    if vim.fn.confirm(about(kind), '&Get them\n&Not now', 1) == 1 then
+    if vim.fn.confirm(about(kind, '\n'), '&Get them\n&Not now', 1) == 1 then
       M.colours_get(buf)
     end
   end)
@@ -159,7 +162,7 @@ function M.colours_offer(buf)
   local mark = uv.fs_open(own .. '/offered/' .. kind[1], 'wx', 420)
   if mark then
     uv.fs_close(mark)
-    api.nvim_echo({ { about(kind) } }, true, { id = 'kea_colours_' .. buf })
+    api.nvim_echo({ { about(kind, ' ') } }, true, { id = 'kea_colours_' .. buf })
   end
 end
 api.nvim_create_autocmd('CursorHold', {

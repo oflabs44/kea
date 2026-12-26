@@ -113,8 +113,10 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             window.input.send_whole(yes).await;
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
         });
-        // The one of another folder too, and the indent is the one from before.
-        for pane in [&pane, &other] {
+        // The one of another folder too, and one that opens later. The indent is the one from before.
+        fs::write(home.join("shop/later.rs"), FILE).unwrap();
+        let later = editors.edit("shop/later.rs", &[]);
+        for pane in [&pane, &other, &later] {
             assert_eq!(editors.lua(pane, COLOURS), "true");
             assert_eq!(editors.lua(pane, "vim.bo.indentexpr"), indent);
             assert_eq!(editors.lua(pane, "vim.fn.synID(2, 1, 1) > 0"), "true");

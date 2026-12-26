@@ -221,6 +221,7 @@ profile = "dev"
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
 | `kea editor mention` | Puts the selection of the person into the prompt of an agent, as `@/…/src/cart.rs#L15-22`. A key of the window does it too |
 | `kea editor page 3` | Shows the Markdown file of an editor as a page to read, or its source again. `--to page` or `--to source` says which |
+| `kea editor colours 3` | Asks the person whether Kea may get the finer colours for the language of this file |
 | `kea editor definition src/main.rs 20 5`, `references`, `symbols src/main.rs` | Where the thing at a line and column is defined or used, and what a file has |
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
@@ -320,7 +321,7 @@ Two exceptions to "Kea draws everything": the inside of a float that a plugin of
   - Any other window that a script or a plugin opens stays inside its pane, drawn plain.
   - `Ctrl+W` asks Neovim first: when the pane's Neovim has another visible window of its own in that direction, the key goes there, and else to Kea's pane. Sizes and exchanges act on Kea's panes.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
-- **It has its own setup**, apart from the person's Neovim in a terminal ([decision 8](decisions/8-own-neovim-setup.md)). Its folders are inside Kea's own for the profile. `init.lua` there is the person's: Kea writes it once and never changes it. Kea's defaults run before it, and need no plugin and no download ([the setup of the editor](editor-setup.md)).
+- **It has its own setup**, apart from the person's Neovim in a terminal ([decision 8](decisions/8-own-neovim-setup.md)). Its folders are inside Kea's own for the profile. `init.lua` there is the person's: Kea writes it once and never changes it. Kea's defaults run before it, and need no plugin. Kea downloads nothing without a yes of the person ([the setup of the editor](editor-setup.md)).
 - It is the Neovim program of the login environment on the project's machine, 0.12 or newer. Nothing that Kea does ends one with unsaved text: not a server that restarts, a lost client, or a closed pane.
 - Neovim draws only its current tab page. So the server asks it to draw a hidden one when an agent reads it, and on a timer only while a client shows that tab. When Neovim cannot draw now, because it waits for a key, the answer has a field that says the picture is an old one.
 

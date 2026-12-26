@@ -1,6 +1,6 @@
 # The setup of the editor
 
-Kea's Neovim has its own setup, apart from the Neovim of your terminal. Kea needs no plugin and downloads nothing.
+Kea's Neovim has its own setup, apart from the Neovim of your terminal. Kea needs no plugin, and downloads nothing without a yes of the person.
 
 ## Where it is
 
@@ -57,9 +57,9 @@ They run before your file, so your file wins. They are in `crates/kea-server/src
 
 Some things Kea sets after your file, because it draws them itself: `showmode` is off and `shortmess` has `q` (the footer has the mode, the register that keys are recorded into, the number of a match, and the keys of a half-typed command), `winbar` stays empty (the pane has a title), `foldtext` stays empty (a closed fold is its first line, and a chip says how many lines it has), and `fillchars` has a space for `fold` and `diff` (the lines that a diff leaves free are a tinted band). What Neovim says is a note in a corner of the pane, and "Press ENTER" never comes. Several lines are a list that `q` or Esc closes. The signs of diagnostics and Git, and the marks of folds, are Kea's shapes, also when your setup gives them another text.
 
-Diagnostics and colours are as Neovim has them, but the worst diagnostic of a line has the sign (`severity_sort`), and many at the same place share one line under it. Neovim 0.12 has no colours for Svelte.
+Diagnostics and colours are as Neovim has them, but the worst diagnostic of a line has the sign (`severity_sort`), and many at the same place share one line under it. Neovim 0.12 has no colours for Svelte, but [Kea can get them](#finer-colours).
 
-**Plugins are welcome in your `init.lua`.** Kea brings none and downloads nothing; Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder. The starting file shows nvim-treesitter for finer colours, folds, and indent, as lines that you can switch on. Its first start needs the network, git, a C compiler, and the `tree-sitter` program on that machine. After that first install, close the files of the project once: the Neovim that installed does not get the finer colours, the next one does. In that example, a Svelte file of more than 1000 lines keeps Neovim's own colours, because the parser makes each key wait while a tag is not finished.
+**Plugins are welcome in your `init.lua`.** Neovim's own `vim.pack` gets what you add, on the machine of the project, into Kea's own data folder.
 
 **The files of a folder:** the starting file shows [oil.nvim](https://github.com/stevearc/oil.nvim), also as lines that you can switch on. Its first start needs the network and git. When that fails, `:messages` says so, and the editor works without it.
 
@@ -69,6 +69,19 @@ Diagnostics and colours are as Neovim has them, but the worst diagnostic of a li
 - **Kea gives it the look of its own lists:** the icons of the picker, so no icon plugin and no special font is needed, folders in bold without the `/` at the end (it shows in the line where you type), no line numbers, and the folder in the title and at the bottom. The question before a save is Kea's form. When something would be deleted for good, Enter alone means no. `g?` is a list that `q` closes.
 - **Your own setup wins.** With `mini.icons` or `nvim-web-devicons`, oil shows those icons. If you took these lines from an older starting file, delete the two parts with `mini.icons` to get Kea's. A `FileType oil` command of yours can bring back the numbers.
 - **What you delete goes to the system's trash,** and `g\` shows it. On Linux that is `~/.local/share/Trash`, or `.Trash-<your user number>` at the top of another disk. It needs no program.
+
+## Finer colours
+
+Neovim brings a parser, the exact reader of a language, for a few languages only, such as Lua and Markdown. Kea can get one for Rust, Go, TypeScript, JavaScript, Svelte, HTML, CSS, PHP, Python, Bash, JSON, TOML, and YAML.
+
+- **Kea offers it once** for each language on a machine, in a note when your hands rest in such a file. "Get them" is the yes. Later, choose "Finer colours for this file" in the command panel, or `kea editor colours <pane>`. Both ask you first, and nothing is downloaded without your yes.
+- **When it is done, the open files change at once.** The preview of the picker has the new colours too. When it fails, a note says why, and you can try again. It ends after 15 minutes, or when Kea's server stops.
+- **It needs** `curl`, `tar`, a C compiler, and `tree-sitter` 0.26.1 or newer on the `PATH` of your login shell. Without one of them there is no offer, and the row in the panel says which one is missing.
+- **What comes, and from where:** one fixed commit of [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), and the source of the parser from its own project on github.com. That commit names one commit for each parser, so you get the same tomorrow. A language also brings those that can be inside it: Svelte brings HTML, CSS, TypeScript, and JavaScript. A parser is code that runs in the editor.
+- **Where it goes:** `~/.local/share/kea-<profile>/nvim/colours`. Delete that folder and restart the editor, and all is as before.
+- **The indent and the folds stay as they were,** because Neovim's older colours stay on below the new ones. This was tried on a short text in each of these languages, for Rust without its own parser.
+- **A Svelte file of more than 1000 lines** keeps the simple colours, because the parser makes each key wait while a tag is not finished.
+- **Your own setup wins.** With nvim-treesitter in your `init.lua`, Kea offers nothing and uses nothing of its own here. If you took the lines for it from an older starting file, you can keep them or delete them.
 
 ## Panes and tabs
 
