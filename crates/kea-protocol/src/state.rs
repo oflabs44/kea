@@ -64,6 +64,39 @@ pub enum CommentState {
     Sent,
 }
 
+/// A text from a program in one pane to the agent in another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    /// Never used again, also not by a later server.
+    pub id: u64,
+    /// The pane that the server found the sender in. `None`: an unknown program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PaneId>,
+    /// The name that this pane had then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
+    pub to: PaneId,
+    /// The message that this one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<u64>,
+    /// In seconds since 1970.
+    pub since: u64,
+    #[serde(flatten)]
+    pub state: MessageState,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MessageState {
+    /// Until the agent is at its prompt. Then it is `taken`, or `not_delivered` when its pane ends before.
+    Waiting,
+    /// The agent has it in its conversation.
+    Taken,
+    /// The program of the pane ended, or somebody closed the pane.
+    NotDelivered,
+}
+
 /// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the
 /// state, and only who shows the question needs its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

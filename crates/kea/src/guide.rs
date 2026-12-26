@@ -218,7 +218,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 16] = [
+const EXAMPLES: [Example; 17] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -269,6 +269,10 @@ const EXAMPLES: [Example; 16] = [
         around: ["printf '%s\\n' price cost total | ", ""],
         words: "pick show --title 'Which name?' --own-words --timeout 5m",
     },
+    plain(
+        "Write to the agent in a pane. Its answer comes to you by itself. 'messages': what waits and what came",
+        "send 7 'Is it up?'",
+    ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
 
@@ -430,6 +434,6 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 88, "{guide}");
+        assert!(guide.lines().count() < 96, "{guide}");
     }
 }

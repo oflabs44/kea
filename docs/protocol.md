@@ -1142,6 +1142,18 @@ A program puts rows into the picker of the window and gets the choice: `git bran
 
 In `pick.rows`, such a row has its number as `row`, and neither `value` nor `preview`.
 
+### Messages between agents
+
+- **`message.send`** gives `text` (16 KiB at most) to the agent in `pane`. It waits 3 seconds at most for the agent to take it, and gives the number of the `message` and its `state`: `waiting`, `taken`, or `not_delivered`, when the program of the pane ended. When the server stops meanwhile, it is `waiting`, and the next server has it. With `answer`, it answers a message that came from that pane to the own one.
+- **`message.list`** gives those that wait, and the last 100 others, each with the start of its text. With `message`, only that one, whole.
+- **`message.next`** is for the link in an agent, and only at its prompt. It waits a minute at most, or `timeout`, and gives the oldest `message` that waits and the `text` to put in. It changes nothing. **`message.taken`** says that it is in the conversation. When the link ends between the two, the message comes again with the same number. Both are only for the link: the process that asked first, for as long as it lives. Any other program in the pane, such as a tool of the agent, is refused with `no_link`.
+- **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, also over `--on` and in `tmux`, the message is from "an unknown program".
+- **The first line of `text` is the server's.** Each line of the sender begins with `> `, and characters that end a line or hide are replaced.
+- **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
+- 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
+- **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
+- They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken`, says so in its log, and starts without the messages.
+
 ### Events
 
 After `events.subscribe`, the server sends the notification `events.changed` once at once, and then after each change:
@@ -1196,6 +1208,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 121 | `setup` | The editor restarted and shows its files, and its setup has an error. The text has it, with its file and line |
 | 122 | `no_window` | No window of Kea is open, so nobody would see the question |
 | 123 | `no_such_question` | It was answered or taken back, or its pane or the server ended |
+| 124 | `no_link` | No agent runs in the pane that Kea can hand a message to |
 
 ### Choices that can grow
 
