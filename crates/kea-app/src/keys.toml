@@ -53,7 +53,7 @@ leader = "space"
 # The keys in each list: the panel, the pickers, the folders, and a question of the editor. Enter takes a row, Esc
 # closes, and the arrow keys move, always. An action that has no line here keeps its key from this first file.
 # A key that types a character works only where no field takes it: in a question, and there a letter of an answer wins.
-# The names: next previous page-down page-up take take-beside close look-into
+# The names: next previous page-down page-up half-page-down half-page-up first last take take-beside close look-into
 # take-beside opens a file in a pane of its own. look-into opens the chosen folder in the list of folders, and is
 # next in the other lists.
 [list_keys]
@@ -66,6 +66,18 @@ leader = "space"
 "ctrl+enter" = "take-beside"
 "ctrl+c" = "close"
 "ctrl+[" = "close"
+
+# The keys in what one only reads, such as the card of K after a second K. They are those of Neovim, and the keys of the
+# lists work there too. When this table is here, only its lines count: an empty one leaves the keys of the lists.
+[card_keys]
+"j" = "next"
+"k" = "previous"
+"ctrl+d" = "half-page-down"
+"ctrl+u" = "half-page-up"
+"ctrl+f" = "page-down"
+"g" = "first"
+"G" = "last"
+"q" = "close"
 
 # What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
 # your shell. With action = "pick.files", you pick a file of the project, and it opens in the pane.

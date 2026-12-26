@@ -25,6 +25,15 @@ The keys of the window were a table in the code. Where do they live, so that the
 - A better set of starting keys does not reach a person who has the file already.
 - The app looks at the file once a second.
 
+## In an editor, a key does what a Neovim person expects
+
+Oladayo, 26 December 2026: "Let's make sure in our Keymaps we stay as true as possible to the neovim known things. For instance K to view something in a popup box or things like that."
+
+- Kea draws the result, and takes no key of Neovim's own for another thing.
+- A new action of Kea gets a command, and a key only behind the leader.
+- `Ctrl+B` is the one exception ("Keep for now"): the next key is for Kea, and twice sends it to Neovim.
+- What one only reads, such as a card, hears Neovim's keys too: `[card_keys]`, a table of its own, because a letter or `Ctrl+U` in `[list_keys]` belongs to the text field of a list. An older file without the table gets the keys that Kea starts with. This is the one place where a new key reaches an older file. The page of a plugin can use the same table.
+
 ## What stays outside
 
 Copy and paste keep the keys of the system (`cmd+c` and `cmd+v`, elsewhere `ctrl+shift+c` and `ctrl+shift+v`), and so do the keys inside a text field. A shortcut in the file wins over them.
