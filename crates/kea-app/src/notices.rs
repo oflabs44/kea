@@ -36,8 +36,8 @@ impl Placed {
 /// What the window waits for.
 pub enum For {
     Details,
-    /// The command of the action with this number, from 1.
-    Does(u64),
+    /// The command of the action with this number, from 1. With the pane that had the keys then, and the time.
+    Does(u64, Option<On<PaneId>>, f64),
 }
 
 #[derive(Default)]
