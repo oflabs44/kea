@@ -938,13 +938,16 @@ while True:
 ";
     let worker = Worker::alone();
     let (mut server, _) = worker.serve();
-    server.sh(1, "read x; printf '?'; cat");
+    let asked = worker.folder.join("asked");
+    let ask = format!("printf '?'; : > '{}'; cat", asked.display());
+    server.sh(1, &ask);
+    // Else a busy computer can start the first program seconds after the second.
+    eventually("the question", || asked.exists());
     let stamps = [CLOCK, STAMPS].concat();
     server.start(2, &["python3", "-c", &stamps]).unwrap();
     for id in [1, 2] {
         server.watch(id, 0).unwrap();
     }
-    server.type_in(1, "\n");
     // Not to wait for something: this is the server that stands still.
     std::thread::sleep(Duration::from_secs(4));
 

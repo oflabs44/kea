@@ -962,7 +962,7 @@ fn the_state_says_when_a_pane_has_unsaved_text() {
                 // The last editor can still tell that it opened.
                 let mut before = count(&editors);
                 eventually("a rest", || {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
                     let last = std::mem::replace(&mut before, count(&editors));
                     last == before
                 });
