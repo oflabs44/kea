@@ -1,6 +1,6 @@
 //! The process of one plugin, and what it says. Nothing that comes out of it is believed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -80,6 +80,7 @@ impl What {
         self,
         core: &Arc<Core>,
         name: &str,
+        turn: u64,
         needs: &Needs,
         from: Option<PaneId>,
     ) -> Result<Value, String> {
@@ -91,7 +92,7 @@ impl What {
             }
             What::Notify(_) => Err("'notify' takes an object, such as { title }".to_owned()),
             What::Get => super::kept(core, name).await.map(Value::from),
-            What::Set(value) => (super::keep(core, name, value).await).map(|()| Value::Null),
+            What::Set(value) => (super::keep(core, name, turn, value).await).map(|()| Value::Null),
         }
     }
 }
@@ -104,6 +105,8 @@ pub struct Process {
     seen: PathBuf,
     name: String,
     needs: Needs,
+    /// The load that started it.
+    turn: u64,
 }
 
 /// The calls by their numbers.
@@ -123,6 +126,7 @@ impl Process {
         folder: &Path,
         commands: &[Command],
         needs: Needs,
+        turn: u64,
     ) -> Result<Process, String> {
         let around = core.starter.folder.join("node");
         // Its real path, because a link leads nowhere in the sandbox.
@@ -146,7 +150,7 @@ impl Process {
         sys::leave_no_core(command.as_std_mut());
         let no = |e| format!("a plugin needs the sandbox {}: {e}", cage::PROGRAM);
         // Or many loads one after the other would be many processes.
-        let turn = BEGINS.acquire().await.expect("nobody closes it");
+        let begins = BEGINS.acquire().await.expect("nobody closes it");
         let mut child = command.kill_on_drop(true).spawn().map_err(no)?;
         let from = child.stdout.take().expect("it is a pipe");
         let errors = child.stderr.take().expect("it is a pipe");
@@ -163,15 +167,16 @@ impl Process {
             seen: cage::seen(folder).to_owned(),
             name: name.to_owned(),
             needs,
+            turn,
         };
         // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
         // killed before it runs Node leaves a child that waits for it for ever.
-        let begins = tokio::spawn(async move {
-            let _turn = turn;
+        let begun = tokio::spawn(async move {
+            let _begins = begins;
             let begun = timeout(STARTS_IN, process.next()).await;
             (process, begun)
         });
-        let (mut process, begun) = begins.await.expect("it does not panic");
+        let (mut process, begun) = begun.await.expect("it does not panic");
         let first = match begun {
             Ok(Ok(Says::Begun)) => process.next().await,
             Ok(other) => other,
@@ -231,6 +236,8 @@ impl Process {
         let (tell, mut did) = mpsc::unbounded_channel();
         // The short wishes of calls, and all of what runs by itself.
         let (mut short, mut own) = (JoinSet::new(), JoinSet::new());
+        // The wishes in `own`.
+        let mut own_wants = BTreeSet::new();
         loop {
             // A new version took its place.
             let is_old = calls.is_closed() && calls.is_empty();
@@ -239,6 +246,10 @@ impl Process {
             }
             if is_old {
                 own.abort_all();
+                // A call can wait for one of them.
+                for want in std::mem::take(&mut own_wants) {
+                    let _ = tell.send((want, Err(IS_OLD.to_owned())));
+                }
             }
             // The numbers grow, so the first one is the oldest.
             let oldest = waits.values().next().map(|wait| wait.until);
@@ -259,6 +270,7 @@ impl Process {
                     waits.insert(last, Wait { until, call, runs });
                 }
                 Some((want, done)) = did.recv(), if unsent.len() < MOST_UNREAD => {
+                    own_wants.remove(&want);
                     let line = match done {
                         Ok(done) => json!({ "did": want, "done": done }),
                         Err(why) => json!({ "did": want, "why": why }),
@@ -273,8 +285,10 @@ impl Process {
                             continue;
                         }
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        // Now the new version does this.
-                        Ok(Says::Want { id: 0, .. }) if is_old => continue,
+                        Ok(Says::Want { id: 0, want, .. }) if is_old => {
+                            let _ = tell.send((want, Err(IS_OLD.to_owned())));
+                            continue;
+                        }
                         Ok(Says::Want { id, want, what }) => {
                             let tell = tell.clone();
                             let by_itself = Instant::now() + ANSWERS_IN;
@@ -283,24 +297,29 @@ impl Process {
                                     let until = wait.until - BEFORE_ITS_CALL;
                                     Some((&mut wait.runs, wait.call.from, until))
                                 }
-                                (None, What::Run { .. }) if id != 0 => None,
                                 // Those are short, and nothing is lost when the call ends before them.
-                                _ if id != 0 => Some((&mut short, None, by_itself)),
-                                _ => Some((&mut own, None, by_itself)),
+                                (Some(_), _) => Some((&mut short, None, by_itself)),
+                                (None, _) if id == 0 => Some((&mut own, None, by_itself)),
+                                // Else a timer of an ended call would go on beside a new version.
+                                (None, _) => None,
                             };
-                                                        let Some((runs, from, until)) = its.and_then(|its| {
+                            let Some((runs, from, until)) = its.and_then(|its| {
                                 while its.0.try_join_next().is_some() {}
                                 (its.0.len() < MOST_CALLS).then_some(its)
                             }) else {
-                                let why = "its call has ended, or has 100 programs or wishes already";
+                                let why = "its call has ended, or has 100 programs or wishes already. A timer belongs in 'start'";
                                 let _ = tell.send((want, Err(why.to_owned())));
                                 continue;
                             };
+                            if id == 0 {
+                                own_wants.insert(want);
+                            }
+                            let turn = self.turn;
                             let (name, needs) = (self.name.clone(), self.needs.clone());
                             let core = core.clone();
                             runs.spawn(async move {
                                 let Some(core) = core.upgrade() else { return };
-                                let done = what.done(&core, &name, &needs, from);
+                                let done = what.done(&core, &name, turn, &needs, from);
                                 let done = (timeout_at(until, done).await)
                                     .unwrap_or_else(|_| Err(TOO_LONG.to_owned()));
                                 let _ = tell.send((want, done));
@@ -335,6 +354,8 @@ impl Process {
 }
 
 const TOO_LONG: &str = "it did not end in 30 seconds, or in those of its call";
+/// For what an old version still wants by itself, and for its state.
+pub const IS_OLD: &str = "a new version of the plugin runs now, and only that one does this";
 const GARBLED: &str =
     "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
 

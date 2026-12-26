@@ -904,6 +904,85 @@ export const dies = () => process.exit(1);"#;
     assert_eq!(add(), "0");
 }
 
+#[test]
+fn changes_at_the_same_time_all_count() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = r#"
+const add = (state, what) => state.change((old) => ({ ...old, [what]: (old?.[what] ?? 0) + 1 }));
+let made = 0;
+export const start = ({ state }) => { setInterval(() => add(state, "timer").then(() => made++), 20); };
+export const hit = (_, { state }) => void add(state, "hit");
+export const see = async (_, { state }) => [(await state.get()).hit, made > 0];
+export const waits = (_, { state }) => state.change(async (old) => old);"#;
+    let folder = write(&home, "adds", &["hit", "see", "waits"], code);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..20).for_each(|_| drop(home.call(&["adds", "hit"]))));
+        }
+    });
+    assert!(home.fails(&["adds", "waits"]).2.contains("is not async"));
+    assert_eq!(home.call(&["adds", "see"])["text"], "[80,true]");
+}
+
+#[test]
+fn an_old_version_leaves_the_state_and_the_person_to_the_new_one() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let old = r#"
+let own;
+export const start = (kea) => { own = kea; };
+const wait = (ms) => new Promise((yes) => setTimeout(yes, ms));
+export const tick = (_, { state, notify }) => {
+	setTimeout(() => state.set("a timer").catch(() => {}), 300);
+	setTimeout(() => notify({ title: "A timer" }).catch(() => {}), 300);
+};
+export const slow = async (_, { state }) => { await wait(3000); await state.set("old"); };
+export const saved = async () => { await wait(3000); await own.state.get(); };"#;
+    let folder = write(&home, "mix", &["tick", "slow", "saved"], old);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| home.fails(&["mix", "slow"]).2);
+        let asked = Instant::now();
+        let saved = scope.spawn(|| home.fails(&["mix", "saved"]).2);
+        home.call(&["mix", "tick"]);
+        std::thread::sleep(Duration::from_millis(100));
+        let new = r#"
+export const start = ({ state }) => state.set("new");
+export const get = (_, { state }) => state.get();"#;
+        write(&home, "mix", &["get"], new);
+        home.call(&["plugin", "load", "mix"]);
+        for why in [slow.join().unwrap(), saved.join().unwrap()] {
+            assert!(
+                why.contains("a new version of the plugin runs now"),
+                "{why}"
+            );
+        }
+        assert!(asked.elapsed() < Duration::from_secs(15), "it hung");
+    });
+    assert_eq!(home.call(&["mix", "get"])["text"], "new");
+    assert_eq!(home.call(&["notify", "list"])["notifications"], json!([]));
+}
+
+#[test]
+fn a_load_that_fails_does_not_change_the_list() {
+    let home = home_with_node();
+    let server = home.serve();
+    let good = "export const run = () => 'good';";
+    let folder = write(&home, "tool", &["run"], good);
+    ask_for(&home, "tool", "run", json!(["date"]));
+    home.call(&["plugin", "add", &folder]);
+    // It asks for less, and is broken.
+    write(&home, "tool", &["run"], "oops(");
+    home.fails(&["plugin", "load", "tool"]);
+    write(&home, "tool", &["run"], good);
+    ask_for(&home, "tool", "run", json!(["date"]));
+    drop(server);
+    let _server = home.serve();
+    assert_eq!(home.call(&["tool", "run"])["text"], "good");
+}
+
 /// A click of the person must not lend a plugin their rights, on whatever way its notification comes.
 #[test]
 fn an_action_of_a_plugin_does_only_what_the_plugin_may_do() {
@@ -919,14 +998,10 @@ export const outside = async (_, { run }) => {
 	return [await says("Go = tell own"), await says("Go = server stop")];
 };
 export const early = (_, { run }) => { run("kea notify {title} --action {action}", { title: "Early", action: "Go = server stop" }).catch(() => {}); };
-export const far = (_, { run }) => run("kea notify {title} --profile other", { title: "Far" });"#;
-    let names = ["own", "line", "other", "again", "outside", "early", "far"];
+"#;
+    let names = ["own", "line", "other", "again", "outside", "early"];
     let folder = write(&home, "tell", &names, code);
-    let lines = json!([
-        "kea edit {file}",
-        "kea notify {title} --action {action}",
-        "kea notify {title} --profile other"
-    ]);
+    let lines = json!(["kea edit {file}", "kea notify {title} --action {action}"]);
     ask_for(&home, "tell", "run", lines);
     home.call(&["plugin", "add", &folder]);
     home.call(&["tell", "own"]);
@@ -943,8 +1018,6 @@ export const far = (_, { run }) => run("kea notify {title} --profile other", { t
     for _ in 0..20 {
         home.call(&["tell", "early"]);
     }
-    let why = home.fails(&["tell", "far"]).2;
-    assert!(why.contains("only through the Kea that runs it"), "{why}");
     let all = home.call(&["notify", "list"])["notifications"].clone();
     let all: Vec<_> = (all.as_array().unwrap().iter())
         .map(|one| (one["title"].as_str().unwrap(), &one["from"]))

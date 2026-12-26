@@ -28,7 +28,7 @@ use tokio::time::timeout;
 
 use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
-use self::process::Process;
+use self::process::{IS_OLD, Process};
 use crate::core::Core;
 use crate::file;
 use crate::messages::Caller;
@@ -52,7 +52,7 @@ const MOST_KEPT: usize = 64 << 10;
 #[derive(Serialize, Deserialize)]
 struct Added {
     folder: Text,
-    /// Of the last `add` or `load`. Only these give it more.
+    /// Of the last `add` or `load` that worked. Only these give it more.
     needs: Needs,
     /// Where it is off. No other project gets the number of one that is gone.
     off: Vec<ProjectId>,
@@ -469,21 +469,29 @@ async fn change_list<T: Send + 'static>(
 
 /// What a plugin keeps, as it gave it.
 async fn kept(core: &Core, name: &str) -> Result<Option<String>, String> {
+    // After a last write of an old version.
+    let alone = core.plugins.list.clone().lock_owned().await;
     let path = (core.starter.folder.join(KEPT)).join(format!("{name}.json"));
-    aside(move || match fs::read_to_string(&path) {
+    let read = move || match fs::read_to_string(&path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-    })
-    .await
+    };
+    let kept = aside(read).await;
+    drop(alone);
+    kept
 }
 
-async fn keep(core: &Core, name: &str, value: String) -> Result<(), String> {
+/// `turn`: the load that started the version that wants it.
+async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), String> {
     if value.len() > MOST_KEPT {
         return Err("a plugin keeps at most 64 KB, as JSON".to_owned());
     }
     // With the list, or it could come back after a `remove`.
     let alone = core.plugins.list.clone().lock_owned().await;
+    if core.plugins.is_old(name, turn) {
+        return Err(IS_OLD.to_owned());
+    }
     let (around, name) = (core.starter.folder.clone(), name.to_owned());
     let write = move || {
         let _alone = alone;
@@ -569,25 +577,13 @@ async fn load(
                 shows.clone()(plugin);
             }
         });
-        match kept {
-            Some(kept) => {
-                let new = needs.beyond(&kept).words();
-                if !new.is_empty() {
-                    let new = new.join("; ");
-                    return Err(format!(
-                        "plugin.json asks for more than at the last load: {new}. To allow it: kea plugin load {name}"
-                    ));
-                }
-            }
-            None => {
-                let (own, new) = (name.to_owned(), needs.clone());
-                let kept = change_list(core, move |list| {
-                    if let Some(added) = list.get_mut(&own) {
-                        added.needs = new;
-                    }
-                    Ok(())
-                });
-                kept.await.map_err(|refusal| refusal.why)?;
+        if let Some(kept) = &kept {
+            let new = needs.beyond(kept).words();
+            if !new.is_empty() {
+                let new = new.join("; ");
+                return Err(format!(
+                    "plugin.json asks for more than at the last load: {new}. To allow it: kea plugin load {name}"
+                ));
             }
         }
         (core.plugins).when(name, turn, |plugin| {
@@ -596,7 +592,18 @@ async fn load(
             }
         });
         let folder = PathBuf::from(OsString::from(real));
-        let process = Process::start(core, name, &folder, &commands, needs.clone()).await?;
+        let process = Process::start(core, name, &folder, &commands, needs.clone(), turn).await?;
+        // Only now, because one that does not start must not change what the version before it may do.
+        if kept.is_none() {
+            let (own, new) = (name.to_owned(), needs.clone());
+            let kept = change_list(core, move |list| {
+                if let Some(added) = list.get_mut(&own) {
+                    added.needs = new;
+                }
+                Ok(())
+            });
+            kept.await.map_err(|refusal| refusal.why)?;
+        }
         let may = may(&needs);
         let shows = move |plugin: &mut Plugin| {
             shows(plugin);
@@ -704,6 +711,13 @@ impl Plugins {
                 change(plugin);
             }
         });
+    }
+
+    /// Whether another version answers now.
+    fn is_old(&self, name: &str, turn: u64) -> bool {
+        let all = self.all.borrow();
+        let version = all.get(name).and_then(|plugin| plugin.state.answers());
+        version.is_some_and(|version| version.turn != turn)
     }
 
     fn runs_program(&self, process: u32, name: &str) {

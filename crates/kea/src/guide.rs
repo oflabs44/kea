@@ -77,7 +77,8 @@ plugin.json says what there is, and what the plugin may do outside its folder:
     "commands": [{ "name": "watch", "about": "Watch one", "changes": true, "args": [
       { "name": "repo", "type": "text", "about": "Such as owner/name" },
       { "name": "number", "type": "number", "about": "Its number", "optional": true }] }] }
-A type is text, number, or flag. A name has small letters, digits, and _.
+A type is text, number, or flag. A name has small letters, digits, and _, but the name of the
+plugin itself has - and not _.
 
 background.ts exports a function for each command, and 'start' if it works by itself:
   export async function watch({ repo, number }, { run, state, notify }) { return "a text, or JSON"; }
@@ -89,12 +90,15 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
 - await run("gh pr view {number} --repo {repo} --json title", { number, repo }) gives
   { output, errors, code }. The line is the same text as in "run". No shell reads it. A word
   in { } is one whole argument. It has 30 seconds, and ends with the call that it is for.
-- await state.get() is what you kept, or null. await state.set(value) keeps one JSON value,
-  64 KB at most, over a load, a crash, and a restart. 'plugin remove' deletes it. Commands
-  and 'start' run at the same time, so get it again just before you set it.
+- await state.get() is the one JSON value that you kept, or null. To change it:
+  await state.change((old) => [...(old ?? []), repo]), which gives the new value. The function
+  is not async. 64 KB at most. It stays over a load, a crash, and a restart. 'plugin remove'
+  deletes it.
 - await notify({ title, text, level, key, action: [{ label, command: ["pr", "watch", "o/r"] }] })
-  tells the person. Only 'title' must be there: 'notify --help' says what each is. An action
-  is a command of this plugin, or a 'kea' line in "run", as words without 'kea'.
+  tells the person. Only 'title' must be there. A level is info, warning, or error. An action
+  is a command of this plugin, or a 'kea' line in "run", as words without 'kea'. Each word is
+  a text, so String(number).
+- These three end with the call that got them. So a timer belongs in 'start'.
 - It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
   in .ts. There are no other files, programs, or variables. console.log goes nowhere.
 "#;

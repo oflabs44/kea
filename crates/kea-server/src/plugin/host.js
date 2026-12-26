@@ -16,9 +16,8 @@ process.stderr.on("error", () => {});
 // What Kea does for the plugin. A program belongs to the call `id`, and ends with it. 0 is no call.
 const wants = new Map();
 let last = 0;
-const want = (id, what) => {
-	// Made here, so that it has the place in the plugin.
-	const error = new Error("?");
+// `error`: made where the plugin asks, so that it has the place.
+const want = (id, what, error = new Error("?")) => {
 	return new Promise((done, failed) => {
 		if (Buffer.byteLength(text(what)) > MOST - 100) throw new Error("this is longer than 1 MB");
 		say({ want: { id, want: ++last, what } });
@@ -30,12 +29,37 @@ const want = (id, what) => {
 		});
 	});
 };
+// What has to do with the state goes one after the other, so that nothing works on an old value.
+let before = Promise.resolve();
+const inTurn = (work) => {
+	const done = before.then(work);
+	before = done.catch(() => {});
+	return done;
+};
+const get = async (id, error) => JSON.parse((await want(id, "get", error)) ?? "null");
 const keaFor = (id) => ({
 	run: (line, values = {}) => want(id, { run: { line: String(line), values } }),
 	notify: async (args) => void (await want(id, { notify: args ?? null })),
 	state: {
-		get: async () => JSON.parse((await want(id, "get")) ?? "null"),
-		set: async (value) => void (await want(id, { set: JSON.stringify(value) ?? "null" })),
+		get: () => {
+			const error = new Error("?");
+			return inTurn(() => get(id, error));
+		},
+		set: async (value) => {
+			const [set, error] = [JSON.stringify(value) ?? "null", new Error("?")];
+			await inTurn(() => want(id, { set }, error));
+		},
+		change: (how) => {
+			const error = new Error("?");
+			return inTurn(async () => {
+				const value = how(await get(id, error));
+				// One that waits could wait for its own turn.
+				const isGood = value !== undefined && typeof value?.then !== "function";
+				if (!isGood) throw new Error("'state.change' takes a function that returns the new value, and is not async");
+				await want(id, { set: JSON.stringify(value) ?? "null" }, error);
+				return value;
+			});
+		},
 	},
 });
 const isNetwork = (error) => error?.code === "ERR_ACCESS_DENIED" && /--allow-net|^getaddrinfo/.test(error.message);
@@ -76,6 +100,8 @@ lines.on("line", async (line) => {
 		const given = await plugin[command](args, keaFor(id));
 		const answer = typeof given === "string" ? given : (JSON.stringify(given) ?? "");
 		if (Buffer.byteLength(text(answer)) > MOST - 100) throw new Error("the answer is longer than 1 MB");
+		// Or the call would end before what it keeps.
+		await before;
 		say({ done: { id, text: answer } });
 	} catch (error) {
 		fail(id, error);
