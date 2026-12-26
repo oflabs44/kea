@@ -17,7 +17,8 @@ use super::engine::{Engine, MOST_SAID};
 // A JSON string can need six bytes for a single control character.
 const LINE: usize = 6 * MOST_SAID + 128;
 const REQUEST: usize = 32 << 20;
-const LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 4 } else { 1 });
+/// The window does not wait for it, so it has room for a busy machine.
+const LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 enum Reply {

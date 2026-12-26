@@ -239,7 +239,7 @@ A design of your own:
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
 - **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
-- **A view that does not answer is ended,** after 1 second, for example in a regular expression that takes very long. The pane says why and keeps what it showed, and the rest of Kea goes on. The next state or load starts it again, and after 3 in a row only a load. What it remembered by itself is lost.
+- **A view that does not answer is ended,** after 5 seconds, for example in a regular expression that takes very long. The pane says why and keeps what it showed, and the rest of Kea goes on. The next state or load starts it again, and after 3 in a row only a load. What it remembered by itself is lost.
 - **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
 
 ## A new version

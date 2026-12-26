@@ -12,6 +12,6 @@ The script engine has limits for time and memory, but it cannot stop a regular e
 2. **It is `kea-app` itself**, without a window, as for the check at load. So there is one version of the engine and of `kea.js`.
 3. **Only data goes over its pipes**, one JSON line each way: start, draw, event, save, restore, shown. The window reads and checks what comes back as it did before.
 4. **The window never waits.** A thread for each view waits, and wakes the window when the answer is there.
-5. **No answer in 1 second ends the program** (4 seconds in a debug build). The next state or load starts a new one. What the view remembered by itself is lost then. After 3 in a row with nothing drawn, only a load starts one.
+5. **No answer in 5 seconds ends the program.** The window does not wait for it, so the limit has room for a busy machine. The next state or load starts a new one. What the view remembered by itself is lost then. After 3 in a row with nothing drawn, only a load starts one.
 
 This is not a sandbox around the program. The limits of the engine are the sandbox, as before.
