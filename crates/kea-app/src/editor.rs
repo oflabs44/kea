@@ -1224,6 +1224,8 @@ impl Sheet {
             cell: shows.cell,
             behind: theme.surface,
             block: theme.block,
+            // Its colours are readable already.
+            on_named: None,
         };
         let (w, h) = look.cell;
         let Slid {

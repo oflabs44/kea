@@ -667,6 +667,7 @@ impl Terminal {
             cell: shows.cell,
             behind: drawn.background,
             block: theme.block,
+            on_named: (theme.is_light()).then_some((theme.colours.terminal, theme.surface)),
         };
         let (w, h) = look.cell;
         let cursor = drawn.cursor;

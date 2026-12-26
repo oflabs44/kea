@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -138,7 +138,7 @@ fn follow(
             ));
         }
         let file = folder.join(format!("{name}.toml"));
-        let text = fs::read_to_string(&file);
+        let text = text_of(&file);
         files.push(file);
         let text = match text {
             Ok(text) => text,
@@ -161,6 +161,18 @@ fn follow(
         names.push(name);
     }
     Ok(all)
+}
+
+/// Only of a real file, and not of a large one: a pipe never ends, and the window waits for this.
+fn text_of(file: &Path) -> io::Result<String> {
+    const MOST: u64 = 64 << 10;
+    let about = fs::metadata(file)?;
+    if !about.is_file() || about.len() > MOST {
+        return Err(io::Error::other("it is no file of colours"));
+    }
+    let mut text = String::new();
+    fs::File::open(file)?.take(MOST).read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// The names of all themes, and those files of the person that cannot be one.
@@ -608,6 +620,14 @@ mod tests {
             assert!(why.contains(says), "{text}: {why}");
             fs::remove_dir_all(folder).unwrap();
         }
+        let folder = folder("odd", &[("large", &"#".repeat(1 << 20))]);
+        // A device, as a pipe is: it has no end.
+        std::os::unix::fs::symlink("/dev/zero", folder.join("zero.toml")).unwrap();
+        for name in ["large", "zero"] {
+            let why = read(&folder, name).0.unwrap_err();
+            assert!(why.contains("it is no file of colours"), "{why}");
+        }
+        fs::remove_dir_all(folder).unwrap();
         for name in ["../a", "/etc/a", "", ".", "a/b", "-a"] {
             let (colours, files) = read(Path::new("/none"), name);
             assert!(colours.is_err() && files.is_empty(), "{name}");

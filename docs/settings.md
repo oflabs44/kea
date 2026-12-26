@@ -103,7 +103,7 @@ active = "#2f6b78"
 
 - **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, and those of programs under `[terminal]`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code and of states, where the file does not give them.
 - **`from = "kea-dark"`** starts from all that another theme says, and the file changes some of it.
-- **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it.
+- **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it. Where a program has one of the 16 colours behind its text, such as the bar of `tmux`, and one could not read it there, Kea draws the text in `surface`.
 - **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the status bar says why.
 - **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read.
 - A file with the name of one of Kea's themes takes its place.

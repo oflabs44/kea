@@ -295,12 +295,12 @@ fn neovim(attributes: &Value, default: Option<[i64; 3]>, theme: &Theme) -> Look 
         })
     };
     let has = |key| field(attributes, key).and_then(Value::as_bool);
-    // It is for a dark ground, as Neovim thinks that it has one.
-    let ink = color("foreground").map(|ink| match theme.is_light() {
+    let behind = color("background");
+    // Alone, it is for a dark ground, as Neovim thinks that it has one.
+    let ink = color("foreground").map(|ink| match theme.is_light() && behind.is_none() {
         true => readable(ink, theme.surface, theme.ink),
         false => ink,
     });
-    let behind = color("background");
     let (ink, background) = match has("reverse") {
         Some(true) => (behind.or(Some(theme.surface)), ink.or(Some(theme.ink))),
         _ => (ink, behind),
@@ -663,6 +663,26 @@ mod tests {
         assert_eq!(
             (turned.color, turned.background),
             (Some(theme.surface), Some(theme.ink))
+        );
+    }
+
+    #[test]
+    fn a_light_theme_makes_a_colour_of_neovim_darker_but_not_on_a_ground_of_its_own() {
+        let (light, _) = kea_client::theme::read(std::path::Path::new("/none"), "kea-light");
+        let theme = Theme::new(&kea_client::Settings::default(), light.unwrap());
+        let gives = |keys: &[(&'static str, i64)]| -> Vec<_> {
+            keys.iter()
+                .map(|(key, color)| (*key, Value::from(*color)))
+                .collect()
+        };
+        let mine = [("kind", "ui"), ("hi_name", "Mine")];
+        let alone = look(&mine, &gives(&[("foreground", 0xffff00)]), &theme);
+        assert!(contrast(alone.color.unwrap(), theme.surface) >= CONTRAST);
+        let pair = gives(&[("foreground", 0xffffff), ("background", 0x005f87)]);
+        let own = look(&mine, &pair, &theme);
+        assert_eq!(
+            (own.color, own.background),
+            (Some([255; 3]), Some([0, 0x5f, 0x87]))
         );
     }
 
