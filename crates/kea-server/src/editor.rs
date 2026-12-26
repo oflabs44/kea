@@ -85,7 +85,7 @@ const MOST_READ: u64 = 64 << 10;
 /// How long a preview without colours waits for them. The first ones of a language take the longest.
 const COLOURS: Duration = Duration::from_millis(500);
 
-const BUSY: &str = "Neovim is busy now, so nothing was read. Try again in a moment";
+const BUSY: &str = "Neovim is busy now, and gave no answer yet. Try again in a moment";
 const WAITS_FOR_PERSON: &str = "Neovim waits for a key of the person, such as the rest of a command or the \
                                 answer to a question, so nothing was read. Do not press one for them. Try \
                                 again in a moment";

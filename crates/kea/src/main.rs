@@ -247,17 +247,13 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
             )?))
         }
         Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
-        // Without a server, because an agent waits for it at its start.
-        Some("guide") if matches!(&words[1..], [hello] if hello == "hello") => {
-            Ok(Invocation::Say(format!("{}\n", guide::HELLO)))
-        }
-        Some("guide") if matches!(&words[1..], [plugin] if plugin == "plugin") => {
-            Ok(Invocation::Say(guide::FOR_PLUGINS.to_owned()))
-        }
-        Some("guide") if matches!(&words[1..], [view] if view == "view") => {
-            Ok(Invocation::Say(guide::FOR_VIEWS.to_owned()))
-        }
         Some("guide") => {
+            // A topic needs no server, and an agent waits for `hello` at its start.
+            if let [word] = &words[1..]
+                && let Some(text) = word.to_str().and_then(guide::topic)
+            {
+                return Ok(Invocation::Say(text));
+            }
             let agent = match &words[1..] {
                 [agent] if agent == "claude" => Some(guide::Agent::Claude),
                 [agent] if agent == "pi" => Some(guide::Agent::Pi),

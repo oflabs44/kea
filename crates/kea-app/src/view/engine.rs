@@ -421,12 +421,25 @@ export function render(state: State | null) {
         let new = include_str!("../../../kea-server/src/plugin/new/view.tsx");
         let greeted = drawn(new, r#"["Ada"]"#).unwrap();
         assert!(greeted.contains("1 greeted") && greeted.ends_with("Ada  Enter greets again"));
-        let guide = include_str!("../../../kea/src/guide.rs");
+        let guide = include_str!("../../../kea/skill/view.md");
         let begin = guide.find("  import { call, Button").unwrap();
         let example = &guide[begin..guide.find("- 'state' is what").unwrap()];
         let state = r#"{"pulls": [{"number": 7, "title": "Fix it"}]}"#;
         assert!(drawn(example, state).unwrap().ends_with("#7  Fix it"));
         assert!(drawn(example, "null").unwrap().contains("0 open"));
+
+        // The whole plugins of `kea guide examples`.
+        let todo = include_str!("../../../kea/skill/examples/todo/view.tsx");
+        assert!(
+            drawn(todo, r#"["Milk"]"#)
+                .unwrap()
+                .contains("Milk  Enter: done")
+        );
+        assert!(drawn(todo, "null").unwrap().contains("To do: 0"));
+        let disk = include_str!("../../../kea/skill/examples/disk/view.tsx");
+        let looks = r#"[{"used": 40, "free": 9}, {"used": 41, "free": 8}]"#;
+        assert!(drawn(disk, looks).unwrap().contains("8 GB free"));
+        assert!(drawn(disk, "null").unwrap().contains("No look"));
     }
 
     /// The words are those of what somebody would read: beside each other on one line, below each other on two.

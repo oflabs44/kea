@@ -129,14 +129,21 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             let agent = tab(&editors.home, DOES);
             let refused = says_in(&editors.home, agent, &get.join(" "));
             assert_eq!(refused["error"]["reason"], "invalid_params");
-            editors
-                .home
-                .call(&get.iter().map(|word| &word[..]).collect::<Vec<_>>());
+            let gets = |words: &[&str]| {
+                // Neovim can be busy, and then it still does it a moment later.
+                eventually("Kea begins to get them", || {
+                    let ran = editors.home.kea(words);
+                    let says = String::from_utf8_lossy(&ran.stderr);
+                    let begins = ["are on their way", "has finer colours already"];
+                    ran.status.success() || begins.iter().any(|one| says.contains(one))
+                });
+            };
+            gets(&get.iter().map(|word| &word[..]).collect::<Vec<_>>());
             sees(&mut window, "why", says("\ncurl: (6)")).await;
             network("works");
             // The row of the command panel, which knows no buffer.
             let row = ["editor", "colours", &pane, "--get"];
-            editors.home.call(&row);
+            gets(&row);
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
             assert!(
                 editors

@@ -958,17 +958,18 @@ export const floods = (_, { run }) => run("floods");"#;
         id.unwrap()
     };
     std::thread::scope(|scope| {
-        let call = scope.spawn(|| home.call(&["w", "leaves"]));
-        let id = begins();
-        call.join().unwrap();
-        eventually("it ends with its call", || !lives(id));
-
+        // First the one that waits: macOS can hold a program for seconds at its very first start.
         scope.spawn(|| home.fails(&["w", "waits"]));
         let id = begins();
         home.call(&["plugin", "remove", "w"]);
         eventually("it ends with the plugin", || !lives(id));
 
         home.call(&["plugin", "add", &folder]);
+        let call = scope.spawn(|| home.call(&["w", "leaves"]));
+        let id = begins();
+        call.join().unwrap();
+        eventually("it ends with its call", || !lives(id));
+
         scope.spawn(|| home.kea(&["w", "waits"]));
         let id = begins();
         server.kill();
@@ -1380,6 +1381,25 @@ export const end = () => process.exit(1);"#;
     eventually("it is mended", || footer().len() == 1);
     home.call(&["plugin", "remove", "week"]);
     eventually("it goes with the plugin", || footer().is_empty());
+}
+
+/// What `kea guide examples` gives an agent to copy.
+#[test]
+fn the_examples_of_the_guide_run() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/examples");
+    for name in ["todo", "disk"] {
+        home.run(&["plugin", "add", examples.join(name).to_str().unwrap()]);
+    }
+    let added = home.kea(&["todo", "add", "Milk"]);
+    assert_eq!(String::from_utf8_lossy(&added.stdout), "Added: Milk\n");
+    home.run(&["todo", "done", "0"]);
+    let looked = home.kea(&["disk", "look"]);
+    let looked = String::from_utf8_lossy(&looked.stdout);
+    assert!(looked.ends_with(" GB free\n"), "{looked}");
+    let footer = state(&home, "disk")["footer"][0]["text"].clone();
+    assert!(footer.as_str().unwrap().starts_with("Disk: "), "{footer}");
 }
 
 /// A plugin with a view, which adds the numbers that it gets.
