@@ -1172,7 +1172,7 @@ Something for the person that needs no answer, from anybody: one list on the ser
 
 - **`notify.send`** (short: `notify`) takes `title`, and optional `text`, `level` (`info`, `warning`, `error`), `key`, and `action`: at most three, each with a `label` and a `command`, the words after `kea`. It gives the number.
 - **`details`** in `notify.send` is long, raw output, 16 KiB at most. A notification then has `has_details`, and **`notify.show`** gives them: they are not in the state or in an event.
-- **The server finds the sender itself**, as for [messages](#messages-between-agents). `from` has `who`: `kea`, `pane`, `plugin`, or `unknown`. A client always shows it.
+- **The server finds the sender itself**, as for [messages](#messages-between-agents). `from` has `who`: `kea`, `pane`, `plugin`, or `unknown`. One from `kea` has the `pane` or the `task` that it is about. A client always shows it.
 - **`state`** is `new`, `seen`, `done` (with `action`, from 1), or `dismissed`. The next one with the same `key` from the same sender takes the place of the old one: it keeps the number and is `new` again. With the same words, `times` goes up.
 - **An action is a command of the server, and only the person starts it.** No shell reads it. One of a plugin is a command of that plugin, or a `kea` line of its `run`, and never `notify`.
 - **`notify.dismiss`** takes one back, and **`notify.mark`** is for a window: it says that the person saw some, or did an action.

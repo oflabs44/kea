@@ -273,7 +273,10 @@ impl Notifications {
                 note::Level::Warning => Level::Warning,
                 note::Level::Info | note::Level::Progress => Level::Info,
             },
-            from: Sender::Kea { pane: Some(pane) },
+            from: Sender::Kea {
+                pane: Some(pane),
+                task: None,
+            },
             project,
             times: note.times,
             actions: note
@@ -486,7 +489,10 @@ pub async fn of_task(
         key: Some(format!("task/{task}")),
         title: cut(title, LONGEST_TITLE),
         text: Some(cut(&text, LONGEST_TEXT)),
-        from: Sender::Kea { pane: None },
+        from: Sender::Kea {
+            pane: None,
+            task: Some(task),
+        },
         project: Some(project),
         level,
         ..empty()

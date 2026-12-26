@@ -263,6 +263,21 @@ impl Window {
         self.take_tasks();
     }
 
+    /// `false`: it is not there any more.
+    pub fn show_task(&mut self, id: On<u64>, tx: &mut Tx) -> bool {
+        if self.task(id).is_none() {
+            return false;
+        }
+        self.open_tasks(tx);
+        if let Some(page) = &mut self.tasks {
+            page.of = Of::All;
+            page.choose(Spot::Task(id), Does::Reads);
+        }
+        self.take_tasks();
+        tx.scroll_into_view(key_of(Spot::Task(id)));
+        true
+    }
+
     /// The project that the page has alone.
     fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
         let (project, _) = self.project().filter(|_| page.of == Of::Project)?;

@@ -260,7 +260,11 @@ fn a_task_goes_on_when_the_one_that_it_waits_for_is_done() {
     let told = list(&home);
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["key"], format!("task/{third}"));
-    assert_eq!(told[0]["from"], json!({"who": "kea"}));
+    let from = &told[0]["from"];
+    assert_eq!(
+        (&from["who"], from["task"].to_string()),
+        (&json!("kea"), third.to_string())
+    );
     let says = [&told[0]["title"], &told[0]["text"]];
     let over = "Its wait is over. Kea cannot tell its agent.";
     assert_eq!(says, [&state(&home, third)["title"], &json!(over)]);
