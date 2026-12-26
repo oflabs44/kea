@@ -3685,7 +3685,7 @@ local function hints()
       -- Those of the buffer win, so they are the last.
       for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
         for _, map in ipairs(some) do
-          -- Neovim 0.13 has names for these two, and 0.12 has not.
+          -- A newer Neovim has names for these two, and 0.12 has not.
           local keys = vim.fn.keytrans(map.lhsraw):gsub('<Bslash>', '\\'):gsub('<Bar>', '|')
           local desc = vim.trim(map.desc or '')
           if #map.lhsraw > 1 and not keys:find('^<Plug>') and desc ~= 'Panes of Kea' then
