@@ -27,6 +27,8 @@ pub enum Input {
     Hover(Option<(u16, u16)>),
     /// `["fix", card, number]`: does what the card offers.
     Fix { card: u64, fix: usize },
+    /// `["choose", number, text]`: takes this row of a [`crate::menu::Menu`], among all of them.
+    Choose { nth: usize, text: String },
     /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
     Restart,
 }
@@ -58,6 +60,9 @@ impl Input {
             Input::Hover(None) => vec!["hover".into()],
             Input::Hover(Some((row, col))) => vec!["hover".into(), (*row).into(), (*col).into()],
             Input::Fix { card, fix } => vec!["fix".into(), (*card).into(), (*fix as u64).into()],
+            Input::Choose { nth, text } => {
+                vec!["choose".into(), (*nth as u64).into(), text.as_str().into()]
+            }
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
@@ -104,6 +109,10 @@ impl Input {
             "fix" => Input::Fix {
                 card: parts.get(1)?.as_u64()?,
                 fix: usize::try_from(parts.get(2)?.as_u64()?).ok()?,
+            },
+            "choose" => Input::Choose {
+                nth: usize::try_from(parts.get(1)?.as_u64()?).ok()?,
+                text: text(2)?,
             },
             "messages" => Input::Messages,
             "restart" => Input::Restart,

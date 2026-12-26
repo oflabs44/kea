@@ -2191,9 +2191,10 @@ impl Window {
                 cards.extend(panel::question(asked, id, &home, &shows));
             } else if is_active
                 && matches!(self.hears, Hears::Leader(_))
-                && let Some(card) = editor.card(id, *place, size, &shows)
+                && let own = editor.cards(id, *place, size, &shows)
+                && !own.is_empty()
             {
-                cards.push(card);
+                cards.extend(own);
             } else if let Some(line) = editor.command()
                 && is_active
                 && command::is_in_panel(&line)
@@ -2260,6 +2261,20 @@ impl Window {
         self.click_pane(pane, tx);
         if let Some(What::Editor(editor)) = self.what(pane) {
             editor.take_fix(Some(card), fix);
+        }
+    }
+
+    /// Takes a row of the menu of a completion.
+    pub fn choose_row(&mut self, pane: On<PaneId>, nth: usize, text: String, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.choose(nth, text);
+        }
+    }
+
+    pub fn turn_menu(&mut self, pane: On<PaneId>, rows: f32) {
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.turn_menu(rows);
         }
     }
 

@@ -8,6 +8,7 @@ pub mod command;
 pub mod gutter;
 pub mod look;
 pub mod markdown;
+pub mod menu;
 pub mod stream;
 pub mod talk;
 
@@ -91,6 +92,8 @@ pub struct Editor {
     said: RefCell<Said>,
     /// What stands at a word. The window draws it.
     card: Option<Shown>,
+    /// The menu of a completion. The window draws it too.
+    menu: Option<menu::Shown>,
     pointer: Pointer,
 }
 
@@ -112,8 +115,6 @@ struct Drawn {
     /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
     /// each is there once.
     floats: Vec<Float>,
-    /// Where the menu of a completion is in the window.
-    menu: Option<Rect>,
     /// The command line, while one is open. The window draws it.
     command: Option<CommandLine>,
     /// The row that had the cursor when the command line opened. What lies over the pane does not cover it, and stays
@@ -232,7 +233,6 @@ enum Body {
 
 struct Float {
     placed: Placed,
-    is_menu: bool,
     sheet: Sheet,
     /// Neovim left a cell on each side for a border. Kea draws its own around it.
     has_ring: bool,
@@ -312,6 +312,7 @@ impl Editor {
             asked: None,
             said: RefCell::default(),
             card: None,
+            menu: None,
             pointer: Pointer::default(),
         }
     }
@@ -383,6 +384,11 @@ impl Editor {
             if card.as_ref() != self.card.as_ref().map(|shown| &shown.card) {
                 let before = self.card.take();
                 self.card = card.map(|card| Shown::new(card, before));
+            }
+            let offers = screen.menu();
+            if offers.as_ref() != self.menu.as_ref().map(|shown| &shown.menu) {
+                let before = self.menu.take();
+                self.menu = offers.map(|offers| menu::Shown::new(offers, before));
             }
             if self.card.is_none() && self.pointer == Pointer::OnCard {
                 self.pointer = Pointer::Away;
@@ -543,6 +549,15 @@ impl Editor {
         }
     }
 
+    /// Takes a row of the menu, from 0.
+    pub fn choose(&self, nth: usize, text: String) {
+        self.pane.send(Input::Choose { nth, text });
+    }
+
+    pub fn turn_menu(&mut self, rows: f32) {
+        self.menu.iter_mut().for_each(|menu| menu.turn(rows));
+    }
+
     /// The mouse is here over the text, or nowhere, or a button is down.
     pub fn point(&mut self, at: Option<(Spot, (f32, f32))>, now: f64) -> Option<f64> {
         let cell = at.and_then(|(spot, (x, y))| {
@@ -571,8 +586,32 @@ impl Editor {
         next
     }
 
-    /// `own`: the place of the pane in the window.
-    pub fn card(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Option<El> {
+    /// The menu of a completion, and the card at a word or a call. `own`: the place of the pane in the window.
+    pub fn cards(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Vec<El> {
+        let menu = self.menu.as_ref().map(|shown| {
+            let (top, bottom) = Self::band(own, shown.menu.row, shows.cell.1);
+            let x = own.x + ROOM[3] + shown.menu.col as f32 * shows.cell.0;
+            let word = Rect {
+                x,
+                y: top,
+                w: 0.0,
+                h: bottom - top,
+            };
+            shown.view(id, word, window, shows)
+        });
+        let (menu, views) = menu.map_or((None, Vec::new()), |(place, views)| (Some(place), views));
+        let card = self.card(id, own, menu, window, shows);
+        card.into_iter().chain(views).collect()
+    }
+
+    fn card(
+        &self,
+        id: On<PaneId>,
+        own: Rect,
+        menu: Option<Rect>,
+        window: (f32, f32),
+        shows: &Shows,
+    ) -> Option<El> {
         let shown = self.card.as_ref()?;
         let (from, to) = shown.card.cols;
         let (first, last) = shown.card.rows;
@@ -584,7 +623,6 @@ impl Editor {
             w: (to + 1).saturating_sub(from) as f32 * shows.cell.0,
             h: bottom - top,
         };
-        let menu = self.drawn.borrow().menu;
         Some(shown.view(id, word, menu, window, shows.theme))
     }
 
@@ -875,20 +913,13 @@ impl Editor {
             y: own.y - area.y,
             ..own
         });
-        let corner = (area.x, area.y);
         let area = Rect {
             x: 0.0,
             y: 0.0,
             ..area
         };
         let mut drawn = self.drawn.borrow_mut();
-        let Drawn {
-            floats,
-            cursor,
-            menu,
-            ..
-        } = &mut *drawn;
-        *menu = None;
+        let Drawn { floats, cursor, .. } = &mut *drawn;
         let theme = shows.theme;
         let mut over = Vec::new();
         for float in floats {
@@ -897,13 +928,6 @@ impl Editor {
             let Some(place) = place(float.placed, size, pad, own, area, shows.cell) else {
                 continue;
             };
-            if float.is_menu {
-                *menu = Some(Rect {
-                    x: corner.0 + place.x,
-                    y: corner.1 + place.y,
-                    ..place
-                });
-            }
             // The line is around it, so that a chosen row does not cover it.
             let card = el()
                 .absolute(place.x - LINE, place.y - LINE)
@@ -1082,11 +1106,7 @@ impl Drawn {
             false => Vec::new(),
         };
         let floats: Vec<_> = (floats.into_iter())
-            .filter_map(|(id, float)| {
-                // Neovim's menu has no window.
-                let placed = (screen.placed(id)?, float.window == 0);
-                Some((id, placed, screen.grid(id)?))
-            })
+            .filter_map(|(id, _)| Some((id, screen.placed(id)?, screen.grid(id)?)))
             .collect();
         let mode = Mode::of(screen.mode());
         let selects = pane.is_current && matches!(mode, Mode::Visual | Mode::Select);
@@ -1179,7 +1199,7 @@ impl Drawn {
             },
         };
         self.floats = (floats.into_iter())
-            .filter_map(|(id, (placed, is_menu), grid)| {
+            .filter_map(|(id, placed, grid)| {
                 let has_ring = has_ring(grid, &self.looks);
                 let is_veil = |cell: &screen::Cell| {
                     cell.text.trim().is_empty() && self.looks[&cell.highlight].is_veil
@@ -1189,7 +1209,6 @@ impl Drawn {
                 }
                 Some(Float {
                     placed,
-                    is_menu,
                     sheet: sheet(id, grid, grid.rows().len(), has_ring),
                     has_ring,
                 })

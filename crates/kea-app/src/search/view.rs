@@ -9,12 +9,12 @@ use kea_client::{PickRow, PickSource, Text};
 use kea_term::Rgb;
 
 use super::colours::Painted;
-use super::kinds;
 use super::{At, Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::editor::gutter;
 use crate::editor::look::{Look, Mark};
 use crate::files::{File, sign};
+use crate::kinds;
 use crate::layout::LINE;
 use crate::panel::{ABOVE, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
 use crate::theme::Theme;
@@ -480,7 +480,9 @@ fn line(
     let symbol = (row.kind.as_deref()).filter(|kind| kind.starts_with(char::is_uppercase));
     let shown = match (mark, symbol) {
         (Some((mark, color)), _) => gutter::sign(mark, color),
-        (None, Some(kind)) => icon(kinds::sign(kind), 14.0).color(rgb(theme.quiet)),
+        (None, Some(kind)) => {
+            icon(kinds::sign(kind).unwrap_or(&kinds::FIELD), 14.0).color(rgb(theme.quiet))
+        }
         (None, None) => icon(File::of(name).icon(), 16.0),
     };
     let whole = one_of(whole, is_chosen, theme).child(el().size(SIGN, SIGN).center().child(shown));

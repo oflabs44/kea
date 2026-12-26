@@ -3,7 +3,6 @@
 //! comes. The field is Kea's own, so a letter shows at once, also over a slow line.
 
 mod colours;
-mod kinds;
 mod view;
 
 use std::pin::Pin;

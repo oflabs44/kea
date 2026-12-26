@@ -16,10 +16,11 @@ Code in this repository that comes from other projects.
 | `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
 | `crates/kea-nvim/src/feed.rs`, `crates/kea-nvim/src/screen.rs` | Kea v1: `Feed` in `src/nvim.rs`, and the grids of `src/cells.rs`, changed |
 | `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
-| `crates/kea-app/src/search/kinds.rs` | Kea v1: the signs in `src/pane.rs`, changed |
+| `crates/kea-app/src/kinds.rs` | Kea v1: the signs in `src/pane.rs`, changed |
 | `crates/kea-app/src/editor/card.rs` | Kea v1: how `src/popup.rs` lays out and measures a text, changed |
 | `buttons` in `crates/kea-nvim/src/talk.rs` | Kea v1: the choices of `src/overlays.rs`, changed |
 | `complete` in `crates/kea-server/src/editor.lua` | Kea v1: the completion as one types in `src/chrome.lua`, changed |
+| `follow` in `crates/kea-app/src/editor/menu.rs` | Kea v1: the list in `src/overlays.rs`, changed |
 | `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
 | `crates/kea-client/src/look.rs`, `docs/settings.md` | Kea v1: the names, ranges, and texts of `settings.example.toml`, `src/settings.rs`, and `src/theme.rs`, changed |

@@ -28,6 +28,9 @@ use crate::window::Window;
 /// A line of a text has so many letters at most, and code has more room.
 const LETTERS: f32 = 72.0;
 const WIDE: f32 = 640.0;
+/// Beside a menu.
+const SLIM: f32 = 220.0;
+const MIDDLE: f32 = 440.0;
 /// Then it scrolls.
 const HIGH: f32 = 380.0;
 /// So many blocks of a text. The window draws all of them.
@@ -43,8 +46,8 @@ const INDENT: f32 = 18.0;
 const DOT: f32 = 5.0;
 const BEFORE: f32 = 6.0;
 /// It stays so far from the edges of the window, and from its word.
-const EDGE: f32 = 8.0;
-const BESIDE: f32 = 3.0;
+pub const EDGE: f32 = 8.0;
+pub const BESIDE: f32 = 3.0;
 
 /// The card that is open.
 pub struct Shown {
@@ -253,34 +256,7 @@ impl Shown {
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
         let width = width.min(most).max(most.min(160.0)).ceil();
-        let mut body = col().w(width);
-        let mut height = 0.0;
-        let mut nth = 0;
-        for (at, part) in self.parts.iter().enumerate() {
-            let is_fix = matches!(part, Drawn::Fix(..));
-            let follows = at
-                .checked_sub(1)
-                .map(|at| matches!(self.parts[at], Drawn::Fix(..)));
-            // Rows of a list touch, and a line divides what is not of one kind.
-            if follows.is_some_and(|before| !(before && is_fix)) {
-                body = body.child(line(theme));
-                height += LINE;
-            }
-            let (part, tall) = match part {
-                Drawn::Fix(number, name) => {
-                    let is_chosen = self.card.is_entered && nth == self.at;
-                    let key = format!("fix-{nth}");
-                    nth += 1;
-                    (
-                        self.fix(id, *number, name, is_chosen, theme).key(key),
-                        LINE_HEIGHT,
-                    )
-                }
-                part => part.view(width, theme),
-            };
-            body = body.child(part);
-            height += tall;
-        }
+        let (body, height) = self.body(id, width, theme);
         let call = self.parts.iter().find_map(|part| match part {
             Drawn::Call(call) => Some(call),
             _ => None,
@@ -357,6 +333,76 @@ impl Shown {
             return el();
         }
         let width = width.min(window.0 - EDGE - x).max(1.0);
+        let label = call.map_or("About this word", |_| "The arguments of this call");
+        let place = Rect {
+            x,
+            y: top,
+            w: width,
+            h: tall,
+        };
+        self.framed(id, body, height, place, label, theme)
+    }
+
+    /// Beside the menu of a completion, which is here, or nothing where the window has no room for it.
+    pub fn beside(
+        &self,
+        id: On<PaneId>,
+        menu: Rect,
+        is_below: bool,
+        window: (f32, f32),
+        theme: &Theme,
+    ) -> Option<El> {
+        let right = window.0 - EDGE - (menu.x + menu.w + BESIDE) - 2.0 * LINE;
+        let left = menu.x - BESIDE - EDGE - 2.0 * LINE;
+        let is_right = right >= SLIM || right >= left;
+        let room = if is_right { right } else { left };
+        if room < SLIM {
+            return None;
+        }
+        let natural = self.parts.iter().map(|part| part.width(theme));
+        let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
+        let width = width.clamp(SLIM, room.min(MIDDLE)).ceil();
+        let (body, height) = self.body(id, width, theme);
+        let (x, end) = match is_right {
+            true => (menu.x + menu.w + BESIDE, menu.y + menu.h),
+            false => (menu.x - BESIDE - width - 2.0 * LINE, menu.y + menu.h),
+        };
+        // It never goes over the line that one types in.
+        let room = if is_below {
+            window.1 - EDGE - menu.y
+        } else {
+            end - EDGE
+        };
+        let tall = height.min(HIGH).min(room - 2.0 * LINE);
+        let y = if is_below {
+            menu.y
+        } else {
+            end - tall - 2.0 * LINE
+        };
+        let place = Rect {
+            x,
+            y,
+            w: width,
+            h: tall,
+        };
+        Some(self.framed(id, body, height, place, "About the chosen row", theme))
+    }
+
+    /// `place`: inside its lines. `height`: of all its text.
+    fn framed(
+        &self,
+        id: On<PaneId>,
+        body: El,
+        height: f32,
+        Rect {
+            x,
+            y: top,
+            w: width,
+            h: tall,
+        }: Rect,
+        label: &'static str,
+        theme: &Theme,
+    ) -> El {
         let key = self.key();
         let body = body.key(key.clone()).h(tall).selection_group(true);
         let body = match tall < height {
@@ -368,7 +414,7 @@ impl Shown {
         };
         let card = el()
             .role("dialog")
-            .label(call.map_or("About this word", |_| "The arguments of this call"))
+            .label(label)
             .absolute(x, top)
             .size(width + 2.0 * LINE, tall + 2.0 * LINE)
             .padding(LINE)
@@ -383,6 +429,38 @@ impl Shown {
             })
             .child(body);
         floating(card, AROUND, theme)
+    }
+
+    fn body(&self, id: On<PaneId>, width: f32, theme: &Theme) -> (El, f32) {
+        let mut body = col().w(width);
+        let mut height = 0.0;
+        let mut nth = 0;
+        for (at, part) in self.parts.iter().enumerate() {
+            let is_fix = matches!(part, Drawn::Fix(..));
+            let follows = at
+                .checked_sub(1)
+                .map(|at| matches!(self.parts[at], Drawn::Fix(..)));
+            // Rows of a list touch, and a line divides what is not of one kind.
+            if follows.is_some_and(|before| !(before && is_fix)) {
+                body = body.child(line(theme));
+                height += LINE;
+            }
+            let (part, tall) = match part {
+                Drawn::Fix(number, name) => {
+                    let is_chosen = self.card.is_entered && nth == self.at;
+                    let key = format!("fix-{nth}");
+                    nth += 1;
+                    (
+                        self.fix(id, *number, name, is_chosen, theme).key(key),
+                        LINE_HEIGHT,
+                    )
+                }
+                part => part.view(width, theme),
+            };
+            body = body.child(part);
+            height += tall;
+        }
+        (body, height)
     }
 
     fn fix(&self, id: On<PaneId>, fix: usize, name: &str, is_chosen: bool, theme: &Theme) -> El {
@@ -620,10 +698,11 @@ fn indent(says: &Text) -> f32 {
     (says.depth + usize::from(says.sign.is_some())) as f32 * INDENT
 }
 
-/// The items of a list, and rows with the same tag, such as `@param`.
+/// The items of a list, and rows with the same tag, such as `@param`, when each is one line.
 fn is_near(before: &Text, says: &Text) -> bool {
     let is_item = says.sign.is_some() && (before.sign.is_some() || before.depth > 0);
-    is_item || tag(says).is_some_and(|own| tag(before) == Some(own))
+    let is_short = !before.text.contains('\n');
+    is_item || is_short && tag(says).is_some_and(|own| tag(before) == Some(own))
 }
 
 /// The tag that it begins with, as TypeScript writes them: `*@param*`.

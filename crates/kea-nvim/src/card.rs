@@ -70,11 +70,11 @@ pub struct Said {
     pub marks: Vec<(Range<usize>, usize)>,
 }
 
-fn index(value: Option<&Value>) -> Option<usize> {
+pub(crate) fn index(value: Option<&Value>) -> Option<usize> {
     usize::try_from(value?.as_u64()?).ok()
 }
 
-fn text(value: Option<&Value>) -> Option<String> {
+pub(crate) fn text(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => Some(calm(&String::from_utf8_lossy(text.as_bytes()))),
         _ => None,
@@ -98,7 +98,7 @@ fn calm(text: &str) -> String {
     calm
 }
 
-fn list(value: Option<&Value>) -> &[Value] {
+pub(crate) fn list(value: Option<&Value>) -> &[Value] {
     // An empty table of Lua can be a map.
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
@@ -117,7 +117,7 @@ impl Card {
 }
 
 impl Part {
-    fn read(part: &Value) -> Option<Part> {
+    pub(crate) fn read(part: &Value) -> Option<Part> {
         let [kind, args @ ..] = part.as_array()?.as_slice() else {
             return None;
         };

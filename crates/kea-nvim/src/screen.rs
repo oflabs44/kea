@@ -12,6 +12,7 @@ use rmpv::Value;
 use crate::card::{CARD, Card};
 use crate::command::{Command, CommandLine, Kind};
 use crate::field;
+use crate::menu::{MENU, Menu, Offers};
 use crate::talk::{Foot, Level, Notes, Piece, Question, Talk};
 
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
@@ -157,6 +158,10 @@ pub struct Screen {
     talk: Talk,
     /// The parts of the event [`CARD`].
     card: Vec<Value>,
+    /// On the server.
+    offers: Offers,
+    /// In the picture of a client: the parts of the event [`MENU`].
+    menu: Vec<Value>,
     command: Command,
     cursor: Cursor,
     /// Such as `normal`, `insert`, or `cmdline_normal`, and its place in `modes`.
@@ -361,6 +366,27 @@ impl Screen {
         Card::read(&self.card)
     }
 
+    /// The menu of a completion.
+    pub fn menu(&self) -> Option<Menu> {
+        Menu::read(&self.menu)
+    }
+
+    /// The text from this row and column of a grid to the cursor.
+    fn typed_since(&self, [row, col, grid]: [u64; 3]) -> String {
+        let grid = self.grids.get(&grid);
+        let cells = grid.and_then(|grid| grid.cells.get(row as usize));
+        let to = self.cursor.col;
+        let cells = cells
+            .and_then(|cells| cells.get(col as usize..to))
+            .unwrap_or(&[]);
+        cells.iter().map(|cell| &cell.text[..]).collect()
+    }
+
+    /// On the server.
+    pub(crate) fn offers(&self) -> &Offers {
+        &self.offers
+    }
+
     pub(crate) fn card_args(&self) -> &[Value] {
         &self.card
     }
@@ -526,6 +552,10 @@ impl Screen {
                 self.event(name, call.as_array().map(Vec::as_slice).unwrap_or_default());
             }
             whole = name == "flush";
+            if whole && let Some(place) = self.offers.place() {
+                let typed = self.typed_since(place);
+                self.offers.typed(typed);
+            }
         }
         whole
     }
@@ -536,7 +566,10 @@ impl Screen {
         let id = int(0).unsigned_abs();
         let highlights = &self.highlights;
         let level = |id| level_of(highlights.get(&id).and_then(|args| args.get(3)));
-        if self.talk.event(name, args, level) || self.command.event(name, args) {
+        if self.talk.event(name, args, level)
+            || self.command.event(name, args)
+            || self.offers.event(name, args)
+        {
             return;
         }
         match name {
@@ -633,6 +666,7 @@ impl Screen {
                 self.folds.insert(id, folds.collect());
             }
             CARD => self.card = args.to_vec(),
+            MENU => self.menu = args.to_vec(),
             PANE => {
                 self.pane = Pane {
                     grid: args.first().and_then(Value::as_u64),

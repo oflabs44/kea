@@ -63,6 +63,24 @@ pub fn read(screen: &Screen) -> Json {
             ("col".to_owned(), card.cols.0.into()),
         ]));
     }
+    if let Some(menu) = screen.menu() {
+        let rows = menu.rows.iter().map(|row| {
+            let row = format!("{} {} {}", row.text, row.kind, row.from);
+            kea_term::harmless(row.trim_end())
+        });
+        layers.push(Map::from_iter([
+            ("kind".to_owned(), "menu".into()),
+            ("screen".to_owned(), rows.collect::<Vec<_>>().into()),
+            // Of `screen`.
+            (
+                "chosen".to_owned(),
+                menu.chosen.map(|at| at - menu.before).into(),
+            ),
+            ("over".to_owned(), "pane".into()),
+            ("row".to_owned(), menu.row.into()),
+            ("col".to_owned(), menu.col.into()),
+        ]));
+    }
     let cursor = screen.cursor();
     let form = screen.cursor_form();
     let form = |name| form.and_then(|form| kea_nvim::field(form, name));
