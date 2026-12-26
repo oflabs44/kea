@@ -305,6 +305,8 @@ Native Rust, on libghostty-vt. It works like any good terminal. Kea sets its col
 
 **Kea draws everything that you see in an editor pane** ([decision 9](decisions/9-kea-draws-the-editor.md); Oladayo, 25 December 2026: "i want everything drawn by kea!", "neovim is only backend"). Neovim runs in the background and gives the text of the code, its highlights, and data. Nothing that Neovim lays out as interface reaches the screen as its own rows, also not in a nicer frame: the command line, messages, questions, menus, cards, hints, signs, and folds are Kea's.
 
+**A key in an editor does what a Neovim person expects** ([decision 6](decisions/6-keys-of-the-person.md)): Kea draws the result, takes no key of Neovim's own for another thing except the leader, and gives a new action a command, and a key only behind the leader.
+
 **Neovim's way of editing stays, and its way of being an app goes** ([decision 10](decisions/10-keep-replace-leave-out.md); Oladayo, 25 December 2026). For each thing that Neovim has, one of three holds:
 
 - **Keep, and Kea draws it:** modes, motions, text objects, macros, registers, undo, search, substitute with its live preview, folds, diffs, language features, completion.
@@ -458,7 +460,7 @@ command = ["claude"]
 ```
 
 - Any key can run any command of the window, any command of Kea in the words that one types after `kea`, or a program in a new pane. A command goes to the server of the pane with the keys, and the window reads its words as the command line does (`kea-client`). `settings` and `theme` are the program `kea` itself, so the window runs that. A plugin can suggest keys. The person's keys win.
-- **Each card and list hears `[list_keys]`**, one set for all, also a later one, such as completion, hover, and the settings page. The only keys in the code for them are Enter, Esc, and the arrows, so that nobody is locked in. A hint names the key from the file.
+- **Each card and list hears `[list_keys]`**, one set for all, also a later one, such as completion, hover, and the settings page. The only keys in the code for them are Enter, Esc, and the arrows, so that nobody is locked in. A card, and later a page that one only reads, also hears `[card_keys]`: `j`, `k`, `Ctrl+D`, `q`, and others of Neovim. A hint names the key from the file.
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
 - `new_pane` lists what a new pane can open. An entry without a command is the person's shell. One with `action = "pick.files"` finds a file of the project and opens it in that pane. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
