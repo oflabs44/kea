@@ -455,6 +455,10 @@ pub enum Event {
     /// The person asked Neovim for its quickfix or location list: open a picker with [`PickSource::List`].
     #[serde(rename = "editor.list")]
     WantsList { stream: StreamId },
+    /// The person opened this link in Neovim, and their browser is where the client is. It can be anything that a file
+    /// has, so check it.
+    #[serde(rename = "editor.link")]
+    OpensLink { stream: StreamId, url: String },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]
     Over {

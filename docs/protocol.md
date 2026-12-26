@@ -942,6 +942,7 @@ The output has the questions that a program asks its terminal, such as the place
 | `stream.screen` | | **An empty picture begins here**, in the place of all before |
 | `editor.copied` | `stream`, `register`, `text` | Neovim copied this |
 | `editor.list` | `stream` | Neovim opened a list: show [a picker](#the-other-sources) with it |
+| `editor.link` | `stream`, `url` | The person opened this link with `gx`. Open it on the machine of the client, but only `http` and `https` |
 | `editor.paste_wanted` | `stream`, `paste`, `register` | Neovim waits for the clipboard. Answer with `editor.pasted` and the same `paste`. |
 | `stream.taken`, `stream.input_dropped`, `stream.over` | | As for a terminal. `ended`: Neovim has ended. `no_answer`: Kea lost its connection to a Neovim that can still run, and tries again, so attach again. `no_such_pane`: the pane is gone. |
 
