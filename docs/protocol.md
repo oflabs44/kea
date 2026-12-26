@@ -1025,7 +1025,7 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`project.open`** goes to the first project that has a `folder`, or makes one. It gives the `project` and its first `tab`. A new project has the name of the folder. When another project has that name, it gets a number: `shop 2`. Its tab has an empty pane.
 
-**`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy or has no parser for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
+**`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy, it has neither a parser nor older colours (`syntax/`) for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
 
 | Field of `colours` | What |
 | --- | --- |

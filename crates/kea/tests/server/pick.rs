@@ -438,7 +438,7 @@ fn painted(home: &Home, file: &Path, line: &str, name: &str) -> Vec<String> {
     marks.map(word).collect()
 }
 
-/// Lua has its parser from Neovim itself.
+/// Lua has its parser from Neovim itself. TOML has none there, so it has the colours of `syntax/toml.vim`.
 #[test]
 fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
     on_each(|folder| {
@@ -455,6 +455,11 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
                 ("long.lua", &comment),
                 ("slow.lua", &"x".repeat(100 << 10)),
                 ("what.unknown", "local a = 1\n"),
+                ("a.toml", &"a = 'é' # note\n".repeat(300)),
+                // The first line is too long for colours, and those after it have theirs.
+                ("wide.toml", &format!("# {}\n# note\n", "x".repeat(500))),
+                // Nonsense that takes Neovim's older colours seconds.
+                ("slow.ts", &format!("{}\n", "\"a\\".repeat(130)).repeat(80)),
             ],
         );
         fs::write(shop.join("latin.lua"), b"local a = '\xe9'\n").unwrap();
@@ -471,9 +476,12 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
         };
 
         let init = setup_folder(home).join("init.vim");
-        let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax * \
-                      call add(g:events, expand('<amatch>'))\n";
+        let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax,OptionSet,\
+                      WinNew,WinEnter,BufWipeout,BufDelete * call add(g:events, expand('<amatch>'))\n";
         fs::write(init, format!("{SETUP}{events}")).unwrap();
+        // Some syntax files run commands that they make from the text, so none may see a text that nobody opened.
+        let sees = "if getline(1) != ''\n call add(g:events, 'it sees the text')\nendif\n";
+        write(&setup_folder(home), &[("syntax/toml.vim", sees)]);
         let pane = editors.edit("shop/a.txt", &[]);
         let state = "vim.json.encode({vim.fn.execute('ls!'), vim.fn.execute('messages'), vim.fn.getjumplist(), \
                      vim.fn.undotree().seq_last, vim.b.changedtick, vim.fn.getreg('#'), vim.g.events})";
@@ -485,7 +493,15 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
             (inside.len(), &inside[0][..]),
             (80, "    print('é', 1) -- note")
         );
-        for plain in ["latin.lua", "slow.lua", "what.unknown", "gone.lua"] {
+        assert_eq!(some("a.toml", "250"), vec!["# note"; 80]);
+        assert_eq!(some("wide.toml", "1"), ["# note"]);
+        for plain in [
+            "latin.lua",
+            "slow.lua",
+            "slow.ts",
+            "what.unknown",
+            "gone.lua",
+        ] {
             let file = shop.join(plain);
             let found = home.call(&["pick", "colours", file.to_str().unwrap()]);
             assert_eq!(found["colours"]["marks"], json!([]), "{plain}");

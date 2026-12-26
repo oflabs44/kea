@@ -1004,8 +1004,8 @@ function M.read(pane, names, first, last, most)
 end
 
 -- The colours of `count` lines after the first `first` ones of a text that no buffer has, for a preview: the
--- highlights, and the marks in the order in which they cover each other. nil: there is no parser for it, or it takes
--- too long. Nothing of this can be seen in Neovim. As in `vim.treesitter.highlighter`, which needs a buffer.
+-- highlights, and the marks in the order in which they cover each other. nil: there are none for it, or it takes too
+-- long. Nothing of this can be seen in Neovim. With a parser, as `vim.treesitter.highlighter`, which needs a buffer.
 
 -- For the parser, and again for the query, in nanoseconds.
 local BUDGET = 25e6
@@ -1015,12 +1015,103 @@ local PIECE, SLOW_PIECE = 4096, 15e6
 local MOST_MARKS = 20000
 -- The languages that it had a text of. With the first one, it also loads the parsers of those inside of it.
 local met = {}
+
+-- The highlights that marks have so far, and what gives the place of one there. false: it has no look.
+local function palette()
+  local highlights, numbers = {}, {}
+  return highlights, function(id)
+    id = vim.fn.synIDtrans(id)
+    if numbers[id] == nil then
+      local look = api.nvim_get_hl(0, { id = id, link = false })
+      numbers[id] = false
+      if next(look) ~= nil then
+        local own = { vim.fn.synIDattr(id, 'name'), look.bold == true, look.italic == true, look.underline == true }
+        numbers[id] = #highlights
+        highlights[#highlights + 1] = own
+      end
+    end
+    return numbers[id]
+  end
+end
+
+-- Without a parser, the editor has the colours of `syntax/<kind>.vim`, and so has the preview. They need a buffer,
+-- which is gone again before anything else runs.
+
+-- So many lines before the preview count, and the first one of the text, without which PHP is no PHP.
+local BEFORE = 200
+-- Neovim cannot stop inside a line, and nonsense takes eight times as long for twice the bytes. A longer line is empty.
+local LONGEST_LINE = 400
+-- For all lines, in nanoseconds: as much as a parser has with its pieces and its query.
+local SYNTAX_BUDGET = 4 * BUDGET
+local function syntax_colours(kind, detect, lines, first, count)
+  if not vim.g.syntax_on then
+    return nil
+  end
+  local from = math.max(first - BEFORE, 1)
+  local before = first - from + 1
+  local near = vim.list_extend({ lines[1] }, lines, from + 1, first + count)
+  for at, line in ipairs(near) do
+    near[at] = #line > LONGEST_LINE and '' or line
+  end
+  local highlights, number_of = palette()
+  local marks = {}
+  local function load()
+    -- Such as which shell a script is for.
+    if detect then
+      detect(api.nvim_get_current_buf())
+    end
+    for one in vim.gsplit(kind, '.', { plain = true }) do
+      -- As Neovim's `synload.vim`.
+      vim.cmd(('silent! runtime! syntax/%s.{vim,lua} syntax/%s/*.{vim,lua}'):format(one, one))
+    end
+  end
+  local function mark()
+    -- Each line goes on from the one before it. With a gap, Neovim looks for a start itself, in one step without a limit.
+    local ends = vim.uv.hrtime() + SYNTAX_BUDGET
+    for at, line in ipairs(near) do
+      if vim.uv.hrtime() > ends then
+        error('it takes too long', 0)
+      end
+      local open
+      for col = 1, at > before and #line or 1 do
+        local id = vim.fn.synID(at, col, 1)
+        local number = at > before and id ~= 0 and number_of(id)
+        if open and open[4] == number then
+          open[3] = col
+        else
+          open = number and { at - before - 1, col - 1, col, number } or nil
+          marks[#marks + 1] = open
+        end
+      end
+    end
+  end
+  -- Not `eventignore`: its own change is an event too. This is private to Neovim. Without it, the preview is plain.
+  vim._with({ noautocmd = true }, function()
+    local buf = api.nvim_create_buf(false, true)
+    local ok, why = pcall(function()
+      -- Before the text is there: some syntax files, such as the one of XPM, run commands that they make from it. Nobody
+      -- opened this file, so it must not run anything.
+      api.nvim_buf_call(buf, load)
+      api.nvim_buf_set_lines(buf, 0, -1, false, near)
+      api.nvim_buf_call(buf, mark)
+    end)
+    api.nvim_buf_delete(buf, { force = true })
+    if not ok then
+      error(why, 0)
+    end
+  end)
+  return { highlights, marks }
+end
+
 local function colours(name, text, first, count)
   local lines, last = vim.split(text, '\n', { plain = true }), first + count
-  local kind = vim.filetype.match({ filename = name, contents = lines })
-  local language = kind and vim.treesitter.language.get_lang(kind)
-  if not language or not vim.treesitter.language.add(language) then
+  local kind, detect = vim.filetype.match({ filename = name, contents = lines })
+  if not kind then
     return nil
+  end
+  local language = vim.treesitter.language.get_lang(kind)
+  if not language or not vim.treesitter.language.add(language) then
+    return syntax_colours(kind, detect, lines, first, count)
   end
   local budget = met[language] and BUDGET or 10 * BUDGET
   met[language] = true
@@ -1045,21 +1136,8 @@ local function colours(name, text, first, count)
   if not is_done then
     return nil
   end
-  local highlights, numbers, found = {}, {}, {}
-  local function number_of(capture, of)
-    local group = '@' .. capture .. '.' .. of
-    if numbers[group] == nil then
-      local id = vim.fn.synIDtrans(api.nvim_get_hl_id_by_name(group))
-      local look = api.nvim_get_hl(0, { id = id, link = false })
-      numbers[group] = false
-      if next(look) ~= nil and capture:sub(1, 1) ~= '_' then
-        local own = { vim.fn.synIDattr(id, 'name'), look.bold == true, look.italic == true, look.underline == true }
-        numbers[group] = #highlights
-        highlights[#highlights + 1] = own
-      end
-    end
-    return numbers[group]
-  end
+  local highlights, number_of = palette()
+  local found = {}
   -- Neovim reads a query once, and that takes long, so it does not count.
   parser:for_each_tree(function(_, of)
     vim.treesitter.query.get(of:lang(), 'highlights')
@@ -1074,7 +1152,9 @@ local function colours(name, text, first, count)
       if vim.uv.hrtime() > ends then
         error('it takes too long', 0)
       end
-      local number = number_of(query.captures[id], of:lang())
+      local capture = query.captures[id]
+      local group = '@' .. capture .. '.' .. of:lang()
+      local number = capture:sub(1, 1) ~= '_' and number_of(api.nvim_get_hl_id_by_name(group))
       if number then
         local own = data[id]
         local range = vim.treesitter.get_range(node, text, own)
