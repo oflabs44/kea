@@ -230,7 +230,7 @@ profile = "dev"
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
-| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it |
+| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
@@ -443,7 +443,7 @@ command = ["claude"]
 
 - Any key can run any command of the window. A plugin can suggest keys. The person's keys win.
 - When the file is wrong at the start, there are no last good keys. Then the starting keys work until it is right.
-- `new_pane` lists what a new pane can open. An entry without a command is the person's shell. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
+- `new_pane` lists what a new pane can open. An entry without a command is the person's shell. One with `action = "pick.files"` finds a file of the project and opens it in that pane. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.

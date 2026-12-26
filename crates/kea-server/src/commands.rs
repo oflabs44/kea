@@ -1,5 +1,6 @@
 //! The commands of the server itself.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::num::NonZeroU16;
@@ -48,7 +49,7 @@ use crate::{editor, ending, engine, environment, file, servers, setup, shell};
 pub fn all() -> Registry {
     let mut all = Registry::default();
     all.add("project.new", "Make a project", project_new);
-    all.add(
+    all.add_work(
         "project.open",
         "Go to the project that has a folder, or make one with the name of the folder. It has a tab then: \
          a new one has an empty pane",
@@ -1312,6 +1313,7 @@ async fn editor_setup(core: Arc<Core>, args: EditorSetup) -> Result<Answer<NewPa
         column: None,
         direction: None,
         reuse: Some(true),
+        name: None,
     };
     pane_edit(core, opens).await
 }
@@ -1885,28 +1887,68 @@ fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusa
     Ok(NewProject { project })
 }
 
-fn project_open(draft: &mut Draft, args: ProjectOpen) -> Result<OpenedProject, Refusal> {
-    let path = |folder: &Text| PathBuf::from(OsString::from(folder.clone()));
+async fn project_open(
+    core: Arc<Core>,
+    args: ProjectOpen,
+) -> Result<Answer<OpenedProject>, Refusal> {
     // Without a `/` at its end.
-    let own: PathBuf = path(&args.folder).components().collect();
+    let own: PathBuf = path_of(&args.folder).components().collect();
     let folder = Text::from(own.clone().into_os_string());
-    let mut projects = draft.model.projects.iter();
-    let found = projects.find(|project| project.folders.iter().any(|folder| path(folder) == own));
-    let (project, tab) = match found {
-        Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
-        None => {
-            let name = draft.model.name_for(&own);
-            (draft.model.new_project(name, vec![folder.clone()]), None)
-        }
+    let has = |project: &Project, names: &[PathBuf]| {
+        let mut folders = project.folders.iter();
+        folders.any(|folder| names.contains(&path_of(folder)))
     };
-    let tab = match tab {
-        Some(tab) => tab,
-        None => {
-            let project = ProjectRef::Id(project);
-            draft.model.new_tab(&project, None, folder, None)?.0
-        }
+    let named = [own.clone()];
+    let is_named = core.look(|model| model.projects.iter().any(|project| has(project, &named)));
+    // The disk is asked only when no project has the folder by this name.
+    let linked = match is_named {
+        true => Vec::new(),
+        false => same_folders(&core, &own).await,
     };
-    Ok(OpenedProject { project, tab })
+    let opened = core.act(|draft| {
+        let model = &mut draft.model;
+        let find = |names: &[PathBuf]| model.projects.iter().find(|project| has(project, names));
+        let (project, tab) = match find(&named).or_else(|| find(&linked)) {
+            Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
+            None => {
+                let name = model.name_for(&own);
+                (model.new_project(name, vec![folder.clone()]), None)
+            }
+        };
+        let tab = match tab {
+            Some(tab) => tab,
+            None => {
+                let project = ProjectRef::Id(project);
+                model.new_tab(&project, None, folder, None)?.0
+            }
+        };
+        Ok(OpenedProject { project, tab })
+    })?;
+    Ok(opened.into())
+}
+
+/// The folders of all projects that are this one by another name. All are asked at once, so many on a disk that is
+/// gone take no longer than one.
+async fn same_folders(core: &Core, own: &Path) -> Vec<PathBuf> {
+    let Some(own) = real_path(own).await else {
+        return Vec::new();
+    };
+    let folders: HashSet<_> = core.look(|model| {
+        let folders = model.projects.iter().flat_map(|project| &project.folders);
+        folders.map(path_of).collect()
+    });
+    let mut asked = JoinSet::new();
+    for folder in folders {
+        asked.spawn(async move { (real_path(&folder).await, folder) });
+    }
+    let asked = asked.join_all().await.into_iter();
+    asked
+        .filter_map(|(real, folder)| (real.as_ref() == Some(&own)).then_some(folder))
+        .collect()
+}
+
+fn path_of(folder: &Text) -> PathBuf {
+    PathBuf::from(OsString::from(folder.clone()))
 }
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {

@@ -41,6 +41,10 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Opens the settings file of the window in an editor.
+    Settings,
+    /// Opens the keys file.
+    Keys,
 }
 
 pub struct Command {
@@ -108,6 +112,8 @@ pub const COMMANDS: &[Command] = &[
     command("pick.text", "Find text in all files", Action::Text),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
+    command("settings.open", "Open the settings file", Action::Settings),
+    command("keys.open", "Open the keys file", Action::Keys),
     // Nobody looks for these in the panel, so they come last.
     command(
         "pane.focus direction=left",

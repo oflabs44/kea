@@ -6,6 +6,7 @@ use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
 use crate::files::File;
+use crate::shortcuts::Runs;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
@@ -17,6 +18,11 @@ static AGENT: Icon = Icon::svg(
 static TERMINAL: Icon = Icon::svg(
     "terminal",
     r#"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M1 2h14v9.5L12.5 14H1zM3.6 5.1 6.5 8 3.6 10.9l1.1 1.1 4-4-4-4zM8.75 10.4V12h3.75v-1.6z"/></svg>"#,
+);
+/// For a file that nobody chose yet. One that is open has the sign of its kind.
+static PAGE: Icon = Icon::svg(
+    "page",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 1.75h6.5L13 5.25v9H3zM9.25 2v3.5h3.5"/></svg>"#,
 );
 
 /// The file of Pi's press kit for a dark surface, unchanged. No light, dot, or other colour on it: its
@@ -99,6 +105,7 @@ pub enum Sign {
     Terminal,
     Agent,
     Pi,
+    Page,
     File(File),
 }
 
@@ -116,8 +123,12 @@ impl Sign {
     }
 
     /// Before it runs, only its command says what it is.
-    pub fn opens(command: Option<&[String]>) -> Self {
-        let program = command.and_then(|command| command.first());
+    pub fn opens(runs: &Runs) -> Self {
+        let program = match runs {
+            Runs::Shell => None,
+            Runs::Program(command) => command.first(),
+            Runs::File => return Self::Page,
+        };
         let name = program.and_then(|program| std::path::Path::new(program).file_name());
         match name.and_then(|name| name.to_str()) {
             Some("pi") => Self::Pi,
@@ -141,6 +152,7 @@ impl Sign {
             Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
+            Self::Page => icon(&PAGE, 16.0).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask.
             Self::Pi => icon(&PI, 12.0),
             Self::File(file) => icon(file.icon(), 16.0),

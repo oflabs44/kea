@@ -170,7 +170,7 @@ const MOST: usize = 40;
 
 /// Why this entry did not start. `elsewhere`: the name of its machine, when it is another one.
 pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String {
-    match (refused.cause, entry.command.as_deref()) {
+    match (refused.cause, entry.program()) {
         (Some(Cause::NotFound), Some([program, ..])) => {
             let machine = elsewhere.unwrap_or("this machine");
             format!("'{program}' was not found on {machine}.")
@@ -396,7 +396,7 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
     let written = text(key.to_string())
         .font(theme.key)
         .color(rgb(theme.active));
-    let sign = Sign::opens(opens.command.as_deref()).view(None, true, theme);
+    let sign = Sign::opens(&opens.runs).view(None, true, theme);
     let line = entry(written, sign, &opens.name, theme)
         .key(format!("opens-{key}"))
         .role("menuitem")
@@ -410,13 +410,16 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shortcuts::Runs;
 
     #[test]
     fn a_program_that_is_not_there_is_named_and_any_other_reason_is_said() {
         let entry = |command: Option<&str>| Opens {
             key: 'c',
             name: "Claude".to_owned(),
-            command: command.map(|command| vec![command.to_owned(), "--resume".to_owned()]),
+            runs: command.map_or(Runs::Shell, |command| {
+                Runs::Program(vec![command.to_owned(), "--resume".to_owned()])
+            }),
         };
         let refused = |cause| Refused {
             id: None,
