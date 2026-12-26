@@ -49,6 +49,7 @@ mod streams;
 )]
 mod sys;
 mod tasks;
+mod watch;
 
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
@@ -188,6 +189,7 @@ pub fn run(config: Config) -> io::Result<()> {
         restart::go_on(&core);
         core.start_claude(claude);
         plugin::start(&core);
+        tokio::spawn(watch::run(core.clone()));
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();

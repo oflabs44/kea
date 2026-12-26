@@ -275,7 +275,7 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent. 'task new' gives the 28, and 'task show 28' the report later. More: 'task --help'",
+        "Give work to a new agent. 'task new' gives the 28, and 'task show 28' the report later. 'task wait' wakes you when something is ready. More: 'task --help'",
         "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
