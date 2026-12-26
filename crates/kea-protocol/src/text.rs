@@ -87,3 +87,24 @@ impl fmt::Debug for Environment {
         write!(f, "Environment of {} variables", self.0.len())
     }
 }
+
+/// The words of a text as a shell splits it: at each space that is not between quotes. Nothing else means more than
+/// itself.
+pub fn split(text: &str) -> Result<Vec<String>, String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in text.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    match quote {
+        Some(open) => Err(format!("the end of the text after {open} is missing")),
+        None => Ok(words.into_iter().chain(word).collect()),
+    }
+}

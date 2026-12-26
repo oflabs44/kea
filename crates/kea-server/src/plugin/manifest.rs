@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::aside;
+use super::needs::Needs;
 use crate::commands;
 use crate::core::Core;
 use crate::model::{Refusal, refuse};
@@ -30,7 +31,18 @@ const OF_THE_PROGRAM: [&str; 10] = [
 pub struct Manifest {
     pub name: String,
     about: String,
+    #[serde(default)]
+    network: bool,
+    #[serde(default)]
+    run: Vec<String>,
     commands: Vec<Does>,
+}
+
+impl Manifest {
+    pub fn needs(&self) -> Needs {
+        let (network, run) = (self.network, self.run.clone());
+        Needs { network, run }
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,6 +126,7 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
 
 fn check(manifest: &Manifest) -> Result<(), String> {
     can_be_called(&manifest.name)?;
+    manifest.needs().check()?;
     let mut names = Vec::new();
     let mut abouts = vec![&manifest.about];
     for command in &manifest.commands {

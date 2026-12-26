@@ -349,7 +349,7 @@ The core stays small because everything else is a plugin. You describe what you 
 - **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart and no person.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
 
-**Built so far:** commands, with nothing in reach outside the plugin ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
+**Built so far:** commands, and the list of what a plugin needs: command lines and the network ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 

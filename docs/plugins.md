@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. This page is all that you need. Views, access to anything outside, and saved state are not built yet.
+A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. This page is all that you need. Views, files outside its folder, and saved state are not built yet.
 
 ## Make one
 
@@ -50,6 +50,36 @@ export function greet({ who, times = 1, loud }: { who: string; times?: number; l
 - **TypeScript** is what Node runs by itself: types, but no `enum`. An import of your own file ends in `.ts`. Packages must be in `node_modules` in the folder before you load. Kea installs nothing.
 - **An `about`** is one line of at most 200 characters, because `kea --help` and `kea guide` show it in full.
 
+## Reach something outside
+
+A plugin gets only what its `plugin.json` asks for. `plugin add` and `plugin load` give it that at once, with no question, and say it in plain words, as `plugin list` does.
+
+```json
+"network": true,
+"run": ["gh pr list --repo {repo} --json number,title", "kea split -- npm test"]
+```
+
+**`run` has whole command lines.** The second argument of each command has the function that runs one:
+
+```ts
+type Ran = { output: string; errors: string; code: number };
+type Kea = { run: (line: string, values?: Record<string, string | number>) => Promise<Ran> };
+
+export async function list({ repo }: { repo: string }, { run }: Kea) {
+	const { output, errors, code } = await run("gh pr list --repo {repo} --json number,title", { repo });
+	if (code !== 0) throw new Error(errors);
+	return JSON.parse(output);
+}
+```
+
+- **The line is the same text as in `plugin.json`.** When it is not there, the error has the line to paste.
+- **A word in `{ }` is what the plugin fills in:** one argument, not empty, and not with a `-` at its start. It must be a whole word: `--repo {repo}`, and not `--repo={repo}`. There is no shell, so `|` and `$HOME` mean nothing. Quotes keep words together.
+- **It runs outside the sandbox, as you,** with your login and the variables of a new pane. It starts in the folder of the pane that called, or else in your home. The plugin itself sees none of the variables, but all that the program prints. So a line that prints them shows them to it.
+- **A line that begins with `kea`** uses Kea's own commands, such as for panes and messages. In a pane, a command that needs one takes the pane of the caller.
+- **It ends** with its call, with the plugin, and with the server, and all in its process group too. Only a child that starts a session of its own can live on. It prints at most 1 MB of output and 1 MB of errors, and has the 30 seconds of its call.
+- **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as those of some desktop programs.
+- **A list grows only by `plugin add` and `plugin load`.** When the server starts and the file asks for more, such as after a `git pull`, the plugin does not start. The error says what is new.
+
 ## When it is broken
 
 The error has the file, the line, and the column. Mend it, and load it again:
@@ -65,15 +95,15 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 - **Right after a start of the server,** `kea hello greet` waits until the commands of all plugins are known, for at most 2 seconds. When a disk is slower, the answer is that there is no such command. Windows do not wait.
 - **To look at a value,** return it or throw it. What `console.log` prints goes nowhere.
 
-## What it can reach
+## The sandbox
 
-Nothing outside. Each plugin runs in a process of its own in a sandbox: no network, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it keeps in memory is gone after each load.
+Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it keeps in memory is gone after each load.
 
 - **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons.
 - **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. So add no folder that has sockets, such as `~/.ssh`.
 - **Only the folder that you added runs.** When it becomes a link to another one, the plugin does not load.
 - **Only what somebody added runs.** Kea never looks for plugins in a project, so a project that you clone starts none.
-- **An agent can add a plugin too.** Kea asks you nothing about it. Later, `plugin.json` says what a plugin needs from outside, and it gets only that ([why](decisions/14-no-question-for-plugins.md)).
+- **An agent can add a plugin too.** Kea asks you nothing about it ([why](decisions/14-no-question-for-plugins.md)).
 
 | Limit | |
 | --- | --- |

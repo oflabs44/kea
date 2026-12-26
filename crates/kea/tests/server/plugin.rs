@@ -2,6 +2,7 @@
 //! tests fail, so that nobody thinks that the sandbox was tested.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -11,9 +12,7 @@ use std::time::{Duration, Instant};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
-#[cfg(target_os = "linux")]
-use crate::client::eventually;
-use crate::client::{Home, Server};
+use crate::client::{Home, Server, eventually};
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -125,8 +124,8 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let long = format!(r#""about":"{}""#, "x".repeat(201));
     let cases = [
         (
-            format!("{{\n\"name\":\"tool\",\"run\":[],{command}}}"),
-            "unknown field `run`, expected one of `name`, `about`, `commands` at line 2 column 19",
+            format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
+            "unknown field `files`, expected one of `name`, `about`, `network`, `run`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -144,6 +143,10 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         (
             format!(r#"{{"name":"tool",{command}}}"#).replace(r#""about":"""#, &long),
             "at most 200 characters",
+        ),
+        (
+            format!(r#"{{"name":"tool","run":["./x {{a}}"],{command}}}"#),
+            "begins with the name of a program",
         ),
     ];
     for (text, named) in cases {
@@ -182,7 +185,8 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     // As when a later Kea gets a command with the name of a plugin.
     drop(server);
     manifest(&format!(r#"{{"name":"pane",{command}}}"#));
-    let list = json!({ "pane": folder }).to_string();
+    let list = json!({ "pane": { "folder": folder, "needs": { "network": false, "run": [] } } })
+        .to_string();
     fs::write(home.folder().join("plugins.json"), list).unwrap();
     let _server = home.serve();
     assert!(
@@ -550,4 +554,188 @@ fn an_old_plugin_ends_at_once() {
         home.call(&["plugin", "remove", "spins"]);
         gone(&spins, "while it starts");
     });
+}
+
+/// Changes one field of a manifest that is there.
+fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
+    let file = home.path.join(name).join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    manifest[field] = value;
+    fs::write(&file, manifest.to_string()).unwrap();
+}
+
+/// A program that only the PATH of the login shell has.
+fn write_program(home: &Home, name: &str, script: &str) {
+    let folder = home.path.join("login-bin");
+    fs::create_dir_all(&folder).unwrap();
+    let startup = format!(
+        "export A_TOKEN=secret-1\nexport PATH={}:$PATH\n",
+        folder.display()
+    );
+    fs::write(home.path.join(".bash_profile"), startup).unwrap();
+    fs::write(folder.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+    let made = Command::new("chmod")
+        .arg("700")
+        .arg(folder.join(name))
+        .status();
+    assert!(made.unwrap().success());
+}
+
+/// It has a small PATH, as when a service starts it.
+fn serve_with_login(home: &Home) -> Server {
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve
+        .arg("serve")
+        .env("SHELL", "/bin/bash")
+        .env("PATH", "/usr/bin:/bin");
+    Server::start(serve, home.socket())
+}
+
+#[test]
+fn a_plugin_runs_the_lines_of_its_list_and_no_other() {
+    let home = home_with_node();
+    write_program(
+        &home,
+        "gh",
+        r#"printf '%s\n' "$0" "$@" "$A_TOKEN"; echo bad >&2; exit 3"#,
+    );
+    let server = serve_with_login(&home);
+    let code = r#"
+export const list = async ({ repo }, { run }) => run("gh pr list --repo {repo} --jq '.[] | .a'", { repo });
+export const other = async (_, { run }) => run("gh auth token");
+export const panes = async (_, { run }) => (await run("kea project list --json")).output;
+export const own = () => JSON.stringify(process.env);"#;
+    let folder = write(&home, "pr", &["list", "other", "panes", "own"], code);
+    let arg = json!([{"name": "repo", "type": "text", "about": ""}]);
+    let mut commands = json!([{"name": "list", "about": "", "args": arg}]);
+    for name in ["other", "panes", "own"] {
+        (commands.as_array_mut().unwrap()).push(json!({"name": name, "about": ""}));
+    }
+    ask_for(&home, "pr", "commands", commands);
+    let added = home.call(&["plugin", "add", &folder]);
+    assert_eq!(added["may"], json!(["nothing outside its folder"]));
+    // The error has what to paste.
+    let line = "gh pr list --repo {repo} --jq '.[] | .a'";
+    let why = home.fails(&["pr", "list", "o/r"]).2;
+    assert!(
+        why.contains(&format!("\"run\": [{}]", json!(line))),
+        "{why}"
+    );
+    assert!(why.contains("background.ts:2:"), "{why}");
+
+    ask_for(&home, "pr", "run", json!([line, "kea project list --json"]));
+    let loaded = home.call(&["plugin", "load", "pr"]);
+    assert_eq!(loaded["may"][0], json!(format!("run as you: {line}")));
+    assert_eq!(state(&home, "pr")["may"], loaded["may"]);
+    let ran = home.call(&["pr", "list", "a b; c"])["text"].clone();
+    let ran: Value = serde_json::from_str(ran.as_str().unwrap()).unwrap();
+    let gh = home.path.join("login-bin/gh");
+    let said = format!(
+        "{}\npr\nlist\n--repo\na b; c\n--jq\n.[] | .a\nsecret-1\n",
+        gh.display()
+    );
+    assert_eq!(ran, json!({"output": said, "errors": "bad\n", "code": 3}));
+    let panes = home.call(&["pr", "panes"])["text"].to_string();
+    assert!(panes.contains("projects"), "{panes}");
+    let own = home.call(&["pr", "own"])["text"].to_string();
+    assert!(!own.contains("secret-1"), "{own}");
+    let web = home.fails(&["pr", "list", "--repo=--web"]).2;
+    assert!(web.contains("begins with '-'"), "{web}");
+    let why = home.fails(&["pr", "other"]).2;
+    assert!(why.contains("\"gh auth token\""), "{why}");
+
+    // As after a `git pull`: only a load gives it more.
+    drop(server);
+    ask_for(&home, "pr", "run", json!([line, "gh auth token"]));
+    let _server = serve_with_login(&home);
+    let why = home.fails(&["pr", "other"]).2;
+    let named = why.contains("run as you: gh auth token") && why.contains("kea plugin load pr");
+    assert!(named && !why.contains("--jq"), "{why}");
+    home.call(&["plugin", "load", "pr"]);
+    assert_eq!(home.fails(&["pr", "panes"]).1, "plugin");
+    let token = home.call(&["pr", "other"])["text"].to_string();
+    assert!(token.contains("auth"), "{token}");
+}
+
+#[test]
+fn a_program_ends_with_its_call_and_with_the_plugin_and_with_the_server() {
+    let home = home_with_node();
+    // Its child would live on by itself.
+    write_program(&home, "waits", r#"sleep 300 & echo $! > "$1"; wait"#);
+    write_program(&home, "floods", "exec yes");
+    let server = serve_with_login(&home);
+    let code = r#"
+export const leaves = (_, { run }) => { run("waits {to}", { to: FILE }).catch(() => {}); return new Promise((yes) => setTimeout(yes, 1500)); };
+export const waits = (_, { run }) => run("waits {to}", { to: FILE });
+export const floods = (_, { run }) => run("floods");"#;
+    let file = home.path.join("child");
+    let code = code.replace("FILE", &json!(file).to_string());
+    let folder = write(&home, "w", &["leaves", "waits", "floods"], &code);
+    ask_for(&home, "w", "run", json!(["waits {to}", "floods"]));
+    home.call(&["plugin", "add", &folder]);
+    assert!(home.fails(&["w", "floods"]).2.contains("more than 1 MB"));
+
+    let child = || fs::read_to_string(&file).ok()?.trim().parse::<u32>().ok();
+    let lives = |id: u32| {
+        let asked = Command::new("ps")
+            .args(["-o", "stat=", "-p", &id.to_string()])
+            .output();
+        let state = String::from_utf8(asked.unwrap().stdout).unwrap();
+        !state.trim().is_empty() && !state.starts_with('Z')
+    };
+    let begins = || {
+        let mut id = None;
+        eventually("the program runs", || {
+            id = child().filter(|id| lives(*id));
+            id.is_some()
+        });
+        id.unwrap()
+    };
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| home.call(&["w", "leaves"]));
+        let id = begins();
+        call.join().unwrap();
+        eventually("it ends with its call", || !lives(id));
+
+        scope.spawn(|| home.fails(&["w", "waits"]));
+        let id = begins();
+        home.call(&["plugin", "load", "w"]);
+        eventually("it ends with the plugin", || !lives(id));
+
+        scope.spawn(|| home.kea(&["w", "waits"]));
+        let id = begins();
+        server.kill();
+        eventually("it ends with the server", || !lives(id));
+    });
+}
+
+#[test]
+fn only_a_plugin_that_asks_for_the_network_has_it() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+        }
+    });
+    let code = format!(
+        "export const get = async () => (await fetch('http://localhost:{port}/')).text();\n\
+         export const kea = () => new Promise((yes, no) => process.getBuiltinModule('net')\
+         .connect({}, () => yes('in')).on('error', no));",
+        json!({"path": home.socket()})
+    );
+    let folder = write(&home, "net", &["get", "kea"], &code);
+    home.call(&["plugin", "add", &folder]);
+    let why = home.fails(&["net", "get"]).2;
+    assert!(why.contains(r#""network": true"#), "{why}");
+    ask_for(&home, "net", "network", json!(true));
+    let may = home.call(&["plugin", "load", "net"])["may"].to_string();
+    assert!(may.contains("use the network"), "{may}");
+    assert_eq!(home.call(&["net", "get"])["text"], "hi");
+    // It could tell the server to run anything.
+    assert_eq!(home.fails(&["net", "kea"]).1, "plugin");
 }

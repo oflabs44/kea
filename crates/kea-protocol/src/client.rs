@@ -513,6 +513,9 @@ pub enum PickState {
 pub struct Plugin {
     pub name: String,
     pub folder: Text,
+    /// What it may do outside its folder, in words for a person.
+    #[serde(default)]
+    pub may: Vec<String>,
     #[serde(flatten)]
     pub state: PluginState,
 }

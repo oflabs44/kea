@@ -5,27 +5,35 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Weak;
 use std::time::Duration;
 
 use kea_protocol::client::Command;
 use kea_protocol::rpc::Reason;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{Semaphore, mpsc};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
+use super::needs::Needs;
 use super::{Call, LATE, STARTS_IN, aside, cage};
 use crate::core::Core;
 use crate::model::refuse;
+use crate::registry::Object;
 use crate::sys;
 
-/// How many calls one plugin works on.
+/// How many calls one plugin works on, and how many programs one call can have at once.
 const MOST_CALLS: usize = 100;
 /// Of a line that comes out of a plugin. `host.js` has it too.
 const MOST_LINE: usize = 1 << 20;
 const ANSWERS_IN: Duration = Duration::from_secs(30);
+/// A program ends so long before its call, so that the plugin can still answer.
+const BEFORE_ITS_CALL: Duration = Duration::from_secs(2);
+/// While so much waits for a plugin that does not read, nobody listens to it.
+const MOST_UNREAD: usize = 8 << 20;
 /// For the processes that do not run Node yet.
 static BEGINS: Semaphore = Semaphore::const_new(4);
 
@@ -44,6 +52,13 @@ enum Says {
         id: u64,
         error: String,
     },
+    /// The call `id` wants a program. `run` is the number of this wish.
+    Run {
+        id: u64,
+        run: u64,
+        line: String,
+        values: Object,
+    },
 }
 
 pub struct Process {
@@ -52,16 +67,25 @@ pub struct Process {
     /// What came and was not read yet.
     came: Vec<u8>,
     seen: PathBuf,
+    needs: Needs,
 }
 
-/// The calls with the time that each has, by their numbers.
-pub type Waits = BTreeMap<u64, (Instant, Call)>;
+/// The calls by their numbers.
+pub type Waits = BTreeMap<u64, Wait>;
+
+pub struct Wait {
+    until: Instant,
+    call: Call,
+    /// Its programs, which end with it.
+    runs: JoinSet<()>,
+}
 
 impl Process {
     pub async fn start(
         core: &Core,
         folder: &Path,
         commands: &[Command],
+        needs: Needs,
     ) -> Result<Process, String> {
         let around = core.starter.folder.join("node");
         // Its real path, because a link leads nowhere in the sandbox.
@@ -73,7 +97,7 @@ impl Process {
                  https://nodejs.org so that {around}/bin/node is there"
             )
         })?;
-        let mut command = cage::node(&node, folder).await?;
+        let mut command = cage::node(&node, folder, needs.network).await?;
         command.args(["--input-type=module", "-e", include_str!("host.js"), "--"]);
         command.arg(cage::seen(folder));
         let names = commands.iter().filter_map(|c| c.name.split_once('.'));
@@ -100,6 +124,7 @@ impl Process {
             from,
             came: Vec::new(),
             seen: cage::seen(folder).to_owned(),
+            needs,
         };
         // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
         // killed before it runs Node leaves a child that waits for it for ever.
@@ -156,14 +181,16 @@ impl Process {
     /// Answers calls until nobody can send one any more, or until something is wrong, which it gives.
     pub async fn answer(
         mut self,
+        core: Weak<Core>,
         mut calls: mpsc::UnboundedReceiver<Call>,
         waits: &mut Waits,
     ) -> Option<String> {
         let mut to = self.child.stdin.take().expect("it is a pipe");
         let (mut last, mut unsent) = (0, Vec::new());
+        let (tell, mut ran) = mpsc::unbounded_channel();
         loop {
             // The numbers grow, so the first one is the oldest.
-            let oldest = waits.values().next().map(|(until, _)| *until);
+            let oldest = waits.values().next().map(|wait| wait.until);
             tokio::select! {
                 // Also when there are too many, or it would not see that the plugin was removed.
                 call = calls.recv() => {
@@ -176,16 +203,47 @@ impl Process {
                     last += 1;
                     let line = json!({ "id": last, "command": call.command, "args": call.args });
                     unsent.extend(format!("{line}\n").into_bytes());
-                    waits.insert(last, (Instant::now() + ANSWERS_IN, call));
+                    let until = Instant::now() + ANSWERS_IN;
+                    let runs = JoinSet::new();
+                    waits.insert(last, Wait { until, call, runs });
                 }
-                said = self.next() => {
+                Some((run, done)) = ran.recv() => {
+                    let line = match done {
+                        Ok(done) => json!({ "ran": run, "done": done }),
+                        Err(why) => json!({ "ran": run, "why": why }),
+                    };
+                    unsent.extend(format!("{line}\n").into_bytes());
+                }
+                said = self.next(), if unsent.len() < MOST_UNREAD => {
                     let (id, text) = match said {
                         Ok(Says::Done { id, text }) => (id, Ok(text)),
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
+                        Ok(Says::Run { id, run, line, values }) => {
+                            let tell = tell.clone();
+                            let wait = waits.get_mut(&id).and_then(|wait| {
+                                while wait.runs.try_join_next().is_some() {}
+                                (wait.runs.len() < MOST_CALLS).then_some(wait)
+                            });
+                            let Some(wait) = wait else {
+                                let why = "its call has ended, or runs 100 programs already";
+                                let _ = tell.send((run, Err(why.to_owned())));
+                                continue;
+                            };
+                            let (needs, core) = (self.needs.clone(), core.clone());
+                            let (from, until) = (wait.call.from, wait.until - BEFORE_ITS_CALL);
+                            wait.runs.spawn(async move {
+                                let Some(core) = core.upgrade() else { return };
+                                let runs = needs.run(&core, &line, &values, from);
+                                let done: Result<Value, String> = (timeout_at(until, runs).await)
+                                    .unwrap_or_else(|_| Err(TOO_LONG.to_owned()));
+                                let _ = tell.send((run, done));
+                            });
+                            continue;
+                        }
                         Ok(Says::Begun | Says::Ready) => return Some(GARBLED.to_owned()),
                         Err(why) => return Some(why),
                     };
-                    let Some((_, call)) = waits.remove(&id) else {
+                    let Some(Wait { call, .. }) = waits.remove(&id) else {
                         return Some(GARBLED.to_owned());
                     };
                     // Whoever asked can be gone.
@@ -200,7 +258,7 @@ impl Process {
                     Err(_) => unsent.clear(),
                 },
                 () = sleep_until(oldest.unwrap_or_else(Instant::now)), if oldest.is_some() => {
-                    let command = waits.values().next().map_or("", |(_, call)| &call.command);
+                    let command = waits.values().next().map_or("", |wait| &wait.call.command);
                     let seconds = ANSWERS_IN.as_secs();
                     return Some(format!("'{command}' gave no answer in {seconds} seconds"));
                 }
@@ -209,6 +267,7 @@ impl Process {
     }
 }
 
+const TOO_LONG: &str = "the program did not end in the 30 seconds of its call";
 const GARBLED: &str =
     "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
 
@@ -219,7 +278,8 @@ fn place(error: &str, seen: &Path) -> Option<String> {
         let (_, own) = text.split_once(&folder)?;
         let own = own.trim_end_matches(')');
         // Not the file that an import did not find.
-        own.ends_with(|c: char| c.is_ascii_digit())
+        // And not `host.js`, which has the name `[eval1]`.
+        (own.ends_with(|c: char| c.is_ascii_digit()) && !own.starts_with('['))
             .then(|| own.to_owned())
     };
     let (said, stack) = error.split_once("\n    at ").unwrap_or((error, ""));
@@ -240,5 +300,5 @@ fn place(error: &str, seen: &Path) -> Option<String> {
         Some(place) => format!("{place}: {message}"),
         None => message,
     };
-    Some(whole.chars().take(500).collect())
+    Some(whole.chars().take(1000).collect())
 }

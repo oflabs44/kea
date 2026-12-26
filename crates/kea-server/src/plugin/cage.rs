@@ -1,4 +1,5 @@
-//! The sandbox around a plugin: no network, no files but its own folder, no other program, and no variable.
+//! The sandbox around a plugin: no files but its own folder, no other program, no variable, and the network only
+//! for one that asks for it.
 //! There is no way around it here: without one, no plugin runs. Adapted from trial 1 (decision 1).
 //!
 //! One gap on Linux: a socket in the folder of a plugin can be reached, and only Node's own switch refuses it.
@@ -21,21 +22,29 @@ pub const PROGRAM: &str = match cfg!(target_os = "macos") {
 };
 
 /// Node in the sandbox. Its arguments come after this.
-pub async fn node(node: &Path, folder: &Path) -> Result<Command, String> {
+pub async fn node(node: &Path, folder: &Path, network: bool) -> Result<Command, String> {
     let mut command = Command::new(PROGRAM);
     command.env_clear();
-    fill(&mut command, node, folder).await?;
+    fill(&mut command, node, folder, network).await?;
     // The second layer. It also gives an error that says what is not allowed.
     command.arg(node).args(["--permission", "--no-warnings"]);
     command.arg("--max-old-space-size=256");
     let mut read = std::ffi::OsString::from("--allow-fs-read=");
     read.push(seen(folder));
     command.arg(read);
+    if network {
+        command.arg("--allow-net");
+    }
     Ok(command)
 }
 
 #[cfg(target_os = "linux")]
-async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), String> {
+async fn fill(
+    command: &mut Command,
+    node: &Path,
+    folder: &Path,
+    network: bool,
+) -> Result<(), String> {
     command.args(["--unshare-all", "--die-with-parent", "--new-session"]);
     command.args(["--clearenv", "--cap-drop", "ALL", "--dev", "/dev"]);
     // Only the libraries that Node loads, because their folders have programs too.
@@ -51,6 +60,13 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
     command.arg("--ro-bind").args([node, node]);
     command.arg("--ro-bind").args([folder, seen(folder)]);
     command.arg("--chdir").arg(seen(folder));
+    if network {
+        command.arg("--share-net");
+        // How the system finds the address of a name. Node has its own certificates.
+        for file in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"] {
+            command.args(["--ro-bind-try", file, file]);
+        }
+    }
     // Both are in memory, which nothing else limits.
     command.args(["--remount-ro", "/dev", "--remount-ro", "/"]);
     Ok(())
@@ -59,7 +75,12 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
 /// Node asks about the folders above what it opens. `system.sb` lets a program read some files that no plugin needs. What
 /// is left are the names in `/`, and the names of the user, the machine, and its network cards.
 #[cfg(target_os = "macos")]
-async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), String> {
+async fn fill(
+    command: &mut Command,
+    node: &Path,
+    folder: &Path,
+    network: bool,
+) -> Result<(), String> {
     const RULES: &str = r#"(version 1)
 (deny default)
 (import "system.sb")
@@ -73,7 +94,13 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
         value.push(path);
         command.arg("-D").arg(value);
     }
-    command.args(["-p", RULES]).current_dir(folder);
+    // Not every socket: that of Kea is one too.
+    const NETWORK: &str = r#"
+(system-network)
+(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
+(allow network-bind network-inbound (local ip))"#;
+    let rules = [RULES, if network { NETWORK } else { "" }].concat();
+    command.arg("-p").arg(rules).current_dir(folder);
     command.env("HOME", "/var/empty");
     Ok(())
 }
@@ -104,7 +131,7 @@ mod tests {
         let out = runtime.block_on(async {
             let mut command = Command::new(PROGRAM);
             command.env_clear();
-            fill(&mut command, &node, &plugin).await.unwrap();
+            fill(&mut command, &node, &plugin, true).await.unwrap();
             command.arg(&node).args(["-e", ASKS]);
             command.arg(seen(&plugin).join("own"));
             command.args([&folder.join("other"), Path::new("/etc/passwd")]);

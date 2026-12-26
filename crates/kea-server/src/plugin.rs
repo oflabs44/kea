@@ -3,12 +3,14 @@
 
 mod cage;
 mod manifest;
+mod needs;
 mod process;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
+use std::iter::successors;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,17 +19,21 @@ use std::time::Duration;
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
 use kea_protocol::text::Text;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
+use self::needs::Needs;
 use self::process::Process;
 use crate::core::Core;
-use crate::file;
+use crate::messages::CALLER;
 use crate::model::{Refusal, refuse};
 use crate::registry::{Answer, Object, Registry, fields};
+use crate::{file, sys};
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
@@ -35,15 +41,22 @@ const MOST_PLUGINS: usize = 32;
 const STARTS_IN: Duration = Duration::from_secs(10);
 const LATE: &str = "it was not ready after 10 seconds";
 
-/// The names of the added plugins with their folders, in the folder of the profile.
+/// The added plugins by their names, in the folder of the profile.
 const LIST: &str = "plugins.json";
-type List = BTreeMap<String, Text>;
+type List = BTreeMap<String, Added>;
+
+#[derive(Serialize, Deserialize)]
+struct Added {
+    folder: Text,
+    /// Of the last `add` or `load`. Only these give it more.
+    needs: Needs,
+}
 
 #[derive(Default)]
 pub struct Plugins {
     all: watch::Sender<BTreeMap<String, Plugin>>,
     /// Held while the list on the disk changes.
-    list: Mutex<()>,
+    list: Arc<Mutex<()>>,
     turns: AtomicU64,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
@@ -51,6 +64,8 @@ pub struct Plugins {
 
 struct Plugin {
     folder: Text,
+    /// What it may do.
+    needs: Needs,
     /// Of the last manifest that was right.
     commands: Vec<Command>,
     /// Which load this is. What an older one still says does not count.
@@ -71,6 +86,8 @@ struct Call {
     /// Without the name of the plugin.
     command: String,
     args: Object,
+    /// The pane that the caller is in.
+    from: Option<PaneId>,
     answer: oneshot::Sender<Result<String, Refusal>>,
 }
 
@@ -88,6 +105,8 @@ fields! {
         name: String,
         /// Its folder
         folder: Text,
+        /// What it may do outside its folder, by its plugin.json
+        may: Vec<String>,
     }
     struct Removed {
         /// The folder that it was in. Its files stay
@@ -108,12 +127,12 @@ pub fn add_to(all: &mut Registry) {
     );
     all.add_work(
         "plugin.add",
-        "Add the plugin in a folder, and run it. It runs in a sandbox: no network, no files but its own, no programs",
+        "Add the plugin in a folder, and run it. It can do what its plugin.json asks for, and nothing else outside its folder",
         add,
     );
     all.add_work(
         "plugin.load",
-        "Run a plugin again after a change. When it does not start, the error has the file and the line",
+        "Run a plugin again after a change, and allow what its plugin.json asks for now. When it does not start, the error has the file and the line",
         load_again,
     );
     all.add_work(
@@ -123,7 +142,7 @@ pub fn add_to(all: &mut Registry) {
     );
     all.add_work(
         "plugin.list",
-        "Show the plugins, and what is wrong with a broken one",
+        "Show the plugins, what each may do, and what is wrong with a broken one",
         list,
     );
 }
@@ -152,9 +171,9 @@ async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Ref
 async fn add(core: Arc<Core>, Add { folder }: Add) -> Result<Answer<Runs>, Refusal> {
     let read = in_time(read(&core, folder)).await;
     let (folder, Manifest { name, .. }) = read.or_else(|why| refuse(Reason::Plugin, why))?;
-    let (added, own) = (name.clone(), folder.clone());
+    let (own, added) = (name.clone(), folder.clone());
     change_list(&core, move |list| {
-        if list.get(&name).is_some_and(|other| *other != folder) {
+        if list.get(&name).is_some_and(|other| other.folder != folder) {
             let why = "another plugin has this name. 'kea plugin list' shows its folder";
             return refuse(Reason::NameTaken, why);
         }
@@ -162,17 +181,19 @@ async fn add(core: Arc<Core>, Add { folder }: Add) -> Result<Answer<Runs>, Refus
             let why = format!("{MOST_PLUGINS} plugins are the most");
             return refuse(Reason::NoRoom, why);
         }
-        list.insert(name, folder);
+        // `load` writes what it needs.
+        let needs = Needs::default();
+        list.entry(name).or_insert(Added { folder, needs });
         Ok(())
     })
     .await?;
-    load(&core, &added, own).await
+    load(&core, &own, added, None).await
 }
 
 async fn load_again(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Refusal> {
     let folder = (core.plugins.all.borrow().get(&name)).map(|plugin| plugin.folder.clone());
     match folder {
-        Some(folder) => load(&core, &name, folder).await,
+        Some(folder) => load(&core, &name, folder, None).await,
         None => refuse(Reason::Plugin, NOT_ADDED),
     }
 }
@@ -184,7 +205,7 @@ async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed
     let folder = change_list(&core, move |list| Ok(list.remove(&own))).await?;
     core.plugins.all.send_modify(|all| drop(all.remove(&name)));
     match folder {
-        Some(folder) => Ok(Removed { folder }.into()),
+        Some(Added { folder, .. }) => Ok(Removed { folder }.into()),
         None => refuse(Reason::Plugin, NOT_ADDED),
     }
 }
@@ -198,6 +219,7 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     let plugins = all.iter().map(|(name, plugin)| Shown {
         name: name.clone(),
         folder: plugin.folder.clone(),
+        may: may(&plugin.needs),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
             State::Running(_) => PluginState::Running,
@@ -206,6 +228,13 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     });
     let plugins = plugins.collect();
     Ok(All { plugins }.into())
+}
+
+fn may(needs: &Needs) -> Vec<String> {
+    match needs.words() {
+        nothing if nothing.is_empty() => vec!["nothing outside its folder".to_owned()],
+        words => words,
+    }
 }
 
 // ---- The list ----
@@ -224,9 +253,11 @@ async fn change_list<T: Send + 'static>(
     core: &Core,
     change: impl FnOnce(&mut List) -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
-    let _alone = core.plugins.list.lock().await;
+    let alone = core.plugins.list.clone().lock_owned().await;
     let folder = core.starter.folder.clone();
     let change = move || {
+        // Also when nobody waits for this any more.
+        let _alone = alone;
         let failed = |e: io::Error| Refusal::new(Reason::System, e.to_string());
         let mut list = read_list(&folder).map_err(failed)?;
         let changed = change(&mut list)?;
@@ -246,10 +277,10 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
 
 /// Runs what was added, when the server starts. Nothing waits for it but [`Plugins::known_commands`].
 pub fn start(core: &Arc<Core>) {
-    for (name, folder) in read_list(&core.starter.folder).unwrap_or_default() {
+    for (name, Added { folder, needs }) in read_list(&core.starter.folder).unwrap_or_default() {
         let core = core.clone();
         core.plugins.set(&name, &folder);
-        tokio::spawn(async move { load(&core, &name, folder).await.map(drop) });
+        tokio::spawn(async move { load(&core, &name, folder, Some(needs)).await.map(drop) });
     }
     let core = core.clone();
     tokio::spawn(async move {
@@ -274,8 +305,17 @@ async fn in_time<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, 
     (timeout(STARTS_IN, work).await).unwrap_or_else(|_| Err(LATE.to_owned()))
 }
 
-async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>, Refusal> {
+/// `kept`: what it may do, when nobody asked for this load. Else it gets what its manifest has now.
+async fn load(
+    core: &Arc<Core>,
+    name: &str,
+    folder: Text,
+    kept: Option<Needs>,
+) -> Result<Answer<Runs>, Refusal> {
     let turn = core.plugins.set(name, &folder);
+    if let Some(kept) = &kept {
+        (core.plugins).when(name, turn, |plugin| plugin.needs = kept.clone());
+    }
     let started = async {
         let (real, manifest) = read(core, folder.clone()).await?;
         if manifest.name != name {
@@ -286,9 +326,34 @@ async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>
             let why = "its folder is a link now. To run what is there, remove it and add it again";
             return Err(why.to_owned());
         }
+        let needs = manifest.needs();
         let commands = described(manifest);
         (core.plugins).when(name, turn, |plugin| plugin.commands = commands.clone());
-        Process::start(core, &PathBuf::from(OsString::from(real)), &commands).await
+        match kept {
+            Some(kept) => {
+                let new = needs.beyond(&kept).words();
+                if !new.is_empty() {
+                    let new = new.join("; ");
+                    return Err(format!(
+                        "plugin.json asks for more than at the last load: {new}. To allow it: kea plugin load {name}"
+                    ));
+                }
+            }
+            None => {
+                let (own, new) = (name.to_owned(), needs.clone());
+                let kept = change_list(core, move |list| {
+                    if let Some(added) = list.get_mut(&own) {
+                        added.needs = new;
+                    }
+                    Ok(())
+                });
+                kept.await.map_err(|refusal| refusal.why)?;
+            }
+        }
+        (core.plugins).when(name, turn, |plugin| plugin.needs = needs.clone());
+        let folder = PathBuf::from(OsString::from(real));
+        let process = Process::start(core, &folder, &commands, needs.clone()).await?;
+        Ok((process, may(&needs)))
     };
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
@@ -297,8 +362,8 @@ async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
-    let process = match started {
-        Ok(process) => process,
+    let (process, may) = match started {
+        Ok(started) => started,
         Err(why) => {
             (core.plugins).when(name, turn, |plugin| {
                 plugin.state = State::Broken(why.clone())
@@ -312,7 +377,7 @@ async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>
     let (weak, own) = (Arc::downgrade(core), name.to_owned());
     tokio::spawn(async move {
         let mut waits = BTreeMap::new();
-        if let Some(why) = process.answer(take, &mut waits).await
+        if let Some(why) = process.answer(weak.clone(), take, &mut waits).await
             && let Some(core) = weak.upgrade()
         {
             (core.plugins).when(&own, turn, |plugin| plugin.state = State::Broken(why));
@@ -321,7 +386,7 @@ async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>
         drop(waits);
     });
     let name = name.to_owned();
-    Ok(Runs { name, folder }.into())
+    Ok(Runs { name, folder, may }.into())
 }
 
 impl Plugins {
@@ -329,9 +394,12 @@ impl Plugins {
     fn set(&self, name: &str, folder: &Text) -> u64 {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         self.all.send_modify(|all| {
+            let old = all.remove(name).map(|old| (old.needs, old.commands));
+            let (needs, commands) = old.unwrap_or_default();
             let new = Plugin {
                 folder: folder.clone(),
-                commands: all.remove(name).map_or(Vec::new(), |old| old.commands),
+                needs,
+                commands,
                 turn,
                 state: State::Starting,
             };
@@ -366,7 +434,13 @@ impl Plugins {
     }
 
     /// Runs a command of a plugin, which can be one that just starts.
-    pub async fn call(&self, own: Command, args: Object) -> Result<Answer<Object>, Refusal> {
+    /// `from`: [`caller`].
+    pub async fn call(
+        &self,
+        own: Command,
+        args: Object,
+        from: Option<PaneId>,
+    ) -> Result<Answer<Object>, Refusal> {
         check_arguments(&own, &args)?;
         let (name, command) = own.name.split_once('.').expect("`described` made it");
         let (answer, answered) = oneshot::channel();
@@ -374,6 +448,7 @@ impl Plugins {
         let call = Call {
             command,
             args,
+            from,
             answer,
         };
         let mut all = self.all.subscribe();
@@ -401,4 +476,12 @@ impl Plugins {
         };
         refuse(Reason::Plugin, format!("{name} {why}"))
     }
+}
+
+/// The pane that a command comes from, as the system knows it: that of its process, or of one above it.
+pub fn caller(core: &Core) -> Option<PaneId> {
+    let caller = CALLER.try_with(|caller| *caller).ok()??;
+    let above = |process: &u32| Some(sys::process(*process)?.parent);
+    let chain: Vec<_> = successors(Some(caller.process), above).take(64).collect();
+    core.look(|model| chain.iter().find_map(|id| model.pane_of_process(*id)))
 }
