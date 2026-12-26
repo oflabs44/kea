@@ -613,11 +613,13 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 ### What agents see of an editor
 
-**The editor that agents see** is the pane with a file that had the keys of the person last, also while a terminal has them now. The server knows it from the [input of a client](#streams-of-editors): a key, a paste, or a click in an editor pane. A window sends an input without a key (`["keys", []]`) when it goes to a pane. A wheel does not count, and neither does what a command types.
+**The editor that agents see** is the pane with a file that somebody opened or went to last in the project, also while a terminal has the keys now. Opening a file (`pane.edit`) and going to its pane (`pane.focus`) count, by a person or by a command. So does the [input of a client](#streams-of-editors): a key, a paste, or a click in an editor pane. A window sends an input without a key (`["keys", []]`) when it goes to a pane. A wheel does not count, and neither does what a command types.
 
 - With two windows, the last one that did something wins.
 - A pane that is hidden, closed, or without a file (help) is not seen, and the one before it is.
-- It stays over a restart of the server, also without a window: the server saves which panes had the keys, and their Neovims say again what they show.
+- It stays over a restart of the server, also without a window: the server saves the order of the panes, and their Neovims say again what they show.
+- Nobody is seen only when no editor with a file is open.
+- An agent gives its own pane as `from`, and gets an editor of its project. `kea` does that by itself in a pane. Without `from`, and in `seen` of the state, it is the last one of all projects.
 - Each server knows its own panes. With a project on another machine, ask there (`--on`).
 
 **`editor.show`** gives what the person sees in a pane, or without `pane` in that one: `editor`, with
@@ -634,11 +636,11 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 | `lines`, `in_view` | How many lines the text has, and the `first` and `last` one on the screen |
 | `selection` | Not there when nothing is selected. `kind`, `start`, and `end` as in `seen`, `text`, and `cut` |
 
-- When nobody had the keys in an editor yet, `editor` is not there, and a notice says so. That is no error.
+- When no editor with a file is open, `editor` is not there, and a notice says so. That is no error.
 - `end` is the last character that is selected, or the place after the line when its end is selected too (`v$`). Of a block, `start` and `end` are two corners.
 - A pane that lost the keys to another one of its Neovim still has the selection that comes back there.
 
-**`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor pane that had the keys of the person last. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
+**`editor.mention`** types a mention into the prompt of an agent, as a paste and without Enter: `@`, the whole path, `#L15-22` when lines are selected, and a space. A path with a space gets quotes around all of it. It is about the editor that this agent sees. `pane` is the agent. Without it, it is the program with a [status](#the-status-of-a-program) that the person typed to last, or the only one there is, and else the command is refused. It gives `pane` and `text`.
 
 **`editor.answer`** answers the question that is open in `pane`: `answer` is a choice by its words, its key, or its number from 1, or the text that it wants. `question` is its number, from `editor.show`: another one that opened meanwhile gets no answer. A question is for the person, so an agent answers only when the person wants it. **`editor.messages`** gives the list of `:messages` as `text`.
 

@@ -872,6 +872,15 @@ pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<
     {
         set(&mut args, field, &own, is_far)?;
     }
+    // `kea editor show` in a pane is about an editor in the project of that pane.
+    if !is_far
+        && !args.contains_key("pane")
+        && let Some(own) = std::env::var_os("KEA_PANE")
+        && let Some(field) = command.args.iter().find(|field| field.name == "from")
+        && !args.contains_key("from")
+    {
+        set(&mut args, field, &own, is_far)?;
+    }
     // The system limits the length of an argument, on Linux to 128 KiB.
     if command.name == "pane.send"
         && let Some(text) = args.get_mut("text").filter(|text| *text == "-")

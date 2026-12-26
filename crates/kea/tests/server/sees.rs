@@ -394,7 +394,7 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             let out = editors.home.kea(&["editor", "show"]);
             let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
             assert!(
-                out.status.success() && said.contains("no editor pane"),
+                out.status.success() && said.contains("no editor with a file"),
                 "{said}"
             );
             assert_eq!(editors.home.fails(&["editor", "read"]).1, "no_editor");
@@ -402,23 +402,29 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             let long = editors.edit("shop/a.txt", &[]);
             let short = editors.edit("shop/c.txt", &[]);
             let id = |pane: &str| Some(PaneId(pane.parse().unwrap()));
-            // Keys of an agent are not those of the person.
-            editors.press(&short, &["j"]);
-            assert_eq!(seen(), None);
+            eventually("the one that opened last", || seen() == id(&short));
+            // An agent that presses keys goes nowhere.
+            editors.press(&long, &["j"]);
+            assert_eq!(seen(), id(&short));
+            // A command that goes to a pane counts.
+            editors.home.call(&["pane", "focus", &long]);
+            assert_eq!(seen(), id(&long));
+            editors.home.call(&["pane", "focus", &short]);
             let connection = open(&editors.home).await;
             let mut first = Window::attach(&connection, &long, own_room()).await;
             // Another window of the same person.
             let connection = open(&editors.home).await;
             let mut second = Window::attach(&connection, &short, own_room()).await;
-            assert_eq!(seen(), None, "only shown");
+            assert_eq!(seen(), id(&short), "only shown");
             // What the window sends when it goes to a pane.
             first.does(&[]).await;
             assert_eq!(seen(), id(&long));
             second.does(&["j"]).await;
             assert_eq!(seen(), id(&short));
             // A terminal takes the keys, and an agent there asks.
-            editors.home.call(&["split", &editors.first, "--", "sh"]);
-            editors.home.call(&["pane", "focus", &editors.first]);
+            let split = ["split", &editors.first, "--", "sh"];
+            let terminal = editors.home.call(&split)["pane"].to_string();
+            editors.home.call(&["pane", "focus", &terminal]);
             let shown = editors.home.call(&["editor", "show"]);
             assert_eq!(
                 shown["editor"]["file"],
@@ -428,6 +434,24 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
                 shown["editor"]["folder"],
                 json!(editors.home.path.join("shop"))
             );
+            // An agent gets an editor of its own project, also when somebody went to another one later.
+            fs::create_dir(editors.home.path.join("bank")).unwrap();
+            fs::write(editors.home.path.join("bank/b.txt"), "money\n").unwrap();
+            (editors.home).call(&["project", "new", "bank", "--folder", "bank"]);
+            let there = editors.home.call(&["tab", "new", "bank", "--", "sh"])["pane"].to_string();
+            let of = |pane: &str| editors.home.call(&["editor", "show", "--from", pane]);
+            let none = editors.home.kea(&["editor", "show", "--from", &there]);
+            let none = String::from_utf8([none.stdout, none.stderr].concat()).unwrap();
+            assert!(none.contains("no editor with a file"), "{none}");
+            let bank = (editors.home).call(&["edit", &there, "bank/b.txt"])["pane"].to_string();
+            eventually("it is seen", || seen() == id(&bank));
+            assert_eq!(of(&there)["editor"]["pane"].to_string(), bank);
+            assert_eq!(of(&terminal)["editor"]["pane"].to_string(), short);
+            // A file that opens in an editor that is there counts too.
+            let again = ["edit", &terminal, "shop/c.txt", "--reuse"];
+            assert_eq!(editors.home.call(&again)["pane"].to_string(), short);
+            assert_eq!(seen(), id(&short));
+            editors.home.call(&["pane", "end", &bank]);
 
             // Help is no file.
             second.command("help").await;

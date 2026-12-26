@@ -225,7 +225,7 @@ pub struct Editor {
 
 // ---- What agents see of an editor ----
 
-/// The editor pane with a file that had the keys of the person last, also while a terminal has them now.
+/// The editor pane with a file that somebody opened or went to last, also while a terminal has the keys now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub pane: PaneId,

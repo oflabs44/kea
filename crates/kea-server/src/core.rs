@@ -397,7 +397,7 @@ impl Core {
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.
     pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
         if !self.look(|model| model.person.is_in(pane)) {
-            self.learn(|model| model.person.types_in(pane));
+            self.learn(|model| model.person.goes_to(pane));
         }
     }
 
