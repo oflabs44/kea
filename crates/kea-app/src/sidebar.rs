@@ -766,7 +766,10 @@ fn page_row(page: Which, is_shown: bool, needs_you: usize, theme: &Theme) -> El 
         .on_press(move |s: &mut Window, tx: &mut Tx| s.does(Did::Chose(Choice::Act(action)), tx));
     let (line, font, color) = match is_shown {
         true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
-        false => (line, theme.font, theme.quiet),
+        false => {
+            let line = line.hover_fill(rgb(theme.selected).alpha(0.5));
+            (line, theme.font, theme.quiet)
+        }
     };
     let name = named(name, font, theme.ink);
     let count = (needs_you > 0).then(|| {
