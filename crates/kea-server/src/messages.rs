@@ -76,6 +76,8 @@ struct Saved {
     next: u64,
     messages: Vec<Kept>,
     links: Vec<Link>,
+    /// From, to, and when, for one hour: `messages` forgets faster when many are sent.
+    sent: Vec<(Option<PaneId>, PaneId, u64)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -155,6 +157,7 @@ impl Messages {
                 next: 1,
                 messages: Vec::new(),
                 links: Vec::new(),
+                sent: Vec::new(),
             },
             Err(e) => return Err(wrong(e.to_string())),
         };
@@ -314,12 +317,13 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let since = now.map_or(0, |now| now.as_secs());
-        let recent = saved.messages.iter().map(|kept| &kept.message);
-        let recent = recent.filter(|one| (one.from, one.to) == (from, to) && one.since + 3600 > since);
-        if recent.count() >= MOST_IN_AN_HOUR {
+        saved.sent.retain(|(_, _, sent)| sent + 3600 > since);
+        let same = saved.sent.iter().filter(|(a, b, _)| (*a, *b) == (from, to));
+        if same.count() >= MOST_IN_AN_HOUR {
             let why = "this pane got 60 messages from yours within an hour. If the two of you only answer each other, stop, and tell the person. Else try again later";
             return refuse(Reason::NoRoom, why);
         }
+        saved.sent.push((from, to, since));
         let id = saved.next;
         saved.next += 1;
         let message = Message {

@@ -65,9 +65,8 @@ async function messages($: EngineInterface) {
   let wait = FIRST_WAIT
   for (;;) {
     try {
-      const now = (await $.session.info()).state
-      // A new Claude Code says `dialog open` until its first turn, also without a dialog.
-      if (now !== undefined && now.status !== 'idle' && now.waitingFor !== 'dialog open') {
+      // Also not while it asks the person something: a turn would take some of these questions away.
+      if ((await $.session.info()).state?.status !== 'idle') {
         await $.clock.sleep(FIRST_WAIT)
         continue
       }
