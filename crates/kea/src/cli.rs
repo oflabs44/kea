@@ -429,8 +429,8 @@ enum Alone {
     NeedsServer,
 }
 
-/// `why`: that no server runs. Those that only look at the server or end it say that. And `events`: a
-/// script that runs it again and again would undo each `server stop`.
+/// `why`: that no server runs. Those that only look at the server or end it say that. And `events` and
+/// `claude sees`: what runs them again and again would undo each `server stop`.
 fn without_server(
     wanted: &Wanted,
     json: bool,
@@ -455,7 +455,9 @@ fn without_server(
     }
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
-        Asked::Call(command, _) if ["server.show", "server.stop"].contains(&&*command.name) => {
+        Asked::Call(command, _)
+            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name) =>
+        {
             Err(Failure::NoServer(why))
         }
         Asked::Call(..) => Ok(Alone::NeedsServer),

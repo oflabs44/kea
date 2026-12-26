@@ -19,6 +19,22 @@ Seen with Claude Code 2.1.356 on Linux, without a sign-in, with a made-up API an
 - It hears notices only after the answer to `tools/list`, the last request when it connects. So Kea says again then what the person sees.
 - After a lost connection it tries for about 20 seconds, on the same port, and reads the lock file again. So the server keeps its port over a restart, and takes a new token.
 
+## Who shows the file
+
+From the file of `selection_changed`, Claude Code draws `[⧉ In cart.rs]` inside its input. Oladayo, 26 December 2026: "one feedback check how the old kea app does this, it didnt put it in the input box". So Kea has a plugin for Claude Code, which `kea guide claude` writes. It draws the file on the line above the input. `Label` in `crates/kea-claude/src/label.rs` has the two states:
+
+| Who shows it | When | What Claude Code hears without a selection |
+| --- | --- | --- |
+| `Claude` | At the start, and as soon as the plugin does not ask | The file |
+| `Plugin` | While the plugin asks with `kea claude sees --known <its label>`, and 2 seconds after | No file |
+
+- **The question is the state.** It waits until there is another label, a minute at most. The plugin asks first when Claude Code really draws the place above the input. When the plugin, Claude Code, or the place at the start is not there, nobody asks, and Claude Code has its own label. No message says "off", so none can get lost.
+- **The plugin shows only what the link tells.** It shows nothing when the link is off, when this Claude Code is not connected, or for a file of another project.
+- **One line for the model with each prompt:** the file, and the selected lines or the line of the cursor. Without it, the model would not hear of the file any more. A selection it hears from Claude Code only once. The plugin asks Claude Code before (`$.tool.check` for `Read`), and says nothing of a file that a `Read` deny rule keeps back.
+- **A selection still goes out in full,** and Claude Code draws `[⧉ 3 lines selected]` into the input. Only an empty selection would take that away. Then the plugin would have to send the text itself, and a plugin that fails would lose it. So it stays.
+
+What is documented (read on 26 December 2026, with the types of Claude Code 2.1.356): modules of a plugin (called mods), the place `BesidePrompt` from 2.1.331 on, only in the fullscreen layout, `prompt.submit`, and `CLAUDE_CODE_PLUGIN_DIRS`. Nothing promises that they stay as they are. That an empty file takes Claude Code's label away is in no documentation.
+
 ## The port
 
 | Risk | What closes it |
@@ -36,11 +52,12 @@ A program that runs as the person can read the lock file, and then the selection
 ## Looked at and not taken
 
 - **A port for each pane,** as in Kea v1: more ports and files, and nothing gained, because Claude Code says its process ID.
-- **A plugin of Kea:** the plugins come in milestone E, and one would need a port and a file in the folder of another program.
+- **A plugin of Kea (milestone E) in place of the link:** it would need a port and a file in the folder of another program. The plugin of Claude Code above is another thing: it only draws, and adds one line.
 - **Only the hooks of Claude Code:** they can add text to a message, but they cannot tell Claude what an edit broke within the edit.
 
 ## What it costs
 
 - 17 more crates in the server, for the WebSocket. The worker gets none.
 - 40 open files that the server keeps back. On a Mac, with 256 files for a process, 184 clients have a place instead of 224.
+- One waiting `kea` for each Claude Code with the plugin, and a new one at each change of the label. It has one connection to the server.
 - It follows a program that can change. When Claude Code changes its way in, the link stops, and the commands go on.

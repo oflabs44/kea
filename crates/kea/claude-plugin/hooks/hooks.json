@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "\"$KEA_BIN\" guide hello" }] }
+    ]
+  },
+  "modules": ["./register.tsx"]
+}
