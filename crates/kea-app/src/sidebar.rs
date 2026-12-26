@@ -426,6 +426,7 @@ impl Sidebar<'_> {
         let version = (
             sections,
             (size.to_bits(), family),
+            &theme.colours,
             self.has_top,
             self.fits(),
             // Not the time in it: a band that moves goes on by itself.

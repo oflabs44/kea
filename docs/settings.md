@@ -106,3 +106,4 @@ active = "#2f6b78"
 - **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read.
 - A file with the name of one of Kea's themes takes its place.
 - The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.
+- **Not yet: a program that asks its terminal for colours, or for light or dark, gets no answer.** So one that chooses its look that way, such as Claude Code with the theme `auto`, can keep its dark look in a light theme. Choose the light look in that program.

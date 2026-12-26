@@ -43,8 +43,8 @@ or a colorscheme of Neovim. It belongs to the machine that the person sits at.
   \"$KEA_BIN\" theme print kea-light      (all colours, as a file to start from)
 To make one, write <name>.toml in that folder, which you may have to make. Three lines are
 enough, such as ink = \"#e8e9e0\": surface, ink, and active. Kea makes the other colours, or
-the file has them. Then 'theme check <name>', mend what it calls weak, and set it. From
-then on, each save shows at once.
+the file has them. Then 'theme check <name>', mend what it says a person cannot read, and
+set it. From then on, each save shows at once.
 
 ";
 

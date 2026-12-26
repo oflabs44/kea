@@ -389,7 +389,11 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.take_settings(settings);
         is_new = true;
     }
-    is_new |= s.dress();
+    if s.dress() {
+        // All of the window at once. A fade would show parts of it in the look of before.
+        tx.settle_keep_scroll();
+        is_new = true;
+    }
     for at in (0..s.machines.len()).map(At) {
         let server = {
             // `Receiver::has_changed` would miss the last words of a connection that ended.

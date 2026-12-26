@@ -14,7 +14,7 @@ use crate::settings::check_name;
 
 pub type Rgb = [u8; 3];
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize)]
 pub struct Colours {
     pub surface: Rgb,
     pub ink: Rgb,
@@ -32,7 +32,7 @@ pub struct Colours {
     pub terminal: [Rgb; 16],
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize)]
 pub struct Code {
     pub comment: Rgb,
     pub variable: Rgb,
