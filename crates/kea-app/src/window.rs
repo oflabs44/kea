@@ -1980,7 +1980,7 @@ impl Window {
                 }
                 Which::Tasks => {
                     let does = key.and_then(|key| keys.in_card(key));
-                    self.tasks_hear(does, tx)
+                    self.tasks_hear(&did, does, tx)
                 }
             };
         }
@@ -4629,7 +4629,7 @@ pub mod tests {
         assert!(!fake.window.state.asks_to_cancel());
         assert_eq!(fake.window.state.said.borrow().first(), None);
         asks(&mut fake);
-        fake.system_key(rune::Key::Tab);
+        fake.system_key(rune::Key::Left);
         fake.system_key(rune::Key::Enter);
         assert!(!fake.window.state.asks_to_cancel());
         assert!(fake.window.state.said.borrow().first().is_some());
