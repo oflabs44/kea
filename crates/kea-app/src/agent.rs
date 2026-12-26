@@ -131,13 +131,14 @@ pub enum Sign {
 
 impl Sign {
     pub fn of(content: &Content, agent: Option<&Reported>) -> Self {
-        match agent.map(|agent| agent.app.as_deref()) {
+        match agent.and_then(|agent| agent.app.as_deref()) {
+            // Also when it asks something: that alone makes no agent of it.
             None => match content {
                 Content::Empty => Self::Empty,
                 Content::Editor(editor) => Self::File(sign(editor)),
                 Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
             },
-            Some(Some("pi")) => Self::Pi,
+            Some("pi") => Self::Pi,
             Some(_) => Self::Agent,
         }
     }
