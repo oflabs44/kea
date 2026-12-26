@@ -5,6 +5,7 @@ use kea_client::{PaneId, Refused, TabId};
 use serde_json::{Map, Value};
 
 use crate::command::Action;
+use crate::keys::Typed;
 use crate::link::{Answer, Ended};
 use crate::machine::{At, On};
 use crate::panel::Choice;
@@ -57,6 +58,17 @@ pub enum Did {
     Paste(String),
     Key(kea_term::Key),
     Chose(Choice),
+}
+
+impl Did {
+    /// A key as it was typed. A copy and a paste are of the window.
+    pub fn typed(typed: Typed) -> Option<Did> {
+        match typed {
+            Typed::Text(text) => Some(Did::Text(text)),
+            Typed::Key(key) => Some(Did::Key(key)),
+            Typed::Copy | Typed::Paste => None,
+        }
+    }
 }
 
 /// What becomes of it.
