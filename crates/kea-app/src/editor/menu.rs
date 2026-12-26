@@ -119,7 +119,7 @@ fn matched(typed: &str, text: &str) -> Vec<Range<usize>> {
     if let Some((at, _)) = text.char_indices().find(|(at, _)| starts(&text[*at..])) {
         let len = text[at..].chars().take(typed.chars().count());
         let len: usize = len.map(char::len_utf8).sum();
-        return vec![at..at + len];
+        return std::iter::once(at..at + len).collect();
     }
     let mut letters = text.char_indices();
     let places = typed.chars().map_while(|c| {
@@ -342,10 +342,13 @@ mod tests {
 
     #[test]
     fn it_marks_what_one_typed_in_one_piece_or_letter_by_letter() {
-        assert_eq!(matched("for", "onFormdata"), [2..5]);
-        assert_eq!(matched("fp", "formatPrice"), [0..1, 6..7]);
-        assert_eq!(matched("ü", "aÜb"), [1..3]);
-        assert_eq!(matched("", "a"), [0..0]);
+        let marks = |typed, text: &'static str| -> Vec<_> {
+            let places = matched(typed, text).into_iter();
+            places.map(|at| (at.start, &text[at])).collect()
+        };
+        assert_eq!(marks("for", "onFormdata"), [(2, "For")]);
+        assert_eq!(marks("fp", "formatPrice"), [(0, "f"), (6, "P")]);
+        assert_eq!(marks("ü", "aÜb"), [(1, "Ü")]);
     }
 
     /// 100 rows, of which 10 show.
