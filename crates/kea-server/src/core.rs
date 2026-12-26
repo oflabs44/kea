@@ -36,6 +36,7 @@ use crate::plugin::{self, Plugins};
 use crate::registry::{Answer, Handler, Object, Registry};
 use crate::start::Starter;
 use crate::streams::Streams;
+use crate::watch::Watches;
 
 /// What a command works on: a copy of the state, which becomes the state when it is done.
 pub struct Draft {
@@ -60,6 +61,7 @@ pub struct Core {
     pub begun: Begun,
     pub login: Arc<Login>,
     pub messages: Messages,
+    pub watches: Watches,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -179,6 +181,7 @@ impl Core {
             settings,
             claude: OnceLock::new(),
             messages,
+            watches: Watches::default(),
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),

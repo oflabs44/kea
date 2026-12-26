@@ -871,6 +871,15 @@ fn read<'a>(
                 action["command"] = json!(words);
             }
         }
+        if command.name == "task.wait"
+            && !is_far
+            && let Parsed::Args(args) = &mut parsed
+            && args.contains_key("until")
+            && let Ok(folder) = std::env::current_dir()
+        {
+            let folder = Text::from(folder.into_os_string());
+            args.entry("folder").or_insert(json!(folder));
+        }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed
         {
@@ -1415,13 +1424,17 @@ pub fn status(status: ProgramStatus) -> String {
 }
 
 pub fn ago(seconds: u64) -> String {
+    format!("{} ago", span(seconds))
+}
+
+pub fn span(seconds: u64) -> String {
     let (count, unit) = match seconds {
         0..60 => (seconds, "s"),
         60..3600 => (seconds / 60, "m"),
         3600..86400 => (seconds / 3600, "h"),
         _ => (seconds / 86400, "d"),
     };
-    format!("{count}{unit} ago")
+    format!("{count}{unit}")
 }
 
 /// Where a text is in its column.

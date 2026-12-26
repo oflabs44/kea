@@ -8,6 +8,8 @@ kea split --name cart-api --task 28 -- claude 'Run "$KEA_BIN" task show, and do 
 kea task show                                     # in the new pane: its own task
 kea task wait 28 --for person --title "Merge pull request 88"
 kea task take 28                                  # and it goes on
+kea task wait 28 --for 27                         # goes on by itself when task 27 is done
+kea task wait 28 --at 9:00                        # or --in 30m, or --until '<command>'
 kea task done 28 --report - < report.md
 kea task show 28                                  # what to do, and the report
 kea task list --mine                              # those that my pane gave or does
@@ -15,20 +17,29 @@ kea task list --mine                              # those that my pane gave or d
 
 | State | What | Goes to |
 | --- | --- | --- |
-| `next` | Nobody does it yet | `working`, by `take` or `split --task` |
+| `next` | Nobody does it yet | `working`, by `take`, or by `--task` of `split` and `tab new` |
 | `working` | A pane does it | `waits`, `done` |
 | `waits` | For the `person`, for something `outside`, or for another task by its number | `working`, by `take`, or `done` |
 | `done` | With its report. The last 200 stay | |
 
 `cancel` takes a task away that is not done. Each other way is refused, and the refusal names the command that helps.
 
-- **Nothing wakes an agent yet,** also not the end of a task that another one waits for. So a worker says it with `kea send`.
+- **Kea wakes the agent** when the other task is done, the time has come, or the command of `--until` ends with 0. The task is `working` again, and its agent gets one line, in the way of [`kea send`](agents.md): its number and title, what happened, and `kea task show 28`. Both are one step on the disk, so it happens once. What the command printed is only in `kea task show`, its last 5 lines.
+- **`--until` runs a command now and then,** first at once, then after a quarter of the time that the task has waited: 15 seconds at least, 10 minutes at most. `kea task wait --help` has one for a merge and one for checks. It runs in your folder with the environment of your login shell, for 60 seconds at most, and 4 of them run at the same time. The command is saved, but no variable is.
+- **After a day (`--limit`)** the agent hears once that it still waits, and Kea looks on: a merge can take a week. It hears it at once when the shell cannot find the command.
+- **When no agent can hear it,** because its program ended or has no link to Kea, you get a notification.
+- **The server that has the task looks, and no other one.** After a new start or a sleep of the machine, it goes on. What came meanwhile counts then.
 - **When the pane or its program ends,** also by a restart of the machine, the task stays and says "no agent". Then any pane can take it. While that program runs, only its own pane, the pane that gave the task, and the person can give it away. An agent that ended in a shell which goes on is such a case.
 - **After a new start of the server,** all is as before.
 - **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
 - **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
 - **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
 - **A window gets the tasks with the state,** without their long texts.
+
+## The page
+
+**The page "Tasks"** (`tasks.show`: the leader and `T`, or the sign beside the bell) has the tasks of all projects and machines: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
+**"Done" ends a task that waits for you, and "Cancel" takes one away** after a yes. Both are commands of the panel too (`task.done`, `task.cancel`), so a key can have them.
 
 ## In the sidebar
 

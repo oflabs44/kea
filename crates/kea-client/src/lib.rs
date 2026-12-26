@@ -40,7 +40,7 @@ pub use kea_protocol::state::{
     Doubt, Editor, EditorView, HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification,
     NotificationState, Pane, PaneId, PaneStatus, Part, Places, Position, Project, ProjectId,
     Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
-    Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, Truth, WaitsFor, Worker,
+    Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, Truth, WaitsFor, Watch, Worker,
     WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;

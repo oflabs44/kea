@@ -55,6 +55,12 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Shows the page with the tasks.
+    Tasks,
+    /// Ends the chosen task of that page.
+    EndTask,
+    /// Asks there whether to take the chosen task away.
+    CancelTask,
     /// Shows the page with the settings.
     Settings,
     /// Opens the settings file of the window in an editor.
@@ -88,6 +94,13 @@ pub const COMMANDS: &[Command] = &[
         "Next waiting agent",
         Action::NextWaiting,
     ),
+    command(
+        "tasks.show",
+        "Tasks: who does what, and what waits for you",
+        Action::Tasks,
+    ),
+    command("task.done", "End the chosen task", Action::EndTask),
+    command("task.cancel", "Cancel the chosen task", Action::CancelTask),
     command(
         "comment.add",
         "Write a comment on the lines for an agent",
@@ -193,7 +206,7 @@ pub const COMMANDS: &[Command] = &[
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command(
         "project.fold",
-        "Fold these agents, or this project",
+        "Fold or open these agents, or this project",
         Action::Fold,
     ),
     command("settings.show", "Open the settings", Action::Settings),

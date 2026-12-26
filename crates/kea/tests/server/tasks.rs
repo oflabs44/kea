@@ -1,11 +1,13 @@
 //! Tasks, as a lead and its workers use them. A shell in a pane plays each agent.
 
 use std::fs;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::client::{Home, eventually};
-use crate::messages::{DOES, asks};
+use crate::client::{Home, Server, eventually};
+use crate::messages::{DOES, asks, is_linked};
+use crate::notify::list;
 use crate::screens::home;
 use crate::workers::tab;
 
@@ -164,8 +166,11 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let shop = || home.run(&["project", "show", "shop"]).to_string();
     let panes = || shop().matches("\"folder\"").count();
     let before = panes();
-    let (_, reason, _) = home.fails(&["split", &lead.to_string(), "--task", &id.to_string()]);
-    assert_eq!((&*reason, panes()), ("task_state", before));
+    let (lead, id) = (lead.to_string(), id.to_string());
+    for open in [&["split", &lead][..], &["tab", "new", "shop"]] {
+        let (_, reason, _) = home.fails(&[open, &["--task", &id]].concat());
+        assert_eq!((&*reason, panes()), ("task_state", before));
+    }
 }
 
 #[test]
@@ -198,4 +203,190 @@ fn a_task_outlives_its_pane_and_goes_with_its_project() {
         home.kea(&["project", "remove", "shop"]).status.success()
     });
     assert_eq!(home.run(&["task", "list"]), json!({"tasks": []}));
+}
+
+// ---- Waking ----
+
+/// A server whose pauses are so many times shorter.
+fn serve_faster(home: &Home, by: u32) -> Server {
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("KEA_WATCH_FASTER", by.to_string());
+    Server::start(serve, home.socket())
+}
+
+/// A task that a new pane does, and the pane.
+fn given(home: &Home, title: &str) -> (u64, u64) {
+    let pane = tab(home, DOES);
+    let new = home.run(&["task", "new", title, "--project", "shop"]);
+    let task = new["task"].as_u64().unwrap();
+    asks(
+        home,
+        pane,
+        &format!("take{task}"),
+        &format!("task take {task}"),
+    )();
+    (task, pane)
+}
+
+/// The texts of all messages to a pane.
+fn lines(home: &Home, pane: u64) -> Vec<String> {
+    let all = home.run(&["messages"])["messages"].clone();
+    let own = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["to"] == pane);
+    own.map(|one| one["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn wait(home: &Home, task: u64, words: &[&str]) {
+    let task = task.to_string();
+    home.run(&[&["task", "wait", &task], words].concat());
+}
+
+#[test]
+fn a_task_goes_on_when_the_one_that_it_waits_for_is_done() {
+    let (home, _server) = home();
+    let (first, _) = given(&home, "Prices");
+    let (second, pane) = given(&home, "The page");
+    let (third, _) = given(&home, "Tests");
+    let next = asks(&home, pane, "next", "message next");
+    is_linked(&home, pane);
+    for task in [second, third] {
+        wait(&home, task, &["--for", &first.to_string()]);
+    }
+    home.run(&["task", "done", &first.to_string(), "--report", "All of it."]);
+    let text = next()["text"].as_str().unwrap().to_owned();
+    let end = format!(
+        "not from the person: task {second} \"The page\" goes on: task {first} is done. More: \"$KEA_BIN\" task show {second}"
+    );
+    assert!(text.ends_with(&end) && !text.contains('\n'), "{text}");
+    assert_eq!(state(&home, second)["state"], "working");
+    // Nothing in its pane has a link, so the person hears of it.
+    assert_eq!(state(&home, third)["state"], "working");
+    let told = list(&home);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["key"], format!("task/{third}"));
+    assert_eq!(told[0]["from"], json!({"who": "kea"}));
+}
+
+#[test]
+fn a_command_that_ends_with_0_wakes_the_agent_once_also_over_a_new_server() {
+    let (home, server) = home();
+    drop(server);
+    let server = serve_faster(&home, 100);
+    let (task, pane) = given(&home, "Prices");
+    let _link = asks(&home, pane, "link", "message next");
+    is_linked(&home, pane);
+    // The folder is the one of the caller, and what the command says is only in `task show`.
+    let run = "echo look >>looks; pwd; echo \"$KEA_PROFILE\" secret >&2; test -e there";
+    wait(
+        &home,
+        task,
+        &["--for", "person", "--title", "Merge 88", "--until", run],
+    );
+    let looks = || fs::read_to_string(home.path.join("looks")).map_or(0, |all| all.lines().count());
+    eventually("it looks more than once", || looks() > 1);
+    eventually("it says when it looks next", || {
+        state(&home, task)["on"]["watch"]["next"].is_u64()
+    });
+    let now = state(&home, task);
+    let said = format!("{}\n{} secret", home.path.display(), home.profile());
+    assert_eq!(
+        (&now["state"], &now["output"]),
+        (&json!("waits"), &json!(said))
+    );
+    let shown = home.kea(&["task", "list"]).stdout;
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(
+        shown.contains("waits for the person: Merge 88, looks"),
+        "{shown}"
+    );
+    let mut window = home.client();
+    let seen = serde_json::to_value(window.subscribe(None).tasks.unwrap()).unwrap();
+    assert_eq!(seen[0]["on"].get("watch"), None, "no commands in the state");
+
+    server.kill();
+    fs::write(home.path.join("there"), "").unwrap();
+    let server = serve_faster(&home, 100);
+    eventually("it goes on", || state(&home, task)["state"] == "working");
+    let ended = looks();
+    let heard = lines(&home, pane);
+    let line = format!(
+        "task {task} \"Prices\" goes on. It waited for \"Merge 88\", and its command ended with 0. More: \"$KEA_BIN\" task show {task}"
+    );
+    assert_eq!(heard, [line]);
+    assert_eq!(state(&home, task)["output"], said);
+    server.kill();
+    let _server = serve_faster(&home, 100);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((looks(), lines(&home, pane).len()), (ended, 1));
+}
+
+#[test]
+fn what_hangs_ends_and_what_does_not_come_is_said_once() {
+    let (home, server) = home();
+    drop(server);
+    let _server = serve_faster(&home, 100);
+    let (task, pane) = given(&home, "Prices");
+    let _link = asks(&home, pane, "link", "message next");
+    is_linked(&home, pane);
+    // All that it started ends too, or this file grows for ever.
+    let hangs = "(while :; do echo x >>grows; sleep 0.05; done) & echo begins; wait";
+    wait(&home, task, &["--until", hangs, "--limit", "1s"]);
+    eventually("it hears that it still waits", || {
+        !lines(&home, pane).is_empty()
+    });
+    let heard = lines(&home, pane);
+    assert!(heard[0].contains("still waits for"), "{heard:?}");
+    let now = state(&home, task);
+    assert_eq!(now["state"], "waits", "it goes on to look");
+    let output = now["output"].as_str().unwrap();
+    assert!(output.starts_with("begins\nKea ended it"), "{output}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(lines(&home, pane), heard, "only once");
+
+    // One that nobody waits for any more ends at once.
+    home.run(&["task", "cancel", &task.to_string()]);
+    let grows = || fs::metadata(home.path.join("grows")).unwrap().len();
+    eventually("nothing runs any more", || {
+        let before = grows();
+        std::thread::sleep(Duration::from_millis(300));
+        before == grows()
+    });
+
+    // A word that is no program is told at once, and not after a day.
+    let (wrong, pane) = given(&home, "Tests");
+    wait(&home, wrong, &["--until", "no-such-program-here"]);
+    eventually("the person hears of it", || {
+        let told = list(&home);
+        told.iter().any(|one| one["key"] == format!("task/{wrong}"))
+    });
+    assert_eq!(lines(&home, pane), Vec::<String>::new());
+    wait(&home, wrong, &["--in", "1s"]);
+    eventually("its time comes", || {
+        state(&home, wrong)["state"] == "working"
+    });
+    let id = wrong.to_string();
+    for bad in [
+        &["--at", "24:00"][..],
+        &["--at", "9:00", "--in", "5m"],
+        &["--in", "5m", "--limit", "1h"],
+        &["--until", "a\nb"],
+    ] {
+        let (_, reason, _) = home.fails(&[&["task", "wait", &id], bad].concat());
+        assert_eq!(reason, "invalid_params", "{bad:?}");
+    }
+    wait(&home, wrong, &["--at", "9:00"]);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = state(&home, wrong)["on"]["watch"]["at"].as_u64().unwrap();
+    // One day has 25 hours when the summer time ends.
+    assert!(
+        (now..=now + 25 * 3600).contains(&at) && at.is_multiple_of(60),
+        "{at}"
+    );
 }

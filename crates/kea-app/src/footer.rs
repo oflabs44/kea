@@ -14,6 +14,7 @@ use crate::editor::Mode;
 use crate::layout::LINE;
 use crate::order::Did;
 use crate::panel::Choice;
+use crate::tasks;
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -40,6 +41,14 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     (passed / 60, 60 - passed % 60)
 }
 
+/// Which signs in the corner have a dot.
+pub struct Marks {
+    /// An offer, a warning, or an error went away before the person saw it.
+    pub has_missed: bool,
+    /// A task waits for the person.
+    pub has_task: bool,
+}
+
 /// A part of the right end.
 #[derive(Debug, PartialEq)]
 pub enum Says {
@@ -55,6 +64,16 @@ pub fn ended(agent: &Reported) -> Option<&'static str> {
         ProgramStatus::Done => Some("Done"),
         ProgramStatus::Error => Some("Failed"),
         ProgramStatus::Working | ProgramStatus::Blocked { .. } | ProgramStatus::Idle => None,
+    }
+}
+
+/// The same, as short as it can be.
+pub fn ago(since: u64, time: u64) -> String {
+    match minutes(since, time).0 {
+        0 => "now".to_owned(),
+        min @ 1..60 => format!("{min} min"),
+        min @ 60..2880 => format!("{} h", min / 60),
+        min => format!("{} days", min / 1440),
     }
 }
 
@@ -142,13 +161,12 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
-/// `has_missed`: an offer, a warning, or an error went away before the person saw it. Then the bell has a dot.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
     says: Vec<Says>,
     trouble: Option<String>,
-    has_missed: bool,
+    marks: Marks,
     theme: &Theme,
 ) -> El {
     // Each digit has the same width, so that nothing moves while they change.
@@ -193,33 +211,30 @@ pub fn view(
         Some(_) => 8.0,
         None => 18.0,
     };
-    let (color, help) = match has_missed {
-        true => (theme.ink, "Notifications that you did not see"),
-        false => (theme.quiet, "Notifications"),
+    let bell = match marks.has_missed {
+        true => "Notifications that you did not see",
+        false => "Notifications",
     };
-    let mark = has_missed.then(|| {
-        let dot = el().size(MARK, MARK).radius(MARK / 2.0);
-        dot.fill(rgb(theme.needs_you)).absolute(15.0, 3.0)
-    });
-    let bell = el()
-        .key("bell")
-        .role("button")
-        .label(help)
-        .help(help)
-        .cursor(Cursor::Pointer)
-        .size(24.0, 24.0)
-        .center()
-        .hover_group()
-        .hover_fill(rgb(theme.selected))
-        .on_press(|s: &mut Window, tx: &mut Tx| {
-            s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
-        })
-        .child(
-            icon(&BELL, 16.0)
-                .color(rgb(color))
-                .group_color(rgb(theme.ink)),
-        )
-        .children(mark);
+    let bell = sign(
+        "bell",
+        &BELL,
+        bell,
+        marks.has_missed,
+        Action::Notices,
+        theme,
+    );
+    let tasks = match marks.has_task {
+        true => "Tasks: one waits for you",
+        false => "Tasks",
+    };
+    let tasks = sign(
+        "tasks",
+        &tasks::SIGN,
+        tasks,
+        marks.has_task,
+        Action::Tasks,
+        theme,
+    );
     let says = says.into_iter().map(|says| match says {
         Says::Words(words) => text(words).font(numbers).color(ink),
         Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
@@ -236,8 +251,42 @@ pub fn view(
         .children(folder)
         .child(spacer())
         .child(row().gap(12.0).children(says))
-        // In the corner, where a longer or shorter text does not move it.
-        .child(bell)
+        // In the corner, where a longer or shorter text does not move them.
+        .child(row().child(tasks).child(bell))
+}
+
+/// A button in the corner. `is_marked`: with the orange dot.
+fn sign(
+    key: &'static str,
+    sign: &'static Icon,
+    help: &'static str,
+    is_marked: bool,
+    action: Action,
+    theme: &Theme,
+) -> El {
+    let mark = is_marked.then(|| {
+        let dot = el().size(MARK, MARK).radius(MARK / 2.0);
+        dot.fill(rgb(theme.needs_you)).absolute(15.0, 3.0)
+    });
+    let color = if is_marked { theme.ink } else { theme.quiet };
+    el().key(key)
+        .role("button")
+        .label(help)
+        .help(help)
+        .cursor(Cursor::Pointer)
+        .size(24.0, 24.0)
+        .center()
+        .hover_group()
+        .hover_fill(rgb(theme.selected))
+        .on_press(move |s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(action)), tx);
+        })
+        .child(
+            icon(sign, 16.0)
+                .color(rgb(color))
+                .group_color(rgb(theme.ink)),
+        )
+        .children(mark)
 }
 
 #[cfg(test)]

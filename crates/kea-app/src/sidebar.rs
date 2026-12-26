@@ -26,9 +26,10 @@ use crate::machine::{At, HERE, Machine, On, works};
 use crate::order::Did;
 use crate::page;
 use crate::panel::{Choice, Lists};
+use crate::tasks;
 use crate::team::{self, Teams, shown};
 use crate::theme::Theme;
-use crate::window::Window;
+use crate::window::{Which, Window};
 
 /// With the line at its right edge.
 pub const WIDTH: f32 = 240.0;
@@ -176,16 +177,12 @@ impl Folded {
         }
     }
 
-    /// With the key: first the agents around the shown pane, then the project, and then both are open again.
+    /// With the key: the agents around the shown pane, or else the project.
     pub fn turn_here(&mut self, project: On<ProjectId>, team: Option<TabId>) {
-        let team = team.map(|tab| project.machine.on(tab));
-        let is_folded = self.projects.contains(&project);
         match team {
-            Some(team) if is_folded => {
-                self.projects.remove(&project);
-                self.teams.remove(&team);
+            Some(tab) if !self.projects.contains(&project) => {
+                self.turn_team(project.machine.on(tab));
             }
-            Some(team) if self.teams.insert(team) => {}
             _ => self.turn(project),
         }
     }
@@ -535,8 +532,8 @@ pub fn sections<'a>(
 /// What it draws, apart from the theme.
 pub struct Sidebar<'a> {
     pub sections: Vec<Section<'a>>,
-    /// Whether the window shows the page with the settings. `None`: it is not open.
-    pub page: Option<bool>,
+    /// The open pages of the window, and whether each one shows.
+    pub pages: Vec<(Which, bool)>,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
     /// The room that it has.
@@ -574,7 +571,7 @@ impl Sidebar<'_> {
         let TextStyle { size, family, .. } = theme.font;
         let version = (
             sections,
-            self.page,
+            &self.pages,
             (size.to_bits(), family),
             &theme.colours,
             self.has_top,
@@ -626,8 +623,9 @@ impl Sidebar<'_> {
             true => rest,
             false => rest.scroll(ScrollSpec::default()),
         };
-        let page = self.page.map(|is_shown| page_row(is_shown, theme));
-        let rest = rest.children(sections).children(page).child(el().h(END));
+        let pages = self.pages.iter();
+        let pages = pages.map(|(page, is_shown)| page_row(*page, *is_shown, theme));
+        let rest = rest.children(sections).children(pages).child(el().h(END));
         col()
             .w(WIDTH)
             .h_full()
@@ -657,8 +655,8 @@ impl Sidebar<'_> {
             });
             ABOVE + machine + rows.sum::<f32>() + LINE
         });
-        let page = self.page.map_or(0.0, |_| Is::TAB + LINE);
-        TITLE + sections.sum::<f32>() + page <= self.height
+        let pages = self.pages.len() as f32 * (Is::TAB + LINE);
+        TITLE + sections.sum::<f32>() + pages <= self.height
     }
 }
 
@@ -731,33 +729,40 @@ impl Section<'_> {
 }
 
 /// The page belongs to the window, so it is in no project.
-fn page_row(is_shown: bool, theme: &Theme) -> El {
+fn page_row(page: Which, is_shown: bool, theme: &Theme) -> El {
+    let (name, action) = match page {
+        Which::Settings => (page::NAME, Action::Settings),
+        Which::Tasks => (tasks::NAME, Action::Tasks),
+    };
     let line = row()
-        .key("page")
-        .label(page::NAME)
+        .key(format!("page-{name}"))
+        .label(name)
         .w_full()
         .h(Is::TAB)
-        .pl(TAB)
-        .gap(GAP)
+        // Level with the machines: it has all of them.
+        .pl(14.0 - (SIGN - 16.0) / 2.0)
+        .gap(9.0 - (SIGN - 16.0) / 2.0)
         .items_center()
         .hover_group()
         .press_on_down()
-        .on_press(|s: &mut Window, tx: &mut Tx| {
-            s.does(Did::Chose(Choice::Act(Action::Settings)), tx)
-        });
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.does(Did::Chose(Choice::Act(action)), tx));
     let (line, font, color) = match is_shown {
         true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
         false => (line, theme.font, theme.quiet),
     };
-    let name = named(page::NAME, font, theme.ink);
-    let line = line.child(sign_of_page(color)).child(name);
+    let name = named(name, font, theme.ink);
+    let line = line.child(sign_of_page(page, color)).child(name);
     let part = col().w_full().pb(LINE).child(line);
     part.border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
 }
 
 /// As wide as the sign of a tab.
-pub fn sign_of_page(color: Rgb) -> El {
-    let sign = icon(&page::SIGN, 16.0).color(rgb(color));
+pub fn sign_of_page(page: Which, color: Rgb) -> El {
+    let sign = match page {
+        Which::Settings => &page::SIGN,
+        Which::Tasks => &tasks::SIGN,
+    };
+    let sign = icon(sign, 16.0).color(rgb(color));
     el().size(SIGN, SIGN).center().child(sign)
 }
 
@@ -928,7 +933,7 @@ fn named(name: &str, font: TextStyle, color: Rgb) -> El {
     name.min_w(0.0).truncate()
 }
 
-fn chevron(is_open: bool, theme: &Theme) -> El {
+pub fn chevron(is_open: bool, theme: &Theme) -> El {
     let sign = if is_open { &OPEN } else { &FOLDED };
     icon(sign, 16.0).color(rgb(theme.quiet))
 }
@@ -1086,7 +1091,7 @@ mod tests {
             "- sh (for sh)",
         ];
         assert_eq!(said(&work, 1, &folded), open);
-        // The key folds the agents, then the project, and then opens both.
+        // The key folds the agents and opens them again. In a folded project, it opens that first.
         let shop = HERE.on(ProjectId(1));
         let team = team::of(&work, &work.projects[0], PaneId(4));
         assert_eq!(team, Some(TabId(10)));
@@ -1094,6 +1099,8 @@ mod tests {
         let shut = "- sh* Needs you (4 agents, 1 waits)";
         assert_eq!(said(&work, 4, &folded)[1..3], [shut, "- sh"]);
         folded.turn_here(shop, team);
+        assert_eq!(said(&work, 1, &folded), open);
+        folded.turn(shop);
         assert_eq!(said(&work, 4, &folded)[0], "> shop* Needs you");
         folded.turn_here(shop, team);
         assert_eq!(said(&work, 1, &folded), open);

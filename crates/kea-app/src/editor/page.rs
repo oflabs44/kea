@@ -83,6 +83,32 @@ impl Fonts {
     }
 }
 
+/// Markdown that is a part of something else, such as a report: in the size of Kea's own words, whole, and without a
+/// cursor. A link to a file leads nowhere there, so it is only text.
+pub fn part(source: &str, width: f32, theme: &Theme) -> El {
+    let mut fonts = Fonts::new(theme);
+    let own = |style: TextStyle| style.lh((style.size * 1.55).round());
+    (fonts.text, fonts.table) = (own(theme.font), own(theme.font));
+    fonts.heads = [theme.question, theme.strong, theme.strong, theme.strong].map(own);
+    let mut blocks = read(source, &[]);
+    for block in &mut blocks {
+        match block {
+            Block::Text(says) => says.files.clear(),
+            Block::Table(rows) => rows
+                .iter_mut()
+                .flatten()
+                .for_each(|cell| cell.files.clear()),
+            Block::Code { .. } | Block::Picture(_) | Block::Line(_) => {}
+        }
+    }
+    let laid = blocks.iter().enumerate().map(|(nth, block)| {
+        let before = nth.checked_sub(1).map(|before| &blocks[before]);
+        let above = before.map_or(0.0, |before| gap(Some(before), block) * 0.7);
+        Laid::new(block, above.round(), (width, width), &[], &fonts).view(&[], None, theme)
+    });
+    rune::col().w(width).children(laid)
+}
+
 /// One text of a block: all of it, or a cell of a table.
 struct Cell {
     at: (f32, f32),
