@@ -55,7 +55,7 @@ impl<'a> Painted<'a> {
         for look in &mut looks {
             let behind = match is_chosen {
                 true => theme.selected,
-                false => theme.surface,
+                false => theme.floats,
             };
             let behind = look.background.unwrap_or(behind);
             look.color = look.color.map(|color| readable(color, behind, theme.ink));

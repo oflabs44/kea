@@ -1,4 +1,4 @@
-//! What Neovim says and asks, as Kea draws it: notes in a corner of the pane, and one form for every question. The form
+//! What Neovim says and asks, as Kea draws it: notes in a strip at the bottom of the pane, and one form for every question. The form
 //! has the lines of the panel (`panel.rs`), so that all of them look the same.
 
 use kea_nvim::talk::{Answer, Level, Note, Notes, Offer, Question};
@@ -6,12 +6,14 @@ use kea_term::Key;
 use rune::text::measure;
 use rune::{Cursor, El, Tx, col, el, row, text};
 
-use crate::agent::DOT;
-use crate::draw::rgb;
-use crate::layout::{LINE, Rect, TITLE};
+use super::gutter;
+use super::look::Mark;
+use crate::draw::{floating, rgb};
+use crate::layout::{LINE, TITLE};
 use crate::machine::On;
 use crate::order::Did;
-use crate::theme::{ROUND, Theme};
+use crate::panel::{LINE_HEIGHT, PAD};
+use crate::theme::Theme;
 use crate::window::Window;
 use kea_client::PaneId;
 
@@ -193,7 +195,7 @@ impl Asked {
     }
 }
 
-/// How long a card stays after its last note, in seconds.
+/// How long the strip stays after its last note, in seconds.
 fn stays(level: Level) -> f64 {
     match level {
         Level::Progress => 0.0,
@@ -205,10 +207,10 @@ fn stays(level: Level) -> f64 {
 /// So long after the mouse left it, or after what covered it went.
 const AFTER: f64 = 2.0;
 
-/// The notes of a pane are one card, so that nothing moves when one of them gets old. `Closed` becomes `Open` with a new
+/// The notes of a pane are one strip, so that nothing moves when one of them gets old. `Closed` becomes `Open` with a new
 /// note, `Open` becomes `Held` under the mouse, and its time closes it.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum Card {
+enum Strip {
     #[default]
     Closed,
     /// It has the notes from this number on.
@@ -221,34 +223,28 @@ enum Card {
     },
 }
 
-/// The corner at the right where the card stands. It goes to the other one only when it would cover the line with the
-/// cursor.
+/// Where in the pane the strip stands. It goes to the other end only when it would cover the line with the cursor.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum Corner {
+enum End {
     #[default]
-    Top,
     Bottom,
+    Top,
 }
 
 #[derive(Default)]
 pub struct Said {
     notes: Notes,
-    card: Card,
-    corner: Corner,
-    /// It does not get smaller while it is open.
-    width: f32,
+    strip: Strip,
+    end: End,
 }
 
-const WIDEST: f32 = 340.0;
-const PAD: (f32, f32) = (12.0, 9.0);
-/// From the edges of the pane.
-const MARGIN: f32 = 10.0;
-/// Between two notes.
-const GAP: f32 = 7.0;
 /// Of one note. A click shows all of it.
 const MOST_LINES: usize = 3;
-/// Beside the text of a note: the dot of an error, and how often it came.
-const SIDE: f32 = 8.0;
+/// The place of a sign. With the room after it, the words begin under the name in the title.
+const SIGN: f32 = 20.0;
+const GAP: f32 = 8.0;
+/// Words with less room than this have the rest of their note below them, and not at the right.
+const NARROW: f32 = 160.0;
 
 impl Said {
     pub fn take(&mut self, notes: Notes, now: f64) {
@@ -257,16 +253,15 @@ impl Said {
         if let Some(from) = new.first().map(|note| note.number) {
             let last = new.iter().map(|note| now + stays(note.level));
             let last = last.fold(0.0, f64::max);
-            self.card = match self.card {
-                Card::Closed => {
-                    self.width = 0.0;
-                    self.corner = Corner::Top;
-                    Card::Open {
+            self.strip = match self.strip {
+                Strip::Closed => {
+                    self.end = End::Bottom;
+                    Strip::Open {
                         first: from,
                         until: last,
                     }
                 }
-                Card::Open { first, until } => Card::Open {
+                Strip::Open { first, until } => Strip::Open {
                     first,
                     until: until.max(last),
                 },
@@ -275,7 +270,7 @@ impl Said {
         }
         // The list of messages is open now, and has them all.
         if notes.0.iter().all(|note| note.level == Level::Progress) {
-            self.card = Card::Closed;
+            self.strip = Strip::Closed;
         }
         self.notes = notes;
     }
@@ -289,38 +284,38 @@ impl Said {
 
     /// Whether it closed, and when it does. `is_covered`: something else is open in the pane, and one does not see it.
     pub fn look(&mut self, is_covered: bool, now: f64) -> (bool, Option<f64>) {
-        let Card::Open { first, until } = self.card else {
+        let Strip::Open { first, until } = self.strip else {
             return (false, None);
         };
         if is_covered {
             let until = until.max(now + AFTER);
-            self.card = Card::Open { first, until };
+            self.strip = Strip::Open { first, until };
             return (false, None);
         }
         if now >= until {
-            self.card = Card::Closed;
+            self.strip = Strip::Closed;
             return (true, None);
         }
         (false, Some(until))
     }
 
     pub fn close(&mut self) {
-        self.card = Card::Closed;
+        self.strip = Strip::Closed;
     }
 
     pub fn hover(&mut self, is_there: bool, now: f64) {
-        self.card = match self.card {
-            Card::Open { first, .. } if is_there => Card::Held { first },
-            Card::Held { first } if !is_there => Card::Open {
+        self.strip = match self.strip {
+            Strip::Open { first, .. } if is_there => Strip::Held { first },
+            Strip::Held { first } if !is_there => Strip::Open {
                 first,
                 until: now + AFTER,
             },
-            card => card,
+            strip => strip,
         };
     }
 
     fn shown(&self) -> Option<(Vec<&Note>, u64)> {
-        let (Card::Open { first, .. } | Card::Held { first }) = self.card else {
+        let (Strip::Open { first, .. } | Strip::Held { first }) = self.strip else {
             return None;
         };
         let notes = self.notes.0.iter().filter(|note| note.number >= first);
@@ -330,118 +325,146 @@ impl Said {
         Some((notes, missed))
     }
 
-    /// In the pane, which is here. `line`: the top and the bottom of the line with the cursor.
+    /// In a pane of this width, whose title and text have this height together. `line`: the top and the bottom of the
+    /// line with the cursor.
     pub fn view(
         &mut self,
         id: On<PaneId>,
-        pane: Rect,
+        (width, height): (f32, f32),
         line: Option<(f32, f32)>,
         theme: &Theme,
     ) -> Option<El> {
-        let (notes, missed) = self.shown()?;
-        let most = WIDEST.min(pane.w - 2.0 * MARGIN);
-        let line_height = theme.font.line_height;
-        let mut wide: f32 = 0.0;
-        let mut height = 2.0 * (PAD.1 + LINE);
-        let mut lines = Vec::new();
-        for note in notes {
-            let color = match note.level {
-                Level::Error => Some(theme.failed),
-                Level::Warning => Some(theme.ansi[3]),
-                Level::Info | Level::Progress => None,
-            };
-            let dot = color.map(|color| {
-                let dot = el().size(DOT, DOT).radius(DOT / 2.0).fill(rgb(color));
-                // In the middle of the first line.
-                row().h(line_height).items_center().child(dot)
+        let (mut notes, mut missed) = self.shown()?;
+        let has_signs = notes.iter().any(|note| sign(note.level, theme).is_some());
+        // With half of the text at most, one end is always free for the line with the cursor.
+        let most = (height - TITLE) / 2.0;
+        let (rows, tall) = loop {
+            let last = notes.len() - 1;
+            let rows = notes.iter().enumerate().map(|(at, note)| {
+                let missed = if at == last { missed } else { 0 };
+                one(id, note, missed, has_signs, (width, most - LINE), theme)
             });
-            let times = (note.times > 1).then(|| format!("{}\u{d7}", note.times));
-            // Only a note with a color has one.
-            let beside_dot = dot.as_ref().map_or(0.0, |_| DOT + SIDE);
-            let beside = beside_dot
-                + times.as_ref().map_or(0.0, |times| {
-                    rune::text::advance(times, theme.font).ceil() + SIDE
-                });
-            let room = most - 2.0 * (PAD.0 + LINE) - beside;
-            let (w, h) = measure(&note.text, &[], theme.font, Some(room));
-            wide = wide.max(w.ceil() + 1.0 + beside);
-            height += h.min(MOST_LINES as f32 * line_height) + GAP;
-            let says = text(note.text.clone()).font(theme.font);
-            let says = says.color(rgb(theme.ink)).wrap().max_lines(MOST_LINES);
-            let times = times.map(|times| text(times).font(theme.font).color(rgb(theme.quiet)));
-            let offer = note.offer;
-            let note = row()
-                .key(format!("note-{}", note.number))
-                .role("status")
-                .label(note.text.clone())
-                .w_full()
-                .gap(SIDE)
-                .items_start()
-                .children(dot)
-                .child(says.grow(1.0).min_w(0.0).flex_basis(0.0))
-                .children(times);
-            lines.push(note);
-            if let Some(offer) = offer {
-                let (says, key) = match offer {
-                    Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
-                    Offer::Restart => ("Restart the editor", "restart".to_owned()),
-                };
-                let action = text(says).font(theme.medium).color(rgb(theme.active));
-                let action = action
-                    .key(key)
-                    .role("button")
-                    // Under the text, right of the dot.
-                    .ml(beside_dot)
-                    .cursor(Cursor::Pointer);
-                let shows = move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx);
-                lines.push(action.on_press(shows));
-                height += theme.medium.line_height + GAP;
+            let (rows, heights): (Vec<_>, Vec<_>) = rows.unzip();
+            let tall = LINE + heights.iter().sum::<f32>();
+            if last == 0 || tall <= most {
+                break (rows, tall);
             }
-        }
-        if missed > 0 {
-            let says = format!("and {missed} more");
-            wide = wide.max(rune::text::advance(&says, theme.font).ceil());
-            height += line_height + GAP;
-            lines.push(text(says).font(theme.font).color(rgb(theme.quiet)));
-        }
-        height -= GAP;
-        self.width = self
-            .width
-            .max(wide + 2.0 * (PAD.0 + LINE))
-            .min(most)
-            .round();
-        let height = height.round();
-        let top = pane.y + TITLE + MARGIN;
-        let bottom = (pane.y + pane.h - MARGIN - height).max(top);
-        let covers = |y: f32| line.is_some_and(|(from, to)| y < to && from < y + height);
-        self.corner = match self.corner {
-            Corner::Top if covers(top) && !covers(bottom) => Corner::Bottom,
-            Corner::Bottom if covers(bottom) && !covers(top) => Corner::Top,
-            corner => corner,
+            notes.remove(0);
+            missed += 1;
         };
-        let y = match self.corner {
-            Corner::Top => top,
-            Corner::Bottom => bottom,
+        let (top, bottom) = (TITLE, (height - tall).max(TITLE));
+        let covers = |y: f32| line.is_some_and(|(from, to)| y < to && from < y + tall);
+        self.end = match self.end {
+            End::Bottom if covers(bottom) && !covers(top) => End::Top,
+            End::Top if covers(top) && !covers(bottom) => End::Bottom,
+            end => end,
         };
-        let card = col()
-            .key(format!("notes-{}-{}", id.machine.0, id.id.0))
-            .absolute((pane.x + pane.w - MARGIN - self.width).round(), y.round())
-            .size(self.width, height)
-            .px(PAD.0 + LINE)
-            .py(PAD.1 + LINE)
-            .gap(GAP)
-            .radius(ROUND)
-            .clip_x()
-            .clip_y()
-            .fill(rgb(theme.surface))
-            .border(LINE, rgb(theme.line))
+        // The line is between the strip and the text.
+        let (y, lines) = match self.end {
+            End::Bottom => (bottom, [LINE, 0.0, 0.0, 0.0]),
+            End::Top => (top, [0.0, 0.0, LINE, 0.0]),
+        };
+        let strip = col()
+            .key("notes")
+            .absolute(0.0, y.round())
+            .size(width, tall)
+            .pt(lines[0])
             .focusable(false)
             .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
                 s.hover_notes(id, is_there, tx);
             })
             .on_press(move |s: &mut Window, tx: &mut Tx| s.show_messages(id, tx));
-        Some(card.children(lines))
+        Some(floating(strip.children(rows), lines, theme))
     }
+}
+
+/// The one that the gutter has too.
+fn sign(level: Level, theme: &Theme) -> Option<El> {
+    match level {
+        Level::Error => Some(gutter::sign(Mark::Error, theme.failed)),
+        Level::Warning => Some(gutter::sign(Mark::Warning, theme.ansi[3])),
+        Level::Info | Level::Progress => None,
+    }
+}
+
+/// A row of the strip, and its height: the sign, the words, and at the right how often it came, how many more there
+/// are, and what one can do. `has_signs`: some row has one, and the words of all begin at the same place.
+fn one(
+    id: On<PaneId>,
+    note: &Note,
+    missed: u64,
+    has_signs: bool,
+    (width, most): (f32, f32),
+    theme: &Theme,
+) -> (El, f32) {
+    let line_height = theme.font.line_height;
+    let mut more = Vec::new();
+    let mut beside = 0.0;
+    let mut add = |says: &str, font, color| {
+        beside += GAP + rune::text::advance(says, font).ceil();
+        text(says.to_owned()).font(font).color(rgb(color)).nowrap()
+    };
+    if note.times > 1 {
+        more.push(add(
+            &format!("{}\u{d7}", note.times),
+            theme.font,
+            theme.quiet,
+        ));
+    }
+    if missed > 0 {
+        more.push(add(&format!("and {missed} more"), theme.font, theme.quiet));
+    }
+    if let Some(offer) = note.offer {
+        let (says, key) = match offer {
+            Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
+            Offer::Restart => ("Restart the editor", "restart".to_owned()),
+        };
+        let action = add(says, theme.medium, theme.active)
+            .key(key)
+            .role("button")
+            .cursor(Cursor::Pointer);
+        more.push(action.on_press(move |s: &mut Window, tx: &mut Tx| s.take_offer(id, offer, tx)));
+    }
+    let room = width - 2.0 * PAD - if has_signs { SIGN + GAP } else { 0.0 };
+    let is_below = beside > 0.0 && room - beside < NARROW;
+    let (room, below) = match is_below {
+        true => (room, line_height),
+        false => (room - beside, 0.0),
+    };
+    // One line is as high as a row of a list.
+    let around = LINE_HEIGHT - line_height;
+    let lines = ((most - around - below) / line_height) as usize;
+    let lines = lines.clamp(1, MOST_LINES);
+    let (_, words) = measure(&note.text, &[], theme.font, Some(room.max(1.0)));
+    let words = words.min(lines as f32 * line_height);
+    let says = text(note.text.clone()).font(theme.font);
+    let says = says.color(rgb(theme.ink)).wrap().max_lines(lines).w_full();
+    let more = row().gap(GAP).children(more);
+    let says = col().grow(1.0).min_w(0.0).flex_basis(0.0).child(says);
+    let (says, more) = match is_below {
+        true => (says.child(more), None),
+        false => (says, (beside > 0.0).then_some(more)),
+    };
+    let sign = has_signs.then(|| {
+        // In the middle of the first line.
+        let place = el().size(SIGN, line_height).center();
+        place.children(sign(note.level, theme))
+    });
+    let height = (words + below + around).round();
+    let row = row()
+        .key(format!("note-{}", note.number))
+        .role("status")
+        .label(note.text.clone())
+        .w_full()
+        .h(height)
+        .px(PAD)
+        .pt(around / 2.0)
+        .gap(GAP)
+        .items_start()
+        .children(sign)
+        .child(says)
+        .children(more);
+    (row, height)
 }
 
 #[cfg(test)]

@@ -726,6 +726,10 @@ mod tests {
                 assert!(contrast(color, on) >= CONTRAST, "{word} on {behind}");
             }
         }
+        // Kea's own quiet words, also on a chosen row.
+        for behind in [theme.surface, theme.floats, theme.selected] {
+            assert!(contrast(theme.quiet, behind) >= CONTRAST);
+        }
         let number = |name| look(&[("ui_name", name)], &[], &theme).color.unwrap();
         assert!(contrast(number("LineNr"), theme.surface) >= 3.0);
         assert!(contrast(number("CursorLineNr"), theme.selected) >= CONTRAST);

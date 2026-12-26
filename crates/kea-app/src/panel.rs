@@ -1,6 +1,6 @@
 //! The cards with a list. The [`Panel`] is over the window: it finds a pane, also a hidden one, or an action by a few
 //! letters of its name, and goes to it or does it. The [`command_line`] and the [`question`] of an editor are over its
-//! pane, and their keys go to Neovim. Sizes and spaces are those of `docs/design/app.css`.
+//! pane, and their keys go to Neovim. Their rows go from edge to edge, and thin lines divide what is not a row.
 
 use std::cmp::Reverse;
 
@@ -14,7 +14,7 @@ use rune::{
 
 use crate::agent::{self, Sign, word};
 use crate::command::{Action, COMMANDS, Command};
-use crate::draw::rgb;
+use crate::draw::{AROUND, floating, rgb};
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
@@ -26,7 +26,7 @@ use crate::machine::{At, Machine, On, works};
 use crate::search::{self, Search};
 use crate::shortcuts::Keys;
 use crate::terminal::Shows;
-use crate::theme::{ROUND, ROUND_ROW, SHADOW, Theme};
+use crate::theme::Theme;
 use crate::window::Window;
 
 /// The panel of Kea.
@@ -254,11 +254,11 @@ fn said(name: &str, status: Option<ProgramStatus>) -> String {
 pub const WIDTH: f32 = 600.0;
 /// Its top edge, in the height of the window.
 const TOP: f32 = 0.12;
-pub const ROOM: f32 = 6.0;
-pub const FIELD: f32 = 46.0;
-/// Beside the words of the field and of a line.
+/// With the line under it.
+pub const FIELD: f32 = 38.0;
+/// From the edge of what floats to its words.
 pub const PAD: f32 = 12.0;
-pub const LINE_HEIGHT: f32 = 36.0;
+pub const LINE_HEIGHT: f32 = 32.0;
 /// So many lines have a place. The others come with the arrow keys or the wheel.
 pub const MOST: usize = 9;
 
@@ -281,11 +281,12 @@ impl Lines {
                 Lists::Hidden(_) => "Nothing has this name.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
-            return el().w_full().px(12.0).pt(8.0).pb(12.0).child(says);
+            let line = row().w_full().h(LINE_HEIGHT).px(PAD).items_center();
+            return line.child(says.min_w(0.0).truncate());
         }
         let all = found.len() as f32 * LINE_HEIGHT;
         let most = MOST as f32 * LINE_HEIGHT;
-        let room = room - 2.0 * ROOM - FIELD;
+        let room = room - FIELD;
         let height = all.min(most).min(room.max(LINE_HEIGHT));
         let lines = found.iter().enumerate();
         let has_signs = self.all.iter().any(|line| line.sign.is_some());
@@ -443,7 +444,7 @@ impl Panel {
         let (list, count) = match &self.has {
             Has::Lines(lines) => {
                 let list = lines.view(&self.typed.text, stand.width, stand.room, theme);
-                (list, None)
+                (Some(list), None)
             }
             Has::Search(search) => {
                 let list = search.view(&place, stand.room, theme);
@@ -456,7 +457,7 @@ impl Panel {
             // Esc, and a click beside it.
             .modal(true, Window::close_panel)
             .child(self.field(count, theme))
-            .child(list)
+            .children(list.map(|list| below(list, theme)))
     }
 
     fn asks(&self) -> String {
@@ -525,11 +526,9 @@ impl Panel {
         });
         row()
             .w_full()
-            .h(FIELD)
-            .px(12.0)
-            .pt(10.0)
-            .pb(12.0)
-            .gap(12.0)
+            .h(FIELD - LINE)
+            .px(PAD)
+            .gap(PAD)
             .items_center()
             .child(el().grow(1.0).min_w(0.0).child(field))
             .children(count)
@@ -582,7 +581,7 @@ struct Stand {
     over: Over,
 }
 
-/// Only what lies over the whole window has a shadow.
+/// Where a card has its room.
 #[derive(Clone, Copy, PartialEq)]
 enum Over {
     Window,
@@ -607,13 +606,15 @@ const BESIDE: f32 = 6.0;
 const NARROW: f32 = 300.0;
 /// A question has fewer words than the panel.
 const QUESTION: f32 = 460.0;
+/// Above and below its words.
+const ABOVE: f32 = 10.0;
 
 /// A command line, with the field and as many lines as the panel of Kea has.
 const COMMAND: Needs = Needs {
     width: WIDTH,
-    height: FIELD + MOST as f32 * LINE_HEIGHT + 2.0 * ROOM,
-    least: FIELD + 4.0 * LINE_HEIGHT + 2.0 * ROOM,
-    free: FIELD + 2.0 * ROOM,
+    height: FIELD + MOST as f32 * LINE_HEIGHT,
+    least: FIELD + 4.0 * LINE_HEIGHT,
+    free: FIELD,
     is_low: false,
 };
 
@@ -690,17 +691,17 @@ fn card(stand: &Stand, label: String, theme: &Theme) -> El {
     let card = col()
         .role("dialog")
         .label(label)
-        // The line is around it, as in the design.
+        // The line is around it.
         .absolute(stand.x - LINE, stand.top - LINE)
         .w(stand.width + 2.0 * LINE)
-        .padding(ROOM + LINE)
-        .radius(ROUND)
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line));
-    match stand.over {
-        Over::Window => card.shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2)),
-        Over::Pane => card,
-    }
+        .padding(LINE);
+    floating(card, AROUND, theme)
+}
+
+/// What stands under the field or the question of a card, with the line between them.
+fn below(list: El, theme: &Theme) -> El {
+    let part = col().w_full().pt(LINE).child(list);
+    part.border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
 }
 
 /// A line of the list.
@@ -711,7 +712,6 @@ pub fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
         .px(PAD)
         .gap(10.0)
         .items_center()
-        .radius(ROUND_ROW)
         .focusable(false);
     match is_chosen {
         true => line.fill(rgb(theme.selected)),
@@ -727,13 +727,12 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let all = list.map_or(0, |list| list.all);
     // It has its place from the start, so that the text does not move for it.
     let count = width_of("999 of 999", theme) + 8.0;
-    let cols = ((stand.width - 2.0 * (ROOM + PAD) - count) / shows.cell.0) as usize;
-    let room = stand.room - 2.0 * ROOM;
-    let rows = (((room - FIELD) / 2.0 / shows.cell.1) as usize).max(2);
+    let cols = ((stand.width - 2.0 * PAD - count) / shows.cell.0) as usize;
+    let rows = (((stand.room - FIELD) / 2.0 / shows.cell.1) as usize).max(2);
     let (typed, height) = command::text_of(line, cols.max(1), rows, shows);
     // One row is as high as the field of Kea.
     let field = FIELD + height - shows.cell.1;
-    let most = (((room - field) / LINE_HEIGHT) as usize).clamp(1, MOST);
+    let most = (((stand.room - field) / LINE_HEIGHT) as usize).clamp(1, MOST);
     let says = (all > most).then(|| {
         let says = match list.and_then(|list| list.chosen) {
             Some(at) => format!("{} of {all}", at + 1),
@@ -744,10 +743,8 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let says = says.map(|says| row().h(shows.cell.1).items_center().child(says));
     let field = row()
         .w_full()
-        .h(field)
+        .h(field - LINE)
         .px(PAD)
-        // The words are as high as in the field of Kea.
-        .pb(2.0)
         .items_center()
         .child(typed)
         .child(el().grow(1.0))
@@ -765,7 +762,7 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
         .key("command-line")
         .modal(true, Window::leave_command)
         .child(field)
-        .children(list)
+        .children(list.map(|list| below(list, theme)))
 }
 
 /// The question of Neovim in this pane. `None`: there is no room for it, and the keys are elsewhere.
@@ -775,7 +772,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
     // What comes after the first line only explains it.
     let (says, more) = says.split_once('\n').unwrap_or((says, ""));
     let width = QUESTION.min(home.place.w - 2.0 * EDGE).max(NARROW);
-    let room = width - 2.0 * (ROOM + PAD);
+    let room = width - 2.0 * PAD;
     let height = |says: &str, font, most: usize| match says.is_empty() {
         true => 0.0,
         false => {
@@ -783,7 +780,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
             height.min(most as f32 * measure("M", &[], font, None).1)
         }
     };
-    let mut head = height(says, theme.question, 4) + 20.0;
+    let mut head = height(says, theme.question, 4) + 2.0 * ABOVE;
     if !more.is_empty() {
         head += height(more, theme.font, 8) + 4.0;
     }
@@ -794,7 +791,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         ),
         Answer::Text { .. } => (LINE_HEIGHT, LINE_HEIGHT),
     };
-    let height = head + least + 2.0 * ROOM;
+    let height = head + LINE + least;
     let stand = home.stand(&Needs {
         width,
         height,
@@ -820,7 +817,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
                     .child(label.grow(1.0).min_w(0.0).truncate())
                     .child(key.color(rgb(theme.active)))
             });
-            let height = least.min(stand.room - head - 2.0 * ROOM).max(LINE_HEIGHT);
+            let height = least.min(stand.room - head - LINE).max(LINE_HEIGHT);
             let list = col().key("choices").role("listbox").label("Answers");
             let list = list.w_full().h(height).children(lines);
             match height < all {
@@ -848,15 +845,13 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
                 list: None,
                 matches: None,
             };
-            let cols = ((stand.width - 2.0 * (ROOM + PAD)) / shows.cell.0) as usize;
+            let cols = ((stand.width - 2.0 * PAD) / shows.cell.0) as usize;
             let (typed, _) = command::text_of(&line, cols.max(1), 1, shows);
             row()
                 .w_full()
                 .h(LINE_HEIGHT)
                 .px(PAD)
                 .items_center()
-                .radius(ROUND_ROW)
-                .fill(rgb(theme.selected).alpha(0.5))
                 .child(typed)
         }
     };
@@ -864,7 +859,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         .w_full()
         .h(head)
         .px(PAD)
-        .pt(8.0)
+        .pt(ABOVE)
         .gap(4.0)
         .child(
             text(says.to_owned())
@@ -885,7 +880,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         // A click here gives the pane the keys, and is not for the text below.
         .on_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
         .child(head)
-        .child(list);
+        .child(below(list, theme));
     Some(card)
 }
 

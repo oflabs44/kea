@@ -13,7 +13,7 @@ use super::{Far, Preview, Search, Slow};
 use crate::draw::rgb;
 use crate::files::File;
 use crate::layout::LINE;
-use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, ROOM, WIDTH, one_of};
+use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, WIDTH, one_of};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -27,8 +27,6 @@ const TALL: usize = 14;
 /// Between a sign and the words after it.
 const GAP: f32 = 10.0;
 const SIGN: f32 = 20.0;
-/// Beside the lines of a preview.
-const MARGIN: f32 = 14.0;
 
 /// What the list and the preview get of the card.
 pub struct Place {
@@ -48,17 +46,16 @@ impl Place {
             let width = WIDTH.min(size.0 - 2.0 * PAD).floor();
             return Place {
                 width,
-                list: width - 2.0 * ROOM,
+                list: width,
                 preview: None,
             };
         }
         let width = WIDE.min(size.0 - 80.0).floor();
-        let inner = width - 2.0 * ROOM;
-        let list = (inner * LIST).floor();
+        let list = (width * LIST).floor();
         Place {
             width,
             list,
-            preview: Some(inner - list + ROOM),
+            preview: Some(width - list),
         }
     }
 }
@@ -129,10 +126,10 @@ impl Search {
         })
     }
 
-    /// All below the field. `room`: from the top edge of the card on.
-    pub fn view(&self, place: &Place, room: f32, theme: &Theme) -> El {
+    /// All below the field, when there is something. `room`: from the top edge of the card on.
+    pub fn view(&self, place: &Place, room: f32, theme: &Theme) -> Option<El> {
         let says = self.says();
-        let most = room - 2.0 * ROOM - FIELD;
+        let most = room - FIELD;
         let note = if says.is_some() { LINE_HEIGHT } else { 0.0 };
         let rows = |count: usize| count as f32 * LINE_HEIGHT;
         // Without a row there is nothing to look at beside the list. The width stays, so the field never moves, and old
@@ -152,10 +149,7 @@ impl Search {
             .w_full()
             .h(list.min(all))
             .scroll(ScrollSpec::default())
-            .child(self.rows(match preview {
-                Some(_) => place.list - ROOM,
-                None => place.list,
-            }));
+            .child(self.rows(place.list));
         let says = says.map(|says| {
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             let says = says.min_w(0.0).truncate();
@@ -166,17 +160,13 @@ impl Search {
                 .items_center()
                 .child(says)
         });
-        let list = match preview {
-            // The chosen row does not touch the line.
-            Some(_) => col().w(place.list).pr(ROOM),
-            None => col().w_full(),
-        };
-        let list = list
+        let list = col()
+            .w(place.list)
             .h(height)
             .children((self.total > 0).then_some(found))
             .children(says);
         let preview = preview.map(|width| self.preview(width, height, theme));
-        row().w_full().child(list).children(preview)
+        (height > 0.0).then(|| row().w_full().child(list).children(preview))
     }
 
     fn rows(&self, width: f32) -> El {
@@ -212,8 +202,8 @@ impl Search {
             .w(width)
             .min_w(0.0)
             .h(height)
-            // Up to the edge of the card, so that the chosen line goes from one edge to the other.
-            .mr(-ROOM)
+            // The chosen line does not cover the one between the list and this.
+            .pl(LINE)
             .border_sides([0.0, 0.0, 0.0, LINE], rgb(theme.line));
         let Some((at, preview)) = &self.preview else {
             return card;
@@ -222,18 +212,22 @@ impl Search {
         let is_it = |row: &&PickRow| row.file == at.file && row.line == at.line;
         let row = self.rows.iter().chain(self.picked()).find(is_it);
         let path = row.map(|row| row.detail.as_ref().unwrap_or(&row.text).clone());
-        let path = from_end(&path.unwrap_or_default(), width - 2.0 * MARGIN, theme.font);
+        let path = from_end(
+            &path.unwrap_or_default(),
+            width - 2.0 * PAD - LINE,
+            theme.font,
+        );
         let head = text(path).font(theme.font).color(rgb(theme.quiet));
         let head = self::row()
             .h(LINE_HEIGHT)
-            .px(MARGIN)
+            .px(PAD)
             .items_center()
             .child(head);
         let (first, rows) = match preview {
             Preview::Lines { first, rows } => (*first, rows),
             Preview::Nothing(why) => {
                 let why = text(*why).font(theme.font).color(rgb(theme.quiet));
-                return card.child(head).child(el().px(MARGIN).pt(8.0).child(why));
+                return card.child(head).child(el().px(PAD).pt(8.0).child(why));
             }
         };
         let font = theme.mono;
@@ -263,14 +257,14 @@ impl Search {
             let whole = self::row()
                 .w_full()
                 .h(font.line_height)
-                .px(MARGIN)
-                .gap(MARGIN)
+                .px(PAD)
+                .gap(PAD)
                 .child(self::row().w(numbers).justify_end().child(number))
                 .child(
                     // A long line goes on, and does not end here. Only its text fades.
                     el().grow(1.0)
                         .min_w(0.0)
-                        .clip_fade_x_edges(0.0, 2.0 * MARGIN)
+                        .clip_fade_x_edges(0.0, 2.0 * PAD)
                         .child(line.nowrap()),
                 );
             match is_chosen {

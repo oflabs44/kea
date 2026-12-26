@@ -46,7 +46,7 @@ use crate::search::{self, Search};
 use crate::shortcuts::{self, Keys, Read};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
-use crate::theme::{FONTS, ROUND_ROW, Theme};
+use crate::theme::{FONTS, Theme};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -516,7 +516,6 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .label(label)
         .size(24.0, 24.0)
         .center()
-        .radius(ROUND_ROW)
         .hover_group()
         .hover_fill(rgb(theme.selected))
         // Under the mouse, or when it is the active one.
@@ -541,7 +540,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .fill(rgb(theme.selected))
             .ink(rgb(theme.ink))
             .font(theme.font)
-            .radius(ROUND_ROW)
+            .radius(0.0)
             .padding(10.0, 7.0),
     );
     // Else a light desktop gives dark window buttons, on our dark surface.
@@ -585,7 +584,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
-            Some(leader::hints(&s.shortcuts.now, before, (w, h), theme))
+            Some(leader::hints(&s.shortcuts.now, before, (w, area.h), theme))
         }
         Hears::Leader(Leader::Off | Leader::Ended) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
@@ -2484,6 +2483,18 @@ impl Window {
                         .truncate(),
                 )
         });
+        // Above what the pane says about itself, and never over it.
+        let below = match notice {
+            Some(_) => theme.font.line_height + 2.0 * NOTICE + layout::LINE,
+            None => 0.0,
+        };
+        let notes = terminal.and_then(|running| {
+            let What::Editor(editor) = &running.what else {
+                return None;
+            };
+            let shows = self.shows(running, is_active, shows);
+            editor.notes(id, size, below, &shows)
+        });
         // Else the panel has it.
         let command = terminal.and_then(|running| {
             let What::Editor(editor) = &running.what else {
@@ -2501,6 +2512,7 @@ impl Window {
             .child(bar)
             .children(body)
             .children(notice)
+            .children(notes)
             .children(command)
     }
 
@@ -2535,24 +2547,9 @@ impl Window {
             let is_active = Some(id) == self.focus();
             let shows = self.shows(running, is_active, shows);
             let over = editor.over(own.map(|(_, place)| *place), area, &shows);
-            // A note never covers what the pane says about itself.
-            let below = match self.notice(Some(running), is_active) {
-                Some(_) => shows.theme.font.line_height + 2.0 * NOTICE + layout::LINE,
-                None => 0.0,
-            };
-            let notes = own.and_then(|(_, own)| {
-                let own = Rect {
-                    x: own.x - area.x,
-                    y: own.y - area.y,
-                    h: own.h - below,
-                    ..*own
-                };
-                editor.notes(id, own, &shows)
-            });
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))
             }));
-            floats.extend(notes);
         }
         floats
     }

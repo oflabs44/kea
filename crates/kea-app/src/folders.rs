@@ -13,7 +13,7 @@ use crate::draw::rgb;
 use crate::files::FOLDER;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::At;
-use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, ROOM, one_of, score, step};
+use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, one_of, score, step};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -275,8 +275,8 @@ impl Folders {
         }
     }
 
-    /// All below the field. `room`: from the top edge of the card on.
-    pub fn view(&self, room: f32, theme: &Theme) -> El {
+    /// All below the field, when there is something. `room`: from the top edge of the card on.
+    pub fn view(&self, room: f32, theme: &Theme) -> Option<El> {
         let says = self.says();
         let has_rows = match &self.far {
             Far::Here | Far::Opens => true,
@@ -287,7 +287,7 @@ impl Folders {
         let count = if has_rows { self.found.len() } else { 0 };
         let note = if says.is_some() { LINE_HEIGHT } else { 0.0 };
         let all = count as f32 * LINE_HEIGHT;
-        let most = (room - 2.0 * ROOM - FIELD - note).max(LINE_HEIGHT);
+        let most = (room - FIELD - note).max(LINE_HEIGHT);
         let height = all.min(MOST as f32 * LINE_HEIGHT).min(most);
         let rows = col()
             .w_full()
@@ -320,10 +320,8 @@ impl Folders {
                 .items_center()
                 .child(says.min_w(0.0).truncate())
         });
-        col()
-            .w_full()
-            .children((count > 0).then_some(found))
-            .children(says)
+        let all = col().w_full().children((count > 0).then_some(found));
+        (count > 0 || says.is_some()).then(|| all.children(says))
     }
 
     fn line(&self, at: usize, s: &Window) -> Option<El> {

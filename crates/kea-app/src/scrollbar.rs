@@ -73,7 +73,7 @@ impl ScrollBar {
             false => Curve::tween(FADES, Easing::EASE_OUT).into(),
         };
         let opacity = self.opacity.smooth_with(Anim::INSTANT).rest_with(fade);
-        let bar = el().size(WIDTH, size).radius(WIDTH / 2.0);
+        let bar = el().size(WIDTH, size);
         row()
             .absolute(0.0, top)
             .live_offset(&self.top)

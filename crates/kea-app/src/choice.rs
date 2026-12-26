@@ -12,8 +12,9 @@ use crate::layout::TITLE;
 use crate::link::plain;
 use crate::machine::{At, On};
 use crate::order::Did;
+use crate::panel::{LINE_HEIGHT as ROW, PAD as INSIDE};
 use crate::shortcuts::Opens;
-use crate::theme::{ROUND_ROW, Theme};
+use crate::theme::Theme;
 use crate::window::{Window, bar};
 
 /// Nobody has read what a pane says after so few seconds, so a key until then was meant for something else.
@@ -227,9 +228,6 @@ const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
 const MARGIN: f32 = 20.0;
-const ROW: f32 = 34.0;
-/// From the edge of a row to its letter. The words above and below begin there too.
-const INSIDE: f32 = 10.0;
 /// Between the parts of a row.
 const GAP: f32 = 10.0;
 /// Under the question, and above what stands under the list.
@@ -370,7 +368,6 @@ fn entry(key: El, sign: El, name: &str, theme: &Theme) -> El {
         .px(INSIDE)
         .gap(GAP)
         .items_center()
-        .radius(ROUND_ROW)
         .hover_fill(rgb(theme.selected))
         .child(el().w(16.0).child(key))
         .child(sign)

@@ -21,7 +21,7 @@ use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
 use kea_nvim::talk::Offer;
 use kea_nvim::{Value, field};
-use kea_term::{Cell, CursorShape, Width};
+use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
     Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
@@ -29,7 +29,7 @@ use rune::{
 };
 use tokio::sync::oneshot;
 
-use crate::draw::{self, Cursor, Look, rgb};
+use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::machine::On;
@@ -37,7 +37,7 @@ use crate::order::Did;
 use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
 use crate::terminal::{Shows, unfinished};
-use crate::theme::{ROUND, ROUND_ROW, Theme};
+use crate::theme::Theme;
 use crate::window::cell;
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
@@ -59,8 +59,8 @@ const STAYS: f64 = 0.12;
 /// So many cells of a line fade before its cut.
 const FADE: usize = 12;
 
-/// The room around the text of a float that brings no border: at its sides, and above and below.
-const PAD: (f32, f32) = (8.0, 4.0);
+/// The room at the sides of a float that brings no border. Its first and last row meet its lines, as in a list of Kea.
+const PAD: f32 = 8.0;
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
 
@@ -554,14 +554,22 @@ impl Editor {
         Some(Self::band(own, row?, height))
     }
 
-    /// The notes of a pane that is here.
-    pub fn notes(&self, id: On<PaneId>, own: Rect, shows: &Shows) -> Option<El> {
+    /// The notes, inside a pane of this size. `below`: the height of what the pane says about itself.
+    pub fn notes(
+        &self,
+        id: On<PaneId>,
+        (w, h): (f32, f32),
+        below: f32,
+        shows: &Shows,
+    ) -> Option<El> {
         let drawn = self.drawn.borrow();
         if self.asked.is_some() || drawn.command.as_ref().is_some_and(command::is_in_panel) {
             return None;
         }
-        let line = drawn.row.map(|row| Self::band(own, row, shows.cell.1));
-        self.said.borrow_mut().view(id, own, line, shows.theme)
+        let here = Rect::default();
+        let line = drawn.row.map(|row| Self::band(here, row, shows.cell.1));
+        let mut said = self.said.borrow_mut();
+        said.view(id, (w, h - below), line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
@@ -762,7 +770,7 @@ impl Editor {
             below,
             kept: (!rests).then_some(kept),
         };
-        let layer = layer.children(sheet.view((left, 0.0), None, *cursor, shows, slid));
+        let layer = layer.children(sheet.view((left, 0.0), theme.surface, *cursor, shows, slid));
         let text = el()
             .absolute(0.0, top)
             .w_full()
@@ -792,19 +800,27 @@ impl Editor {
         let theme = shows.theme;
         let mut over = Vec::new();
         for float in floats {
-            let pad = if float.has_ring { (0.0, 0.0) } else { PAD };
+            let pad = (if float.has_ring { 0.0 } else { PAD }, 0.0);
             let size = (float.sheet.cols, float.sheet.rows.len() as u16);
             let Some(place) = place(float.placed, size, pad, own, area, shows.cell) else {
                 continue;
             };
-            let view = card(place, theme).children(float.sheet.view(
+            // The line is around it, so that a chosen row does not cover it.
+            let card = el()
+                .absolute(place.x - LINE, place.y - LINE)
+                .size(place.w + 2.0 * LINE, place.h + 2.0 * LINE)
+                .padding(LINE);
+            let sheet = el().w_full().h_full().clip_x().clip_y();
+            let sheet = sheet.children(float.sheet.view(
                 pad,
-                Some(4.0),
+                theme.floats,
                 *cursor,
                 shows,
                 Slid::default(),
             ));
-            over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
+            let view = floating(card.child(sheet), AROUND, theme);
+            let from = (pad.0 + LINE, pad.1 + LINE);
+            over.push((view, float.sheet.grid, float.sheet.spot(from, shows.cell)));
         }
         over
     }
@@ -832,17 +848,6 @@ impl Editor {
             Body::Nothing | Body::Waits(_) => None,
         }
     }
-}
-
-/// What floats inside a pane: a border and no shadow, since several can be open at once.
-fn card(place: Rect, theme: &Theme) -> El {
-    el().absolute(place.x, place.y)
-        .size(place.w, place.h)
-        .radius(ROUND)
-        .clip_x()
-        .clip_y()
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line))
 }
 
 /// Where a float is in the window. It stays in the area where it fits, and else begins at its left upper corner.
@@ -1203,11 +1208,11 @@ impl Sheet {
         }
     }
 
-    /// `inset`: a row with a colour behind all of it is round, and so far from the edges.
+    /// `ground`: what the rows stand on.
     fn view(
         &mut self,
         (x, y): (f32, f32),
-        inset: Option<f32>,
+        ground: Rgb,
         cursor: Option<At>,
         shows: &Shows,
         slid: Slid,
@@ -1260,14 +1265,8 @@ impl Sheet {
         });
         let bands = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
             let top = y + f32::from(at) * h;
-            let band = el()
-                .absolute(0.0, top)
-                .w_full()
-                .h(h)
-                .px(inset.unwrap_or(0.0));
-            let round = if inset.is_some() { ROUND_ROW } else { 0.0 };
-            let fill = el().w_full().h_full().radius(round).fill(rgb(row.band?));
-            Some(band.child(fill))
+            let band = el().absolute(0.0, top).w_full().h(h);
+            Some(band.fill(rgb(row.band?)))
         });
         let mut all: Vec<El> = bands.collect();
         let folds = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
@@ -1285,10 +1284,10 @@ impl Sheet {
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;
             let left = wanted.min(f32::from(self.cols) * w - width);
-            let behind = row.band.unwrap_or(theme.surface);
+            let behind = row.band.unwrap_or(ground);
             let says = text(says).font(font).color(rgb(theme.quiet));
             // The font has more room above its letters than below them.
-            let chip = el().center().pb(1.0).radius(ROUND_ROW);
+            let chip = el().center().pb(1.0);
             let chip = chip.fill(rgb(look::mix(theme.ink, behind, 0.1)));
             let chip = chip.child(says).size(width, h - 4.0).absolute(free, 2.0);
             let all = width + free;

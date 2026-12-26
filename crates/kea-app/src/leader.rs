@@ -4,14 +4,15 @@
 
 use kea_term::Key;
 use rune::text::advance;
-use rune::{El, KeyEvent, Mods, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{El, KeyEvent, Mods, ScrollSpec, col, el, row, text};
 
 use crate::command::Action;
-use crate::draw::rgb;
+use crate::draw::{floating, rgb};
 use crate::keys::key;
-use crate::layout::LINE;
+use crate::layout::{LINE, TITLE};
+use crate::panel::PAD;
 use crate::shortcuts::{Keys, Next};
-use crate::theme::{ROUND, SHADOW, Theme};
+use crate::theme::Theme;
 use crate::window::Window;
 
 /// Where the leader is.
@@ -96,96 +97,68 @@ impl Leader {
     }
 }
 
-/// The room of the hints from the edges of the window, and their width.
-const LEFT: f32 = 8.0;
-const BOTTOM: f32 = 40.0;
-const WIDTH: f32 = 460.0;
-const ROOM: f32 = 10.0;
 const ROW: f32 = 24.0;
-const BETWEEN: (f32, f32) = (20.0, 2.0);
+/// Above the first row and below the last one.
+const ROOM: f32 = 7.0;
+/// Between the keys and what they do.
+const GAP: f32 = 16.0;
 
-/// Whether it has several keys, the keys, and what they do.
-type Hint = (bool, String, &'static str);
-
-/// What can follow the keys that came after the leader. Over the window, which has this size.
+/// What can follow the keys that came after the leader. In the corner at the right of this room, which is all above the
+/// footer.
 pub fn hints(keys: &Keys, before: &[Key], (w, h): (f32, f32), theme: &Theme) -> El {
-    let font = theme.key;
     let hints = keys.hints(before).into_iter();
-    // Several keys that do the same kind of thing take a whole row.
-    let (wide, narrow): (Vec<Hint>, Vec<Hint>) = hints
+    let hints: Vec<_> = hints
         .map(|(keys, says)| {
             // "p r, s" is two ways, and "h j k l" is four.
             let has_sequence = keys.iter().any(|keys| keys.contains(' '));
-            let between = if has_sequence { ", " } else { " " };
-            (keys.len() > 1, keys.join(between), says)
+            (keys.join(if has_sequence { ", " } else { " " }), says)
         })
-        .partition(|(is_wide, ..)| *is_wide);
-    // All words of a column start at the same place, also beside a long key.
-    let line = |(_, keys, says): &Hint, hints: &[Hint], least| {
-        let widths = hints.iter().map(|(_, keys, _)| advance(keys, font).ceil());
-        line(keys, says, widths.fold(least, f32::max), font, theme)
-    };
-    let pairs = narrow.chunks(2).map(|pair| {
-        let half = |at: usize| match pair.get(at) {
-            Some(hint) => line(hint, &narrow, 16.0),
-            None => el(),
-        };
-        row()
-            .w_full()
-            .gap(BETWEEN.0)
-            .child(half(0).grow(1.0).flex_basis(0.0))
-            .child(half(1).grow(1.0).flex_basis(0.0))
-    });
-    let wide = wide.iter().map(|hint| line(hint, &wide, 64.0));
-    let mut lines: Vec<_> = wide.chain(pairs).collect();
+        .collect();
+    let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
+    // All words start at the same place, also beside a long key.
+    let of_keys = widest(&mut hints.iter().map(|(keys, _)| advance(keys, theme.key)));
+    let of_words = widest(&mut hints.iter().map(|(_, says)| advance(says, theme.font)));
+    let mut lines: Vec<_> = (hints.iter())
+        .map(|(keys, says)| {
+            let keys = text(keys.clone()).font(theme.key).color(rgb(theme.active));
+            let says = text(*says).font(theme.font).color(rgb(theme.ink));
+            let line = row().w_full().h(ROW).px(PAD).gap(GAP).items_center();
+            line.child(el().w(of_keys).child(keys))
+                .child(says.min_w(0.0).truncate())
+        })
+        .collect();
+    let mut width = of_keys + GAP + of_words;
     if lines.is_empty() {
-        let says = text("Your keys file has nothing after the leader.").font(theme.font);
-        lines.push(
-            row()
-                .h(ROW)
-                .items_center()
-                .child(says.color(rgb(theme.ink))),
-        );
+        let says = "Your keys file has nothing after the leader.";
+        width = advance(says, theme.font).ceil();
+        let says = text(says).font(theme.font).color(rgb(theme.ink));
+        lines.push(row().h(ROW).px(PAD).items_center().child(says));
     }
-    let count = lines.len() as f32;
-    let all = count * ROW + (count - 1.0) * BETWEEN.1;
-    let height = all.min(h - BOTTOM - 2.0 * ROOM - LEFT);
-    let list = col().key("keys").w_full().h(height).gap(BETWEEN.1);
-    let list = list.children(lines);
-    let list = match height < all {
-        true => list.scroll(ScrollSpec::default()),
-        false => list,
+    // One point more, since a text that just fits can lose its end.
+    let width = (width + 2.0 * PAD + 1.0 + LINE).min(w);
+    let all = lines.len() as f32 * ROW;
+    // The titles of the panes stay free, and no row is cut.
+    let room = h - TITLE - 2.0 * ROOM - LINE;
+    let list = (all.min(room) / ROW).floor().max(1.0) * ROW;
+    let rows = col().key("keys").w_full().h(list).children(lines);
+    let rows = match list < all {
+        true => rows.scroll(ScrollSpec::default()),
+        false => rows,
     };
-    let height = 2.0 * ROOM + height;
-    let width = WIDTH.min(w - 2.0 * LEFT);
-    col()
+    let height = list + 2.0 * ROOM + LINE;
+    let card = col()
         .key("hints")
         .role("menu")
         .label("Keys")
-        // The line is around it, as in the design.
-        .absolute(LEFT - LINE, h - BOTTOM - height - LINE)
-        .size(width + 2.0 * LINE, height + 2.0 * LINE)
-        .px(ROOM + LINE)
-        .py(ROOM + LINE)
-        .radius(ROUND)
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line))
-        .shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2))
+        .absolute(w - width, h - height)
+        .size(width, height)
+        .pt(ROOM + LINE)
+        .pl(LINE)
         // A click here is not for the pane below.
         .on_press(|_: &mut Window| {})
-        .child(list)
-}
-
-/// `width`: of the keys.
-fn line(keys: &str, says: &'static str, width: f32, font: TextStyle, theme: &Theme) -> El {
-    let keys = text(keys.to_owned()).font(font).color(rgb(theme.active));
-    row()
-        .h(ROW)
-        .px(4.0)
-        .gap(10.0)
-        .items_center()
-        .child(el().w(width).child(keys))
-        .child(text(says).font(theme.font).color(rgb(theme.ink)).truncate())
+        .child(rows);
+    // The edge of the window and the line of the footer are its other sides.
+    floating(card, [LINE, 0.0, 0.0, LINE], theme)
 }
 
 #[cfg(test)]

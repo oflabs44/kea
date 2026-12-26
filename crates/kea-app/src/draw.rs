@@ -5,14 +5,24 @@
 
 use kea_client::look::CursorStyle;
 use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
-use rune::{Color, GridRow, Shape, Span, TextDecoration, TextStyle};
+use rune::{Color, El, GridRow, Shape, Span, TextDecoration, TextStyle};
 
 use crate::editor::look::{CONTRAST, contrast};
+use crate::theme::Theme;
 
 /// The width of the lines of boxes, and of the outline of a cursor, in points.
 const LINE: f32 = 1.0;
 /// The width of a cursor that is a line, in points.
 const CURSOR_LINE: f32 = 2.0;
+
+/// The sides with a line, of a card that stands free: the upper one, the right, the lower, and the left.
+pub const AROUND: [f32; 4] = [LINE; 4];
+
+/// The look of all that floats over the rest: a ground of its own, and thin lines at its sides. No side has a line where
+/// it meets a line that is there already.
+pub fn floating(card: El, lines: [f32; 4], theme: &Theme) -> El {
+    (card.fill(rgb(theme.floats))).border_sides(lines, rgb(theme.line))
+}
 
 /// What every row needs.
 #[derive(Clone, Copy)]
