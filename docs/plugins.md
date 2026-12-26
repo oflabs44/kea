@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. This page is all that you need. Views, files outside its folder, and saved state are not built yet.
+A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. An agent needs only `kea guide plugin`, which is shorter than this page. Views and files outside its folder are not built yet.
 
 ## Make one
 
@@ -8,9 +8,9 @@ A plugin adds commands to Kea. You write it in TypeScript, and it works at once,
 kea plugin new hello            writes a small one that works, adds it, and runs it
 kea hello greet Ada             Hello Ada
 kea plugin load hello           after each change of its files
-kea plugin list                 each one: starting, running, or broken and why
+kea plugin list                 each one: starting, running, last_good or broken, and why
 kea plugin add ./tools/size     one from any other folder. The files stay there
-kea plugin remove hello         stops it and forgets it. The files stay
+kea plugin remove hello         stops it, and forgets it and its state. The files stay
 kea plugin off hello --project shop     `on` is the way back. A new one is on everywhere
 ```
 
@@ -73,7 +73,11 @@ A plugin gets only what its `plugin.json` asks for. `plugin add` and `plugin loa
 
 ```ts
 type Ran = { output: string; errors: string; code: number };
-type Kea = { run: (line: string, values?: Record<string, string | number>) => Promise<Ran> };
+type Kea = {
+	run: (line: string, values?: Record<string, string | number>) => Promise<Ran>;
+	state: { get: () => Promise<any>; set: (value: unknown) => Promise<void> };
+	notify: (what: { title: string; [field: string]: unknown }) => Promise<void>;
+};
 
 export async function list({ repo }: { repo: string }, { run }: Kea) {
 	const { output, errors, code } = await run("gh pr list --repo {repo} --json number,title", { repo });
@@ -90,16 +94,38 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 - **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as the one of X11, over which a program can read keys and type into windows of X11. The socket of Kea has no such name.
 - **A list grows only by `plugin add` and `plugin load`.** When the server starts and the file asks for more, such as after a `git pull`, the plugin does not start. The error says what is new.
 
+## Keep something, tell the person, work by itself
+
+The second argument has these beside `run`:
+
+```ts
+export async function watch({ repo }: { repo: string }, { state }: Kea) {
+	await state.set([...((await state.get()) ?? []), repo]);
+}
+export function start({ notify }: Kea) {
+	setTimeout(() => notify({ title: "One minute", action: [{ label: "Again", command: ["hello", "greet", "Ada"] }] }), 60_000);
+}
+```
+
+- **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time: get it just before you set it. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
+- **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case.
+- **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds. An error that nobody catches, also in a timer, ends the plugin.
+
+## A new version
+
+`kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself.
+
+**When the new version does not start, the old one goes on,** with its own commands and rights. `plugin load` gives the error, and `plugin list` says `last_good` and why. Kea has no copy of the old files. So after a new start of the server, a plugin with a broken file is `broken` until you mend it. Its state stays.
+
 ## When it is broken
 
 The error has the file, the line, and the column. Mend it, and load it again:
 
 ```text
 $ kea plugin load hello
-kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRIPT_SYNTAX]: Expression expected
+kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRIPT_SYNTAX]: Expression expected. The version before it goes on
 ```
 
-- **A failed load stops the plugin,** also when it was good before. This will change: then the last good version goes on.
 - **When a command throws,** only that call fails, and the caller gets the message with its place.
 - **When the process ends or hangs,** the plugin is broken until the next `plugin load`. Kea never starts it again by itself.
 - **Right after a start of the server,** `kea hello greet` waits until the commands of all plugins are known, for at most 2 seconds. When a disk is slower, the answer is that there is no such command. Windows do not wait.
@@ -107,7 +133,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 
 ## The sandbox
 
-Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it keeps in memory is gone after each load.
+Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it has in memory is gone after each load, unlike its `state`.
 
 - **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons.
 - **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. With `"network": true`, nothing refuses. So add no folder that has sockets, such as `~/.ssh`.
@@ -121,6 +147,7 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 | Arguments, and an answer | 64 KB, and 1 MB |
 | Calls at once | 100. The next one is refused |
 | Plugins | 32 |
+| State | 64 KB |
 | Memory for JavaScript values | 256 MB |
 
 **Not limited yet:** the processor, and memory outside of JavaScript values, such as a large `Buffer`. A plugin that wants to can make the machine slow until it is removed.
