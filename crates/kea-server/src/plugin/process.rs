@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -115,8 +116,8 @@ impl Process {
             if !matches!(self.from.read_buf(&mut self.came).await, Ok(1..)) {
                 let ended = timeout(Duration::from_secs(1), self.child.wait()).await;
                 return Err(match ended {
-                    // 128 and SIGABRT: how the sandbox tells it.
-                    Ok(Ok(status)) if status.code() == Some(134) => {
+                    // SIGABRT, or 128 and its number: how the sandbox on Linux tells it.
+                    Ok(Ok(status)) if status.signal() == Some(6) || status.code() == Some(134) => {
                         "it ended by an abort, as Node does when 256 MB of memory are not enough"
                             .to_owned()
                     }

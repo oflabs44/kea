@@ -56,16 +56,17 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
     Ok(())
 }
 
-/// Not tried on a Mac in this form. The same rules were, in trial 1.
+/// Node asks about the folders above what it opens. `system.sb` lets a program read some files that no plugin needs. What
+/// is left are the names in `/`, and the names of the user, the machine, and its network cards.
 #[cfg(target_os = "macos")]
 async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), String> {
     const RULES: &str = r#"(version 1)
 (deny default)
 (import "system.sb")
+(deny file-read* (literal "/private/etc/passwd") (literal "/private/etc/master.passwd") (subpath "/System/Library/Keychains"))
 (allow process-exec (literal (param "NODE")))
-(allow file-read-metadata)
+(allow file-read-metadata (path-ancestors (param "NODE")) (path-ancestors (param "PLUGIN")))
 (allow file-read* (literal (param "NODE")) (subpath (param "PLUGIN")))
-(allow sysctl-read)
 (allow signal (target self))"#;
     for (name, path) in [("NODE=", node), ("PLUGIN=", folder)] {
         let mut value = std::ffi::OsString::from(name);
@@ -75,4 +76,42 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
     command.args(["-p", RULES]).current_dir(folder);
     command.env("HOME", "/var/empty");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Node's own switch refuses it too, and would hide a hole here.
+    #[test]
+    fn without_the_switch_of_node_a_file_outside_is_not_even_seen() {
+        const ASKS: &str = "for (const file of process.argv.slice(1)) \
+             try { console.log(require('fs').statSync(file).size) } catch (e) { console.log('no') }";
+        let Some(found) = std::env::var_os("KEA_TEST_NODE") else {
+            panic!("KEA_TEST_NODE is the folder of the Node for the tests");
+        };
+        let node = Path::new(&found).join("bin/node").canonicalize().unwrap();
+        let folder = std::env::temp_dir().join(format!("kea-cage-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("plugin")).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let plugin = folder.join("plugin");
+        std::fs::write(plugin.join("own"), "1234").unwrap();
+        std::fs::write(folder.join("other"), "1234").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = runtime.block_on(async {
+            let mut command = Command::new(PROGRAM);
+            command.env_clear();
+            fill(&mut command, &node, &plugin).await.unwrap();
+            command.arg(&node).args(["-e", ASKS]);
+            command.arg(seen(&plugin).join("own"));
+            command.args([&folder.join("other"), Path::new("/etc/passwd")]);
+            command.output().await.unwrap()
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(said, "4\nno\nno\n", "{out:?}");
+    }
 }
