@@ -170,7 +170,7 @@ pub fn run(config: Config) -> io::Result<()> {
     };
     starter.link_kea()?;
     let login = Login::new(home, begun, more);
-    let messages = messages::Messages::load(&starter.folder)?;
+    let messages = messages::Messages::load(&starter.folder);
     let core = Arc::new(Core::new(state, starter, login, settings, messages)?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
@@ -179,7 +179,7 @@ pub fn run(config: Config) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let ended = runtime.block_on(async {
         core.find_workers()?;
         restart::go_on(&core);
         core.start_claude(claude);
@@ -216,7 +216,10 @@ pub fn run(config: Config) -> io::Result<()> {
         let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
         mark::remove(&core.starter.folder);
         Ok(())
-    })
+    });
+    // A thread that asks a drive that is gone would keep this process, and with it the lock, for ever.
+    runtime.shutdown_timeout(LAST);
+    ended
 }
 
 /// Makes the folder, or checks that no other user can look into the one that is there. Adapted

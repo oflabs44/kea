@@ -63,7 +63,7 @@ async function messages($: EngineInterface) {
   // Now, because it can begin with a long turn, and until then nobody could write to it.
   await $.process.run([kea, 'message', 'next', '--timeout', '0'], { timeoutMs: 10_000 })
   /** It is in the conversation, and Kea can have missed that. */
-  let last: number | undefined
+  let last: string | undefined
   let wait = FIRST_WAIT
   for (;;) {
     try {
@@ -77,14 +77,17 @@ async function messages($: EngineInterface) {
       wait = FIRST_WAIT
       const { message, text } = JSON.parse(ran.stdout)
       if (typeof message !== 'number') continue
-      if (message !== last) {
+      // It waited up to a minute, and the person can have opened a dialog.
+      if ((await $.session.info()).state?.status !== 'idle') continue
+      if (text !== last) {
         // It has a turn of its own, and leaves what is typed alone.
         const entered = await $.prompt.submit({ text })
         // The person stopped it before it was in. Kea still has it.
         if (entered.drop !== undefined) throw new Error(entered.drop)
-        last = message
+        last = text
       }
-      await $.process.run([kea, 'message', 'taken', `${message}`], { timeoutMs: 10_000 })
+      const took = await $.process.run([kea, 'message', 'taken', `${message}`], { timeoutMs: 10_000 })
+      if (took.exitCode !== 0) throw new Error(took.stderr)
     } catch (why) {
       $.ui.log(`kea: ${why}`, { to: 'debug' })
       await $.clock.sleep(wait)

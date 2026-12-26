@@ -113,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 		// Now, because it can begin with a long run, and until then nobody could write to it.
 		await ask("message", "next", "--timeout", "0").catch(() => {});
 		/** It is in the conversation, and Kea can have missed that. */
-		let last: number | undefined;
+		let last: string | undefined;
 		for (let wait = FIRST_WAIT; !signal.aborted; ) {
 			try {
 				await rests();
@@ -121,14 +121,14 @@ export default function (pi: ExtensionAPI) {
 				wait = FIRST_WAIT;
 				if (typeof message !== "number") continue;
 				await rests();
-				if (message !== last) {
+				if (text !== last) {
 					await new Promise<void>((is_in, stop) => {
 						entering = { text, is_in };
 						signal.addEventListener("abort", stop, { once: true });
 						// It has a run of its own, and leaves what is typed alone.
 						pi.sendUserMessage(text);
 					});
-					last = message;
+					last = text;
 				}
 				await ask("message", "taken", `${message}`);
 			} catch {
