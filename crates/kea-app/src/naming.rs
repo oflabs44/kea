@@ -18,7 +18,7 @@ const LONGEST: usize = 40;
 /// Room for the caret after the last letter.
 const CARET: f32 = 2.0;
 /// Also where the title has no room. A field without a width gets no keys.
-const NARROWEST: f32 = 24.0;
+pub const NARROWEST: f32 = 24.0;
 
 /// The field in the title. Enter and a click elsewhere keep what is in it, and Escape does not.
 pub struct Naming {

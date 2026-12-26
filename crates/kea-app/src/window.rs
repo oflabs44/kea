@@ -37,7 +37,7 @@ use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
-use crate::naming::{Naming, Renamed};
+use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
@@ -2412,9 +2412,13 @@ impl Window {
             let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
             size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1)
         };
+        let room_for_field = room - files.width();
+        let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
+        // The field has the place of the cross then.
+        let close = (!is_named || room_for_field >= naming::NARROWEST).then_some(close);
         let name = match (&self.hears, status) {
             (Hears::Name(naming), _) if naming.pane == id => {
-                naming.field(runs, font, room - files.width(), theme)
+                naming.field(runs, font, room_for_field, theme)
             }
             (_, Some(ProgramStatus::Working)) => shows.shimmer.over(&title, font, theme.ink, room),
             _ => text(title).font(font).color(rgb(color)).truncate(),
@@ -2425,7 +2429,7 @@ impl Window {
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
-            .child(close)
+            .children(close)
             // Without this, the first press of the two would not reach the pane.
             .press_on_down()
             .on_background_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
