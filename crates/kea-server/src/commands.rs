@@ -270,7 +270,8 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "editor.messages",
-        "Print what an editor said: the list of `:messages`, the newest at the end",
+        "Print what an editor said: the list of `:messages`, the newest at the end. Without a pane: the last notes of all \
+         editors, each with its pane and with what it offers the person",
         editor_messages,
     );
     all.add_work(
@@ -1471,10 +1472,8 @@ fields! {
     }
 
     struct EditorMessages {
-        /// The editor pane. Without it: the one of `editor show`
+        /// The editor pane. Without it: all of them
         pane: Option<PaneRef>,
-        /// Your own pane: without `pane`, the editor is one of the same project
-        from: Option<PaneRef>,
     }
 
     struct EditorSetup {
@@ -1528,11 +1527,14 @@ async fn editor_messages(
     core: Arc<Core>,
     args: EditorMessages,
 ) -> Result<Answer<Messages>, Refusal> {
-    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
-        return refuse(Reason::NoEditor, NONE_SEEN);
+    let text = match args.pane {
+        Some(pane) => the_editor_of(&core, &pane).await?.1.messages().await?,
+        None => {
+            let all = core.editors().into_iter().flat_map(|editor| editor.said());
+            all.collect::<Vec<_>>().join("\n")
+        }
     };
-    let (_, editor) = the_editor_of(&core, &pane).await?;
-    let text = Lines(editor.messages().await?);
+    let text = Lines(text);
     Ok(Messages { text }.into())
 }
 

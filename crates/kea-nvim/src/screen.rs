@@ -15,7 +15,7 @@ use crate::field;
 use crate::hints::{HINTS, Hint, Hints, KEYS};
 use crate::menu::{MENU, Menu, Offers};
 use crate::page::{PAGE, Page};
-use crate::talk::{Foot, Level, Notes, Piece, Question, Talk};
+use crate::talk::{Foot, Level, Note, Notes, Piece, Question, Talk};
 
 /// The most columns and rows of a grid, as for a pane. A plugin can ask for a window of any size,
 /// and what is beyond this has no cells: they would take all the memory of the server.
@@ -367,8 +367,13 @@ impl Screen {
         &self.talk
     }
 
+    /// What Neovim said last, each with its pane, the oldest first. On the server.
+    pub fn last_notes(&self) -> impl Iterator<Item = (Option<u64>, &Note)> {
+        self.talk.notes()
+    }
+
     /// The errors that Neovim said, the oldest first. On the server.
-    pub fn errors(&self) -> impl Iterator<Item = &str> {
+    pub fn errors(&self) -> impl Iterator<Item = String> {
         self.talk.errors()
     }
 

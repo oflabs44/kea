@@ -4,9 +4,11 @@
 use std::path::Path;
 
 use kea_client::{Content, Editor, Need, Pane, ProgramStatus, Reported, Terminal};
+use kea_nvim::talk::Level;
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
+use crate::editor::talk;
 use crate::files::File;
 use crate::footer;
 use crate::shortcuts::Runs;
@@ -117,7 +119,7 @@ pub static PLUS: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
 );
 
-/// What a pane or a tab runs. `app`: the agent in it, as it calls itself.
+/// What a pane or a tab runs, or what a note is. `app`: the agent in it, as it calls itself.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Sign {
     /// Nothing yet.
@@ -127,17 +129,20 @@ pub enum Sign {
     Pi,
     Page,
     File(File),
+    /// That of its card. Only a warning and an error have one, and the others keep the place.
+    Note(Level),
 }
 
 impl Sign {
     pub fn of(content: &Content, agent: Option<&Reported>) -> Self {
-        match agent.map(|agent| agent.app.as_deref()) {
+        match agent.and_then(|agent| agent.app.as_deref()) {
+            // Also when it asks something: that alone makes no agent of it.
             None => match content {
                 Content::Empty => Self::Empty,
                 Content::Editor(editor) => Self::File(sign(editor)),
                 Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
             },
-            Some(Some("pi")) => Self::Pi,
+            Some("pi") => Self::Pi,
             Some(_) => Self::Agent,
         }
     }
@@ -168,7 +173,9 @@ impl Sign {
             true => theme.quiet,
             false => theme.ink,
         };
+        let place = el().size(20.0, 20.0).center();
         let sign = match self {
+            Self::Note(level) => return place.children(talk::sign(level, theme)),
             Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
@@ -178,7 +185,7 @@ impl Sign {
             Self::Pi => icon(&PI, 12.0),
             Self::File(file) => icon(file.icon(), 16.0),
         };
-        el().size(20.0, 20.0).center().child(sign)
+        place.child(sign)
     }
 }
 

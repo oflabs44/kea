@@ -18,6 +18,8 @@ pub enum Action {
     Copy,
     /// Shows what the editor of the pane said, as a list.
     Messages,
+    /// Opens the panel with what the editors said last.
+    Notices,
     /// Opens the setup of the editor.
     Setup,
     /// Restarts all editors, so that a change of their setup counts.
@@ -140,6 +142,7 @@ pub const COMMANDS: &[Command] = &[
     command("pane.zoom", "Zoom this pane", Action::Zoom),
     command("pane.rename", "Name this pane", Action::Name),
     command("pane.copy", "Copy what is selected", Action::Copy),
+    command("panel.notifications", "Notifications", Action::Notices),
     command(
         "editor.messages",
         "Messages of this editor",

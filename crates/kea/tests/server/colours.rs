@@ -81,7 +81,13 @@ fn offered(screen: &Screen) -> Option<u64> {
 }
 
 fn says(part: &str) -> impl Fn(&Screen) -> bool {
-    move |screen| screen.notes().0.iter().any(|note| note.text.contains(part))
+    move |screen| {
+        screen
+            .notes()
+            .0
+            .iter()
+            .any(|note| note.says.whole().contains(part))
+    }
 }
 
 const COLOURS: &str = "vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] ~= nil";
@@ -115,7 +121,7 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
                 .input
                 .send_whole(Typed::Colours(buffer).encode())
                 .await;
-            sees(&mut window, "why", says("Rust did not come: curl: (6)")).await;
+            sees(&mut window, "why", says("\ncurl: (6)")).await;
             network("works");
             // The row of the command panel, which knows no buffer.
             let row = Typed::Colours(0).encode();

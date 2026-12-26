@@ -258,7 +258,7 @@ impl Terminal {
     }
 
     /// What went wrong, inside a pane of this size.
-    pub fn notes(&self, id: On<PaneId>, size: (f32, f32), shows: &Shows) -> Option<El> {
+    pub fn notes(&self, id: On<PaneId>, who: &str, size: (f32, f32), shows: &Shows) -> Option<El> {
         let (w, h) = shows.cell;
         let cursor = self.drawn.borrow().cursor.map(|at| Rect {
             x: ROOM[3] + f32::from(at.col) * w,
@@ -268,7 +268,7 @@ impl Terminal {
         });
         self.said
             .borrow_mut()
-            .view(Some(id), size, cursor, shows.theme)
+            .view(Some(id), who, size, cursor, shows.theme)
     }
 
     pub fn blinks(&mut self) -> bool {

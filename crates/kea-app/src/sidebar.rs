@@ -304,11 +304,25 @@ pub fn most<'a, 'b>(
     })
 }
 
-/// A pane whose agent waits for the person.
+/// The place of a pane, such as one whose agent waits for the person.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Waiting {
     Shown(On<TabId>, On<PaneId>),
     Hidden(On<PaneId>),
+}
+
+/// Where a pane is.
+pub fn find(machines: &[Machine], id: On<PaneId>) -> Option<(Waiting, &kea_client::Pane)> {
+    let (.., work) = works(machines).find(|(at, ..)| *at == id.machine)?;
+    work.projects.iter().find_map(|project| {
+        let mut panes = project.tabs.iter().flat_map(|tab| {
+            let panes = place(&tab.layout, Rect::default()).panes.into_iter();
+            panes.map(|(pane, _)| (Waiting::Shown(id.machine.on(tab.id), id), pane))
+        });
+        let mut hidden = project.hidden.iter().map(|hidden| &hidden.pane);
+        let shown = panes.find(|(_, pane)| pane.id == id.id);
+        shown.or_else(|| Some((Waiting::Hidden(id), hidden.find(|pane| pane.id == id.id)?)))
+    })
 }
 
 /// The next one after this pane, in the order of the sidebar, also in what is folded. After the last one

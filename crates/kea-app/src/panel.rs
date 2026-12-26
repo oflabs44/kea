@@ -24,10 +24,12 @@ use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
 use crate::folders::{Folders, HOME};
+use crate::footer;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
+use crate::notices::Notice;
 use crate::page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
@@ -68,6 +70,8 @@ pub enum Lists {
     Themes,
     /// The fonts of this machine.
     Fonts,
+    /// What the editors said last.
+    Notices,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +111,8 @@ pub enum Choice {
     Theme(String, Box<Colours>),
     /// Gives the setting with this name this font.
     Font(&'static str, String),
+    /// Goes to the pane that said the note with this number, and does what that offers, or else opens its card.
+    Notice(On<PaneId>, u64),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -314,7 +320,8 @@ impl Lines {
                 Lists::Everything => {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
-                Lists::Hidden(_) => "Nothing has this name.",
+                Lists::Notices if self.all.is_empty() => "No editor said anything yet.",
+                Lists::Hidden(_) | Lists::Notices => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
             };
@@ -412,6 +419,32 @@ impl Panel {
         let all = fonts.iter().map(line).collect();
         let (lists, at) = (Lists::Fonts, at.unwrap_or(0));
         Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// `all`: the newest first, each with its pane as it is now. `time`: in seconds since 1970.
+    pub fn notices<'a>(all: impl Iterator<Item = (&'a Notice, &'a Pane)>, time: u64) -> Panel {
+        let line = |(notice, pane): (&Notice, &Pane)| {
+            let (note, title) = (&notice.note, agent::title(pane, None));
+            // Short, since the name of the pane and the offer need the room.
+            let ago = match footer::minutes(notice.came, time).0 {
+                0 => format!("{title}, now"),
+                min @ 1..60 => format!("{title}, {min} min"),
+                min => format!("{title}, {} h", min / 60),
+            };
+            Line {
+                sign: Some(Sign::Note(note.level)),
+                status: None,
+                place: match note.offer {
+                    Some(offer) => format!("{}, {ago}", offer.says()),
+                    None => ago,
+                },
+                finds: format!("{} {} {title}", note.says.title, note.says.text),
+                name: note.says.title.clone(),
+                does: Choice::Notice(notice.pane, note.number),
+            }
+        };
+        let (lists, all) = (Lists::Notices, all.map(line).collect());
+        Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
     }
 
     /// The theme that the person looks at.
@@ -589,6 +622,7 @@ impl Panel {
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
                 Lists::Fonts => "Change the font".to_owned(),
+                Lists::Notices => "Notifications".to_owned(),
             },
         }
     }

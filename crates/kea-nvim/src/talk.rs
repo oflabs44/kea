@@ -23,12 +23,23 @@ pub const SECRET: &str = "kea_secret";
 /// Whether Neovim refuses to quit now because of Kea, which asks instead. `editor.lua` sends it.
 pub const REFUSES: &str = "kea_refuses";
 
+/// What a note with this ID offers has no sense any more. `editor.lua` sends it.
+pub const OVER: &str = "kea_over";
+
+/// What Kea itself says in an editor: its ID, its level, and its parts. `editor.lua` sends it.
+pub const NOTE: &str = "kea_note";
+/// The ID of each message that has a [`NOTE`]. The message is only for `:messages`.
+const OWN: &str = "kea_";
+
 /// Why a write asks. In another language than English, it is a note, and the question has the words of Neovim.
 const CHANGED: &str = "The file has been changed since reading it";
 
-/// So many notes go to a client. It counts the others.
-const MOST_NOTES: usize = 3;
-/// The most of one note, in bytes. `:messages` has all of it.
+/// So many notes go to a client, and those with an offer. It counts the others.
+const MOST_NOTES: usize = 10;
+/// The most characters of a title, and those of a text that stands in the card without a click.
+const MOST_TITLE: usize = 100;
+const MOST_TEXT: usize = 200;
+/// The most details of one note, in bytes. `:messages` has all of them.
 const LONGEST: usize = 4 << 10;
 /// After this time, a client that comes new does not get it any more.
 const OLD: Duration = Duration::from_secs(10);
@@ -44,7 +55,7 @@ const RESTART: &str = "restart";
 const MOST_OUTPUT: usize = 1 << 20;
 const MOST_ROWS: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// It stays until it is done.
     Progress,
@@ -80,11 +91,80 @@ pub struct Note {
     /// It grows with each new one, so a client knows how many it did not get. 0 for [`Level::Progress`].
     pub number: u64,
     pub level: Level,
-    pub text: String,
+    pub says: Says,
     /// So many times in a row.
     pub times: u64,
     /// What the person can do about it.
     pub offer: Option<Offer>,
+}
+
+/// The parts of a note. Only the title is always there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Says {
+    pub title: String,
+    /// At most two short sentences.
+    pub text: String,
+    /// What a program wrote, or whatever else is long.
+    pub details: String,
+}
+
+impl Says {
+    /// What somebody wrote as one text: the first line is the title, and the rest are details. When that line is too long
+    /// for a title, the details have all of it.
+    pub fn of(text: &str) -> Says {
+        let text = text.trim();
+        let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let (title, details) = match first.char_indices().nth(MOST_TITLE) {
+            None => (first.trim_end().to_owned(), rest),
+            Some((most, _)) => {
+                let end = first[..most].rfind(' ').unwrap_or(most);
+                (format!("{}\u{2026}", first[..end].trim_end()), text)
+            }
+        };
+        Says {
+            title,
+            text: String::new(),
+            details: cut(details.trim_matches('\n').trim_end()),
+        }
+    }
+
+    /// The same with a title of its own. A long text goes to the details.
+    fn titled(title: &str, text: &str, details: &str) -> Says {
+        let own = Says::of(title);
+        let text = text.trim();
+        let is_short = text.lines().count() <= 2 && text.chars().count() <= MOST_TEXT;
+        let (text, long) = if is_short { (text, "") } else { ("", text) };
+        let details = [&own.details, long, details.trim_end()];
+        Says {
+            title: own.title,
+            text: text.to_owned(),
+            details: cut(&joined_lines(details)),
+        }
+    }
+
+    /// All of it, for who reads it as text.
+    pub fn whole(&self) -> String {
+        joined_lines([&self.title, &self.text, &self.details])
+    }
+
+    pub fn is_only_title(&self) -> bool {
+        self.text.is_empty() && self.details.is_empty()
+    }
+}
+
+fn joined_lines(parts: [&str; 3]) -> String {
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join("\n")
+}
+
+fn cut(details: &str) -> String {
+    match details.len() > LONGEST {
+        true => format!(
+            "{}\u{2026}",
+            &details[..details.floor_char_boundary(LONGEST)]
+        ),
+        false => details.to_owned(),
+    }
 }
 
 /// The one choice that a note has.
@@ -99,6 +179,15 @@ pub enum Offer {
 }
 
 impl Offer {
+    /// On its button.
+    pub fn says(self) -> &'static str {
+        match self {
+            Offer::Show(_) => "Show it",
+            Offer::Colours(_) => "Get them",
+            Offer::Restart => "Restart the editor",
+        }
+    }
+
     /// By the ID that `editor.lua` gives the note.
     fn of(id: &str) -> Option<Offer> {
         let buffer = |of: &str| id.strip_prefix(of)?.parse().ok();
@@ -174,6 +263,7 @@ enum Shows {
 /// `typed`: a person typed the command that said it. `level`: by the colour that Neovim gives it.
 fn shows(kind: &str, id: &str, typed: bool, level: Level, text: &str) -> Shows {
     match kind {
+        _ if id.starts_with(OWN) => Shows::Nothing,
         "confirm" => Shows::Asks,
         _ if text.contains(CHANGED) => Shows::Asks,
         "search_count" => Shows::Found,
@@ -189,8 +279,6 @@ fn shows(kind: &str, id: &str, typed: bool, level: Level, text: &str) -> Shows {
         "list_cmd" | "shell_out" | "shell_err" | "shell_ret" | "verbose" | "wildlist" => {
             Shows::Output
         }
-        // It comes from a `:w` that somebody typed, and is not what that wrote.
-        _ if id == SETUP => Shows::Note(level),
         _ if typed && level <= Level::Info => Shows::Output,
         // "3 lines yanked", "2 fewer lines", "--No lines in buffer--".
         "" if text.starts_with(|c: char| c.is_ascii_digit() || c == '-') => Shows::Nothing,
@@ -274,7 +362,15 @@ fn plain(text: &str) -> &str {
     let mut text = text.trim();
     loop {
         let before = text;
-        for begin in ["Lua: ", "Lua chunk: ", "Lua :", "Error in ", "Vim:"] {
+        for begin in [
+            "Lua: ",
+            "Lua chunk: ",
+            "Lua :",
+            "Error in ",
+            "Vim:",
+            "Error executing Lua callback: ",
+            "Error executing vim.schedule lua callback: ",
+        ] {
             text = text.strip_prefix(begin).unwrap_or(text);
         }
         if let Some((code, rest)) = text.split_once(": ") {
@@ -299,10 +395,10 @@ fn at_line(text: &str) -> Option<(&str, u32, &str)> {
     Some((file, n.parse().ok()?, rest))
 }
 
-/// The words of an error, and after them the file and the line where it was. Neovim says those first, with the whole
-/// path, and a list of calls at the end.
-fn fault(text: &str) -> String {
-    let (text, calls) = text.split_once("\nstack traceback:").unwrap_or((text, ""));
+/// What went wrong, and as its text the file and the line where it was. Neovim says those first, with the whole path,
+/// and a list of calls at the end. The details have all of that.
+fn fault(raw: &str) -> Says {
+    let (text, calls) = raw.split_once("\nstack traceback:").unwrap_or((raw, ""));
     let mut lines = text.trim().lines();
     let mut place = None;
     let mut says = Vec::new();
@@ -338,19 +434,22 @@ fn fault(text: &str) -> String {
         });
         place = own.or(place);
     }
+    let mut says = Says::of(&says.join("\n"));
     if let Some((file, at)) = place {
         let file = file.rsplit('/').next().unwrap_or(file);
         let place = match at {
             Some(at) => format!("{file}, line {at}"),
             None => file.to_owned(),
         };
-        match says.first_mut() {
-            // The place is on the row that a note always shows.
-            Some(first) => *first = format!("{first} ({place})"),
-            None => says.push(place),
+        match says.title.is_empty() {
+            true => says.title = place,
+            false => says.text = place,
         }
     }
-    says.join("\n")
+    if raw.trim().contains('\n') {
+        says.details = cut(raw.trim());
+    }
+    says
 }
 
 impl Talk {
@@ -401,9 +500,15 @@ impl Talk {
             }
             SECRET => self.is_secret = true,
             REFUSES => self.refuses = flag(0),
+            NOTE => {
+                let says = Says::titled(text(2), text(3), text(4));
+                let id = args.first().cloned().unwrap_or(Value::Nil);
+                self.note(Level::of(text(1)), says, id);
+            }
             PROGRESS => self.progress = args.first().and_then(Value::as_str).map(str::to_owned),
             // The list that comes now has them all.
-            "msg_history_show" => self.notes.clear(),
+            "msg_history_show" => self.notes.retain(|kept| kept.note.offer.is_some()),
+            OVER => self.notes.retain(|kept| Some(&kept.id) != args.first()),
             NOTES => self.told.notes = Notes::read(args),
             QUESTION => self.told.question = Question::read(args),
             FOOT => self.foot = Foot::read(args),
@@ -436,8 +541,15 @@ impl Talk {
             Shows::Nothing => {}
             Shows::Asks => self.asked = pieces,
             Shows::Found => self.foot.found = found(&text),
-            Shows::Note(Level::Error) => self.note(Level::Error, &fault(&text), id.clone()),
-            Shows::Note(level) => self.note(level, plain(&text), id.clone()),
+            // `K` in a Vim script. Somebody who types `:help` reads what they typed.
+            Shows::Note(_) if !typed && text.contains("E149:") => {
+                let says = Says::of("Nothing is known about this word");
+                self.note(Level::Info, says, id.clone());
+            }
+            Shows::Note(Level::Error) => {
+                self.note(Level::Error, fault(&text), id.clone());
+            }
+            Shows::Note(level) => self.note(level, Says::of(plain(&text)), id.clone()),
             Shows::Output => {
                 if !goes_on && !self.output.is_empty() {
                     self.write(Piece {
@@ -459,13 +571,12 @@ impl Talk {
         }
     }
 
-    fn note(&mut self, level: Level, text: &str, id: Value) {
-        let text = &text[..text.floor_char_boundary(LONGEST)];
-        if text.is_empty() {
+    fn note(&mut self, level: Level, says: Says, id: Value) {
+        if says.title.is_empty() {
             return;
         }
         if let Some(last) = self.notes.back_mut()
-            && last.note.text == text
+            && last.note.says == says
             && last.note.level == level
             && last.since.elapsed() < OLD
         {
@@ -484,7 +595,7 @@ impl Talk {
             note: Note {
                 number: self.last,
                 level,
-                text: text.to_owned(),
+                says,
                 times: 1,
                 offer,
             },
@@ -492,8 +603,11 @@ impl Talk {
             since: Instant::now(),
             pane: None,
         });
-        if self.notes.len() > MOST_NOTES {
-            self.notes.pop_front();
+        let mut plain = (self.notes.iter()).filter(|kept| kept.note.offer.is_none());
+        if let Some(oldest) = plain.next().map(|kept| kept.note.number)
+            && plain.count() >= MOST_NOTES
+        {
+            self.notes.retain(|kept| kept.note.number != oldest);
         }
     }
 
@@ -508,7 +622,7 @@ impl Talk {
         if text.trim().lines().nth(1).is_some() {
             return Some(pieces);
         }
-        self.note(Level::Info, plain(&text), Value::Nil);
+        self.note(Level::Info, Says::of(plain(&text)), Value::Nil);
         None
     }
 
@@ -541,20 +655,29 @@ impl Talk {
         let progress = progress.map(|says| Note {
             number: 0,
             level: Level::Progress,
-            text: says.clone(),
+            says: Says {
+                title: says.clone(),
+                ..Says::default()
+            },
             times: 1,
             offer: None,
         });
-        let is_own = |kept: &&Kept| kept.pane == Some(pane) && kept.note.number >= first;
+        let is_new = |note: &Note| note.number >= first || note.offer.is_some();
+        let is_own = |kept: &&Kept| kept.pane == Some(pane) && is_new(&kept.note);
         let own = self.notes.iter().filter(is_own);
         Notes(progress.chain(own.map(|kept| kept.note.clone())).collect())
     }
 
+    /// Those of all panes, each with its pane, the oldest first.
+    pub(crate) fn notes(&self) -> impl Iterator<Item = (Option<u64>, &Note)> {
+        self.notes.iter().map(|kept| (kept.pane, &kept.note))
+    }
+
     /// The errors among the notes, the oldest first.
-    pub(crate) fn errors(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn errors(&self) -> impl Iterator<Item = String> {
         let notes = self.notes.iter().map(|kept| &kept.note);
         let errors = notes.filter(|note| note.level == Level::Error);
-        errors.map(|note| &note.text[..])
+        errors.map(|note| note.says.whole())
     }
 
     /// The number of the first note that a client gets that comes new now.
@@ -883,7 +1006,7 @@ impl Notes {
             Value::Array(vec![
                 note.number.into(),
                 note.level.name().into(),
-                note.text.as_str().into(),
+                note.says.title.as_str().into(),
                 note.times.into(),
                 match note.offer {
                     None => Value::Nil,
@@ -891,6 +1014,8 @@ impl Notes {
                     Some(Offer::Colours(buffer)) => format!("{COLOURS}{buffer}").into(),
                     Some(Offer::Restart) => RESTART.into(),
                 },
+                note.says.text.as_str().into(),
+                note.says.details.as_str().into(),
             ])
         });
         event(NOTES, notes.collect())
@@ -898,13 +1023,24 @@ impl Notes {
 
     fn read(args: &[Value]) -> Notes {
         let notes = args.iter().filter_map(|note| {
-            let [number, level, text, times, more @ ..] = note.as_array()?.as_slice() else {
+            let [number, level, title, times, more @ ..] = note.as_array()?.as_slice() else {
                 return None;
+            };
+            let part = |at: usize| Some(more.get(at)?.as_str()?.to_owned());
+            let title = title.as_str()?;
+            let says = match (part(1), part(2)) {
+                (Some(text), Some(details)) => Says {
+                    title: title.to_owned(),
+                    text,
+                    details,
+                },
+                // An older server has one text.
+                _ => Says::of(title),
             };
             Some(Note {
                 number: number.as_u64()?,
                 level: Level::of(level.as_str()?),
-                text: text.as_str()?.to_owned(),
+                says,
                 times: times.as_u64()?,
                 offer: more.first().and_then(|offer| match offer.as_u64() {
                     Some(buffer) => Some(Offer::Show(buffer)),
@@ -990,20 +1126,64 @@ mod tests {
         );
         assert_eq!(plain("E5108: Lua: [string \":lua\"]:1: boom"), "boom");
         assert_eq!(plain("Error: no such host"), "Error: no such host");
+        let fault = |raw: &str| {
+            let says = super::fault(raw);
+            // All that is not in the title is in the details.
+            assert_eq!(says.details, if raw.contains('\n') { raw } else { "" });
+            format!("{} | {}", says.title, says.text)
+        };
         let lua = "Error in /a/init.lua:\nE5113: Lua chunk: /a/init.lua:2: boom\nstack traceback:\n\t/a/init.lua:2";
-        assert_eq!(fault(lua), "boom (init.lua, line 2)");
+        assert_eq!(fault(lua), "boom | init.lua, line 2");
         let inside = "Error in /a/init.lua:\nE5113: Lua chunk: [string \"vim/keymap\"]:67: modes: expected string\nstack traceback:\n\t[C]: in function 'error'\n\t[string \"vim/keymap\"]:67: in function 'set'\n\t/a/init.lua:3: in main chunk";
-        assert_eq!(fault(inside), "modes: expected string (init.lua, line 3)");
+        assert_eq!(fault(inside), "modes: expected string | init.lua, line 3");
+        let called = "Error executing Lua callback: ...a/shop.lua:42: boom\nstack traceback:\n\t...a/shop.lua:42";
+        assert_eq!(fault(called), "boom | shop.lua, line 42");
         let vim = "Error in /a/init.vim:\nline    1:\nE121: Undefined variable: nosuch";
-        assert_eq!(fault(vim), "Undefined variable: nosuch (init.vim, line 1)");
-        assert_eq!(fault("E37: No write: a/b.c:1: x"), "No write: a/b.c:1: x");
+        assert_eq!(fault(vim), "Undefined variable: nosuch | init.vim, line 1");
+        assert_eq!(
+            fault("E37: No write: a/b.c:1: x"),
+            "No write: a/b.c:1: x | "
+        );
+    }
+
+    #[test]
+    fn a_note_of_others_has_a_short_title_and_loses_no_word() {
+        let parts = |says: Says| (says.title, says.text, says.details);
+        let own = |title: &str, text: &str, details: &str| {
+            (title.to_owned(), text.to_owned(), details.to_owned())
+        };
+        assert_eq!(
+            parts(Says::of("3 files saved\n")),
+            own("3 files saved", "", "")
+        );
+        assert_eq!(
+            parts(Says::of("It failed\r\n\n  at a\n  at b\n")),
+            own("It failed", "", "  at a\n  at b")
+        );
+        let long = "\u{e4}bcd ".repeat(40);
+        let says = Says::of(&long);
+        assert_eq!(
+            says.title,
+            format!("{}\u{2026}", "\u{e4}bcd ".repeat(20).trim())
+        );
+        assert_eq!(says.details, long.trim());
+        // With a title of its own, a short text is there at once.
+        assert_eq!(
+            parts(Says::titled("lazy", "Done.", "")),
+            own("lazy", "Done.", "")
+        );
+        assert_eq!(
+            parts(Says::titled("lazy", "a\nb\nc", "")),
+            own("lazy", "", "a\nb\nc")
+        );
+        assert_eq!(parts(Says::titled("", "a", "")).0, "");
     }
 
     #[test]
     fn a_note_stays_for_the_client_that_has_it_and_an_old_one_is_not_for_a_new_client() {
         let mut talk = Talk::default();
         let says = |talk: &mut Talk| {
-            talk.note(Level::Error, "No such file", Value::Nil);
+            talk.note(Level::Error, Says::of("No such file"), Value::Nil);
             talk.adopt(1, &[1, 2]);
         };
         says(&mut talk);
