@@ -30,12 +30,10 @@ static PAGE: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 1.75h6.5L13 5.25v9H3zM9.25 2v3.5h3.5"/></svg>"#,
 );
 
-/// The file of Pi's press kit for a dark surface, unchanged. No light, dot, or other colour on it: its
-/// rules forbid that. A light theme needs the kit's file for a light one, and has the sign of an agent until then.
-static PI: Icon = Icon::svg(
-    "pi",
-    include_str!("../logos/pi-logo-monochrome-on-dark.svg"),
-);
+/// The file of Pi's press kit, unchanged: the one for a dark surface and the one for a light are the same. Its colours
+/// belong to the logo and to no role of a theme. No light, dot, or other colour on it, and never paler: its rules forbid
+/// that (see `NOTICE.md`).
+static PI: Icon = Icon::svg("pi", include_str!("../logos/pi-logo-on-dark.svg"));
 
 /// As a person knows it. `app`: as it calls itself.
 pub fn name(app: &str) -> &str {
@@ -179,9 +177,9 @@ impl Sign {
             Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
             Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
             Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
-            Self::Pi if theme.is_light() => Self::Agent.view(status, is_active, theme),
             Self::Page => icon(&PAGE, 16.0).color(rgb(color)),
-            // With a quarter of its width free on each side, as its rules ask.
+            // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
+            // its edges are sharp.
             Self::Pi => icon(&PI, 12.0),
             Self::File(file) => icon(file.icon(), 16.0),
         };
