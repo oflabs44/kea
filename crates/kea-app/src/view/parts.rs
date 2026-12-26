@@ -101,6 +101,21 @@ pub fn said(children: &[Part]) -> String {
     children.iter().map(line).collect()
 }
 
+/// All elements. Words are none.
+pub fn count(parts: &[Part]) -> usize {
+    let own = |part: &Part| match part {
+        Part::Words { .. } => 0,
+        Part::Space {} => 1,
+        Part::Text { children, .. }
+        | Part::Row { children }
+        | Part::Section { children, .. }
+        | Part::List { children }
+        | Part::Item { children, .. }
+        | Part::Button { children, .. } => 1 + count(children),
+    };
+    parts.iter().map(own).sum()
+}
+
 /// What the keys can be on: an item, or a button. In the order in which they stand.
 pub struct Spot<'a> {
     pub key: Option<&'a str>,

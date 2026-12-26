@@ -8,11 +8,16 @@ use rune_psychoscript::{Data, ErrorKind, Script, ScriptError, ScriptOptions, Sou
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::parts::{Part, words};
+use super::parts::{Part, count, words};
 
 /// For one call. The window draws nothing meanwhile. A debug build is many times slower.
 const MOST_TIME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 50 });
 const MOST_MEMORY: usize = 16 << 20;
+/// `kea.js` has these two also, and says it better. But the code of the view runs beside it, and can change what it uses.
+const MOST_PARTS: usize = 5000;
+const MOST_CALLS: usize = 16;
+/// Of what one call gives, in bytes.
+const MOST_SAID: usize = 2 << 20;
 /// What a view gives to its next version, in bytes.
 const MOST_KEPT: usize = 64 << 10;
 
@@ -77,13 +82,23 @@ impl Engine {
     /// `state`: what the plugin keeps, as JSON.
     pub fn draw(&mut self, state: &str) -> Result<Vec<Part>, String> {
         let drawn = self.ask("draw", Some(Data::from_json(&json!(state))))?;
-        serde_json::from_str(&drawn).map_err(|e| format!("Kea cannot read what it drew: {e}"))
+        let parts: Vec<Part> = serde_json::from_str(&drawn)
+            .map_err(|e| format!("Kea cannot read what it drew: {e}"))?;
+        match count(&parts) <= MOST_PARTS {
+            true => Ok(parts),
+            false => Err("a view has at most 5,000 elements".to_owned()),
+        }
     }
 
     /// `at`: the number that a part has for it.
     pub fn press(&mut self, at: u64) -> Result<Vec<Call>, String> {
         let calls = self.ask("press", Some(Data::from_json(&json!(at))))?;
-        serde_json::from_str(&calls).map_err(|_| "the arguments of call() are an object".to_owned())
+        let calls: Vec<Call> = serde_json::from_str(&calls)
+            .map_err(|_| "the arguments of call() are an object".to_owned())?;
+        match calls.len() <= MOST_CALLS {
+            true => Ok(calls),
+            false => Err("one press makes at most 16 calls".to_owned()),
+        }
     }
 
     /// What it gives to the next version.
@@ -102,7 +117,10 @@ impl Engine {
 
     fn ask(&mut self, what: &str, arg: Option<Data>) -> Result<String, String> {
         match self.script.query(what, arg) {
-            Ok(answer) => Ok(answer.as_str().unwrap_or("null").to_owned()),
+            Ok(answer) => match answer.as_str().unwrap_or("null") {
+                long if long.len() > MOST_SAID => Err("it has more than 2 MB of text".to_owned()),
+                answer => Ok(answer.to_owned()),
+            },
             Err(error) => {
                 self.is_dead |= matches!(error.kind, ErrorKind::Timeout | ErrorKind::Memory);
                 Err(said(&error))
@@ -300,5 +318,15 @@ export function render(state: State | null) {
         assert!(drawn(more, "null").unwrap_err().contains("16 MB"));
         let many = "export const render = () => <list>{Array.from({ length: 6000 }, () => <item />)}</list>;";
         assert!(drawn(many, "null").unwrap_err().contains("5,000 elements"));
+        // Also when it changes what `kea.js` works with.
+        let around = |gives: &str| {
+            let code =
+                format!("JSON.stringify = () => {gives};\nexport const render = () => null;");
+            Engine::start(&code).unwrap()
+        };
+        let mut many = around(r#"`[${Array(6000).fill('{"tag":"space"}').join()}]`"#);
+        assert!(many.draw("null").unwrap_err().contains("5,000 elements"));
+        let mut long = around(r#"`[{"tag":"words","words":"${"x".repeat(3 << 20)}"}]`"#);
+        assert!(long.draw("null").unwrap_err().contains("2 MB"));
     }
 }
