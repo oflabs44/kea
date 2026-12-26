@@ -4532,6 +4532,67 @@ pub mod tests {
     }
 
     #[test]
+    fn no_two_lines_of_the_sidebar_are_a_few_points_apart() {
+        let mut fake = Fake::new(1, pane(1));
+        let two = [(1000, "shop", 1), (1001, "bar", 2)]
+            .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
+        fake.has(two.into());
+        for height in 200..260 {
+            let height = height as f32;
+            let size = (SIDE + 1000.0, height + footer::HEIGHT);
+            fake.window.set_viewport(size, 1.0);
+            fake.frame();
+            let all = fake.window.elements();
+            let (last, page) = (ends(&all, "tab-0-1001").1, ends(&all, "page-Tasks").0);
+            let between = page - last;
+            // One line, or two with room between them. Below 0, the rows scroll.
+            assert!(
+                between <= layout::LINE || between >= 16.0,
+                "{between} points at {height}"
+            );
+            assert_eq!(ends(&all, "page-Settings").1, height);
+        }
+    }
+
+    #[test]
+    fn the_keys_never_leave_a_line_of_the_tasks_a_few_points_below_another() {
+        let mut fake = Fake::new(1, pane(1));
+        let person =
+            json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });
+        let works = json!({ "state": "working", "pane": 1 });
+        let next = json!({ "state": "next" });
+        let states = [
+            &person, &person, &person, &works, &works, &works, &next, &next, &next,
+        ];
+        let tasks = (1..).zip(states).map(|(id, state)| (id, state.clone(), id));
+        fake.has_tasks(&tasks.collect::<Vec<_>>());
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        for height in [240.0, 263.0, 301.0] {
+            let size = (SIDE + 1000.0, height + footer::HEIGHT);
+            fake.window.set_viewport(size, 1.0);
+            fake.frame();
+            for key in [rune::Key::Down, rune::Key::Up] {
+                for _ in 0..20 {
+                    fake.system_key(key.clone());
+                    fake.frame();
+                    fake.frame();
+                    let all = fake.window.elements();
+                    let id = fake.window.state.chosen_id().unwrap();
+                    let row = |id: u64| ends(&all, &format!("task-0-{id}"));
+                    let head = TITLE + layout::ROW + layout::LINE;
+                    let (top, end) = row(id);
+                    assert!(
+                        top >= head && end <= height,
+                        "{id}: {top} to {end} of {height}"
+                    );
+                    // A whole row is below the name at the top.
+                    assert!((1..=9).any(|id| row(id).0 == head), "{id} at {height}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_chosen_task_stays_so_when_it_changes_and_another_takes_its_place_when_it_goes() {
         let person =
             json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });

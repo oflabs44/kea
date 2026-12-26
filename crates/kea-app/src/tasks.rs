@@ -32,6 +32,8 @@ pub static SIGN: Icon = Icon::svg(
 
 const LIST_KEY: &str = "tasks-list";
 const ROW: f32 = 48.0;
+/// The name of a group, with the line below it.
+const HEAD: f32 = layout::ROW + LINE;
 /// Where the words of a row begin, below the name of its group.
 const WORDS: f32 = EDGE + LOOKS + STEP;
 /// Of one that nobody does yet: only its title.
@@ -182,6 +184,31 @@ impl Tasks {
         spots
     }
 
+    /// Where each spot is in the list.
+    fn stops(&self, groups: &[(Group, &'static str, Vec<Item>)]) -> Vec<Stop> {
+        let mut stops = Vec::new();
+        let mut y = 0.0;
+        for (group, _, own) in groups {
+            let top = y;
+            y += HEAD;
+            stops.extend((*group == Group::Done).then_some(Stop {
+                at: Spot::Done,
+                rests: top,
+                end: y,
+            }));
+            let shown = self.shown(*group, own);
+            let last = shown.len();
+            for (nth, (id, task)) in shown.into_iter().enumerate() {
+                let rests = if nth == 0 { top } else { y - HEAD };
+                y += height(task);
+                y += if nth + 1 == last { LINE } else { 0.0 };
+                let at = Spot::Task(id);
+                stops.push(Stop { at, rests, end: y });
+            }
+        }
+        stops
+    }
+
     fn choose(&mut self, at: Spot, does: Does) {
         (self.at, self.does) = (Some(at), does);
     }
@@ -206,6 +233,14 @@ fn key_of(at: Spot) -> String {
 /// What scrolls. Another task begins at its top.
 fn text_key(id: On<u64>) -> String {
     format!("task-text-{}-{}", id.machine.0, id.id)
+}
+
+/// A spot in the list. All in points from its top.
+struct Stop {
+    at: Spot,
+    /// So far the list is scrolled when this one is the first below the name of its group.
+    rests: f32,
+    end: f32,
 }
 
 impl Window {
@@ -392,12 +427,16 @@ impl Window {
             let nth = step(page.nth, by, spots.len().saturating_sub(1));
             if let Some(at) = spots.get(nth) {
                 page.choose(*at, Does::Chooses);
-                match nth {
-                    // With the name of its group.
-                    0 => tx.scroll_by_f64(LIST_KEY, None, Some(-1e5)),
-                    _ => tx.scroll_into_view(key_of(*at)),
-                }
                 self.take_tasks();
+                tx.read_scroll_offset(LIST_KEY, |s: &mut Window, place, tx| {
+                    if let Some(place) = place {
+                        let [_, at] = place.offset;
+                        let [_, room] = place.viewport;
+                        if let Some(to) = s.tasks_scroll(at, room) {
+                            tx.scroll_to_y(LIST_KEY, to);
+                        }
+                    }
+                });
             }
             return;
         }
@@ -415,6 +454,18 @@ impl Window {
             (_, Does::Chooses) if is_narrow => page.does = Does::Reads,
             _ => self.go_to_task(tx),
         }
+    }
+
+    /// Where the list goes to show the chosen spot, when it does not. There, a whole row is below the name of its group,
+    /// so no name and no line stands a few points under another one.
+    fn tasks_scroll(&self, at: f32, room: f32) -> Option<f32> {
+        let page = self.tasks.as_ref()?;
+        let stops = page.stops(&groups(&self.machines, self.only(page)));
+        let chosen = stops.iter().find(|stop| Some(stop.at) == page.at)?;
+        if at > chosen.rests {
+            return Some(chosen.rests);
+        }
+        (chosen.end > at + room).then(|| rest(&stops, chosen.end - room))
     }
 
     fn fold_done(&mut self) {
@@ -500,7 +551,8 @@ impl Window {
             .children(self.whose(page))
             .child(close);
         let groups = groups(&self.machines, self.only(page));
-        let body = row().w_full().h(at.h - TITLE);
+        let room = at.h - TITLE;
+        let body = row().w_full().h(room);
         let body = if groups.is_empty() {
             let says = match page.of {
                 Of::All => {
@@ -511,12 +563,12 @@ impl Window {
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             body.center().px(EDGE).child(says)
         } else if is_narrow && page.does == Does::Chooses {
-            body.child(self.list(page, &groups, at.w))
+            body.child(self.list(page, &groups, (at.w, room)))
         } else if is_narrow {
             body.children(self.chosen_view(page, at.w))
         } else {
             let list = (at.w * 0.4).clamp(LIST.0, LIST.1).floor();
-            body.child(self.list(page, &groups, list))
+            body.child(self.list(page, &groups, (list, room)))
                 .child(el().w(LINE).h_full().fill(rgb(theme.line)))
                 .children(self.chosen_view(page, at.w - list - LINE))
         };
@@ -559,7 +611,12 @@ impl Window {
         )
     }
 
-    fn list(&self, page: &Tasks, groups: &[(Group, &'static str, Vec<Item>)], width: f32) -> El {
+    fn list(
+        &self,
+        page: &Tasks,
+        groups: &[(Group, &'static str, Vec<Item>)],
+        (width, room): (f32, f32),
+    ) -> El {
         let is_mixed = self.only(page).is_none();
         let theme = &self.theme;
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
@@ -591,9 +648,13 @@ impl Window {
                     let wanted = wanted.map(|wanted| wanted.min_w(0.0).truncate());
                     row().w_full().gap(8.0).child(quiet(who)).children(wanted)
                 });
-                let height = if who.is_some() { ROW } else { LOW_ROW };
                 // Below the name of its group, as each level of the sidebar.
-                let line = col().w_full().h(height).pl(WORDS).pr(EDGE).justify_center();
+                let line = col()
+                    .w_full()
+                    .h(height(task))
+                    .pl(WORDS)
+                    .pr(EDGE)
+                    .justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
                     ground(line, page.at == Some(at), theme)
@@ -621,8 +682,12 @@ impl Window {
             let end = (rows.len() > 1).then(line);
             parts.push(col().w_full().children(rows).children(end));
         }
+        // So that its end is such a place too.
+        let stops = page.stops(groups);
+        let least = stops.last().map_or(0.0, |last| last.end - room);
+        let end = (least > 0.0).then(|| el().h(rest(&stops, least) - least));
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
-        let list = list.w(width).h_full().children(parts);
+        let list = list.w(width).h_full().children(parts).children(end);
         list.scroll(ScrollSpec::default())
     }
 
@@ -884,6 +949,19 @@ fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
         None if Group::of(task) == Group::Done => "a closed pane".to_owned(),
         None => return None,
     })
+}
+
+fn height(task: &Task) -> f32 {
+    match who(None, task) {
+        Some(_) => ROW,
+        None => LOW_ROW,
+    }
+}
+
+/// The first place from there on where the list can rest with a whole row at its top.
+fn rest(stops: &[Stop], least: f32) -> f32 {
+    let mut all = stops.iter().map(|stop| stop.rests);
+    all.find(|rests| *rests >= least).unwrap_or(least)
 }
 
 fn dot(color: Rgb) -> El {
