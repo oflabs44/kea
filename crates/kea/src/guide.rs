@@ -21,6 +21,7 @@ Usage: kea guide [--json]
        kea guide claude
        kea guide pi
        kea guide plugin
+       kea guide view
        kea guide hello
 
 In a pane of Kea, it also says which pane that is.
@@ -37,6 +38,7 @@ to add to the settings of Pi. Then a Pi in a pane shows the file that you look a
 above its input, hears of it with each message, and knows Kea from its start. Run it again after an update.
 
 'kea guide plugin' says how to write a plugin, which adds commands to Kea.
+'kea guide view' has all that a plugin can draw in a pane, for a design of your own.
 
 'kea guide hello' prints the few words that an agent gets at its start. The
 plugin and the extension run it, so they are always those of the Kea that is installed.
@@ -123,7 +125,7 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
 - new Date() has the time zone of the person. For "Monday 14:00": time.toLocaleString("en-GB",
   { weekday: "long", hour: "2-digit", minute: "2-digit" }).
 
-A view shows the state of the plugin in a pane, with rows, lists, and buttons. Kea draws it:
+A view shows the state of the plugin in a pane, in any design. Kea draws it:
   "$KEA_BIN" plugin new hello --view   writes one that works
   "$KEA_BIN" split --view hello        shows it beside your pane, and says the number, such as 7.
                                        In an empty pane: pane start 7 --view hello
@@ -150,18 +152,90 @@ It needs "view": "view.tsx" in plugin.json, and that file:
 - call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It
   gives nothing back: let the command change the state. When the command throws, the pane shows why.
   Only the person presses, so try the same commands in your shell.
-- These are all elements, and all that they take: <text color strong>, <row>, <space>,
-  <section title>, <list>, <item key onPress>, <button onPress main>. A color is quiet, active,
-  done, warning, or failed. 'main' is for the one button that one mostly wants. <space> puts what
-  comes after it at the right end. A <button> is in a <row>, not in an <item>: Enter presses the item.
-  A switch is a button that changes its words. A <section> can have all but another <section>, and
-  a <list> only items. {open && <text>…</text>} works.
-- Kea gives them their look, the keys, and the scrolling. There is no HTML, no style, no hooks, and no
-  import but "@kea/view". A function of yours can be an element: <Pull {...pull} />.
+- Did the person say how it should look? Then build that, with Rune's elements in lower case: <row>,
+  <col>, <box>, <text>, <rich>, <shape> for charts and icons, <picture>. First read
+  "$KEA_BIN" guide view. No wish? Then use only Kea's parts, as above. Both can be in one view.
+- Kea's parts begin with a capital, have the look of Kea, and take only this: <Text color strong>,
+  <Row>, <Space>, <Section title>, <List>, <Item key onPress>, <Button onPress main>, and
+  <Field name placeholder onEnter>. A color is quiet, active, done, warning, or failed. 'main' is for the
+  one button that one mostly wants. <Space> puts what comes after it at the right end. A <Button> is
+  not in an <Item>: Enter presses the item. {open && <Text>…</Text>} works.
+- <Field name="who" /> is for one line of text. field("who") gives what is in it, and
+  setField("who", "") changes it, both from "@kea/view". 'render' runs again after each letter.
+- Keys and scrolling work by themselves. There is no HTML, no CSS, no hooks, and no import but
+  "@kea/view". A function of yours can be an element: <Pull {...pull} />.
 - The view has no files, network, timers, or async. A draw has 50 ms and 5,000 elements.
 - 'plugin load' draws it first, with null and with the state of now. When that fails, the error has
   the line, and the panes go on with the version before.
 "#;
+
+/// `kea guide view`: all that a view can draw. What it names is in the table of `kea-app`, `view/look.rs`.
+pub const FOR_VIEWS: &str = r##"All that the view of a plugin can draw, for a design that the person describes. How a plugin and
+its view.tsx work: "$KEA_BIN" guide plugin. No wish about the look? Then use only Kea's parts from there.
+
+  import { call, Item, List, Text } from "@kea/view";
+  const line = (all: number[]) => all.map((n, at) => `${at ? "L" : "M"}${at * 10} ${40 - n}`).join(" ");
+  export const render = (state: { sold: number[] } | null) => { const sold = state?.sold ?? []; return <>
+    <row gap={12} wrap>
+      <col grow minW={220} gap={4} pad={16} radius={10} fill="floats" border="line" hover="selected"
+        onPress={() => call("refresh")}>
+        <text color="quiet">Sold today</text>
+        <text size={40} weight="bold" tabular>{sold.at(-1) ?? 0}</text>
+      </col>
+      <box grow minW={220} pad={16} radius={10} fill="floats" border="line">
+        {sold.length > 1 && <shape label="Sold in each hour" w="full" h={80}
+          viewBox={`0 0 ${(sold.length - 1) * 10} 40`} d={line(sold)} stroke="active" strokeWidth={2} />}
+      </box>
+    </row>
+    <List>{sold.map((n, at) => <Item key={at}><Text>{n} sold</Text></Item>)}</List></>; };
+
+ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are Kea's parts. Mix them.
+  <row> <col> <box>  from left to right, from top to bottom, and a plain place, mostly for one. A child with
+                     'pin' lies over the others. They need no import
+  <spacer>           takes the room that is left
+  <text>             one look for all its words
+  <rich items={[{ text: "3 ", bold: true }, { text: "late", color: "failed" }]}>   words with more than one
+                     look: color, bold, weight, italic, mono, size, underline, strike, href
+  <shape d viewBox="0 0 100 40" fill stroke strokeWidth>   the path of an SVG: a line, a pie, an icon. It
+                     fills its w and h, and the line keeps its width. No text in it: use <text>
+  <picture src="logo.png" fit="cover">   a PNG or JPEG in the folder of the plugin, at most 2 MB and 4
+                     million pixels. Or fit="contain". Nothing comes from the network
+  <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours
+
+COLORS: ink, quiet, surface, floats, selected, line, active, done, warning, failed, needs_you, blue,
+  yellow. "done/20" is 20 % of one. Take these names: they are right in dark and in light. "#rrggbb" and
+  "#rrggbbaa" are the same in both, so use them for a brand, with a fill of your own behind the text.
+LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
+
+ALL OF THEM TAKE
+  size      w h (also "full" and "40%"), minW maxW minH maxH, grow, shrink, aspect
+  room      pad px py pt pr pb pl, m mx my mt mr mb ml, gap
+  place     align="start|center|end|stretch", justify="start|center|end|between", center, wrap, cols={3},
+            pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
+  look      fill, border, borderWidth, outline, outlineWidth, radius, corners={[8, 8, 0, 0]}, opacity,
+            shadow="raised|floating|overlay", gradient={["active", "blue"]} with angle={90}, clip
+  scrolls   scrollY, scrollX, stickBottom. Give it an h. The pane itself scrolls already
+  mouse     hover and press (colors), pressScale, cursor="pointer". hoverGroup on a box, and in it
+            revealOnHover, or hoverGroupColor for a text
+  turns     scale, rotate (degrees), origin={{ x: 0.5, y: 0.5 }}
+  motion    enter and exit="fade slide-up:8 scale:0.95 blur:2 spring:0.4", layout (moves to its new place),
+            hoverTransition={0.2}, loop="spin:2", "slide:2:40:0", or "blink:1:0.3". A loop costs power
+            all the time, so use one only while something runs
+  others    key, label (says what a shape or picture is, for a capture too), disabled
+<text> and <rich>: color, size, weight="regular|medium|semibold|bold", lineHeight (points), tracking, mono,
+  tabular, wrap, noWrap, truncate, fadeOut, maxLines, textAlign="start|center|end", selectable
+
+EVENTS: a function that changes a variable of yours draws again. call() works in all but onHover.
+  onPress, onMiddlePress. Enter and j, k reach each element with onPress. Kea draws a line around it
+  onHover={(isOver) => …}
+  onDrag={({ phase, x, y, w, h, dx, dy }) => …}   phase is "down", "move", or "up"
+  onLink={(href) => …} on a <rich>. Without it, http and https open in the browser
+
+The view begins at the edge of the pane, as lists do: give a design of yours a pad, such as pad="edge".
+A pane is often narrow, 400 points or less. <row wrap> with a minW and grow on each card is good for both.
+There is no absolute place outside the pane, no window over it, no timer, no keys of your own, no fonts of
+your own, no text with many lines to write in, and no video. An error says the line, and what it takes.
+"##;
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and
 /// not the text: the plugin stays when Kea changes.

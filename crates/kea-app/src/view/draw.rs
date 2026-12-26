@@ -207,7 +207,7 @@ impl Drawing<'_> {
         } else {
             self.theme.line
         };
-        let frame = row().items_center().min_w(0.0).grow(1.0).focusable(false);
+        let frame = row().items_center().w_full().min_w(0.0).focusable(false);
         let frame = match is_plain {
             true => frame,
             false => frame.h(ROW).px(EDGE - LINE).border(LINE, rgb(line)),

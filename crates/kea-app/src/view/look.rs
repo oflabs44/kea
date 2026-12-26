@@ -788,10 +788,16 @@ fn shape(own: &Own, theme: &Theme) -> Got<El> {
     Ok(sized(e, own, [w, h]))
 }
 
-/// The side that the view does not give follows from the other one.
+/// The side that the view does not give follows from the other one. A `pin` on both sides gives it too.
 fn sized(e: El, own: &Own, [w, h]: [f32; 2]) -> El {
-    let has = |name: &str| own.props.contains_key(name);
-    match (has("w"), has("h")) {
+    let pin = |side: &str| {
+        own.props
+            .get("pin")
+            .is_some_and(|pin| pin.get(side).is_some())
+    };
+    let has_w = own.props.contains_key("w") || pin("left") && pin("right");
+    let has_h = own.props.contains_key("h") || pin("top") && pin("bottom");
+    match (has_w, has_h) {
         (true, true) => e,
         (false, false) => e.w(w).h(h),
         _ => e.aspect_ratio(w / h),

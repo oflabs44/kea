@@ -1,4 +1,5 @@
-// What 'kea split --view NAME' shows. Kea draws it, and gives it its look and its keys: kea guide plugin
+// What 'kea split --view NAME' shows. These are Kea's own parts, with its look and its keys: kea guide plugin
+// For a design of your own: kea guide view
 import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 
 // What the view remembers by itself. 'save' gives it to the next version, and 'restore' takes it there.
