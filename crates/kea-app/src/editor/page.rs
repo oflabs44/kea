@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use kea_nvim::Value;
 use kea_nvim::input::Input;
-use kea_nvim::page::{Ahead, At, Page, PageLine, Selects};
+use kea_nvim::page::{Ahead, At, FileLink, Page, PageLine, Selects};
 use rune::text::{Link, MeasuredLineMetrics, RichLayoutOptions, content_widths};
 use rune::text::{measure_line_metrics_styled, measure_with};
 use rune::{
@@ -972,8 +972,13 @@ impl Reading {
             }
             for cell in &laid.cells {
                 for (at, path) in &cell.files {
-                    let [from, to] = [at.start, at.end - 1].map(|at| self.place(cell.source(at)));
-                    files.push((from, to, path.clone()));
+                    let [starts, ends] =
+                        [at.start, at.end - 1].map(|at| self.place(cell.source(at)));
+                    files.push(FileLink {
+                        starts,
+                        ends,
+                        path: path.clone(),
+                    });
                 }
                 for (nth, (from, at)) in cell.from.iter().enumerate() {
                     let ends = cell
@@ -1010,7 +1015,7 @@ impl Reading {
                 },
             ),
         };
-        files.retain(|(from, to, _)| first <= *to && *from <= last);
+        files.retain(|link| first <= link.ends && link.starts <= last);
         shown.retain(|(line, at)| first <= (*line, at.end) && (*line, at.start) <= last);
         Ahead {
             tick: self.tick,

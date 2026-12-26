@@ -64,8 +64,15 @@ pub struct Ahead {
     pub lines: Vec<PageLine>,
     /// A line of the file, and from which byte to before which one it shows there.
     pub shown: Vec<(usize, Range<usize>)>,
-    /// The links to files: the line and the byte of the first and of the last letter, and the path.
-    pub files: Vec<((usize, usize), (usize, usize), String)>,
+    pub files: Vec<FileLink>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileLink {
+    /// The line and the byte of the first letter, and of the last one.
+    pub starts: (usize, usize),
+    pub ends: (usize, usize),
+    pub path: String,
 }
 
 /// A line as one sees it.
@@ -181,9 +188,10 @@ impl Ahead {
         };
         let shown = self.shown.iter();
         let shown = shown.flat_map(|(line, at)| [*line, at.start, at.end].map(index));
-        let files = self.files.iter().map(|(from, to, path)| {
+        let files = self.files.iter().map(|link| {
+            let (from, to) = (link.starts, link.ends);
             let at = [from.0, from.1, to.0, to.1].map(index);
-            Value::Array([&at[..], &[path.as_str().into()]].concat())
+            Value::Array([&at[..], &[link.path.as_str().into()]].concat())
         });
         vec![
             window.into(),

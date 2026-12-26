@@ -63,7 +63,10 @@ local function visible(page, was, row, col)
     return row, before
   end
   local to
-  if forward then
+  if is_same and col == was[2] then
+    -- The page begins here, so there is no direction. A picture shows only as a whole.
+    to = after or before
+  elseif forward then
     to = after or not is_same and before
   else
     to = before or not is_same and after

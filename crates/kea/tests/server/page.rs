@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kea_nvim::input::Input as Typed;
-use kea_nvim::page::{Ahead, Page, PageLine};
+use kea_nvim::page::{Ahead, FileLink, Page, PageLine};
 use kea_nvim::screen::Screen;
 
 use crate::card::{sees, window};
@@ -143,7 +143,11 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
             ];
             let files = files.iter().enumerate();
             let files = files
-                .map(|(at, path)| ((2, at), (2, at), (*path).to_owned()))
+                .map(|(at, path)| FileLink {
+                    starts: (2, at),
+                    ends: (2, at),
+                    path: (*path).to_owned(),
+                })
                 .collect();
             let shown = vec![(0, 2..7), (2, 0..5), (4, 0..8)];
             let ahead = Ahead {
