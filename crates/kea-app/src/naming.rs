@@ -74,7 +74,7 @@ impl Naming {
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
                 Hears::Name(naming) => Some(&mut naming.typed),
-                Hears::Leader(_) | Hears::Panel(_) => None,
+                Hears::Leader(_) | Hears::Panel(_) | Hears::Comment(_) => None,
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
                 let is_escape = event.key == Key::Escape;
@@ -101,8 +101,10 @@ impl Window {
 
     /// Who hears the keys now. A name that somebody writes is kept.
     pub fn hear(&mut self, next: Hears) {
-        if let Hears::Name(naming) = std::mem::replace(&mut self.hears, next) {
-            self.rename(*naming);
+        match std::mem::replace(&mut self.hears, next) {
+            Hears::Name(naming) => self.rename(*naming),
+            Hears::Comment(writing) => self.keep_draft(*writing),
+            Hears::Leader(_) | Hears::Panel(_) => {}
         }
     }
 

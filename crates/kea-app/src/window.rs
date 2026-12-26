@@ -32,6 +32,7 @@ use crate::agent::{self, Files, Sign};
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
+use crate::comment::{self, Writing};
 use crate::draw::rgb;
 use crate::editor::card::Heard;
 use crate::editor::command;
@@ -106,6 +107,8 @@ pub struct Window {
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
+    /// What somebody wrote in the card and did not save, by its place. It goes with the window.
+    pub drafts: HashMap<comment::Place, String>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
     pub settings: Kept<Settings>,
@@ -297,6 +300,8 @@ pub enum Hears {
     Panel(Box<Panel>),
     /// The field for the name of a pane, in its title.
     Name(Box<Naming>),
+    /// The card for a comment on lines of an editor.
+    Comment(Box<Writing>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -706,7 +711,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let hints = s.editor_hints();
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Name(_) => None,
+        Hears::Name(_) | Hears::Comment(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
@@ -835,12 +840,17 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
         Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
+        Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
-        Hears::Panel(_) | Hears::Name(_) => Leader::Off,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
-    if matches!(s.hears, Hears::Panel(_) | Hears::Name(_)) && then == Then::Program {
+    if matches!(
+        s.hears,
+        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+    ) && then == Then::Program
+    {
         return false;
     }
     s.hear(Hears::Leader(leader));
@@ -907,6 +917,7 @@ impl Window {
     ) -> Window {
         Window {
             shortcuts,
+            drafts: HashMap::new(),
             wrong_key: None,
             changes,
             paths,
@@ -1127,7 +1138,7 @@ impl Window {
     fn dress(&mut self) -> bool {
         let looks_at = match &self.hears {
             Hears::Panel(panel) => panel.colours(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -1233,7 +1244,7 @@ impl Window {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
-            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) => {}
+            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) | Hears::Comment(_) => {}
         }
     }
 
@@ -1813,7 +1824,10 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self, now: f64) -> bool {
-        if matches!(self.hears, Hears::Panel(_) | Hears::Name(_)) {
+        if matches!(
+            self.hears,
+            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_)
+        ) {
             return true;
         }
         if self.order.waits() {
@@ -1943,7 +1957,7 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2004,7 +2018,7 @@ impl Window {
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2133,7 +2147,7 @@ impl Window {
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) | Hears::Name(_) => None,
+            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
         }
     }
 
@@ -2195,6 +2209,11 @@ impl Window {
             };
             if let Some(asked) = &editor.asked {
                 cards.extend(panel::question(asked, id, &home, &shows));
+            } else if let Hears::Comment(writing) = &self.hears
+                && writing.pane == id
+            {
+                let target = editor.target(*place, shows.cell, shows.theme);
+                cards.extend(target.map(|target| writing.view(*place, target, shows.theme)));
             } else if is_active
                 && matches!(self.hears, Hears::Leader(_))
                 && let own = editor.cards(id, *place, size, &shows)
@@ -2532,6 +2551,7 @@ impl Window {
                     drop(self.call("editor.mention", pane.machine, focus, Map::new()));
                 }
             }
+            Action::Comment => self.write_comment(),
             Action::Page => {
                 if let Some(pane) = focus {
                     let args = Map::from_iter([("pane".to_owned(), pane.id.0.into())]);
@@ -2583,7 +2603,7 @@ impl Window {
 
     /// The project of the shown tab, and the place of the tab in it. Without a tab, the first project of the
     /// machine that shows.
-    fn project(&self) -> Option<(On<&Project>, usize)> {
+    pub fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
         let shown = match self.shown {
             Shown::Settings(before) => before.tab,
@@ -2976,7 +2996,7 @@ impl Window {
         true
     }
 
-    fn what(&mut self, pane: On<PaneId>) -> Option<&mut What> {
+    pub fn what(&mut self, pane: On<PaneId>) -> Option<&mut What> {
         let running = self.running.iter_mut().find(|t| t.id == pane)?;
         Some(&mut running.what)
     }
@@ -3368,6 +3388,7 @@ pub mod tests {
             folders: Vec::new(),
             tabs,
             hidden: Vec::new(),
+            comments: Vec::new(),
             worker: None,
         }
     }
@@ -4606,7 +4627,7 @@ pub mod tests {
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) | Hears::Name(_) => None,
+                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) => None,
             }
         }
     }

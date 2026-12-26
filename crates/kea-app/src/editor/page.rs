@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use kea_client::theme::Behind;
 use kea_nvim::Value;
 use kea_nvim::input::{Input, OfPage};
-use kea_nvim::page::{Ahead, At, Page, PageLine, Selects};
+use kea_nvim::page::{Ahead, At, Commented, Page, PageLine, Selects};
 use rune::text::{Link, MeasuredLineMetrics, RichLayoutOptions, content_widths};
 use rune::text::{measure_line_metrics_styled, measure_with};
 use rune::{
@@ -20,14 +21,17 @@ use rune::{
 use super::card::{item, letters, painted};
 use super::look::Look;
 use super::markdown::{Block, From, Mark, Sign, Text, read};
+use crate::comment;
 use crate::draw::rgb;
 use crate::glide::{Ends, Glide, Step};
-use crate::layout::LINE;
+use crate::layout::{LINE, Rect};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::terminal::Shows;
 use crate::theme::Theme;
 use crate::window::Window;
 
+/// Above a comment.
+const BESIDE: f32 = 6.0;
 /// What one notch of a wheel counts in, as the rows of an editor.
 const ROW: f32 = 20.0;
 /// Above the first block and below the last one. More than a row, so that the text shows whole at both ends.
@@ -114,6 +118,8 @@ pub(super) struct Laid {
     width: f32,
     cells: Vec<Cell>,
     around: Around,
+    /// The comments on it: how far down each one is.
+    comments: Vec<(f32, Commented)>,
 }
 
 /// What has a colour behind it, by the bytes of the source, and the colour of its letters.
@@ -303,6 +309,7 @@ impl Laid {
             width,
             cells: vec![cell],
             around,
+            comments: Vec::new(),
         }
     }
 
@@ -337,6 +344,7 @@ impl Laid {
             width: width.max(all),
             cells,
             around: Around::Rows(lines),
+            comments: Vec::new(),
         }
     }
 
@@ -420,6 +428,7 @@ impl Laid {
                     width,
                     cells: vec![cell],
                     around: Around::Rule,
+                    comments: Vec::new(),
                 }
             }
         }
@@ -511,7 +520,12 @@ impl Laid {
             let says = says.on_link(|s: &mut Window, url, tx: &mut Tx| s.open_link(url, tx));
             el().absolute(cell.at.0, cell.at.1).child(says)
         });
-        all.children(cells)
+        let comments = self.comments.iter().map(|(y, one)| {
+            let text = &one.text;
+            let (card, _) = comment::band(text, one.is_gone, width, theme);
+            card.absolute(0.0, *y)
+        });
+        all.children(cells).children(comments)
     }
 
     /// The lines of the page in it, from the top. In a table, those of the column that is there.
@@ -576,6 +590,7 @@ pub struct Reading {
     /// Where the cursor was before, until the page went with it.
     was: Option<usize>,
     found: Vec<Range<usize>>,
+    comments: Vec<Commented>,
     laid: BTreeMap<usize, Laid>,
     size: (f32, f32),
     /// The column of the text: where it begins, and how wide it is.
@@ -678,6 +693,12 @@ impl Reading {
         own.cursor = cursor;
         own.at = at;
         let found = page.found().into_iter();
+        let comments = page.comments();
+        if own.comments != comments {
+            own.comments = comments;
+            own.laid.clear();
+            own.ahead = None;
+        }
         own.found = found
             .map(|[line, byte, len]| own.byte(line, byte)..own.byte(line, byte + len))
             .collect();
@@ -700,6 +721,7 @@ impl Reading {
             cursor: 0,
             was: Some(0),
             found: Vec::new(),
+            comments: Vec::new(),
             laid: BTreeMap::new(),
             size: (0.0, 0.0),
             column: (0.0, 0.0),
@@ -777,8 +799,20 @@ impl Reading {
         let block = &self.blocks[nth];
         let above = gap(nth.checked_sub(1).map(|before| &self.blocks[before]), block);
         let width = (self.column.1, self.size.0 - self.column.0 - SIDE);
-        (self.laid.entry(nth))
-            .or_insert_with(|| Laid::new(block, above, width, &self.looks, &self.fonts))
+        if !self.laid.contains_key(&nth) {
+            let mut laid = Laid::new(block, above, width, &self.looks, &self.fonts);
+            for one in &self.comments {
+                let (line, byte) = one.end;
+                if self.block(self.byte(line, byte.saturating_sub(1))) == nth {
+                    let (_, height) =
+                        comment::band(&one.text, one.is_gone, width.0, &self.fonts.theme);
+                    laid.comments.push((laid.height + BESIDE, one.clone()));
+                    laid.height += BESIDE + height;
+                }
+            }
+            self.laid.insert(nth, laid);
+        }
+        &self.laid[&nth]
     }
 
     /// How far below the top of the view a block begins. Without end: too far to look.
@@ -806,6 +840,30 @@ impl Reading {
         let cell = &laid.cells[cell];
         let y = from + cell.y(cell.line(byte));
         (y, y + cell.font.line_height)
+    }
+
+    /// Where the paragraphs, items, or code are that are selected, or have the cursor. Whoever writes about a sentence
+    /// sees all of its paragraph.
+    pub fn target(&mut self) -> Rect {
+        let other = match self.at.selects {
+            Selects::Nothing => self.cursor,
+            Selects::Letters | Selects::Lines => self.byte(self.at.other.0, self.at.other.1),
+        };
+        let (first, last) = (self.cursor.min(other), self.cursor.max(other));
+        let top = self.line_at(first).0.max(0.0);
+        let last = self.block(last);
+        let bottom = self.distance(last) + self.laid(last).height;
+        Rect {
+            x: self.column.0,
+            y: top,
+            w: self.column.1,
+            h: bottom.min(self.size.1) - top,
+        }
+    }
+
+    /// The line of the file with the cursor, from 1.
+    pub fn line(&self) -> u64 {
+        self.at.line as u64 + 1
     }
 
     /// Moves the view, and not over the ends of the page.
@@ -1077,7 +1135,12 @@ impl Reading {
             let look = Look::of_group(if is_this { "CurSearch" } else { "Search" }, theme);
             Some((at.clone(), rgb(look.background?), look.color.map(rgb)))
         });
-        let mut lit: Vec<_> = found.collect();
+        let commented = self.comments.iter().filter_map(|one| {
+            let from = one.words.filter(|_| !one.is_gone)?;
+            let words = self.byte(from.0, from.1)..self.byte(one.end.0, one.end.1);
+            Some((words, rgb(theme.behind(Behind::Same)), None))
+        });
+        let mut lit: Vec<_> = commented.chain(found).collect();
         let other = self.byte(self.at.other.0, self.at.other.1);
         let (from, to) = (self.cursor.min(other), self.cursor.max(other));
         let selected = match self.at.selects {

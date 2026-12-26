@@ -211,6 +211,7 @@ impl Search {
             PickSource::Outline => "Find a symbol of this file".to_owned(),
             PickSource::Diagnostics => format!("Find an error or a warning in {place}"),
             PickSource::Changed => format!("Find a changed file in {place}"),
+            PickSource::Comments => format!("Find a comment in {place}"),
             PickSource::List(_) => format!("Find in the list of the editor in {place}"),
             PickSource::Question(_) => String::new(),
         };

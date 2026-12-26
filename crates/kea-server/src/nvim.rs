@@ -96,6 +96,8 @@ struct Shared {
     quits: mpsc::UnboundedSender<Quit>,
     /// How many of them can take the person to another pane, and are not done yet.
     moves: watch::Sender<usize>,
+    /// Where it has the lines of the comments, as `comments.lua` said it last.
+    moved_comments: watch::Sender<Vec<Value>>,
     /// Whether it ran the last key.
     ran: watch::Sender<bool>,
     /// Some client does not have the last notes yet.
@@ -237,6 +239,7 @@ impl Nvim {
             drawn: Mutex::default(),
             quits,
             moves: watch::Sender::new(0),
+            moved_comments: watch::Sender::default(),
             ran: watch::Sender::new(false),
             late: Notify::new(),
             pastes: Mutex::default(),
@@ -279,6 +282,11 @@ impl Nvim {
             }
         });
         (Nvim { shared, said }, wanted)
+    }
+
+    /// Where the lines of the comments are, each time that Neovim says it.
+    pub fn moved_comments(&self) -> watch::Receiver<Vec<Value>> {
+        self.shared.moved_comments.subscribe()
     }
 
     /// The picture, as far as Neovim sent it.
@@ -800,6 +808,10 @@ impl Shared {
                     Some((ProgramId(program.as_u64()?), buffer.as_u64()?))
                 });
                 let _ = self.quits.send(Quit::Restart(saves.collect()));
+            }
+            // Always all of them, so none is missed.
+            Message::Notice { name, args } if name == "kea_comments" => {
+                drop(self.moved_comments.send_replace(args));
             }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
             Message::Notice { name, .. } if name == "kea_list" => {

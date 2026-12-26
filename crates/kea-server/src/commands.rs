@@ -47,7 +47,9 @@ use crate::registry::{
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, questions, servers, setup, shell};
+use crate::{
+    comments, editor, ending, engine, environment, file, questions, servers, setup, shell,
+};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -243,6 +245,7 @@ pub fn all() -> Registry {
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
+    comments::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
@@ -1523,7 +1526,7 @@ async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<N
 }
 
 /// Which editor pane an agent means, also when it names none. `from`: its own pane.
-fn editor_meant(
+pub fn editor_meant(
     core: &Core,
     pane: Option<PaneRef>,
     from: Option<PaneRef>,
@@ -1894,7 +1897,7 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
 
 /// Any Neovim can have loaded a file, also without a pane. Two can have it: then the one with text that is
 /// not saved has more to say. Also gives whether one did not answer.
-async fn read_file(
+pub async fn read_file(
     core: &Core,
     file: Text,
     first: u64,
@@ -2054,7 +2057,7 @@ async fn read(core: &Core, pane: &PaneRef, how: engine::How) -> Result<engine::C
 }
 
 /// Waits until the worker of a pane told what it has, and gives the terminal of the pane.
-async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
+pub async fn until_connected(core: &Core, pane: &PaneRef) -> Result<engine::Terminal, Refusal> {
     let (worker, _) = core.look(|model| terminal(model, pane))?;
     let connects = |worker: &Worker| worker.state == WorkerState::Connecting;
     let found = |model: &Model| {

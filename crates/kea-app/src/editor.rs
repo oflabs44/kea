@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
+use kea_client::theme::Behind;
 use kea_client::theme::mix;
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
@@ -35,6 +36,7 @@ use rune::{
 };
 use tokio::sync::oneshot;
 
+use crate::comment;
 use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
@@ -300,10 +302,22 @@ struct Row {
     gutter: Vec<gutter::Drawn>,
     /// The column after the first line of a closed fold, and how many lines it has.
     fold: Option<(usize, u64)>,
+    /// It is a row of a comment, and no text of the file.
+    comment: Option<Noted>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
     drawn: Option<(Option<Cursor>, Rc<GridRow>)>,
+}
+
+/// A row of a comment.
+#[derive(Clone)]
+pub struct Noted {
+    /// The column where the text of the file begins.
+    col: usize,
+    pub text: String,
+    pub begins: bool,
+    pub is_gone: bool,
 }
 
 /// The cursor, and where.
@@ -723,6 +737,55 @@ impl Editor {
     fn band(own: Rect, row: usize, height: f32) -> (f32, f32) {
         let top = own.y + layout::TITLE + ROOM[0] + row as f32 * height;
         (top, top + height)
+    }
+
+    /// Where the lines are that are selected, or the one with the cursor. Only what one sees counts.
+    pub fn target(&self, own: Rect, (w, h): (f32, f32), theme: &Theme) -> Option<Rect> {
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(page) = &mut drawn.page {
+            let lines = page.target();
+            return Some(Rect {
+                x: own.x + lines.x,
+                y: own.y + layout::TITLE + lines.y,
+                ..lines
+            });
+        }
+        let Body::Text(sheet) = &drawn.body else {
+            return None;
+        };
+        let selected = Some(theme.behind(Behind::Selection));
+        let is_selected = |row: &Row| {
+            (row.from.iter()).any(|cell| drawn.looks[&cell.highlight].background == selected)
+        };
+        let find = |is: &dyn Fn(&Row) -> bool| {
+            let first = sheet.rows.iter().position(is)?;
+            Some((first, sheet.rows.iter().rposition(is)?))
+        };
+        let own_row = |row: &Row| row.line.is_this && row.comment.is_none();
+        let (first, last) = find(&is_selected).or_else(|| find(&own_row))?;
+        let cells = sheet.rows[first].from.iter();
+        let before = cells.take_while(|cell| Part::is_before(drawn.looks[&cell.highlight].part));
+        let x = own.x + ROOM[1] + before.count() as f32 * w;
+        let y = Self::band(own, first, h).0;
+        Some(Rect {
+            x,
+            y,
+            w: own.x + own.w - ROOM[1] - x,
+            h: Self::band(own, last, h).1 - y,
+        })
+    }
+
+    /// The line of the file with the cursor, and the page when it shows one.
+    pub fn line(&self) -> Option<u64> {
+        let drawn = self.drawn.borrow();
+        match &drawn.page {
+            Some(page) => Some(page.line()),
+            None => drawn.at.map(|(line, _)| line),
+        }
+    }
+
+    pub fn selects(&self) -> bool {
+        matches!(self.drawn.borrow().mode, Mode::Visual | Mode::Select)
     }
 
     /// The same for the row that the command line or the question must not cover.
@@ -1512,6 +1575,16 @@ impl Sheet {
             })
         });
         let folds: Vec<El> = folds.collect();
+        let noted = rows.iter().enumerate().filter_map(|(at, row)| {
+            let noted = row.comment.as_ref()?;
+            let next = rows.get(at + 1).and_then(|row| row.comment.as_ref());
+            let ends = next.is_none_or(|next| next.begins);
+            let left = noted.col as f32 * w;
+            let place = (x + left, y + at as f32 * h);
+            let width = f32::from(self.cols) * w - left;
+            Some(comment::row_of(noted, ends, place, (width, h), theme))
+        });
+        let noted: Vec<El> = noted.collect();
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (rows.iter_mut().zip(0..)).map(|(row, at)| {
             let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
@@ -1547,6 +1620,7 @@ impl Sheet {
         all.push(cells.absolute(x, y));
         all.extend(composed);
         all.extend(folds);
+        all.extend(noted);
         all
     }
 }
@@ -1625,6 +1699,48 @@ impl Row {
             true => banded.next_back().and_then(|cell| look(cell).background),
             false => None,
         };
+        let is_comment = |cell: &screen::Cell| match look(cell).part {
+            Some(Part::Comment { begins, is_gone }) => Some((begins, is_gone)),
+            _ => None,
+        };
+        let comment = from.iter().position(|cell| is_comment(cell).is_some());
+        let comment = comment.map(|col| {
+            let (begins, is_gone) = is_comment(&from[col]).unwrap_or_default();
+            let text = from[col + usize::from(begins)..].iter();
+            let text: String = text.map(|cell| cell.text.as_str()).collect();
+            Noted {
+                col,
+                text: text.trim_end().to_owned(),
+                begins,
+                is_gone,
+            }
+        });
+        if let Some(comment) = comment {
+            let empty = Cell {
+                text: String::new(),
+                width: Width::Narrow,
+                color: theme.ink,
+                background: theme.surface,
+                line_color: None,
+                bold: false,
+                italic: false,
+                faint: false,
+                inverse: false,
+                invisible: false,
+                strikethrough: false,
+                underline: kea_term::Underline::None,
+            };
+            return Row {
+                cells: vec![empty; from.len()],
+                from: from.to_vec(),
+                fold: None,
+                comment: Some(comment),
+                line,
+                gutter: Vec::new(),
+                band: None,
+                drawn: None,
+            };
+        }
         let mut gutter = Gutter::read(from, line, looks);
         let cut = cut(from, looks);
         let last = from.len().saturating_sub(1);
@@ -1684,6 +1800,7 @@ impl Row {
             cells: cells.collect(),
             from: from.to_vec(),
             fold,
+            comment: None,
             line,
             gutter: gutter.drawn,
             band,

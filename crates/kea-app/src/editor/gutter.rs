@@ -23,6 +23,11 @@ pub enum Part {
     Mark,
     /// The first line of a closed fold.
     Folded,
+    /// A row of a comment, which Neovim leaves free below the lines.
+    Comment {
+        begins: bool,
+        is_gone: bool,
+    },
 }
 
 impl Part {
@@ -142,7 +147,7 @@ impl Gutter {
             let look = &looks[&cells[at].highlight];
             let color = look.color.unwrap_or_default();
             let end = match part(at) {
-                None | Some(Part::Mark | Part::Folded) => at + 1,
+                None | Some(Part::Mark | Part::Folded | Part::Comment { .. }) => at + 1,
                 Some(Part::Number) => {
                     let is_number = |at: &usize| part(*at) == Some(Part::Number);
                     let end = (at..cells.len()).take_while(is_number).count() + at;

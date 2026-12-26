@@ -97,6 +97,8 @@ pub enum PickSource {
     Symbols,
     /// Those of the file that the person sees, in its order.
     Outline,
+    /// The comments of the project that wait to be sent.
+    Comments,
     /// The quickfix list of the editor in this pane, or its location list when it showed that one last.
     List(PaneId),
     /// From a newer client.
@@ -692,6 +694,8 @@ pub enum Kind {
     Environment,
     /// A row of a picker: [`PickRow`].
     PickRow,
+    /// A comment on lines of a file: [`crate::state::Comment`].
+    Comment,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

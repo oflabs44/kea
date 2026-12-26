@@ -27,7 +27,6 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
-use crate::commands;
 use crate::core::{Core, Phase, Takes};
 use crate::editor::Editor;
 use crate::engine::Terminal;
@@ -36,6 +35,7 @@ use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
 use crate::streams::{Next, Source, Stream};
+use crate::{commands, comments};
 
 /// How long a client has for its hello.
 const HELLO: Duration = Duration::from_secs(5);
@@ -642,6 +642,9 @@ impl Connection {
             PickSource::Outline => self.given(project, What::outline)?,
             PickSource::Diagnostics => self.given(project, |_, _| Ok(What::Diagnostics))?,
             PickSource::Changed => self.given(project, |_, _| Ok(What::Changed))?,
+            PickSource::Comments => self.given(project, |model, at| {
+                Ok(What::Comments(model.projects[at].id))
+            })?,
             PickSource::List(pane) => self.given(project, |_, _| Ok(What::List(pane)))?,
             PickSource::Unknown => {
                 let why = "this server has no such source";
@@ -734,6 +737,11 @@ impl Connection {
                 self.done(id, Ok(Commands { commands }))
             }
             Ask::DescribeCommand { command } => self.done(id, core.describe(&command)),
+            // A guard against mistakes, as for the permissions: the person reads the whole message first.
+            Ask::CallCommand { command, .. } if command == comments::SEND && !self.is_window => {
+                let why = "only the person sends comments, in the window of Kea. 'kea comment message' prints them";
+                self.refuse(Some(id), Reason::InvalidParams, why)
+            }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::AnyTime => {
                 if self.waits.len() >= MOST_WAITING {
                     let why = "one client can wait at most 256 times at once";

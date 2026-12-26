@@ -38,6 +38,8 @@ pub enum Action {
     NextWaiting,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
+    /// Opens the card to write about the selected lines, or about the line with the cursor.
+    Comment,
     /// Opens the field for the name of the pane, in its title.
     Name,
     /// One pane fills the tab, or all have their places again.
@@ -76,6 +78,11 @@ pub const COMMANDS: &[Command] = &[
         "agent.next-waiting",
         "Next waiting agent",
         Action::NextWaiting,
+    ),
+    command(
+        "comment.add",
+        "Write a comment on the lines for an agent",
+        Action::Comment,
     ),
     command(
         "editor.mention",

@@ -114,6 +114,7 @@ impl Search {
                     },
                     Slow::No | Slow::Disk => match self.source {
                         PickSource::Changed => "Git does not answer yet.".to_owned(),
+                        PickSource::Comments => "The server does not answer yet.".to_owned(),
                         PickSource::List(_) => "The editor does not answer yet.".to_owned(),
                         PickSource::Symbols | PickSource::Outline | PickSource::Diagnostics => {
                             "The language servers do not answer yet.".to_owned()
@@ -155,6 +156,8 @@ impl Search {
                     }
                     (PickSource::Changed, true) => "No changed file has this name.",
                     (PickSource::Changed, false) => "Nothing changed since the last commit.",
+                    (PickSource::Comments, true) => "No comment has these letters.",
+                    (PickSource::Comments, false) => "Nobody wrote a comment yet.",
                     (PickSource::List(_), true) => "Nothing in the list has these letters.",
                     (PickSource::List(_), false) => "The list is empty.",
                     (PickSource::Text, true) => "No file has this text.",
