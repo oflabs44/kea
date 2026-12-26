@@ -175,11 +175,20 @@ fn places<'a>(
 fn line(work: &Work, pane: &Pane, place: String, finds: &str, does: Choice) -> Line {
     let agent = work.statuses.iter().find(|agent| agent.pane == pane.id);
     let agent = agent.map(|agent| &agent.reported);
-    let name = agent::title(&pane.content, agent);
+    let name = agent::title(pane, agent);
+    // What runs in it finds it too.
+    let runs = pane
+        .name
+        .as_ref()
+        .map(|_| agent::runs(&pane.content, agent));
     let status = agent.map(|agent| agent.status);
     Line {
         sign: Some(Sign::of(&pane.content, agent)),
-        finds: format!("{} {finds}", said(&name, status)),
+        finds: format!(
+            "{} {} {finds}",
+            said(&name, status),
+            runs.unwrap_or_default()
+        ),
         name,
         status,
         place,

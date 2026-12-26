@@ -15,6 +15,7 @@ mod layout;
 mod leader;
 mod link;
 mod machine;
+mod naming;
 mod order;
 mod pane;
 mod panel;

@@ -28,7 +28,7 @@ Pull requests, diffs, task lists, inboxes, and orchestration are plugins, or the
 | **Machine** | A computer that runs a Kea server. |
 | **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. |
 | **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
-| **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. |
+| **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. It can have a name, which no other pane of its project has. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
 | **Command** | A named action with typed arguments. Every action is one. |
 | **Client** | Something connected to a server: the Kea app, the `kea` command line, another server. |
@@ -209,6 +209,7 @@ profile = "dev"
 | `kea split --app empty`, `kea pane start 5 -- claude` | An empty pane, and later a program in it |
 | `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit`. With `--reuse`, in the editor of the tab |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
+| `kea pane rename 3 server`, `kea capture server` | Gives pane 3 a name. Each command that takes a pane takes its name too. `--name` names a new one (`--pane-name` for `kea tab new`, whose `--name` is that of the tab) |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
 | `kea agents --on pc` | The agents on another machine |
@@ -234,6 +235,8 @@ profile = "dev"
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
+
+**A pane by its name** is first the one in the project of the caller, and else the only one that has the name. When several have it, the command is refused and says which. Capital letters do not count.
 
 **With `--on`, a pane and a path are of the other machine.** So a pane must be given, also in a pane of Kea, and a path must be a whole one. `--env NAME` still takes the value from here.
 

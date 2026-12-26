@@ -14,7 +14,7 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId,
+    Agent, Asked, Content, Direction, EditorView, Holds, Label, Life, PaneId, Project, ProjectId,
     ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
@@ -38,7 +38,7 @@ use crate::nvim::Nvim;
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
-    Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
+    Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Registry, Rows, Time, choices, fields,
 };
 use crate::streams::{Source, Stream};
 use crate::{editor, ending, engine, environment, file, servers, shell};
@@ -73,6 +73,11 @@ pub fn all() -> Registry {
     );
     all.add_work("pane.split", "Open a pane beside another one", pane_split);
     all.short("pane.split", "split");
+    all.add(
+        "pane.rename",
+        "Give a pane a name. Each command that takes a pane takes its name too. An empty name takes it away",
+        pane_rename,
+    );
     all.add_work(
         "pane.start",
         "Start a program in an empty pane. When it does not start, the pane stays empty",
@@ -342,6 +347,8 @@ fields! {
         project: ProjectRef,
         /// The name of the tab
         name: Option<String>,
+        /// The name of the pane in it. No other pane of the project has it
+        pane_name: Option<Label>,
         /// The folder of its pane. Without it: the first folder of the project, or else the home folder of the server
         folder: Option<Text>,
         /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
@@ -381,6 +388,8 @@ fields! {
     struct PaneSplit {
         /// The pane that gives half of its space
         pane: PaneRef,
+        /// The name of the new pane. No other pane of the project has it
+        name: Option<Label>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
         /// The folder of the new pane. Without it: the one of the pane that is split
@@ -396,6 +405,13 @@ fields! {
     struct NewPane {
         /// The new pane
         pane: PaneId,
+    }
+
+    struct PaneRename {
+        /// The pane
+        pane: PaneRef,
+        /// Its new name, of at most 40 characters and not only digits. No other pane of the project has it
+        name: NewLabel,
     }
 
     struct PaneStart {
@@ -416,6 +432,8 @@ fields! {
         line: Option<u64>,
         /// The character of that line where the cursor goes, from 1
         column: Option<u64>,
+        /// The name of the new pane. No other pane of the project has it
+        name: Option<Label>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
         /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim. A person can be typing there, so an agent does this only when they want it
@@ -479,7 +497,7 @@ fields! {
     }
 
     struct Agents {
-        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane`, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
+        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane` and its `pane_name` when it has one, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
         agents: Vec<Agent>,
     }
 
@@ -960,7 +978,7 @@ pub fn to_show(
     core.look(|model| {
         let id = model.resolve(&pane)?;
         // One of another Kea is not this pane.
-        let from = from.and_then(|from| named(&PaneName::Own(from.to_owned())).ok());
+        let from = from.and_then(|from| named(&PaneName::Text(from.to_owned())).ok());
         if from.is_some_and(|from| model.resolve(&from).is_ok_and(|from| from == id)) {
             let why = "a pane cannot show itself: its output would come again and again, for ever";
             return refuse(Reason::OwnPane, why);
@@ -989,7 +1007,7 @@ pub async fn editor_to_show(
 fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
     let read = match pane {
         PaneName::Id(id) => Some(PaneRef::Id(*id)),
-        PaneName::Own(own) => PaneRef::read(own.clone().into()),
+        PaneName::Text(own) => PaneRef::read(own.clone().into()),
     };
     match read {
         Some(pane) => Ok(pane),
@@ -1912,6 +1930,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
             }
         };
         let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, runs)?;
+        draft.model.name(pane, args.pane_name)?;
         Ok((pane, NewTab { tab, pane }))
     })
     .await
@@ -1945,9 +1964,16 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         let old = draft.model.resolve(&args.pane)?;
         let direction = args.direction.unwrap_or(Direction::Right);
         let pane = (draft.model).split(old, direction, args.folder, runs)?;
+        draft.model.name(pane, args.name)?;
         Ok((pane, NewPane { pane }))
     })
     .await
+}
+
+fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.name(pane, args.name.0)?;
+    Ok(Nothing {})
 }
 
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
@@ -1976,6 +2002,10 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     }
     if args.column == Some(0) || args.column.is_some() && args.line.is_none() {
         return refuse(Reason::InvalidParams, "`column` counts from 1, in `line`");
+    }
+    if args.name.is_some() && args.reuse == Some(true) {
+        let why = "`name` is for a new pane, and `reuse` can take one that is there";
+        return refuse(Reason::InvalidParams, why);
     }
     let at = args.line.map(|line| (line, args.column.unwrap_or(1)));
     let (beside, folders) = core.look(|model| {
@@ -2009,6 +2039,9 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
                 model.split(beside, direction, Some(folder), None)?
             }
         };
+        if args.name.is_some() {
+            model.name(pane, args.name)?;
+        }
         let new = (command.clone(), root.clone());
         model.put_editor(pane, like, new, args.file.clone(), at)?;
         // A Neovim that runs has its worker already.

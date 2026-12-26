@@ -50,6 +50,52 @@ impl From<WorkerId> for String {
     }
 }
 
+/// Takes apart what a program has in `KEA_PANE`: the part before the last `@`, and the worker of its
+/// project. A command line writes the name of a pane in the same form, to say whose project is meant first.
+pub fn with_worker(text: &str) -> Option<(&str, WorkerId)> {
+    let (pane, worker) = text.rsplit_once('@')?;
+    Some((pane, WorkerId::try_from(worker.to_owned()).ok()?))
+}
+
+/// The name that somebody gave a pane. Nobody can take it for a number, or for what is in `KEA_PANE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Label(String);
+
+impl Label {
+    pub const RULE: &str = "is not a name for a pane: one is not only digits, and has 1 to 40 characters, \
+                            no space at its ends, and no control characters";
+    pub const LONGEST: usize = 40;
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The same for two names that mean the same pane.
+    pub fn folded(name: &str) -> String {
+        name.to_lowercase()
+    }
+}
+
+impl TryFrom<String> for Label {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Label, Self::Error> {
+        let fits = (1..=Label::LONGEST).contains(&name.chars().count())
+            && name.trim() == name
+            && !name.chars().any(char::is_control)
+            && !name.bytes().all(|b| b.is_ascii_digit())
+            && with_worker(&name).is_none();
+        fits.then_some(Label(name)).ok_or(Label::RULE)
+    }
+}
+
+impl From<Label> for String {
+    fn from(name: Label) -> String {
+        name.0
+    }
+}
+
 /// The whole state at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -168,6 +214,9 @@ pub struct Part {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pane {
     pub id: PaneId,
+    /// No other pane of the project has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
     pub folder: Text,
     pub content: Content,
 }
@@ -628,6 +677,9 @@ pub struct Agent {
     pub project: ProjectId,
     /// The name of the project.
     pub name: String,
+    /// The name of the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_name: Option<Label>,
     /// `None`: the pane is hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabId>,

@@ -575,6 +575,15 @@ The words and arguments are in `commands.list`. This is what the commands promis
   - When the old tab has no room (256 panes, 16 levels), it is refused with `no_room`, and nothing moves. `beside` can name another place.
 - **A hidden pane can only be shown or ended.** Other commands refuse it with `hidden`.
 
+### Names of panes
+
+- **`pane.rename`** gives a pane a name, and an empty one takes it away. `name` of `pane.split` and `pane.edit`, and `pane_name` of `tab.new`, name the new pane. `pane.edit` refuses it with `reuse`.
+- **A name** has 1 to 40 characters, no space at its ends, and no control characters. It is not only digits, and does not end as `KEA_PANE` does. No other pane of the project has it (`name_taken`), also no hidden one. Capital letters do not count.
+- **It belongs to the pane, not to the program:** it stays when another program starts there and over a restart of the server, and goes with the pane.
+- **An argument that is a pane can be its name.** With the worker of a project behind it, such as `server@3fa9c1d2`, the pane of that project is meant first. The command line adds the worker of its own pane, but not for another machine. Without one in that project, it is the only pane with the name. When several have it, it is refused with `invalid_params`, and the text says which. When none has it: `no_such_pane`.
+- **The server reads a name once, at the start of the command.** So `pane.wait` waits for the same pane when the name goes to another one.
+- **On the command line, some words are no names in the first place:** those that another argument of the command has, such as `down` in `kea split down`, and the keys of `kea pane press`. A pane with such a name needs `--pane`.
+
 ### Programs in panes
 
 - **`pane.split` and `tab.new` start a program** in the new pane: the one in `program`, or else the shell of the user. With `app` = `empty` they start none. They answer when the program runs. When it does not start, there is no pane, and the refusal says why.
@@ -709,7 +718,7 @@ A program can also end with 124, 125, or more than 128 by itself. Where that cou
 - **The terminal library reads and checks a report.** One that breaks a rule of the protocol, or is too long, changes nothing.
 - **A pane has one status: what the program says of itself.** A report with an `id` is about a part of it, such as a helper of Claude Code, and is skipped. `app`, the name of the program (up to 32 letters, digits, and `_.+-`), is kept with the status. `title`, `msg`, and `progress` are not.
 - **It goes away when the program ends**, at a full reset of the terminal (`ESC c`), and, unless it is `done` or `error`, when a shell in the pane begins a new prompt (OSC 133): then the agent is gone, also when it was killed. A shell that does not mark its prompts leaves the status of a killed agent there.
-- **`agent.list`** (`kea agents`) has each pane with a status: `project` and its `name`, `tab` (left out for a hidden pane), `pane`, `state`, `kind`, `app` (left out when the program did not say it), and `since`. A pane that never reported is not in it. It has all that programs reported before. When the server cannot read all output within 5 seconds, a notice says so.
+- **`agent.list`** (`kea agents`) has each pane with a status: `project` and its `name`, `tab` (left out for a hidden pane), `pane` and its `pane_name` (left out when it has none), `state`, `kind`, `app` (left out when the program did not say it), and `since`. A pane that never reported is not in it. It has all that programs reported before. When the server cannot read all output within 5 seconds, a notice says so.
 - **It is not saved.** After a restart, the server reads it again from what the worker kept: from the output, with its time, or from the [picture](#pictures-for-the-next-server), without. `since` is then left out. A report in output that the server had to skip is lost until the next one.
 
 ### Screens of terminals
@@ -780,7 +789,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 | Tab | `id`, `name` or null, `layout` |
 | Layout | `{"pane":<pane>}`, or `{"split":{"axis":…,"parts":[…]}}` |
 | Part | `share`, `layout` |
-| Pane | `id`, `folder`, `content`: `"empty"`, `{"terminal":…}`, `{"editor":…}`, and [others later](#choices-that-can-grow) |
+| Pane | `id`, [`name`](#names-of-panes), optional, `folder`, `content`: `"empty"`, `{"terminal":…}`, `{"editor":…}`, and [others later](#choices-that-can-grow) |
 | Terminal | `program`: its ID on the link to the worker, `command`, `state`, `interactive`: true for a [shell to type into](#is-the-shell-idle), else left out, and `screen`: [what is wrong with its screen](#when-the-terminal-engine-crashes), left out when nothing is |
 | Editor | `program`: the ID of its Neovim, which other panes can have too, `command`: its path, `root`, optional: the folder of the project that it is for, `state`: of the Neovim, as for a terminal, `file`, `unsaved`, optional: `true` while that file has text that is not saved, and `window`: `{"opening":{"line":…}}` or `"open"` |
 | Hidden pane | As a pane, and `was`, optional: `tab`, `beside`, `direction`, `share`, and `stale`, optional |
@@ -814,7 +823,7 @@ A stream shows one terminal to one client: a picture of its screen, and then its
 | 6 | Output: stream (8), bytes | server |
 | 7 | Input: stream (8), bytes | client |
 
-**`stream.attach` begins one.** `stream` is a number that the client chooses, higher than each one before on this connection. `pane` is an ID, or what the program has in `KEA_PANE`. `size` is the client's [size](#from-the-server-to-the-worker); without it, the client only looks. `from` is the `KEA_PANE` of the client itself: when it names the same pane, the answer is `own_pane`, because a terminal that shows itself never stops writing. The other messages have no answer. One for a stream that is over is skipped, because the two can meet on the way.
+**`stream.attach` begins one.** `stream` is a number that the client chooses, higher than each one before on this connection. `pane` is an ID, a [name](#names-of-panes), or what the program has in `KEA_PANE`. `size` is the client's [size](#from-the-server-to-the-worker); without it, the client only looks. `from` is the `KEA_PANE` of the client itself: when it names the same pane, the answer is `own_pane`, because a terminal that shows itself never stops writing. The other messages have no answer. One for a stream that is over is skipped, because the two can meet on the way.
 
 | From the client | `params` | What |
 | --- | --- | --- |
@@ -1053,7 +1062,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 100 | `unknown_command` | No command has this name |
 | 101 | `no_such_project` | About the ID or the name |
 | 102 | `no_such_pane` | About the ID |
-| 103 | `name_taken` | Another project has this name |
+| 103 | `name_taken` | Another project has this name, or another pane of the project |
 | 104 | `not_empty` | The project still has panes, in tabs or hidden, or its worker has programs that no pane has. Or a program was to start in a pane that is not empty |
 | 105 | `no_room` | A pane is too small to split, a border cannot move, a split would be too deep, a tab would have too many panes, the state would be too large, or there are too many connections |
 | 106 | `no_such_tab` | About the ID |

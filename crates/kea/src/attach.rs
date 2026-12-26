@@ -76,16 +76,13 @@ pub fn read(words: &[OsString], is_far: bool) -> Result<PaneName, String> {
             "<pane> is missing: with '--on' it is one of the other machine".to_owned(),
         )),
         [] => own
-            .map(PaneName::Own)
+            .map(PaneName::Text)
             .map_err(|_| usage("<pane> is missing, and this is not a pane of Kea".to_owned())),
         [word] => {
             let text = word.to_str().unwrap_or_default();
-            match text.parse() {
-                Ok(id) if text.bytes().all(|b| b.is_ascii_digit()) => {
-                    Ok(PaneName::Id(kea_client::PaneId(id)))
-                }
-                _ if text.contains('@') => Ok(PaneName::Own(text.to_owned())),
-                _ => Err(usage("'pane' is not a number".to_owned())),
+            match text {
+                "" => Err(usage("<pane> is empty, or not UTF-8".to_owned())),
+                text => Ok(crate::cli::pane(text, is_far)),
             }
         }
         [_, extra, ..] => Err(usage(format!("unknown argument '{}'", extra.display()))),

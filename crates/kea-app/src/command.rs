@@ -27,6 +27,8 @@ pub enum Action {
     NextWaiting,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
+    /// Opens the field for the name of the pane, in its title.
+    Name,
     /// One pane fills the tab, or all have their places again.
     Zoom,
     /// Shows the sidebar, or takes it away.
@@ -76,6 +78,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("pane.split direction=up", "Split up", Action::Split(Up)),
     command("pane.zoom", "Zoom this pane", Action::Zoom),
+    command("pane.rename", "Name this pane", Action::Name),
     command("pane.copy", "Copy what is selected", Action::Copy),
     command(
         "editor.messages",

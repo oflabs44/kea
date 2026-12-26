@@ -1,7 +1,7 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
-use kea_client::{Content, Editor, Need, ProgramStatus, Reported, Terminal};
+use kea_client::{Content, Editor, Need, Pane, ProgramStatus, Reported, Terminal};
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
@@ -35,8 +35,16 @@ pub fn name(app: &str) -> &str {
     }
 }
 
+/// The name of a pane, or else of what is in it.
+pub fn title(pane: &Pane, agent: Option<&Reported>) -> String {
+    match &pane.name {
+        Some(name) => name.as_str().to_owned(),
+        None => runs(&pane.content, agent),
+    }
+}
+
 /// The name of what is in a pane: of its agent, or else of its program.
-pub fn title(content: &Content, agent: Option<&Reported>) -> String {
+pub fn runs(content: &Content, agent: Option<&Reported>) -> String {
     if let Some(app) = agent.and_then(|agent| agent.app.as_deref()) {
         return name(app).to_owned();
     }

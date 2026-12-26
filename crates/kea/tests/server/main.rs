@@ -14,6 +14,7 @@ mod events;
 #[path = "../common/guard.rs"]
 mod guard;
 mod knows;
+mod names;
 mod own;
 mod pick;
 mod pictures;
@@ -417,7 +418,7 @@ fn the_command_line_is_made_from_what_the_server_says() {
 fn a_wrong_use_is_told_before_anything_happens() {
     let home = Home::new();
     let server = home.serve();
-    let cases: [(&[&str], &str); 15] = [
+    let cases: [(&[&str], &str); 14] = [
         (&["nope"], "'nope'"),
         (&["."], "'.'"),
         (&["pane"], "kea pane split <pane>"),
@@ -432,7 +433,6 @@ fn a_wrong_use_is_told_before_anything_happens() {
         (&["project", "new", "a", "--folder"], "'--folder'"),
         (&["project", "new", "a", "--name", "b"], "'a'"),
         (&["project", "list", "--profile", "../x"], "profile"),
-        (&["pane", "close", "3x"], "not a number"),
     ];
     for (args, named) in cases {
         let out = home.kea(args);

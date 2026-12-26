@@ -57,7 +57,7 @@ use kea_protocol::text::Environment;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
-pub use registry::time;
+pub use registry::{is_key, time};
 
 use crate::core::{Core, Phase};
 use crate::login::Login;
