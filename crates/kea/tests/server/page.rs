@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kea_nvim::input::Input as Typed;
-use kea_nvim::page::{Ahead, FileLink, Page, PageLine};
+use kea_nvim::input::{Input as Typed, OfPage};
+use kea_nvim::page::{Ahead, Page, PageLine};
 use kea_nvim::screen::Screen;
 
 use crate::card::{sees, window};
@@ -58,17 +58,19 @@ async fn looks_ahead(window: &mut Window, above: usize) {
             line(2, 45, 45, 40.0),
             line(4, 0, 0, 60.0),
         ],
-        files: Vec::new(),
         shown: shown.map(|(line, at)| (line + above, at)).to_vec(),
     };
     window
         .input
-        .send_whole(Typed::Ahead(ahead.args(id)).encode())
+        .send_whole(Typed::Page(OfPage::Ahead, ahead.args(id)).encode())
         .await;
 }
 
+/// The person has a mapping of their own for such a file.
+const SETUP: &str = "vim.cmd('autocmd FileType markdown nnoremap <buffer> j G$x')";
+
 fn editors(folder: &Path) -> (Editors, PathBuf, String) {
-    let editors = Editors::with_setup(folder, None);
+    let editors = Editors::with_setup(folder, Some(SETUP));
     let file = editors.home.path.join("shop/a.md");
     fs::write(&file, TEXT).unwrap();
     let pane = editors.edit("shop/a.md", &[]);
@@ -95,6 +97,11 @@ fn the_keys_go_by_the_lines_of_the_page_and_never_rest_on_what_nobody_sees() {
             sees(&mut window, "the word before", is_at(2, 24)).await;
             window.press(&["w"]).await;
             sees(&mut window, "the word after", is_at(2, 44)).await;
+            // Twice, and it stays in its line also where the first letters of that do not show.
+            window.press(&["g", "g", "0", "0"]).await;
+            sees(&mut window, "the first letter of the title", is_at(0, 2)).await;
+            window.press(&["j", "j"]).await;
+            sees(&mut window, "the second line again", is_at(2, 45)).await;
             // A count goes by the lines of the file.
             window.press(&["2", "j"]).await;
             sees(&mut window, "two lines of the file", is_at(4, 7)).await;
@@ -134,36 +141,18 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
                 .page()
                 .map(|(id, page)| (id, page.tick))
                 .unwrap();
-            let files = [
+            window.press(&["j", "j"]).await;
+            for path in [
                 "../secret.md",
                 "out.md",
                 "/out.md",
                 "docs",
+                "docs%0A",
                 "docs/b%20c.md#part",
-            ];
-            let files = files.iter().enumerate();
-            let files = files
-                .map(|(at, path)| FileLink {
-                    starts: (2, at),
-                    ends: (2, at),
-                    path: (*path).to_owned(),
-                })
-                .collect();
-            let shown = vec![(0, 2..7), (2, 0..5), (4, 0..8)];
-            let ahead = Ahead {
-                tick,
-                last: 5,
-                files,
-                shown,
-                ..Ahead::default()
-            };
-            window
-                .input
-                .send_whole(Typed::Ahead(ahead.args(id)).encode())
-                .await;
-            for at in 0..5u64 {
-                let link = vec![id.into(), 2.into(), at.into()];
-                window.input.send_whole(Typed::Follow(link).encode()).await;
+            ] {
+                let link = vec![id.into(), path.into()];
+                let link = Typed::Page(OfPage::Follow, link);
+                window.input.send_whole(link.encode()).await;
             }
             // All in one order, so the first that opens is the last one.
             sees(&mut window, "the other file", |screen| {
@@ -180,6 +169,19 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
                 screen
                     .page()
                     .is_some_and(|(_, page)| page.lines.len() == 5 && page.at().line == 2)
+            })
+            .await;
+            // `gf` in the words of a link.
+            fs::write(&file, "To [the other](docs/b%20c.md) one.\n").unwrap();
+            sees(&mut window, "a link", |screen| {
+                screen.page().is_some_and(|(_, page)| page.lines.len() == 1)
+            })
+            .await;
+            window.press(&["0", "w", "w", "g", "f"]).await;
+            sees(&mut window, "the other file again", |screen| {
+                screen
+                    .page()
+                    .is_some_and(|(_, page)| page.lines == ["# Other"])
             })
             .await;
         });
@@ -218,5 +220,63 @@ fn a_new_window_gets_the_page_again_and_another_pane_of_the_file_keeps_its_sourc
             format!("{refused:?}").contains("only a Markdown file"),
             "{refused:?}"
         );
+    });
+}
+
+#[test]
+fn a_page_gives_the_keys_back_and_takes_each_change_once() {
+    on_each(|folder| {
+        let (editors, file, pane) = editors(folder);
+        let turn = |to: &str| editors.home.call(&["editor", "page", &pane, "--to", to]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            for to in ["page", "source", "page"] {
+                turn(to);
+            }
+            sees(&mut window, "the page", |screen| screen.page().is_some()).await;
+            // An agent changes lines at two places.
+            let new = TEXT.replace("# Title", "New.\n\n# Title") + "\nMore.\n";
+            fs::write(&file, &new).unwrap();
+            let is_new = |screen: &Screen| {
+                screen
+                    .page()
+                    .is_some_and(|(_, page)| page.lines.join("\n") + "\n" == new)
+            };
+            sees(&mut window, "the new text", is_new).await;
+            sees(&mut window, "the same words", is_at(2, 0)).await;
+            // Another kind of file is no page.
+            window.command("setlocal filetype=text").await;
+            sees(&mut window, "the source", |screen| screen.page().is_none()).await;
+            // It goes to the last line and takes its last letter.
+            window.press(&["j"]).await;
+            sees(&mut window, "the mapping of the person", |screen| {
+                let grid = screen.pane().grid.and_then(|own| screen.grid(own));
+                grid.is_some_and(|grid| {
+                    grid.text()
+                        .iter()
+                        .any(|row| row.trim_end().ends_with("More"))
+                })
+            })
+            .await;
+        });
+    });
+}
+
+#[test]
+fn a_file_that_is_open_opens_in_a_second_pane_without_an_error() {
+    on_each(|folder| {
+        let (editors, file, pane) = editors(folder);
+        let new = [
+            "pane",
+            "edit",
+            &pane,
+            file.to_str().unwrap(),
+            "--direction",
+            "right",
+        ];
+        let other = editors.home.call(&new)["pane"].to_string();
+        let said = editors.home.call(&["editor", "messages", &other]);
+        assert_eq!(said["text"], "", "{said}");
     });
 }

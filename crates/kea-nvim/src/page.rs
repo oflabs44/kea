@@ -64,15 +64,6 @@ pub struct Ahead {
     pub lines: Vec<PageLine>,
     /// A line of the file, and from which byte to before which one it shows there.
     pub shown: Vec<(usize, Range<usize>)>,
-    pub files: Vec<FileLink>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct FileLink {
-    /// The line and the byte of the first letter, and of the last one.
-    pub starts: (usize, usize),
-    pub ends: (usize, usize),
-    pub path: String,
 }
 
 /// A line as one sees it.
@@ -105,6 +96,10 @@ impl Page {
         let lines = list(args.get(3)).iter();
         let lines = lines.map(|line| text(Some(line)).unwrap_or_default());
         self.lines.splice(from..to, lines);
+        // The cursor comes with it, so nobody draws one of them without the other.
+        if let Some(at) = args.get(4) {
+            self.parts.insert("at".to_owned(), vec![at.clone()]);
+        }
         self.tick = tick as u64;
     }
 
@@ -188,11 +183,6 @@ impl Ahead {
         };
         let shown = self.shown.iter();
         let shown = shown.flat_map(|(line, at)| [*line, at.start, at.end].map(index));
-        let files = self.files.iter().map(|link| {
-            let (from, to) = (link.starts, link.ends);
-            let at = [from.0, from.1, to.0, to.1].map(index);
-            Value::Array([&at[..], &[link.path.as_str().into()]].concat())
-        });
         vec![
             window.into(),
             self.tick.into(),
@@ -203,7 +193,6 @@ impl Ahead {
             index(self.last),
             self.lines.iter().map(line).collect(),
             shown.collect(),
-            files.collect(),
         ]
     }
 }

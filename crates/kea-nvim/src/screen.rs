@@ -262,7 +262,9 @@ impl Screen {
     /// The page that the pane shows in the place of its grid, and its window.
     pub fn page(&self) -> Option<(u64, &Page)> {
         let window = self.places.get(&self.pane.grid?)?.window();
-        Some((window, self.pages.get(&window)?))
+        let page = self.pages.get(&window)?;
+        // Its text comes a moment after it.
+        (page.tick > 0).then_some((window, page))
     }
 
     /// How many lines each closed fold of a grid has, from top to bottom.

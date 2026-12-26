@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use kea_nvim::Value;
-use kea_nvim::input::Input;
-use kea_nvim::page::{Ahead, At, FileLink, Page, PageLine, Selects};
+use kea_nvim::input::{Input, OfPage};
+use kea_nvim::page::{Ahead, At, Page, PageLine, Selects};
 use rune::text::{Link, MeasuredLineMetrics, RichLayoutOptions, content_widths};
 use rune::text::{measure_line_metrics_styled, measure_with};
 use rune::{
@@ -17,7 +17,7 @@ use rune::{
     rich, text,
 };
 
-use super::card::{letters, painted};
+use super::card::{item, letters, painted};
 use super::look::Look;
 use super::markdown::{Block, From, Mark, Sign, Text, read};
 use crate::draw::rgb;
@@ -43,16 +43,16 @@ const PAD: (f32, f32) = (16.0, 12.0);
 const CELL: (f32, f32) = (24.0, 8.0);
 /// More lines go to Neovim before the cursor is so near to the last ones that it has.
 const LEFT: usize = 30;
+/// So many go, on each side of the cursor.
+const MOST: usize = 90;
 /// The letters of prose are wider than those that `letters` counts with.
 const WIDER: f32 = 1.1;
-/// The box of a task, and the dot of a list.
-const BOX: f32 = 13.0;
-const DOT: f32 = 5.0;
 /// A longer text has no marks: to lay them out takes too long, and nobody wrote it by hand.
 const LONG: usize = 32 << 10;
 
-/// The fonts of a page. They follow the settings.
+/// The fonts and the colours of a page. They follow the settings.
 struct Fonts {
+    theme: Theme,
     text: TextStyle,
     heads: [TextStyle; 4],
     table: TextStyle,
@@ -69,6 +69,7 @@ impl Fonts {
             style.lh((style.size * line).round())
         };
         Fonts {
+            theme: theme.clone(),
             text: size(2.0, 1.6, theme.font),
             heads: [(15.0, 1.22), (8.0, 1.34), (4.0, 1.42), (2.0, 1.6)]
                 .map(|(more, line)| size(more, line, theme.strong)),
@@ -181,7 +182,7 @@ impl Cell {
 
     /// How far to the right a byte of the line is.
     fn x(&self, line: usize, byte: usize) -> f32 {
-        let from = self.lines[line].range.start;
+        let from = self.lines.get(line).map_or(0, |line| line.range.start);
         let spans = self.spans.iter().filter_map(|span| {
             let (start, end) = (span.start.max(from as _), span.end.min(byte as _));
             (start < end).then(|| Span {
@@ -294,6 +295,17 @@ fn columns(rows: &[Vec<Text>], room: f32, font: TextStyle, theme: &Theme) -> Vec
 }
 
 impl Laid {
+    /// A block of one text, with so much free around that.
+    fn one(cell: Cell, above: f32, pad: f32, width: f32, around: Around) -> Laid {
+        Laid {
+            height: above + cell.height() + 2.0 * pad,
+            above,
+            width,
+            cells: vec![cell],
+            around,
+        }
+    }
+
     pub fn table(
         rows: &[Vec<Text>],
         above: f32,
@@ -335,8 +347,8 @@ impl Laid {
         (width, wide): (f32, f32),
         looks: &[Look],
         fonts: &Fonts,
-        theme: &Theme,
     ) -> Laid {
+        let theme = &fonts.theme;
         match block {
             Block::Text(says) => {
                 let font = match says.level {
@@ -354,13 +366,8 @@ impl Laid {
                 );
                 cell.is_quiet = says.is_quote;
                 let sign = says.sign.clone();
-                Laid {
-                    height: above + cell.height(),
-                    above,
-                    width,
-                    cells: vec![cell],
-                    around: sign.map_or(Around::Nothing, |sign| Around::Sign(sign, left)),
-                }
+                let around = sign.map_or(Around::Nothing, |sign| Around::Sign(sign, left));
+                Laid::one(cell, above, 0.0, width, around)
             }
             Block::Code {
                 text,
@@ -386,14 +393,8 @@ impl Laid {
                     .filter_map(|(at, look)| painted(looks.get(*look)?, at.start, at.end, theme));
                 let at = (left + PAD.0, above + PAD.1);
                 let cell = Cell::new(&says, at, room, fonts.code, marks.collect());
-                let height = above + cell.height() + 2.0 * PAD.1;
-                Laid {
-                    height,
-                    above,
-                    width: left + room + 2.0 * PAD.0,
-                    cells: vec![cell],
-                    around: Around::Code(left),
-                }
+                let width = left + room + 2.0 * PAD.0;
+                Laid::one(cell, above, PAD.1, width, Around::Code(left))
             }
             Block::Table(rows) => Laid::table(rows, above, (width, wide), fonts.table, theme),
             Block::Picture(says) => {
@@ -405,13 +406,7 @@ impl Laid {
                     Vec::new(),
                 );
                 cell.is_quiet = true;
-                Laid {
-                    height: above + cell.height() + 2.0 * PAD.1,
-                    above,
-                    width,
-                    cells: vec![cell],
-                    around: Around::Picture,
-                }
+                Laid::one(cell, above, PAD.1, width, Around::Picture)
             }
             Block::Line(at) => {
                 let says = Text {
@@ -462,34 +457,9 @@ impl Laid {
                 all.child(back.fill(rgb(theme.floats)))
             }
             Around::Sign(sign, left) => {
-                let font = self.cells[0].font;
-                let middle = |size: f32| above + ((font.line_height - size) / 2.0).round();
-                all.child(match sign {
-                    Sign::Dot => el()
-                        .absolute(left - 15.0, middle(DOT))
-                        .size(DOT, DOT)
-                        .radius(DOT / 2.0)
-                        .fill(quiet),
-                    Sign::Number(number) => {
-                        let number = text(format!("{number}.")).font(font).color(quiet).nowrap();
-                        let place = rune::row()
-                            .absolute(left - 2.0 * INDENT, above)
-                            .w(2.0 * INDENT - 8.0);
-                        place.justify_end().child(number)
-                    }
-                    Sign::Task(is_done) => {
-                        let place = el().absolute(left - 20.0, middle(BOX)).size(BOX, BOX);
-                        match is_done {
-                            false => place.border(LINE, quiet),
-                            true => {
-                                let tick = text("\u{2713}")
-                                    .font(font.lh(BOX))
-                                    .color(rgb(theme.surface));
-                                place.fill(rgb(theme.active)).center().child(tick)
-                            }
-                        }
-                    }
-                })
+                let width = 2.0 * INDENT;
+                let sign = item(sign, self.cells[0].font, width, theme);
+                all.child(sign.absolute(left - width - 2.0, above))
             }
         };
         let cells = self.cells.iter().map(|cell| {
@@ -534,7 +504,7 @@ impl Laid {
                 let below = TextDecoration::underline(at.clone()).color(rgb(theme.active));
                 says = says.text_decoration(below);
             }
-            // Rune keeps the click on these for itself. One on a link to a file is `Button::Clicked`.
+            // Rune keeps the click on these for itself. One on a link to a file goes to `Reading::press`.
             for (at, url) in &cell.links {
                 says = says.link(Link::new(at.clone(), url.clone()).help(url.clone()));
             }
@@ -591,6 +561,7 @@ pub struct Reading {
     /// Which page of this window it is.
     began: u64,
     tick: u64,
+    fonts: Fonts,
     source: String,
     /// Where each line begins.
     starts: Vec<usize>,
@@ -637,8 +608,8 @@ enum Button {
 /// Where the view begins.
 #[derive(Clone, Copy, PartialEq)]
 enum Top {
-    /// The cursor goes into this row of the pane first.
-    Row(usize),
+    /// The cursor is so far down, in a text that is new.
+    Cursor(f32),
     Block(usize, f32),
 }
 
@@ -681,8 +652,10 @@ impl Reading {
     pub fn take(before: Option<Reading>, window: u64, page: &Page, theme: &Theme) -> Reading {
         let before =
             before.filter(|before| (before.window, before.began) == (window, page.began()));
-        let mut own = before.unwrap_or_else(|| Reading::new(window, page));
-        if own.tick != page.tick || own.starts.is_empty() {
+        let mut own = before.unwrap_or_else(|| Reading::new(window, page, theme));
+        own.fonts = Fonts::new(theme);
+        let is_new = own.tick != page.tick || own.starts.is_empty();
+        if is_new {
             own.reads(page);
         }
         if let Some(colours) = page.colours()
@@ -699,10 +672,10 @@ impl Reading {
         }
         let at = page.at();
         let cursor = own.byte(at.line, at.byte);
-        if own.cursor != cursor {
+        if own.cursor != cursor && !is_new {
             own.was = Some(own.cursor);
-            own.cursor = cursor;
         }
+        own.cursor = cursor;
         own.at = at;
         let found = page.found().into_iter();
         own.found = found
@@ -711,11 +684,12 @@ impl Reading {
         own
     }
 
-    fn new(window: u64, page: &Page) -> Reading {
+    fn new(window: u64, page: &Page, theme: &Theme) -> Reading {
         Reading {
             window,
             began: page.began(),
             tick: 0,
+            fonts: Fonts::new(theme),
             source: String::new(),
             starts: Vec::new(),
             blocks: Vec::new(),
@@ -724,12 +698,12 @@ impl Reading {
             coloured: (0, 0),
             at: At::default(),
             cursor: 0,
-            was: None,
+            was: Some(0),
             found: Vec::new(),
             laid: BTreeMap::new(),
             size: (0.0, 0.0),
             column: (0.0, 0.0),
-            top: Top::Row(page.from()),
+            top: Top::Cursor(page.from() as f32 * theme.text.line_height),
             free: (0.0, 0.0),
             goal: 0.0,
             ahead: None,
@@ -740,38 +714,18 @@ impl Reading {
         }
     }
 
+    /// Another text. The cursor stays where one sees it, so nothing jumps when an agent writes.
     fn reads(&mut self, page: &Page) {
-        let mut source = page.lines.join("\n");
-        source.push('\n');
-        let old = std::mem::replace(&mut self.source, source);
-        let same = |a: &mut dyn Iterator<Item = (u8, u8)>| a.take_while(|(a, b)| a == b).count();
-        let before = same(&mut old.bytes().zip(self.source.bytes()));
-        let after = same(&mut old.bytes().rev().zip(self.source.bytes().rev()));
-        let after = after.min(old.len().min(self.source.len()) - before);
-        // Between the first and the last change, the same line is the nearest one with the same words.
-        let lines: Vec<_> = self.source.split('\n').collect();
-        let now = |at: usize| {
-            if at < before {
-                return at;
-            } else if at >= old.len() - after {
-                return at + self.source.len() - old.len();
-            }
-            let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
-            let byte = at - start;
-            let own = old[start..].split('\n').next();
-            let nth = old[..start].matches('\n').count();
-            let same = (0..lines.len()).filter(|nth| Some(lines[*nth]) == own);
-            let nth = same.min_by_key(|one| one.abs_diff(nth)).unwrap_or(nth);
-            let start: usize = lines.iter().take(nth).map(|line| line.len() + 1).sum();
-            self.source
-                .floor_char_boundary((start + byte).min(self.source.len()))
-        };
-        let top = match self.top {
-            Top::Block(nth, y) => self.begins.get(nth).map(|at| (now(*at), y)),
-            Top::Row(_) => None,
-        };
-        self.cursor = now(self.cursor);
-        self.was = None;
+        if let Top::Block(..) = self.top {
+            let far = 2.0 * self.size.1;
+            let y = match self.blocks.is_empty() {
+                true => ENDS,
+                false => self.line_at(self.cursor).0,
+            };
+            self.top = Top::Cursor(y.clamp(-far, far));
+            self.was = None;
+        }
+        self.source = page.lines.join("\n") + "\n";
         self.tick = page.tick;
         self.starts = [0]
             .into_iter()
@@ -801,9 +755,6 @@ impl Reading {
             .collect();
         self.laid.clear();
         self.ahead = None;
-        if let Some((at, y)) = top {
-            self.top = Top::Block(self.block(at), y);
-        }
     }
 
     fn byte(&self, line: usize, byte: usize) -> usize {
@@ -822,53 +773,53 @@ impl Reading {
         self.begins.partition_point(|begin| *begin <= source).max(1) - 1
     }
 
-    fn laid(&mut self, nth: usize, fonts: &Fonts, theme: &Theme) -> &Laid {
+    fn laid(&mut self, nth: usize) -> &Laid {
         let block = &self.blocks[nth];
         let above = gap(nth.checked_sub(1).map(|before| &self.blocks[before]), block);
-        let wide = self.size.0 - self.column.0 - SIDE;
-        let (width, looks) = ((self.column.1, wide), &self.looks);
+        let width = (self.column.1, self.size.0 - self.column.0 - SIDE);
         (self.laid.entry(nth))
-            .or_insert_with(|| Laid::new(block, above, width, looks, fonts, theme))
+            .or_insert_with(|| Laid::new(block, above, width, &self.looks, &self.fonts))
     }
 
-    /// How far below the top of the view a block begins. `None`: too far to look.
-    fn distance(&mut self, to: usize, fonts: &Fonts, theme: &Theme) -> Option<f32> {
+    /// How far below the top of the view a block begins. Without end: too far to look.
+    fn distance(&mut self, to: usize) -> f32 {
         let Top::Block(top, y) = self.top else {
-            return None;
+            return f32::INFINITY;
         };
         let mut far = 0.0;
         for nth in to.min(top)..to.max(top) {
-            far += self.laid(nth, fonts, theme).height;
+            far += self.laid(nth).height;
             if far > 2.0 * self.size.1 {
-                return None;
+                far = f32::INFINITY;
+                break;
             }
         }
-        Some(if to < top { -far - y } else { far - y })
+        if to < top { -far - y } else { far - y }
     }
 
     /// Where the line with this byte begins and ends in the view.
-    fn line_at(&mut self, source: usize, fonts: &Fonts, theme: &Theme) -> Option<(f32, f32)> {
+    fn line_at(&mut self, source: usize) -> (f32, f32) {
         let nth = self.block(source);
-        let from = self.distance(nth, fonts, theme)?;
-        let laid = self.laid(nth, fonts, theme);
+        let from = self.distance(nth);
+        let laid = self.laid(nth);
         let (cell, byte) = laid.find(source);
         let cell = &laid.cells[cell];
         let y = from + cell.y(cell.line(byte));
-        Some((y, y + cell.font.line_height))
+        (y, y + cell.font.line_height)
     }
 
     /// Moves the view, and not over the ends of the page.
-    fn shift(&mut self, by: f32, fonts: &Fonts, theme: &Theme) {
+    fn shift(&mut self, by: f32) {
         let Top::Block(mut nth, y) = self.top else {
             return;
         };
         let mut y = y + by;
         while y < 0.0 && nth > 0 {
             nth -= 1;
-            y += self.laid(nth, fonts, theme).height;
+            y += self.laid(nth).height;
         }
-        while nth + 1 < self.blocks.len() && y >= self.laid(nth, fonts, theme).height {
-            y -= self.laid(nth, fonts, theme).height;
+        while nth + 1 < self.blocks.len() && y >= self.laid(nth).height {
+            y -= self.laid(nth).height;
             nth += 1;
         }
         self.top = Top::Block(nth, y.max(0.0));
@@ -876,14 +827,14 @@ impl Reading {
         let height = self.size.1;
         let mut below = ENDS - y.max(0.0);
         for next in nth..self.blocks.len() {
-            below += self.laid(next, fonts, theme).height;
+            below += self.laid(next).height;
             if below > 2.0 * height {
                 break;
             }
         }
         let mut above = y.max(0.0);
         for before in (0..nth).rev() {
-            above += self.laid(before, fonts, theme).height;
+            above += self.laid(before).height;
             if above > height {
                 break;
             }
@@ -891,147 +842,106 @@ impl Reading {
         self.free = (above, (below - height).max(0.0));
         let over = height - below;
         if over > 0.5 && above > 0.0 {
-            self.shift(-over.min(above), fonts, theme);
+            self.shift(-over.min(above));
         }
     }
 
     /// The page goes with the cursor.
-    fn follow(&mut self, fonts: &Fonts, theme: &Theme) {
+    fn follow(&mut self) {
         let height = self.size.1;
         let margin = MARGIN.min(height / 4.0);
-        if let Top::Row(row) = self.top {
+        if let Top::Cursor(to) = self.top {
             self.top = Top::Block(self.block(self.cursor), 0.0);
-            let y = self
-                .line_at(self.cursor, fonts, theme)
-                .map_or(0.0, |(y, _)| y);
-            let row = row as f32 * theme.text.line_height;
-            self.shift(
-                y - row.clamp(margin, (height - 2.0 * margin).max(margin)),
-                fonts,
-                theme,
-            );
+            let (y, _) = self.line_at(self.cursor);
+            self.shift(y - to);
         }
         let Some(was) = self.was.take() else { return };
-        let mut line = self.line_at(self.cursor, fonts, theme);
-        if self.at.jumps
-            && let (Some((to, _)), Some((from, _))) = (line, self.line_at(was, fonts, theme))
-        {
-            self.shift(to - from, fonts, theme);
-            line = self.line_at(self.cursor, fonts, theme);
+        let (mut top, mut end) = self.line_at(self.cursor);
+        if self.at.jumps {
+            let by = top - self.line_at(was).0;
+            if by.is_finite() {
+                self.shift(by);
+                (top, end) = self.line_at(self.cursor);
+            }
         }
-        match line {
-            Some((top, end)) if top > -height && end < 2.0 * height => {
-                let by = (top - margin).min(0.0) + (end + margin - height).max(0.0);
-                if by != 0.0 {
-                    self.shift(by, fonts, theme);
-                }
-            }
+        let by = (top - margin).min(0.0) + (end + margin - height).max(0.0);
+        if by.abs() > height {
             // So far away, one looks for it in the middle.
-            _ => {
-                self.top = Top::Block(self.block(self.cursor), 0.0);
-                let y = self
-                    .line_at(self.cursor, fonts, theme)
-                    .map_or(0.0, |(y, _)| y);
-                self.shift(y - height / 2.0, fonts, theme);
-            }
+            self.top = Top::Cursor(height / 2.0);
+            self.follow();
+        } else if by != 0.0 {
+            self.shift(by);
         }
     }
 
-    /// The lines of the page from two views above the cursor to two below it, and what shows there.
-    fn look_ahead(&mut self, fonts: &Fonts, theme: &Theme) -> Ahead {
-        let (own, far) = (
-            self.block(self.cursor),
-            (2.0 * self.size.1).max(LEFT as f32 * 2.0 * ROW),
-        );
+    /// The next lines of the page above and below the cursor, and what shows there.
+    fn look_ahead(&mut self) -> Ahead {
+        let (own, goal) = (self.block(self.cursor), self.goal);
         let (mut first, mut last) = (own, own);
-        let (mut above, mut below) = (0.0, self.laid(own, fonts, theme).height);
-        while first > 0 && above < far {
+        let mut y = self.distance(own);
+        let mut count = 0;
+        while first > 0 && count < MOST {
             first -= 1;
-            above += self.laid(first, fonts, theme).height;
+            let laid = self.laid(first);
+            y -= laid.height;
+            count += laid.rows(goal).len();
         }
-        while last + 1 < self.blocks.len() && below < far {
+        count = self.laid(own).rows(goal).len();
+        while last + 1 < self.blocks.len() && count < 2 * MOST {
             last += 1;
-            below += self.laid(last, fonts, theme).height;
+            count += self.laid(last).rows(goal).len();
         }
-        let mut y = self.distance(own, fonts, theme).unwrap_or(0.0) - above;
-        let (mut lines, mut shown, mut files) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut lines, mut shown) = (Vec::new(), Vec::new());
         for nth in first..=last {
             let laid = &self.laid[&nth];
-            for (cell, line) in laid.rows(self.goal) {
+            for (cell, line) in laid.rows(goal) {
                 let cell = &laid.cells[cell];
                 let (start, to) = match cell.lines.get(line) {
-                    Some(own) => (own.range.start, cell.byte(line, self.goal - cell.at.0)),
+                    Some(own) => (own.range.start, cell.byte(line, goal - cell.at.0)),
                     None => (0, 0),
                 };
                 let [starts, to] = [start, to].map(|at| self.place(cell.source(at)));
-                lines.push(PageLine {
-                    starts,
-                    to,
-                    y: y + cell.y(line),
-                });
+                let y = y + cell.y(line);
+                lines.push(PageLine { starts, to, y });
             }
             for cell in &laid.cells {
-                for (at, path) in &cell.files {
-                    let [starts, ends] =
-                        [at.start, at.end - 1].map(|at| self.place(cell.source(at)));
-                    files.push(FileLink {
-                        starts,
-                        ends,
-                        path: path.clone(),
-                    });
-                }
-                for (nth, (from, at)) in cell.from.iter().enumerate() {
-                    let ends = cell
-                        .from
-                        .get(nth + 1)
-                        .map_or(cell.text.len(), |(_, at)| *at);
-                    let is_whole =
-                        ends.max(*at + 1) - at >= from.len() || nth + 1 == cell.from.len();
-                    let end = if is_whole { from.end } else { from.start + 1 };
+                for (from, _) in &cell.from {
                     let (line, byte) = self.place(from.start);
-                    shown.push((line, byte..byte + end - from.start));
+                    shown.push((line, byte..byte + from.len()));
                 }
             }
             y += laid.height;
         }
         shown.sort_by_key(|(line, at)| (*line, at.start));
-        let (mut has_start, mut has_end) = (first == 0, last + 1 == self.blocks.len());
         // One block can be a whole file, so only what is near goes out.
         let at = self.place(self.cursor);
-        let here = lines.iter().rfind(|line| line.starts <= at);
-        let near = here.map_or(0.0, |line| line.y);
-        let is_near = |line: &PageLine| (line.y - near).abs() <= far;
-        has_start &= lines.first().is_none_or(is_near);
-        has_end &= lines.last().is_none_or(is_near);
-        lines.retain(is_near);
-        let (first, last) = match (has_start, lines.first(), has_end, lines.last()) {
-            (_, None, ..) | (.., None) => ((0, 0), (0, 0)),
-            (has_start, Some(first), has_end, Some(last)) => (
-                if has_start { (0, 0) } else { first.starts },
-                if has_end {
-                    (self.starts.len(), 0)
-                } else {
-                    last.starts
-                },
-            ),
+        let here = lines.partition_point(|line| line.starts <= at);
+        let near = here.saturating_sub(MOST)..lines.len().min(here + MOST);
+        let has_start = first == 0 && near.start == 0;
+        let has_end = last + 1 == self.blocks.len() && near.end == lines.len();
+        let lines = lines[near].to_vec();
+        let row = |line: Option<&PageLine>| line.map_or(0, |line| line.starts.0);
+        let first = if has_start { 0 } else { row(lines.first()) };
+        let last = if has_end {
+            self.starts.len()
+        } else {
+            row(lines.last())
         };
-        files.retain(|link| first <= link.ends && link.starts <= last);
-        shown.retain(|(line, at)| first <= (*line, at.end) && (*line, at.start) <= last);
+        shown.retain(|(line, _)| (first..=last).contains(line));
         Ahead {
             tick: self.tick,
             half: self.size.1 / 2.0,
             has_start,
             has_end,
-            first: first.0,
-            last: last.0,
+            first,
+            last,
             lines,
             shown,
-            files,
         }
     }
 
     /// What Neovim must hear before the next key, if anything.
-    fn tells(&mut self, fonts: &Fonts, theme: &Theme) -> Option<Vec<Value>> {
+    fn tells(&mut self) -> Option<Vec<Value>> {
         let place = self.place(self.cursor);
         let ahead = self.ahead.as_ref();
         let on = ahead
@@ -1046,18 +956,13 @@ impl Reading {
             Some(_) => {}
             None => {
                 let (nth, cursor) = (self.block(self.cursor), self.cursor);
-                let laid = self.laid(nth, fonts, theme);
+                let laid = self.laid(nth);
                 let (cell, byte) = laid.find(cursor);
                 let cell = &laid.cells[cell];
-                let x = if cell.lines.is_empty() {
-                    0.0
-                } else {
-                    cell.x(cell.line(byte), byte)
-                };
-                self.goal = cell.at.0 + x;
+                self.goal = cell.at.0 + cell.x(cell.line(byte), byte);
             }
         }
-        let ahead = self.look_ahead(fonts, theme);
+        let ahead = self.look_ahead();
         let args = ahead.args(self.window);
         self.ahead = Some(ahead);
         Some(args)
@@ -1066,7 +971,6 @@ impl Reading {
     /// The page in a pane of this size, and what Neovim must hear: what is ahead, and where the cursor goes.
     pub fn view(&mut self, size: (f32, f32), shows: &Shows) -> (El, Vec<Input>) {
         let theme = shows.theme;
-        let fonts = Fonts::new(theme);
         let all = el().w_full().h_full().clip_x().clip_y();
         if self.blocks.is_empty() {
             let says = text("There is nothing to read in this file yet.")
@@ -1077,7 +981,7 @@ impl Reading {
         if self.size != size {
             self.size = size;
             let width = (size.0 - 2.0 * SIDE)
-                .min(letters(fonts.text) * WIDER)
+                .min(letters(self.fonts.text) * WIDER)
                 .max(1.0)
                 .floor();
             self.column = (((size.0 - width) / 2.0).floor(), width);
@@ -1085,35 +989,33 @@ impl Reading {
             self.ahead = None;
         }
         let before = self.top;
-        self.follow(&fonts, theme);
-        self.shift(0.0, &fonts, theme);
+        self.follow();
+        self.shift(0.0);
         let Top::Block(top, y) = self.top else {
             return (all, Vec::new());
         };
         let mut goes = None;
         if self.is_wheeled && self.glide.rests() {
             self.is_wheeled = false;
-            goes = self.goes_along(&fonts, theme);
+            goes = self.goes_along();
         }
         let mut follows = None;
         if let Button::Down(at) | Button::Selects(Some(at)) | Button::Clicked(at) = self.button {
-            let (to, is_on) = self.point(at.0 - self.column.0, at.1, &fonts, theme);
+            let (to, file) = self.point(at.0 - self.column.0, at.1);
             let selects = matches!(self.button, Button::Selects(_));
             goes = Some(self.goes_to(to, Some(selects)));
             self.button = match self.button {
                 Button::Selects(_) => Button::Selects(None),
                 Button::Clicked(_) => {
-                    let (line, byte) = self.place(to);
-                    let at = [self.window, line as u64, byte as u64].map(Value::from);
-                    follows = is_on.then(|| Input::Follow(at.to_vec()));
+                    follows = file.map(|path| vec![self.window.into(), path.into()]);
                     Button::Up
                 }
                 _ => Button::Held(at),
             };
         }
-        let ahead = self.tells(&fonts, theme);
+        let ahead = self.tells();
         if self.top != before || !self.glide.rests() {
-            let (last, _) = self.point(0.0, size.1, &fonts, theme);
+            let (last, _) = self.point(0.0, size.1);
             let [from, to] = [self.begins[top], last].map(|at| self.place(at).0 as u64);
             let part = Part {
                 before: from,
@@ -1132,12 +1034,12 @@ impl Reading {
         let (mut nth, mut at) = (top, -y);
         while nth > 0 && at > -spare {
             nth -= 1;
-            at -= self.laid(nth, &fonts, theme).height;
+            at -= self.laid(nth).height;
         }
         let from = self.glide.around().0 as f32 * ROW;
         let mut blocks = Vec::new();
         while nth < self.blocks.len() && at < size.1 + spare {
-            let laid = self.laid(nth, &fonts, theme);
+            let laid = self.laid(nth);
             let block = laid.view(&lit, cursor.filter(|_| nth == own), theme);
             at += laid.height;
             let place = from + at - laid.height;
@@ -1159,8 +1061,12 @@ impl Reading {
         let all = all
             .child(layer)
             .child(self.bar.view(0.0, shows.is_calm, theme));
-        // The place of the lines is known before a link in them is followed.
-        let tells = [goes.map(Input::Place), ahead.map(Input::Ahead), follows];
+        // The cursor is at the link before that is followed, so Ctrl+O leads back there.
+        let tells = [
+            goes.map(|args| Input::Page(OfPage::Place, args)),
+            ahead.map(|args| Input::Page(OfPage::Ahead, args)),
+            follows.map(|args| Input::Page(OfPage::Follow, args)),
+        ];
         (all, tells.into_iter().flatten().collect())
     }
 
@@ -1188,28 +1094,35 @@ impl Reading {
         lit
     }
 
-    /// The byte of the source at a place of the column.
-    fn point(&mut self, x: f32, y: f32, fonts: &Fonts, theme: &Theme) -> (usize, bool) {
+    /// The byte of the source at a place of the column, and the path of the link to a file that is there.
+    fn point(&mut self, x: f32, y: f32) -> (usize, Option<String>) {
         let Top::Block(mut nth, from) = self.top else {
-            return (self.cursor, false);
+            return (self.cursor, None);
         };
         let mut at = -from;
-        while nth + 1 < self.blocks.len() && at + self.laid(nth, fonts, theme).height <= y {
-            at += self.laid(nth, fonts, theme).height;
+        while nth + 1 < self.blocks.len() && at + self.laid(nth).height <= y {
+            at += self.laid(nth).height;
             nth += 1;
         }
-        let laid = self.laid(nth, fonts, theme);
+        let laid = self.laid(nth);
         let rows = laid.rows(x);
         let line = |(cell, line): &Row| at + laid.cells[*cell].y(*line);
         let row = rows[rows.partition_point(|row| line(row) <= y).max(1) - 1];
         let (y, cell, line) = (y - line(&row), &laid.cells[row.0], row.1);
         if cell.lines.is_empty() {
-            return (cell.source(0), false);
+            return (cell.source(0), None);
         }
         let (x, size) = (x - cell.at.0, cell.font.size);
         let byte = cell.byte(line, x);
         let is_on = (x - cell.x(line, byte)).abs() < size && (0.0..=1.5 * size).contains(&y);
-        (cell.source(byte), is_on)
+        let mut files = cell
+            .files
+            .iter()
+            .filter(|(at, _)| is_on && at.contains(&byte));
+        (
+            cell.source(byte),
+            files.next().map(|(_, path)| path.clone()),
+        )
     }
 
     fn goes_to(&self, source: usize, selects: Option<bool>) -> Vec<Value> {
@@ -1224,31 +1137,21 @@ impl Reading {
     }
 
     /// Where the cursor goes when the wheel took the page away from it: the nearest line that shows, as in an editor.
-    fn goes_along(&mut self, fonts: &Fonts, theme: &Theme) -> Option<Vec<Value>> {
+    fn goes_along(&mut self) -> Option<Vec<Value>> {
         let height = self.size.1;
         let margin = MARGIN.min(height / 4.0);
-        let line = self.line_at(self.cursor, fonts, theme);
-        let y = match line {
-            Some((top, end)) if top >= 0.0 && end <= height => return None,
-            Some((top, _)) if top >= 0.0 => height - margin,
-            Some(_) => margin,
-            None if self.block(self.cursor) as f32 > self.block_at_top() => height - margin,
-            None => margin,
-        };
-        let (to, _) = self.point(self.goal, y, fonts, theme);
+        let (top, end) = self.line_at(self.cursor);
+        if top >= 0.0 && end <= height {
+            return None;
+        }
+        let y = if top < 0.0 { margin } else { height - margin };
+        let (to, _) = self.point(self.goal, y);
         Some(self.goes_to(to, None))
     }
 
     /// The look is another one. The page stays where it is.
     pub fn renew(&mut self) {
         (self.size, self.coloured) = ((0.0, 0.0), (0, 0));
-    }
-
-    fn block_at_top(&self) -> f32 {
-        match self.top {
-            Top::Block(nth, _) => nth as f32,
-            Top::Row(_) => 0.0,
-        }
     }
 
     /// The left button. The view finds what is there.
@@ -1329,7 +1232,7 @@ mod tests {
         let blocks = read(SOURCE, &[]);
         let laid = blocks
             .iter()
-            .map(|block| Laid::new(block, 0.0, (width, width), &[], &fonts, &theme));
+            .map(|block| Laid::new(block, 0.0, (width, width), &[], &fonts));
         laid.collect()
     }
 
@@ -1389,7 +1292,7 @@ mod tests {
             "[".repeat(100_000),
         ] {
             for block in read(&source, &[]) {
-                Laid::new(&block, 0.0, (500.0, 800.0), &[], &fonts, &theme);
+                Laid::new(&block, 0.0, (500.0, 800.0), &[], &fonts);
             }
         }
         assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());

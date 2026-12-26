@@ -104,9 +104,16 @@ struct Reader {
 /// `marks`: the highlights of the code in it, by the bytes of the source.
 pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
     let options = Options::ENABLE_TABLES
+        | Options::TABLES_INTERRUPT_PARAGRAPH
         | Options::ENABLE_AUTOLINKS
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH;
+    // What some tools keep before the text is no heading. It has as many bytes as code.
+    let front = source
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"));
+    let front = front.map(|end| format!("```{}```{}", &source[3..end + 5], &source[end + 8..]));
+    let source = front.as_deref().unwrap_or(source);
     let mut reader = Reader::default();
     let mut is_code = false;
     for (event, from) in
@@ -196,12 +203,28 @@ impl Reader {
             text, from: all, ..
         }) = self.blocks.last_mut()
         {
-            all.push((from.clone(), text.len()));
-            // Else some letters are other ones than in the source.
-            if from.len() == piece.len() {
-                self.pieces.push((from, block, text.len()));
+            if from.len() != piece.len() {
+                // Some letters are other ones than in the source.
+                all.push((from, text.len()));
+                text.push_str(piece);
+                return;
             }
-            text.push_str(piece);
+            // Only the font of the system has room for a tab.
+            let mut start = from.start;
+            for part in piece.split_inclusive('\t') {
+                let words = part.trim_end_matches('\t');
+                let end = start + words.len();
+                if !words.is_empty() {
+                    all.push((start..end, text.len()));
+                    self.pieces.push((start..end, block, text.len()));
+                    text.push_str(words);
+                }
+                if words.len() < part.len() {
+                    all.push((end..end + 1, text.len()));
+                    text.push_str("    ");
+                }
+                start += part.len();
+            }
         }
     }
 
@@ -212,9 +235,17 @@ impl Reader {
     fn takes(&mut self, event: Event, from: Range<usize>) {
         let at = self.text.text.len();
         match event {
+            // A block can follow the words of an item without an end between them.
+            Event::Start(Tag::HtmlBlock | Tag::Table(_)) => self.end(),
             Event::Start(tag) => match tag {
-                Tag::Heading { level, .. } => self.text.level = level as usize,
-                Tag::BlockQuote(_) => self.quotes += 1,
+                Tag::Heading { level, .. } => {
+                    self.end();
+                    self.text.level = level as usize;
+                }
+                Tag::BlockQuote(_) => {
+                    self.end();
+                    self.quotes += 1;
+                }
                 Tag::List(first) => {
                     self.end();
                     self.lists.push(first);
@@ -356,14 +387,17 @@ mod tests {
 
     #[test]
     fn the_colours_of_code_are_at_its_letters_also_in_a_list() {
-        let source = "x\n- y\n  ```rust\n  let a;\n  let b;\n  ```\n";
+        let source = "x\n- y\n  ```rust\n  let a;\n  \tlet b;\n  ```\n";
         let lets = source.match_indices("let").map(|(at, _)| (at..at + 3, 7));
         let blocks = read(source, &lets.collect::<Vec<_>>());
         let code = blocks.iter().find_map(|block| match block {
             Block::Code { text, marks, .. } => Some((&text[..], marks.clone())),
             _ => None,
         });
-        assert_eq!(code, Some(("let a;\nlet b;", vec![(0..3, 7), (7..10, 7)])));
+        assert_eq!(
+            code,
+            Some(("let a;\n    let b;", vec![(0..3, 7), (11..14, 7)]))
+        );
     }
 
     #[test]
@@ -376,6 +410,27 @@ mod tests {
         assert_eq!(text.text, "a b c e f d");
         assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
         assert_eq!(text.files, [(6..7, "docs/a.md#b".to_owned())]);
+    }
+
+    #[test]
+    fn a_block_right_below_the_words_of_an_item_is_a_block_of_its_own() {
+        let source = "- a\n  > b\n- c\n  # d\n- e\n  | f |\n  |---|\n";
+        let words = texts(source).into_iter().map(|(.., words)| words);
+        assert_eq!(words.collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn what_stands_before_the_text_is_code_at_its_own_bytes() {
+        let source = "---\ntitle: a\n---\n# B\n";
+        let blocks = read(source, &[]);
+        let [Block::Code { text, from, .. }, Block::Text(title)] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(
+            (&text[..], &source[from[0].0.clone()]),
+            ("title: a", "title: a\n")
+        );
+        assert_eq!((title.level, &source[title.from[0].0.clone()]), (1, "B"));
     }
 
     #[test]

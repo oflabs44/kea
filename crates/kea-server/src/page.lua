@@ -12,15 +12,16 @@ local MOST_TEXT, MOST_FOUND = 2097152, 2000
 -- By window and buffer: whoever turned it on wants to see this file so. It outlives the server.
 kept.pages = kept.pages or {}
 -- By window, what the server has of a page that shows:
--- - `buf`, and `tick`: of the text that the window has.
--- - `news`: the changes of the text that it does not have yet.
+-- - `buf`, `lines`, and `tick`: the text that the window has.
+-- - `stale`: it has another one now, because somebody `edited` it, or Neovim `read` the file again.
 -- - `ahead`: what the window said last.
--- - `lines`: the text, and `shift`: how many lines came above the cursor when Neovim read the file again.
 -- - `was`: where the cursor rested.
+-- - `stays`: the key stays in its line, as `0` does. `b` from the first word goes on to the line before.
 -- - `jumps`: the cursor went by half a page, and the page goes with it.
 local pages = {}
 local colours = {}
-local mapped
+-- The buffer that has the keys of the page, and the mappings of the person that they stand for.
+local mapped, own_keys = nil, {}
 
 local function tell(win, ...)
   pcall(vim.rpcnotify, channel, 'kea_page', win, ...)
@@ -30,20 +31,14 @@ local function can_be(buf)
   return vim.bo[buf].filetype == 'markdown' and api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) <= MOST_TEXT
 end
 
--- The bytes of a line that one sees: pairs of the first and the one after the last, from 0.
-local function seen(page, row)
-  return page.ahead and page.ahead.shown[row] or {}
-end
-
--- Where the cursor goes from a byte that nobody sees: on in the same direction, and in the same line when that has
--- something to see. nil: it can stay.
-local function visible(page, was, row, col)
-  local ahead = page.ahead
+-- Where the cursor goes from a byte that nobody sees: on in the same direction. nil: it can stay.
+local function visible(page, row, col)
+  local ahead, was = page.ahead, page.was
   if not ahead or ahead.tick ~= page.tick or row < ahead.first or row > ahead.last then
     return
   end
   local before, after
-  for _, part in ipairs(seen(page, row)) do
+  for _, part in ipairs(ahead.shown[row] or {}) do
     if part[1] <= col and col < part[2] then
       return
     elseif part[2] <= col then
@@ -52,36 +47,23 @@ local function visible(page, was, row, col)
       after = after or part[1]
     end
   end
-  local is_same = was[1] == row
-  local forward = row > was[1] or is_same and col >= was[2]
-  local text = api.nvim_buf_get_lines(page.buf, row, row + 1, false)[1] or ''
-  if not forward and is_same and not before and after and after < was[2] then
-    -- `0`, and not `b` from the first word.
-    return row, after
-  elseif forward and is_same and not after and before and before > was[2] and col >= #text - 1 then
-    -- `$`, and not `w` from the last word.
-    return row, before
+  local forward = row > was[1] or row == was[1] and col >= was[2]
+  local to, other = before, after
+  if forward then
+    to, other = after, before
   end
-  local to
-  if is_same and col == was[2] then
-    -- The page begins here, so there is no direction. A picture shows only as a whole.
-    to = after or before
-  elseif forward then
-    to = after or not is_same and before
-  else
-    to = before or not is_same and after
+  if row == was[1] and col ~= was[2] and not page.stays then
+    other = nil
   end
-  if to then
-    return row, to
+  if to or other then
+    return row, to or other
   end
   for _, step in ipairs(forward and { 1, -1 } or { -1, 1 }) do
-    local next = row + step
-    while next >= ahead.first and next <= ahead.last do
-      local parts = seen(page, next)
-      if #parts > 0 then
+    for next = row + step, step > 0 and ahead.last or ahead.first, step do
+      local parts = ahead.shown[next]
+      if parts then
         return next, step > 0 and parts[1][1] or parts[#parts][2] - 1
       end
-      next = next + step
     end
   end
 end
@@ -110,6 +92,38 @@ local function found(page)
   return places
 end
 
+-- What differs from the text that the window has, as one piece: `{ from, gone, lines }`, from 0. nil: nothing.
+local function news(win, page)
+  local why, old, new = page.stale, page.lines, api.nvim_buf_get_lines(page.buf, 0, -1, false)
+  page.stale = nil
+  local text = { table.concat(old, '\n') .. '\n', table.concat(new, '\n') .. '\n' }
+  if text[1] == text[2] and page.tick > page.began then
+    return
+  end
+  page.lines, page.tick = new, page.tick + 1
+  if #old == 0 then
+    return { 0, 0, new }
+  end
+  local own = page.was[1] + 1
+  local row, from, gone, last = own, nil, nil, nil
+  for _, hunk in ipairs(vim.text.diff(text[1], text[2], { result_type = 'indices' })) do
+    -- Where nothing goes or comes, it names the line before.
+    local a, b = hunk[1] + (hunk[2] == 0 and 1 or 0), hunk[3] + (hunk[4] == 0 and 1 or 0)
+    if a + hunk[2] <= own then
+      row = own + b + hunk[4] - a - hunk[2]
+    elseif a <= own then
+      row = b + math.max(0, math.min(own - a, hunk[4] - 1))
+    end
+    from = from or a - 1
+    gone, last = a - 1 + hunk[2] - from, b - 1 + hunk[4]
+  end
+  if why == 'read' then
+    -- Neovim keeps the number of the line then, and here the cursor keeps its words.
+    api.nvim_win_set_cursor(win, { math.min(row, #new), page.was[2] })
+  end
+  return { from, gone, vim.list_slice(new, from + 1, last) }
+end
+
 -- Says where the cursor is, and what else changed.
 local function say(win)
   local page = pages[win]
@@ -117,26 +131,13 @@ local function say(win)
   if not page or not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= page.buf then
     return
   end
-  for _, news in ipairs(page.news) do
-    page.tick = page.tick + 1
-    tell(win, 'text', page.tick, unpack(news))
-  end
-  if #page.news > 0 then
-    page.news = {}
-    M.colour_page(win)
-  end
-  if page.shift then
-    -- Neovim keeps the number of the line when it reads a file again, and here the cursor keeps its words.
-    local row = math.max(1, math.min(page.was[1] + page.shift + 1, #page.lines))
-    api.nvim_win_set_cursor(win, { row, page.was[2] })
-    page.shift = nil
-  end
+  local text = page.stale and news(win, page)
   local at = api.nvim_win_get_cursor(win)
   local row, col = at[1] - 1, at[2]
   local is_current = win == api.nvim_get_current_win()
   local mode = is_current and vim.fn.mode(1) or 'n'
   if mode == 'n' then
-    local to, byte = visible(page, page.was or { 0, 0 }, row, col)
+    local to, byte = visible(page, row, col)
     if to then
       row, col = to, byte
       api.nvim_win_set_cursor(win, { row + 1, col })
@@ -146,11 +147,15 @@ local function say(win)
   local kind = ({ v = 'v', V = 'V', ['\22'] = 'V' })[mode:sub(1, 1)] or 'n'
   local other = is_current and vim.fn.getpos('v') or { 0, row + 1, col + 1 }
   local state = { row, col, kind, other[2] - 1, other[3] - 1, page.jumps or false }
-  page.jumps = nil
-  if not vim.deep_equal(state, page.state) then
-    page.state = state
+  page.jumps, page.stays = nil, nil
+  if text then
+    -- With the cursor in one event, so the page does not move in between.
+    tell(win, 'text', page.tick, text[1], text[2], text[3], state)
+    M.colour_page(win)
+  elseif not vim.deep_equal(state, page.state) then
     tell(win, 'at', state)
   end
+  page.state = state
   local places = found(page)
   if not vim.deep_equal(places, page.found or {}) then
     page.found = places
@@ -173,10 +178,10 @@ function M.colour_page(win)
   page.colours = true
   vim.defer_fn(function()
     page.colours = nil
-    if pages[win] ~= page or #page.news > 0 then
+    if pages[win] ~= page or page.stale then
       return
     end
-    local tick, text = page.tick, table.concat(api.nvim_buf_get_lines(page.buf, 0, -1, false), '\n')
+    local tick, text = page.tick, table.concat(page.lines, '\n')
     local highlights, marks, is_all = M.colours_of_code(text, colours)
     tell(win, 'colours', tick, highlights, marks)
     if not is_all then
@@ -185,106 +190,119 @@ function M.colour_page(win)
   end, 30)
 end
 
--- The place of the cursor in the window is the one that it had on the page.
-local function land(win, ahead)
-  local at, y = api.nvim_win_get_cursor(win), 0
-  for _, line in ipairs(ahead.lines) do
-    if line[1] > at[1] - 1 or line[1] == at[1] - 1 and line[2] > at[2] then
+-- The line of the page that a byte is in. 0: the window did not send it.
+local function line_at(ahead, row, col)
+  local own = 0
+  for nth, line in ipairs(ahead.lines) do
+    if line[1] > row or line[1] == row and line[2] > col then
       break
     end
-    y = line[5]
+    own = nth
   end
-  local part = math.max(0, math.min(y / (2 * ahead.half), 1))
-  local row = math.floor(part * api.nvim_win_get_height(win))
+  return row <= ahead.last and own or 0
+end
+
+-- The place of the cursor in the window is the one that it had on the page.
+local function land(win, ahead)
+  local at = api.nvim_win_get_cursor(win)
+  local line = ahead.lines[line_at(ahead, at[1] - 1, at[2])]
+  local part = line and math.max(0, math.min(line[5] / (2 * ahead.half), 0.9)) or 0.5
   api.nvim_win_call(win, function()
-    local line = vim.fn.line('.')
-    local top = line
-    while top > 1 and api.nvim_win_text_height(win, { start_row = top - 2, end_row = line - 2 }).all <= row do
-      top = top - 1
+    vim.cmd('normal! zt')
+    local more = math.floor(part * api.nvim_win_get_height(win)) + 1 - vim.fn.winline()
+    if more > 0 then
+      vim.cmd('normal! ' .. more .. '\25')
     end
-    vim.fn.winrestview({ topline = top })
   end)
 end
 
+-- The line of the page for a key: `{ row, column of its start, row, column for the cursor, how far down }`.
+-- nil: Neovim does what the key says.
+local function goes(way)
+  local page = pages[api.nvim_get_current_win()]
+  local ahead, at = page and page.ahead, api.nvim_win_get_cursor(0)
+  local mode = vim.fn.mode()
+  if vim.v.count > 0 or mode == 'V' or mode == '\22' or not ahead or ahead.tick ~= page.tick or page.stale then
+    return
+  end
+  local lines, own = ahead.lines, line_at(ahead, at[1] - 1, at[2])
+  if own == 0 then
+    return
+  end
+  local step = (way == 'j' or way == '<C-D>') and 1 or -1
+  local to = own + step
+  if #way > 1 then
+    page.jumps = true
+    while lines[to] and (lines[to][5] - lines[own][5]) * step < ahead.half do
+      to = to + step
+    end
+  end
+  if to < 1 and ahead.has_start or to > #lines and ahead.has_end then
+    to = math.max(1, math.min(to, #lines))
+  end
+  return lines[to]
+end
+
+-- The path in the link to a file at the cursor, as `[words](path)`.
+local function link()
+  local col, text, from = api.nvim_win_get_cursor(0)[2] + 1, api.nvim_get_current_line(), 1
+  while true do
+    local first, last, path = text:find('%b[]%(([^)%s]+)[^)]*%)', from)
+    if not first or first > col then
+      return
+    elseif col <= last then
+      return not path:find('^%a[%w+.-]*:') and path or nil
+    end
+    from = last + 1
+  end
+end
+
+-- The keys of the page are in the buffer of the current window, when that one shows a page.
 local function keys(win)
   local buf = pages[win] and pages[win].buf
   if mapped == buf then
     return
   end
-  for key, way in pairs({ j = 1, k = -1, ['<C-D>'] = 'down', ['<C-U>'] = 'up' }) do
-    if mapped and api.nvim_buf_is_valid(mapped) then
-      pcall(vim.keymap.del, { 'n', 'x' }, key, { buffer = mapped })
-    end
-    if buf then
-      vim.keymap.set({ 'n', 'x' }, key, function()
-        local lines = vim.fn.mode() == 'V' or vim.fn.mode() == '\22'
-        local to = vim.v.count == 0 and not lines and M.page_line(way)
+  local stays = { '0', '^', '$', 'h', 'l', '<Home>', '<End>', '<Left>', '<Right>' }
+  local all = { n = vim.list_extend({ 'j', 'k', '<C-D>', '<C-U>', 'gf' }, stays), x = { 'j', 'k', '<C-D>', '<C-U>' } }
+  if mapped and api.nvim_buf_is_valid(mapped) then
+    api.nvim_buf_call(mapped, function()
+      for mode, names in pairs(all) do
+        for _, key in ipairs(names) do
+          pcall(vim.keymap.del, mode, key, { buffer = true })
+        end
+      end
+      for _, own in ipairs(own_keys) do
+        vim.fn.mapset(own[1], false, own[2])
+      end
+    end)
+  end
+  mapped, own_keys = buf, {}
+  for mode, names in pairs(buf and all or {}) do
+    for _, key in ipairs(names) do
+      local own = vim.fn.maparg(key, mode, false, true)
+      if own.buffer == 1 then
+        table.insert(own_keys, { mode, own })
+      end
+      vim.keymap.set(mode, key, function()
+        if key == 'gf' then
+          return link() and '<Cmd>lua kea_editor.page_follow(0)<CR>' or key
+        end
+        if vim.list_contains(stays, key) then
+          local page = pages[api.nvim_get_current_win()]
+          if page then
+            page.stays = true
+            vim.schedule(function()
+              page.stays = nil
+            end)
+          end
+          return key
+        end
+        local to = goes(key)
         return to and ('<Cmd>lua kea_editor.page_place(0, %d, %d)<CR>'):format(to[3], to[4]) or key
       end, { buffer = buf, expr = true })
     end
   end
-  if mapped and api.nvim_buf_is_valid(mapped) then
-    pcall(vim.keymap.del, 'n', 'gf', { buffer = mapped })
-  end
-  if buf then
-    vim.keymap.set('n', 'gf', function()
-      local at = api.nvim_win_get_cursor(0)
-      local is_link = M.page_link(pages[api.nvim_get_current_win()], at[1] - 1, at[2]) ~= nil
-      return is_link and ('<Cmd>lua kea_editor.page_follow(0, %d, %d)<CR>'):format(at[1] - 1, at[2]) or 'gf'
-    end, { buffer = buf, expr = true })
-  end
-  mapped = buf
-end
-
--- The path of the link to a file at a letter.
-function M.page_link(page, row, col)
-  local ahead = page and page.ahead
-  for _, link in ipairs(ahead and ahead.tick == page.tick and ahead.files or {}) do
-    local starts = row > link[1] or row == link[1] and col >= link[2]
-    if starts and (row < link[3] or row == link[3] and col <= link[4]) then
-      return link[5]
-    end
-  end
-end
-
--- The line of the page for a key: `{ row, column of its start, row, column for the cursor, how far down }`.
--- nil: Neovim does what the key says.
-function M.page_line(way)
-  local page = pages[api.nvim_get_current_win()]
-  local ahead = page and page.ahead
-  if not ahead or ahead.tick ~= page.tick or #page.news > 0 then
-    return
-  end
-  local at = api.nvim_win_get_cursor(0)
-  local row, lines, own = at[1] - 1, ahead.lines, 0
-  for nth, line in ipairs(lines) do
-    if line[1] > row or line[1] == row and line[2] > at[2] then
-      break
-    end
-    own = nth
-  end
-  if own == 0 or row > ahead.last then
-    return
-  end
-  local to
-  if type(way) == 'number' then
-    to = own + way
-  else
-    local step = way == 'down' and 1 or -1
-    to = own + step
-    while lines[to] and (lines[to][5] - lines[own][5]) * step < ahead.half do
-      to = to + step
-    end
-    -- To the end, when less is left.
-    if to > #lines and ahead.has_end or to < 1 and ahead.has_start then
-      to = math.max(1, math.min(to, #lines))
-    end
-    page.jumps = true
-  end
-  if to < 1 and ahead.has_start or to > #lines and ahead.has_end then
-    return lines[own][3] == row and { row, 0, row, at[2] } or lines[own]
-  end
-  return lines[to]
 end
 
 -- `visual`: from there to here is selected. `win`: 0 is the current one.
@@ -304,7 +322,7 @@ function M.page_place(win, row, col, visual)
 end
 
 -- What the window says of its page. `shown`: a flat list of a row, and from which byte to before which one.
-function M.page_ahead(win, tick, half, has_start, has_end, first, last, lines, shown, files)
+function M.page_ahead(win, tick, half, has_start, has_end, first, last, lines, shown)
   local page = pages[win]
   if not page then
     return
@@ -324,7 +342,6 @@ function M.page_ahead(win, tick, half, has_start, has_end, first, last, lines, s
     last = last,
     lines = lines,
     shown = by_row,
-    files = files,
   }
   say(win)
 end
@@ -339,53 +356,20 @@ local function close(win)
   end
 end
 
-local function follow(buf)
-  local function changed(first, last, now, is_whole)
-    if M ~= _G.kea_editor then
+local function follow(win, page)
+  local function is_stale(why)
+    if M ~= _G.kea_editor or pages[win] ~= page then
       return true
     end
-    local is_used = false
-    for win, page in pairs(pages) do
-      if page.buf == buf then
-        is_used = true
-        local old, new = page.lines, api.nvim_buf_get_lines(buf, 0, -1, false)
-        page.lines = new
-        if is_whole then
-          -- Only what differs: whoever reads on below that must not see the page jump.
-          local same = 0
-          while same < math.min(#old, #new) and old[same + 1] == new[same + 1] do
-            same = same + 1
-          end
-          first, last, now = same, #old, #new
-          while last > same and now > same and old[last] == new[now] do
-            last, now = last - 1, now - 1
-          end
-          local own = page.was[1] + 1
-          if own > last then
-            page.shift = #new - #old
-          else
-            -- Between the first and the last change, it is the nearest line with the same words.
-            page.shift = 0
-            for step = 0, math.max(#old, #new) do
-              if new[own + step] == old[own] or new[own - step] == old[own] then
-                page.shift = new[own + step] == old[own] and step or -step
-                break
-              end
-            end
-          end
-        end
-        table.insert(page.news, { first, last - first, vim.list_slice(new, first + 1, now) })
-        say_soon(win)
-      end
-    end
-    return not is_used
+    page.stale = page.stale == 'read' and 'read' or why
+    say_soon(win)
   end
-  api.nvim_buf_attach(buf, false, {
-    on_lines = function(_, _, _, first, last, now)
-      return changed(first, last, now)
+  api.nvim_buf_attach(page.buf, false, {
+    on_lines = function()
+      return is_stale('edited')
     end,
     on_reload = function()
-      changed(0, 0, 0, true)
+      is_stale('read')
     end,
   })
 end
@@ -394,7 +378,7 @@ end
 local function look()
   for win, page in pairs(pages) do
     local is_there = api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == page.buf
-    if not is_there or not (kept.pages[win] or {})[page.buf] then
+    if not is_there or not (kept.pages[win] or {})[page.buf] or not can_be(page.buf) then
       close(win)
     end
   end
@@ -405,14 +389,13 @@ local function look()
       local buf = api.nvim_win_get_buf(win)
       if files[buf] and not pages[win] and api.nvim_buf_is_loaded(buf) and can_be(buf) then
         local row = api.nvim_win_call(win, vim.fn.winline) - 1
-        local at, lines = api.nvim_win_get_cursor(win), api.nvim_buf_get_lines(buf, 0, -1, false)
+        local at = api.nvim_win_get_cursor(win)
         -- No other page has this number, so what the window says of another file counts for nothing here.
         local tick = math.floor(vim.uv.hrtime() / 1000)
-        pages[win] = { buf = buf, tick = tick, news = {}, was = { at[1] - 1, at[2] }, lines = lines }
+        local page = { buf = buf, began = tick, tick = tick, stale = 'edited', lines = {}, was = { at[1] - 1, at[2] } }
+        pages[win] = page
         tell(win, 'on', row, tick)
-        tell(win, 'text', tick, 0, 0, lines)
-        follow(buf)
-        M.colour_page(win)
+        follow(win, page)
         say(win)
       end
     end
@@ -446,26 +429,24 @@ local function leaves()
   end
 end
 
--- Opens the file of a link, and a Markdown one as a page too. Only a file in the folder of the project, also when a link
--- of the file system leads out of it: nobody checked what the text says.
-function M.page_follow(win, row, col)
+-- Opens the file of a link, and a Markdown one as a page too. Without `path`: of the link at the cursor. Only a file in
+-- the folder of the project, also when a link of the file system leads out of it: nobody checked what the text says.
+function M.page_follow(win, path)
   win = win == 0 and api.nvim_get_current_win() or win
-  local page = pages[win]
-  local link = M.page_link(page, row, col)
-  if not link or win ~= api.nvim_get_current_win() then
+  path = path or link()
+  if not pages[win] or not path or win ~= api.nvim_get_current_win() then
     return
   end
-  local path = vim.uri_decode((link:gsub('[?#].*', '')))
+  path = vim.uri_decode((path:gsub('[?#].*', '')))
   local folder = vim.fn.getcwd(win)
-  local from = path:sub(1, 1) == '/' and folder or vim.fs.dirname(api.nvim_buf_get_name(page.buf))
-  local file = vim.fs.normalize(from .. '/' .. path)
+  local from = path:sub(1, 1) == '/' and folder or vim.fs.dirname(api.nvim_buf_get_name(pages[win].buf))
+  local file = vim.fs.normalize(from .. '/' .. path, { expand_env = false })
   local real, own = vim.uv.fs_realpath(file), vim.uv.fs_realpath(folder)
   local stat = real and vim.uv.fs_stat(real)
   if not own or not stat or stat.type ~= 'file' or not vim.startswith(real, own:gsub('/$', '') .. '/') then
     api.nvim_echo({ { 'The project has no file ' .. path, 'ErrorMsg' } }, true, {})
     return
   end
-  api.nvim_win_set_cursor(win, { row + 1, col })
   M.turn_to(file, vim.NIL)
   local buf = api.nvim_win_get_buf(win)
   if can_be(buf) then

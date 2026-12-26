@@ -29,15 +29,33 @@ pub enum Input {
     Fix { card: u64, fix: usize },
     /// `["choose", number, text]`: takes this row of a [`crate::menu::Menu`], among all of them.
     Choose { nth: usize, text: String },
-    /// `["ahead", window, …]`: what the window says of the page that it draws ([`crate::page::Ahead`]).
-    Ahead(Vec<Value>),
-    /// `["place", window, line, byte, selects]`: puts the cursor of a page there. `selects`: nil leaves the mode as it
-    /// is.
-    Place(Vec<Value>),
-    /// `["follow", window, line, byte]`: opens the file that a link of the page names there.
-    Follow(Vec<Value>),
+    /// `["ahead", window, …]` and the others: what the client says of a page.
+    Page(OfPage, Vec<Value>),
     /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
     Restart,
+}
+
+/// What a client says of a page, by its name. `page.lua` has a function for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfPage {
+    /// Where its lines are ([`crate::page::Ahead`]).
+    Ahead,
+    /// `line, byte, selects`: puts the cursor there. `selects`: nil leaves the mode as it is.
+    Place,
+    /// `path`: opens the file that a link names.
+    Follow,
+}
+
+impl OfPage {
+    const ALL: [OfPage; 3] = [OfPage::Ahead, OfPage::Place, OfPage::Follow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OfPage::Ahead => "ahead",
+            OfPage::Place => "place",
+            OfPage::Follow => "follow",
+        }
+    }
 }
 
 impl Input {
@@ -70,9 +88,7 @@ impl Input {
             Input::Choose { nth, text } => {
                 vec!["choose".into(), (*nth as u64).into(), text.as_str().into()]
             }
-            Input::Ahead(args) => [&["ahead".into()], &args[..]].concat(),
-            Input::Follow(args) => [&["follow".into()], &args[..]].concat(),
-            Input::Place(args) => [&["place".into()], &args[..]].concat(),
+            Input::Page(what, args) => [&[what.name().into()], &args[..]].concat(),
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
             Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
@@ -124,13 +140,13 @@ impl Input {
                 nth: usize::try_from(parts.get(1)?.as_u64()?).ok()?,
                 text: text(2)?,
             },
-            "ahead" => Input::Ahead(parts[1..].to_vec()),
-            "follow" => Input::Follow(parts[1..].to_vec()),
-            "place" => Input::Place(parts[1..].to_vec()),
             "messages" => Input::Messages,
             "restart" => Input::Restart,
             "show" => Input::Show(parts.get(1)?.as_u64()?),
-            _ => return None,
+            name => {
+                let what = OfPage::ALL.into_iter().find(|what| what.name() == name)?;
+                Input::Page(what, parts[1..].to_vec())
+            }
         })
     }
 }

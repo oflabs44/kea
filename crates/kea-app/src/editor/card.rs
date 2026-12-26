@@ -46,6 +46,8 @@ const INDENT: f32 = 18.0;
 /// The dot of a list, and what is between a sign of a list and its words.
 const DOT: f32 = 5.0;
 const BEFORE: f32 = 6.0;
+/// Of a task.
+const BOX: f32 = 13.0;
 /// It stays so far from the edges of the window, and from its word.
 pub const EDGE: f32 = 8.0;
 pub const BESIDE: f32 = 3.0;
@@ -616,8 +618,11 @@ impl Drawn {
                             let before = indent(says);
                             let (words, tall) = words(says, Vec::new(), room - before, theme);
                             let line = row().px(PAD).pl(PAD + says.depth as f32 * INDENT);
-                            let line =
-                                line.children(says.sign.as_ref().map(|sign| item(sign, theme)));
+                            let line = line.children(
+                                says.sign
+                                    .as_ref()
+                                    .map(|sign| item(sign, theme.font, INDENT, theme)),
+                            );
                             (line.child(words), tall)
                         }
                         Block::Code {
@@ -723,20 +728,19 @@ fn tag(says: &Text) -> Option<&str> {
     is_tag.then(|| &says.text[at.clone()])
 }
 
-/// What stands before an item of a list, close to its words.
-fn item(sign: &Before, theme: &Theme) -> El {
+/// What stands before an item of a list, close to its words, which begin at `width`.
+pub fn item(sign: &Before, font: TextStyle, width: f32, theme: &Theme) -> El {
     let quiet = rgb(theme.quiet);
-    let place = row().size(INDENT, theme.font.line_height).pr(BEFORE);
+    let place = row().size(width, font.line_height).pr(BEFORE);
     place.items_center().justify_end().child(match sign {
         Before::Dot => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
-        Before::Task(is_done) => {
-            let mark = el().size(9.0, 9.0).border(LINE, quiet);
-            if *is_done { mark.fill(quiet) } else { mark }
+        Before::Task(false) => el().size(BOX, BOX).border(LINE, quiet),
+        Before::Task(true) => {
+            let tick = text("\u{2713}").font(font.lh(BOX));
+            let place = el().size(BOX, BOX).fill(rgb(theme.active)).center();
+            place.child(tick.color(rgb(theme.surface)))
         }
-        Before::Number(number) => text(format!("{number}."))
-            .font(theme.font)
-            .color(quiet)
-            .nowrap(),
+        Before::Number(number) => text(format!("{number}.")).font(font).color(quiet).nowrap(),
     })
 }
 

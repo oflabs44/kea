@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
-use kea_nvim::input::Input;
+use kea_nvim::input::{Input, OfPage};
 use kea_nvim::talk::{Answer, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
@@ -255,10 +255,7 @@ pub enum Typed {
     /// The mouse rests on this cell, or left the word and its card.
     Hover(Option<(u16, u16)>),
     /// What the window says of a page, for this function of `page.lua`.
-    Page {
-        name: &'static str,
-        args: Vec<Value>,
-    },
+    Page(OfPage, Vec<Value>),
     /// Do what the card with this number offers.
     Fix {
         card: u64,
@@ -359,7 +356,7 @@ impl Typed {
             | Typed::Restart
             | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
-            Typed::Hover(_) | Typed::Page { .. } | Typed::Room(_) => false,
+            Typed::Hover(_) | Typed::Page(..) | Typed::Room(_) => false,
         }
     }
 
@@ -373,7 +370,7 @@ impl Typed {
             Typed::Messages
             | Typed::Show(_)
             | Typed::Hover(_)
-            | Typed::Page { .. }
+            | Typed::Page(..)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
             | Typed::Restart
@@ -1847,7 +1844,12 @@ impl Editor {
                 let args = vec![card.into(), (fix as u64).into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
             }
-            Typed::Page { name, args } => nvim.tell("nvim_exec_lua", nvim::lua(name, args)),
+            Typed::Page(what, args) => {
+                nvim.tell(
+                    "nvim_exec_lua",
+                    nvim::lua(&format!("page_{}", what.name()), args),
+                );
+            }
             Typed::Choose { nth, text } => {
                 let args = vec![(nth as u64).into(), text.into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
@@ -2035,18 +2037,7 @@ impl Shows {
             Some(Input::Hover(cell)) => Typed::Hover(cell),
             Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
             Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
-            Some(Input::Ahead(args)) => Typed::Page {
-                name: "page_ahead",
-                args,
-            },
-            Some(Input::Follow(args)) => Typed::Page {
-                name: "page_follow",
-                args,
-            },
-            Some(Input::Place(args)) => Typed::Page {
-                name: "page_place",
-                args,
-            },
+            Some(Input::Page(what, args)) => Typed::Page(what, args),
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
             Some(Input::Restart) => Typed::Restart,

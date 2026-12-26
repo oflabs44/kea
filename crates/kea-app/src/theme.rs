@@ -8,6 +8,7 @@ use kea_client::{Look, Settings};
 use kea_term::Colors;
 use rune::{Family, TextStyle};
 
+#[derive(Clone)]
 pub struct Theme {
     pub colours: Colours,
     /// For Kea's own words, and for the name of what is active.

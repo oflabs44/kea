@@ -430,7 +430,7 @@ function M.open(pane, file, line, own_folder, column, number)
     if own_folder then
       vim.cmd.lcd(vim.fn.fnameescape(vim.fs.dirname(file)))
     end
-    -- To read it again would lose that text, so Neovim refuses it.
+    -- To read one again that is open would lose what is not saved, and say errors that its file type keeps quiet.
     local buf = file ~= '' and vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
     if what.buf and api.nvim_buf_is_valid(what.buf) then
       api.nvim_win_set_buf(0, what.buf)
@@ -443,7 +443,7 @@ function M.open(pane, file, line, own_folder, column, number)
       end
     elseif file == '' then
       vim.cmd.enew()
-    elseif buf and is_unsaved(buf) then
+    elseif buf and (is_unsaved(buf) or api.nvim_buf_is_loaded(buf)) then
       api.nvim_win_set_buf(0, buf)
     else
       edit(file)
