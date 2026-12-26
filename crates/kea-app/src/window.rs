@@ -70,6 +70,7 @@ const OFFER: f32 = 36.0;
 const ANSWER: Duration = Duration::from_millis(8);
 /// The window says that it connects only after this time, in seconds. Mostly it has done so before.
 const SLOW: f64 = 0.3;
+const NEEDS_PANE: &str = "This command needs a pane, and no pane has the keys.";
 /// How long the status bar says what no pane can say.
 const SAYS: f64 = 8.0;
 /// Above and below what stands at the bottom of a pane.
@@ -2505,7 +2506,12 @@ impl Window {
             is_far: machine != HERE,
             is_key: call::is_key,
         };
-        let (command, args) = call::asks(words, &commands, &caller)?;
+        let asks = call::asks(words, &commands, &caller);
+        let (command, args) = asks.map_err(|why| match focus {
+            // Its words are for a command line.
+            None if why.starts_with("<pane> is missing") => NEEDS_PANE.to_owned(),
+            _ => why,
+        })?;
         let own = caller.pane.as_ref().and_then(|own| own.to_str());
         let own = own.map(|own| json!(words::pane(own, None)));
         let moves_keys = match &command[..] {
@@ -5037,17 +5043,17 @@ pub mod tests {
         let mut fake = Fake::empty();
         fake.has(vec![project(1, "shop", Vec::new())]);
         let file =
-            "leader_anywhere = 'ctrl+b'\n[leader_map]\n'c' = 'new-tab'\n'r' = 'pane rename x'";
+            "leader_anywhere = 'ctrl+b'\n[leader_map]\n'c' = 'tab.new'\n'r' = 'pane rename x'";
         fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
         let commands = watch::channel(Some(Arc::new(some_commands()))).1;
         fake.window.state.machines[0].link.commands = commands;
         fake.frame();
-        for key in ["^r", "^c"] {
+        for (key, says) in [("^r", NEEDS_PANE), ("^c", "No such program")] {
             assert_eq!(fake.window.state.trouble(), None);
             fake.presses(key);
             fake.refuses();
             assert_eq!(fake.window.state.focus(), None);
-            assert!(fake.window.state.trouble().is_some(), "{key}");
+            assert_eq!(fake.window.state.trouble().as_deref(), Some(says));
             fake.waits_for(SAYS + 0.1);
         }
         assert_eq!(fake.window.state.trouble(), None);
