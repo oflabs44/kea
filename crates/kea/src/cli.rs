@@ -813,8 +813,12 @@ fn read<'a>(
             && let Parsed::Args(args) = &mut parsed
         {
             if !args.contains_key("rows") && !io::stdin().is_terminal() {
-                let rows = piped("rows", 4 << 20)?;
-                args.insert("rows".to_owned(), json!(rows));
+                let rows = json!(piped("rows", 4 << 20)?);
+                // A message has at most 4 MiB, and the rest of it is small.
+                if rows.to_string().len() > (4 << 20) - (64 << 10) {
+                    return Err("the rows are too long: about 4 MiB is the most".to_owned());
+                }
+                args.insert("rows".to_owned(), rows);
             }
             if !is_far {
                 if let Ok(folder) = std::env::current_dir() {
@@ -822,7 +826,7 @@ fn read<'a>(
                     args.entry("base").or_insert(json!(folder));
                 }
                 if crate::attach::is_typed() {
-                    args.insert("typed".to_owned(), json!(true));
+                    args.insert("typed".to_owned(), json!(std::process::id()));
                 }
             }
         }

@@ -149,6 +149,8 @@ pub struct Search {
     pub asks: String,
     /// Of a question. `None`: it is not here yet, or this is none.
     heading: Option<Heading>,
+    /// Until then, nobody has read a question that opened by itself, and Enter was meant for the shell.
+    pub enter_from: f64,
     /// The machine, when the window has several.
     elsewhere: Option<String>,
     wants: watch::Sender<Wants>,
@@ -210,6 +212,7 @@ impl Search {
             project,
             asks,
             heading: None,
+            enter_from: now,
             elsewhere,
             wants,
             told,
@@ -404,7 +407,7 @@ impl Search {
             return Some(Choice::Edit(self.edit(self.chosen(now)?, is_split)?));
         };
         // Else the answer would be a row of the letters before.
-        if self.of.as_ref() != Some(&self.wants.borrow().text) {
+        if now < self.enter_from || self.of.as_ref() != Some(&self.wants.borrow().text) {
             return None;
         }
         let reply = match self.own_words().filter(|_| self.at >= self.total) {
@@ -730,6 +733,33 @@ mod tests {
         search.take(2.0, false, false);
         assert_eq!(enter(&search, 2.1), Some("c"));
         assert_eq!(enter(&search, 2.2), Some("better"));
+    }
+
+    #[test]
+    fn enter_answers_only_what_one_could_read() {
+        let source = PickSource::Question(QuestionId(7));
+        let place = ("", None);
+        let (mut search, reader) = Search::new(source, HERE.on(None), place, String::new(), 0.0);
+        search.enter_from = 0.5;
+        let picked = Picked {
+            number: 1,
+            state: PickState::Done,
+            total: 1,
+            rows: vec![PickRow {
+                row: Some(1),
+                ..row("a")
+            }],
+            missing: Vec::new(),
+        };
+        let _ = reader.told.send(Told::Rows(String::new(), picked));
+        search.take(0.1, false, false);
+        // It was meant for the shell.
+        assert_eq!(search.enter(false, 0.4), None);
+        let answer = Choice::Answer(HERE.on(QuestionId(7)), Reply::Row(1));
+        assert_eq!(search.enter(false, 0.5), Some(answer));
+        // These rows are of the letters before.
+        search.typed("x", 1.0);
+        assert_eq!(search.enter(false, 1.0), None);
     }
 
     #[test]

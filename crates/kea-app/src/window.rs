@@ -126,6 +126,8 @@ pub struct Window {
     is_in_front: bool,
     /// This question opens as soon as the keys are in its pane.
     opens: Option<On<Question>>,
+    /// The person typed in this pane last, and did not end the line with Enter.
+    half_line: Option<On<PaneId>>,
     /// The person went away from this one last, without an answer.
     left: Option<On<QuestionId>>,
     /// The pane that last heard that it has the keys.
@@ -880,6 +882,7 @@ impl Window {
             size: None,
             is_in_front: true,
             opens: None,
+            half_line: None,
             left: None,
             entered: None,
             composed: String::new(),
@@ -1128,10 +1131,12 @@ impl Window {
             self.zooms
                 .retain(|tab, _| tab.machine != at || tabs.contains(tab));
         }
-        // The person typed a command that asks something.
+        // The person typed a command that asks something. Who types already goes on.
         if let (Some(before), Some(work)) = (before.now(), self.machines[at.0].server.now()) {
             let mut asked = work.questions.iter().filter(|asked| asked.typed);
             let new = asked.find(|asked| !before.questions.contains(asked));
+            let new = new.filter(|asked| self.half_line != Some(at.on(asked.pane)));
+            let new = new.filter(|_| self.composed.is_empty());
             self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
         }
         let before = before.last().filter(|_| self.shown.machine() == at);
@@ -1725,20 +1730,24 @@ impl Window {
         let Some(On { machine, id: asked }) = self.opens.take() else {
             return false;
         };
-        let is_free = matches!(self.hears, Hears::Leader(_)) && self.is_in_front;
+        let is_free = matches!(self.hears, Hears::Leader(Leader::Off | Leader::Ended));
+        let is_free = is_free && self.is_in_front;
         if !is_free || self.focus() != Some(machine.on(asked.pane)) {
             return false;
         }
         let there = &self.machines[machine.0];
         let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
         let source = PickSource::Question(asked.id);
-        let (search, reader) = Search::new(
+        let (mut search, reader) = Search::new(
             source,
             machine.on(None),
             ("", elsewhere),
             String::new(),
             tx.clock(),
         );
+        if asked.typed {
+            search.enter_from = tx.clock() + choice::UNREAD;
+        }
         self.show_search(search, reader, String::new());
         true
     }
@@ -2469,6 +2478,8 @@ impl Window {
             Did::Key(key) => self.shortcuts.now.in_list(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let is_whole = matches!(did, Did::Key(kea_term::Key::ENTER));
+        self.half_line = self.focus().filter(|_| !is_whole);
         if let Some(terminal) = self.focused() {
             let now = tx.clock();
             terminal.send(did, does, now);
@@ -5304,6 +5315,26 @@ pub mod tests {
         // The next one waits behind it.
         with_questions(&mut fake, &[(8, 2, true), (9, 2, true)]);
         assert_eq!(asked(&fake), Some(8));
+    }
+
+    #[test]
+    fn a_question_takes_no_key_from_who_types_in_its_pane() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[]);
+        fake.window
+            .update(|s, tx| s.does(Did::Text("l".to_owned()), tx));
+        with_questions(&mut fake, &[(5, 2, true)]);
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.key(kea_term::Key::ENTER);
+        // The next key is for the leader.
+        fake.window.state.hears = Hears::Leader(Leader::Waits(Vec::new()));
+        with_questions(&mut fake, &[(6, 2, true)]);
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.window.state.hears = Hears::Leader(Leader::Off);
+        with_questions(&mut fake, &[(7, 2, true)]);
+        assert_eq!(asked(&fake), Some(7));
     }
 
     #[test]

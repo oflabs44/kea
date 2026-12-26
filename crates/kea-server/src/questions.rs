@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Need, PaneId, PaneStatus, Question, QuestionId, Reported, Status};
+use kea_protocol::state::{Need, PaneStatus, Question, QuestionId, Reported, Status};
 use kea_protocol::text::Text;
 use tokio::time::timeout;
 
@@ -17,11 +17,11 @@ use crate::core::{Core, Draft};
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::{harmless, preview};
 use crate::registry::{Answer, Registry, Time, choices, fields};
+use crate::sys;
 
 /// So many can wait at once. The answers of as many are kept.
 const MOST: usize = 32;
 const MOST_ROWS: usize = 100_000;
-const MOST_BYTES: usize = 3 << 20;
 /// In characters. What is longer is cut, but never the value that the program gets.
 const LONGEST_ROW: usize = 300;
 const LONGEST_TITLE: usize = 4000;
@@ -61,12 +61,17 @@ impl Model {
         self.waiting().map(|asked| asked.question).collect()
     }
 
-    /// What the programs say that they do. A pane whose question waits needs the person, whatever it says itself.
+    /// What the programs say that they do. A pane whose question waits needs the person. One that says so itself keeps
+    /// its own words, such as that it waits for a permission.
     pub fn shown_statuses(&self) -> Vec<PaneStatus> {
         let mut statuses = self.statuses.clone();
         // The first question of a pane is the last one here.
         for asked in self.waiting().collect::<Vec<_>>().into_iter().rev() {
             let pane = asked.question.pane;
+            let mut own = self.statuses.iter().filter(|status| status.pane == pane);
+            if own.any(|own| matches!(own.reported.status, Status::Blocked { .. })) {
+                continue;
+            }
             let at = statuses.iter().position(|status| status.pane == pane);
             let reported = Reported {
                 status: Status::Blocked {
@@ -124,9 +129,6 @@ fn gone() -> Refusal {
 /// relative path starts.
 fn rows(text: &str, base: Option<&Text>) -> Result<Vec<PickRow>, Refusal> {
     let wrong = |why: String| Refusal::new(Reason::InvalidParams, why);
-    if text.len() > MOST_BYTES {
-        return Err(wrong("the rows have more than 3 MiB".to_owned()));
-    }
     let is_json = text.trim_start().starts_with('{');
     let mut rows = Vec::new();
     let lines = text.lines().enumerate();
@@ -204,9 +206,9 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
             "no window of Kea is open, so nobody would see it",
         );
     }
-    let typed = args.typed == Some(true);
+    let typed_in = (args.typed).and_then(|process| sys::session_of(process.try_into().ok()?));
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    let id = core.act(|draft| {
+    let (id, typed) = core.act(|draft| {
         let model = &mut draft.model;
         let pane = model.resolve(&args.pane)?;
         if !model.runs(pane) {
@@ -215,13 +217,15 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
         if model.waiting().count() >= MOST {
             return refuse(Reason::NoRoom, format!("{MOST} questions wait already"));
         }
+        // An agent, `tmux`, and an editor have terminals of their own in the one of the pane, with other keys.
+        let typed = typed_in.and_then(|leader| model.pane_of_process(leader)) == Some(pane);
         let id = QuestionId(model.id());
         model.questions.push(Asked {
             question: Question { id, pane, typed },
             since: since.map_or(0, |since| since.as_secs()),
             is: Is::Waiting(Arc::new(asks)),
         });
-        Ok(id)
+        Ok((id, typed))
     })?;
     let _held = typed.then(|| Held(core.clone(), id));
     answer_to(&core, id, typed, args.timeout).await
@@ -297,8 +301,8 @@ fn answer(draft: &mut Draft, args: Give) -> Result<Nothing, Refusal> {
     }
     let mut answered = questions
         .iter()
-        .filter(|asked| matches!(asked.is, Is::Answered(_)));
-    if answered.clone().count() > MOST
+        .filter(|asked| matches!(asked.is, Is::Answered(_)) && asked.question.id != id);
+    if answered.clone().count() >= MOST
         && let Some(oldest) = answered.next().map(|asked| asked.question.id)
     {
         draft.model.take_back(oldest);
@@ -332,7 +336,6 @@ fn question(draft: &mut Draft, args: Look) -> Result<Shown, Refusal> {
     let recommended = asks.rows.iter().find(|row| row.recommended);
     Ok(Shown {
         title: asks.title.clone(),
-        pane: draft.model.asked(id)?.question.pane,
         own_words: asks.own_words,
         previews: (asks.rows.iter()).any(|row| row.file.is_some() || row.preview.is_some()),
         recommended: recommended.and_then(|row| row.row),
@@ -369,8 +372,8 @@ fields! {
         pane: PaneRef,
         /// Where a relative `file` starts. The command line gives its own folder
         base: Option<Text>,
-        /// The person typed this command, so it opens at once when the pane has the keys, and ends with the command. The command line finds this out itself
-        typed: Option<bool>,
+        /// The process of this command, when the person typed it. Then the question opens at once when the pane has the keys, and ends with the command. The command line finds this out itself
+        typed: Option<u64>,
     }
 
     struct Wait {
@@ -420,8 +423,6 @@ fields! {
     struct Shown {
         /// What stands above the rows
         title: String,
-        /// The pane that asks
-        pane: PaneId,
         /// It takes an answer in own words too
         own_words: bool,
         /// Some row has a file or a text to show beside the list

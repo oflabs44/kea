@@ -901,12 +901,7 @@ The answer has `rows`, how many came; `output`, which writes them into an empty 
 
 **The client that used the pane last**, among those that gave a size. To use it is to attach, to type, or to change the size. A client that only looks never gives it. When the one that gave it goes, the one before it does. When the last one goes, the pane keeps its size. `pane.set-size` holds until a client uses the pane. All others get `stream.size`, and must draw a terminal that is not as large as theirs.
 
-#| Field of `colours` | What |
-| --- | --- |
-| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
-| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
-
-### Questions
+#### Questions of a program to its terminal
 
 The output has the questions that a program asks its terminal, such as the place of the cursor. **The server answers them, and a client must not.** One that writes the output to a real terminal takes them out first, or the program gets two answers. [`kea attach`](#what-passes-in-kea-attach) does so.
 
@@ -1063,16 +1058,22 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy, it has neither a parser nor older colours (`syntax/`) for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
 
+| Field of `colours` | What |
+| --- | --- |
+| `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
+| `marks` | Four numbers each, from 0: the row, the first character, the one after the last, and the place in `highlights`. A later mark is on top of those before it |
+
 ### Questions
 
 A program puts rows into the picker of the window and gets the choice: `git branch | kea pick show --title "Which one?"`. [Decision 11](decisions/11-the-picker.md#rows-from-any-program) says why it is so.
 
-- **`pick.show`** asks for a program in a `pane`, and waits. `rows` is a text with one row on each line. When it begins with `{`, each line is JSON with the fields of a row below. A wrong line is refused by its number, and then nothing is asked. At most 100,000 rows in 3 MiB, and 32 questions at once.
+- **`pick.show`** asks for a program in a `pane`, and waits. `rows` is a text with one row on each line. When it begins with `{`, each line is JSON with the fields of a row below. A wrong line is refused by its number, and then nothing is asked. At most 100,000 rows in one message, and 32 questions at once.
 - **The answer** has `answer` (`row`, `words`, or `no`), `row` (its number, from 1), and `value`: that of the row, or the words.
 - **`pick.wait`** gives the answer to a question, also when it is there already. The server keeps the last 32 answers.
 - **`pick.question`** gives `title`, `own_words`, `previews` (some row has something to show), `recommended`, `total`, and some rows. **`pick.answer`** takes `question` and one of `row`, `words`, and `no`. A window uses both. **`pick.cancel`** takes a question back.
 - **A question ends** with its answer, with its pane, and with the server. With `typed`, it also ends with its command.
-- **A pane whose question waits** has the status `blocked` with the kind `question`, whatever its program says.
+- **A pane whose question waits** has the status `blocked` with the kind `question`. When its program says itself that it is `blocked`, such as for a permission, that stays.
+- **`typed`** in `pick.show` is the process of a command that a person typed. The question is `typed` only when that process is in the session of the pane's own program.
 - For the place beside the list, `pick.preview` gives the file of a row, and `pick.question` with `first` the text that came with it.
 
 | Field of a row | What |

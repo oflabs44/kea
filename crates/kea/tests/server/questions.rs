@@ -167,7 +167,14 @@ fn a_question_outlives_its_command_and_ends_with_its_pane() {
 #[test]
 fn a_question_that_nobody_can_fetch_goes_with_its_command() {
     let (home, _server, mut window, [first, _]) = asked();
-    let mut asks = Asks::new(&home, &first, "a\n", &["--typed"]);
+    // Only a process of the terminal of the pane itself counts, and not one in a terminal inside of it.
+    let own = std::process::id().to_string();
+    Asks::new(&home, &first, "a\n", &["--typed", &own, "--timeout", "0"]).ends();
+    let waits = waiting(&mut window, 1)[0];
+    assert!(!waits.typed);
+    answer(&home, &waits, &["--no"]);
+    let process = crate::claude::process(&home, first.parse().unwrap()).to_string();
+    let mut asks = Asks::new(&home, &first, "a\n", &["--typed", &process]);
     assert!(waiting(&mut window, 1)[0].typed);
     asks.0.kill().unwrap();
     asks.0.wait().unwrap();
@@ -194,7 +201,8 @@ fn a_number_is_never_of_two_questions() {
 #[test]
 fn a_wrong_row_is_named_by_its_line_and_nothing_is_asked() {
     let (home, _server, mut window, [first, _]) = asked();
-    let big = "x".repeat((3 << 20) + 1);
+    // Each has two bytes in the message.
+    let big = "\"".repeat(3 << 20);
     let many = "x\n".repeat(100_001);
     for (rows, says) in [
         ("{\"text\": \"a\"}\nnot json\n", "line 2 is no row"),
@@ -203,13 +211,15 @@ fn a_wrong_row_is_named_by_its_line_and_nothing_is_asked() {
             "line 3 is no row",
         ),
         ("", "there is no row to pick"),
-        (&big, "3 MiB"),
         (&many, "100000 rows"),
     ] {
         let (code, _, error) = Asks::new(&home, &first, rows, &[]).ends();
         assert_eq!(code, 1, "{error}");
         assert!(error.contains(says), "{error}");
     }
+    let (code, _, error) = Asks::new(&home, &first, &big, &[]).ends();
+    assert_eq!(code, 2, "{error}");
+    assert!(error.contains("too long"), "{error}");
     assert!(window.state().questions.is_empty());
 }
 
@@ -273,4 +283,52 @@ fn a_window_searches_in_the_rows_and_shows_what_they_have() {
     assert!(other.state().questions.is_empty());
     let gone = window.ask(&open(PickSource::Question(id)));
     assert_eq!(gone, Err(Reason::NoSuchQuestion));
+}
+
+/// One that waited long is answered after many others, and its answer is not the oldest one that goes.
+#[test]
+fn an_answer_stays_until_its_program_has_it() {
+    let (home, _server, mut window, [first, second]) = asked();
+    let late = |pane: &str| Asks::new(&home, pane, "a\n", &["--timeout", "0"]).ends();
+    late(&first);
+    let old = waiting(&mut window, 1)[0];
+    for _ in 0..32 {
+        late(&second);
+        answer(&home, &waiting(&mut window, 2)[1], &["--row", "1"]);
+    }
+    answer(&home, &old, &["--row", "1"]);
+    let said = said(&home.kea(&["pick", "wait", &old.id.0.to_string()]));
+    assert_eq!(said, (0, "a\n".into(), String::new()));
+}
+
+/// Who typed the next line already goes on typing, and gets no question in the way.
+#[test]
+fn a_command_with_a_line_behind_it_does_not_count_as_typed() {
+    let (home, _server, mut window, [first, _]) = asked();
+    let shell = home.call(&["split", &first, "--", "/bin/sh"])["pane"].to_string();
+    let ask = r#"echo a | "$KEA_BIN" pick show"#;
+    let mut typed = |lines: &[&str]| {
+        for line in lines {
+            home.call(&["pane", "send", &shell, line, "--enter"]);
+        }
+        let question = waiting(&mut window, 1)[0];
+        home.call(&["pick", "cancel", &question.id.0.to_string()]);
+        waiting(&mut window, 0);
+        question.typed
+    };
+    assert!(typed(&[ask]));
+    assert!(!typed(&[&format!("sleep 1; {ask}"), "echo next"]));
+}
+
+/// An agent asks for a permission, and a helper of it asks something else.
+#[test]
+fn a_question_does_not_hide_that_the_agent_waits_for_a_permission() {
+    let (home, _server, mut window, [first, _]) = asked();
+    let says = r"printf '\033]7501;state=blocked:app=pi:kind=permission\033\\'; sleep 1000";
+    let agent = home.call(&["split", &first, "--", "sh", "-c", says])["pane"].to_string();
+    eventually("it says so", || !window.state().statuses.is_empty());
+    let before = window.state().statuses;
+    Asks::new(&home, &agent, "a\n", &["--timeout", "0"]).ends();
+    waiting(&mut window, 1);
+    assert_eq!(window.state().statuses, before);
 }

@@ -332,11 +332,14 @@ impl Lines {
 impl Panel {
     /// The key that opened it is still held, and does nothing in it.
     pub fn is_held(&self, key: &Key, does: Option<InList>) -> bool {
-        // It chose the row that opened this list, and would open the first folder too.
-        if matches!(
-            (does, &self.has),
-            (Some(InList::Take | InList::TakeBeside), Has::Folders(_))
-        ) {
+        // It chose the row that opened this list, and would open the first folder too. And nobody holds a key to answer
+        // a question.
+        let takes_once = match &self.has {
+            Has::Folders(_) => true,
+            Has::Search(search) => search.question().is_some(),
+            Has::Lines(_) => false,
+        };
+        if takes_once && matches!(does, Some(InList::Take | InList::TakeBeside)) {
             return true;
         }
         let is_new = self.typed.range() == (0, self.typed.text.len());

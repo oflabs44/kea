@@ -182,7 +182,7 @@ impl Claude {
     }
 }
 
-fn process(home: &Home, pane: u64) -> u64 {
+pub fn process(home: &Home, pane: u64) -> u64 {
     let state = home.client().state();
     let state = serde_json::to_value(state).unwrap();
     fn find(value: &Value, pane: u64) -> Option<u64> {

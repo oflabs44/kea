@@ -260,7 +260,8 @@ fn name(fd: i32) -> io::Result<std::path::PathBuf> {
 }
 
 /// Whether a person typed the command that runs here: a shell runs it in front, and the terminal collects lines. Below
-/// an agent it is neither, because the screen of an agent takes each key.
+/// an agent it is neither, because the screen of an agent takes each key. Not when they typed the next line already: they
+/// go on, and do not look for a question.
 #[expect(unsafe_code, reason = "the standard library cannot ask a terminal")]
 pub fn is_typed() -> bool {
     let Ok(terminal) = File::open("/dev/tty") else {
@@ -268,10 +269,13 @@ pub fn is_typed() -> bool {
     };
     let fd = terminal.as_raw_fd();
     let mut modes = MaybeUninit::<libc::termios>::uninit();
-    // SAFETY: the descriptor is open, and `tcgetattr` fills the struct when it gives 0.
+    let mut waits: libc::c_int = 0;
+    // SAFETY: the descriptor is open, `tcgetattr` fills the struct when it gives 0, and `ioctl` writes to a local.
     unsafe {
         libc::tcgetpgrp(fd) == libc::getpgrp()
             && libc::tcgetattr(fd, modes.as_mut_ptr()) == 0
             && modes.assume_init().c_lflag & libc::ICANON != 0
+            && libc::ioctl(fd, libc::FIONREAD, &mut waits) == 0
+            && waits == 0
     }
 }
