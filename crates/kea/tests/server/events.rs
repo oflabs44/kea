@@ -315,6 +315,7 @@ fn changed(revision: u64) -> Changed {
         seen: None,
         questions: Vec::new(),
         notifications: None,
+        tasks: None,
     }
 }
 
@@ -397,6 +398,7 @@ fn changes_during_calls_wait_as_one() {
             ("project.new", json!({"name": "shop"})),
             ("tab.new", json!({"project": "shop"})),
             ("project.new", json!({"name": "site"})),
+            ("task.new", json!({"title": "Prices", "project": "shop"})),
             ("project.rename", json!({"project": "shop", "name": "web"})),
             ("project.remove", json!({"project": "old"})),
         ];
@@ -416,6 +418,8 @@ fn changes_during_calls_wait_as_one() {
             events += 1;
         }
         assert_eq!(copy.projects(), state.projects);
+        assert_eq!(copy.tasks(), state.tasks);
+        assert_eq!(state.tasks.len(), 1);
         // The one of the last call can come after its answer, and so alone.
         assert!(events <= 2, "{events} events waited");
     });

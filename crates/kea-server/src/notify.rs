@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kea_nvim::talk::{self as note, Note, Offer, Says};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Action, Level, Notification, NotificationState as State, Notified, PaneId, ProjectId, Sender,
@@ -129,45 +130,56 @@ fn is_same(one: &Sender, other: &Sender) -> bool {
     }
 }
 
-/// What an editor says: an error, a warning, or something that the person can do.
-pub struct Said {
-    pub program: ProgramId,
-    /// The one that shows it.
-    pub pane: PaneId,
-    /// Never the same for two of one program.
-    pub number: u64,
-    pub level: Level,
-    pub text: String,
-    pub times: u64,
-    pub action: Option<Action>,
-}
-
-/// Those of an editor have its program and the number of the note as their key, as the card in the window.
-fn keys_of(program: ProgramId) -> String {
-    format!("{}/", program.0)
-}
-
-fn is_offer(one: &Notification, keys: &str) -> bool {
-    let is_of = |key: &String| key.starts_with(keys);
+/// Those of an editor have its program as the begin of their key ([`Note::key`]).
+fn is_offer(one: &Notification, is_it: impl Fn(&str) -> bool) -> bool {
     matches!(one.from, Sender::Kea { .. })
         && !one.actions.is_empty()
-        && one.key.as_ref().is_some_and(is_of)
+        && one.key.as_deref().is_some_and(is_it)
 }
 
-/// In the step in which the card comes. It waits for no disk. `over`: the offers of this program that have no sense any
-/// more.
-pub fn hear(core: &Arc<Core>, program: ProgramId, all: &[Said], over: &[u64], last: u64) {
-    core.learn(|model| {
-        let mut list = model.notifications.clone();
-        for said in all {
-            let project = project_of(model, said.pane);
-            Arc::make_mut(&mut list).hear(said, said.number > last, project);
+/// Takes over the errors, warnings, and offers of an editor, in the step in which the card comes. It waits for no disk.
+pub fn hear(
+    model: &mut Model,
+    program: ProgramId,
+    before: &[(Note, PaneId)],
+    now: &[(Note, PaneId)],
+) {
+    let mut list = model.notifications.clone();
+    let all = Arc::make_mut(&mut list);
+    for (note, pane) in now {
+        let old = before.iter().find(|(old, _)| old.number == note.number);
+        let key = note.key(program.0);
+        match old {
+            None => {
+                let project = project_of(model, *pane);
+                all.hear(key, note, *pane, project);
+            }
+            Some((old, _)) if old.times != note.times => all.again(&key, note.times),
+            Some(_) => {}
         }
-        for number in over {
-            Arc::make_mut(&mut list).offers_nothing(&format!("{}{number}", keys_of(program)));
+    }
+    // What it offers no more has no sense any more.
+    let is_there = |key: &str| now.iter().any(|(note, _)| note.key(program.0) == key);
+    for (old, _) in before.iter().filter(|(old, _)| old.offer.is_some()) {
+        let key = old.key(program.0);
+        if !is_there(&key) {
+            all.offers_nothing(|one| one == key);
         }
-        model.notifications = list;
-    });
+    }
+    model.notifications = list;
+}
+
+/// What the button of the card does, as a command.
+fn action(PaneId(pane): PaneId, offer: Offer) -> Action {
+    let command = match offer {
+        Offer::Show(buffer) => format!("editor bring {pane} {buffer}"),
+        Offer::Colours(buffer) => format!("editor colours {pane} --get --buffer {buffer}"),
+        Offer::Restart => format!("editor restart {pane} --ask"),
+    };
+    Action {
+        label: offer.says().to_owned(),
+        command: command.split(' ').map(str::to_owned).collect(),
+    }
 }
 
 fn project_of(model: &Model, pane: PaneId) -> Option<ProjectId> {
@@ -217,7 +229,10 @@ impl Notifications {
         let is_over =
             |old: &Notification| matches!(old.state, State::Done { .. } | State::Dismissed);
         let over = self.list.iter().position(|old| is_one(old) && is_over(old));
-        if let Some(at) = over.or_else(|| self.list.iter().position(is_one)) {
+        // A card can still have the button of an action.
+        let plain = |old: &Notification| is_one(old) && old.actions.is_empty();
+        let next = over.or_else(|| self.list.iter().position(plain));
+        if let Some(at) = next.or_else(|| self.list.iter().position(&is_one)) {
             self.list.remove(at);
         }
     }
@@ -243,52 +258,63 @@ impl Notifications {
         Ok(Nothing {})
     }
 
-    /// Takes over what an editor says. `is_new`: it is not in the list yet. Else the list can have lost it meanwhile.
-    fn hear(&mut self, said: &Said, is_new: bool, project: Option<ProjectId>) {
-        let key = format!("{}{}", keys_of(said.program), said.number);
-        if is_new {
-            let title = said.text.lines().next().unwrap_or_default();
-            let is_all = title.len() == said.text.len() && title.chars().count() <= LONGEST_TITLE;
-            let details = (!is_all).then(|| raw(&said.text).into());
-            let new = Notification {
-                key: Some(key),
-                title: cut(title, LONGEST_TITLE),
-                level: said.level,
-                from: Sender::Kea {
-                    pane: Some(said.pane),
-                },
-                project,
-                times: said.times,
-                actions: said.action.iter().cloned().collect(),
-                ..empty()
-            };
-            self.add(new, details);
-        } else if let Some(old) = self
-            .list
-            .iter_mut()
-            .find(|old| matches!(old.from, Sender::Kea { .. }) && old.key.as_ref() == Some(&key))
-        {
-            old.times = said.times;
+    fn hear(&mut self, key: String, note: &Note, pane: PaneId, project: Option<ProjectId>) {
+        let Says {
+            title,
+            text,
+            details,
+        } = &note.says;
+        let new = Notification {
+            key: Some(key),
+            title: cut(title, LONGEST_TITLE),
+            text: (!text.is_empty()).then(|| text.clone()),
+            level: match note.level {
+                note::Level::Error => Level::Error,
+                note::Level::Warning => Level::Warning,
+                note::Level::Info | note::Level::Progress => Level::Info,
+            },
+            from: Sender::Kea { pane: Some(pane) },
+            project,
+            times: note.times,
+            actions: note
+                .offer
+                .map(|offer| action(pane, offer))
+                .into_iter()
+                .collect(),
+            ..empty()
+        };
+        self.add(new, (!details.is_empty()).then(|| raw(details).into()));
+    }
+
+    /// An editor said the same again. The list can have lost it meanwhile.
+    fn again(&mut self, key: &str, times: u64) {
+        let is_it = |one: &&mut Notification| {
+            matches!(one.from, Sender::Kea { .. }) && one.key.as_deref() == Some(key)
+        };
+        if let Some(one) = self.list.iter_mut().find(is_it) {
+            (one.times, one.since, one.state) = (times, now(), State::New);
             self.revision += 1;
         }
     }
 
     /// Whether this Neovim offers something.
     pub fn offers(&self, program: ProgramId) -> bool {
-        let keys = keys_of(program);
-        self.list.iter().any(|one| is_offer(one, &keys))
+        let begin = format!("{}/", program.0);
+        let mut list = self.list.iter();
+        list.any(|one| is_offer(one, |key| key.starts_with(&begin)))
     }
 
     /// It ended, so its buffers have other numbers in the next one.
     pub fn ended(&mut self, program: ProgramId) {
-        self.offers_nothing(&keys_of(program));
+        let begin = format!("{}/", program.0);
+        self.offers_nothing(|key| key.starts_with(&begin));
     }
 
-    fn offers_nothing(&mut self, keys: &str) {
-        for one in self.list.iter_mut().filter(|one| is_offer(one, keys)) {
+    fn offers_nothing(&mut self, is_it: impl Fn(&str) -> bool) {
+        for one in self.list.iter_mut().filter(|one| is_offer(one, &is_it)) {
             one.actions.clear();
+            self.revision += 1;
         }
-        self.revision += 1;
     }
 }
 

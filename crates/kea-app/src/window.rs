@@ -14,12 +14,12 @@ use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
-    Cells, Content, Direction, EditorRoom, Layout, Life, Look, PaneId, PickSource, Profile,
-    ProgramStatus, Project, Question, QuestionId, Reason, Register, Reported, Settings, Size, Tab,
-    TabId, Text, look::ReduceMotion,
+    Cells, Content, Direction, EditorRoom, Label, Layout, Life, Look, Notification,
+    NotificationState, PaneId, PickSource, Profile, ProgramStatus, Project, Question, QuestionId,
+    Reason, Register, Reported, Sender, Settings, Size, Tab, TabId, Text, look::ReduceMotion,
 };
 use kea_nvim::hints::Hint;
-use kea_nvim::talk::Offer;
+use kea_nvim::talk::Note;
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, CloseResponse, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent,
@@ -43,14 +43,14 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
-use crate::footer;
+use crate::footer::{self, Says};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
-use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
+use crate::link::{Answer, Ended, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
-use crate::notices::{Notice, Notices};
+use crate::notices::{self, For, Notices, Placed, Sent};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::page::{self, Page};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
@@ -126,9 +126,9 @@ pub struct Window {
     pub page: Option<Page>,
     /// Why something that a key called did not work.
     failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
-    /// The same while no pane has the keys, in a box like the notes of a pane.
+    /// The same while no pane has the keys, in cards like the notes of a pane.
     said: RefCell<Said>,
-    /// What the editors said last.
+    /// Which notifications have a card here.
     notices: Notices,
     pub hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
@@ -543,18 +543,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         if let Some(next) = next {
             tx.wake_at(next);
         }
-        if let (What::Editor(editor), Contact::Showing) = (&terminal.what, terminal.contact()) {
-            let said = editor.said.borrow();
-            (s.notices).take(terminal.id, terminal.program, said.notes(), s.time);
-        }
     }
-    s.notices.look(|pane, number| {
-        let running = s.running.iter().find(|running| running.id == pane);
-        running.is_some_and(|running| match &running.what {
-            What::Editor(editor) => editor.said.borrow().shows(number),
-            What::Terminal(_) => false,
-        })
-    });
+    is_new |= s.take_notices(tx);
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -750,8 +740,16 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Name(_) | Hears::Comment(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
-    let mut said = s.said.borrow_mut();
-    let said = said.view(None, (w, area.h), None, theme);
+    let own = &s.said;
+    // Not over the cards of the pane in the same corner.
+    let layout = s.layout();
+    let mut panes = (layout.iter()).flat_map(|layout| place(layout, area).panes);
+    let corner =
+        panes.find(|(_, at)| (at.x + at.w, at.y + at.h) >= (area.x + area.w, area.y + area.h));
+    let mut running = s.running.iter();
+    let running = corner.and_then(|(pane, _)| running.find(|one| one.id == s.on(pane)));
+    let taken = running.and_then(|running| running.says_now().place((w, area.h)));
+    let said = (own.borrow_mut()).view(None, "Kea", (w, area.h), taken, theme);
     let said = said.filter(|_| !s.has_hints());
     let window = el()
         .w_full()
@@ -933,6 +931,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
             });
         }
         Some(Typed::Text(text)) => s.does(Did::Text(text), tx),
+        Some(Typed::Key(kea_term::Key::ESCAPE)) if s.escapes_note() => {}
         Some(Typed::Key(key)) => s.does(Did::Key(key), tx),
     }
     true
@@ -1031,7 +1030,6 @@ impl Window {
 
     /// The moments from which the window counts the minutes.
     fn counts_from(&self) -> Vec<u64> {
-        let agent = self.agent(self.focus()).and_then(footer::counts_from);
         let away = self
             .machines
             .iter()
@@ -1039,7 +1037,7 @@ impl Window {
                 Server::Away { since, .. } => Some(since),
                 _ => None,
             });
-        agent.into_iter().chain(away).collect()
+        away.collect()
     }
 
     /// What the program of this pane says that it does.
@@ -1088,59 +1086,313 @@ impl Window {
                 home.as_deref(),
             )
         });
-        let cursor = terminal.and_then(Running::says);
-        let says = footer::says(self.agent(focus), cursor, self.time);
-        let says = self.says_question().or(says);
+        let words = |words| vec![Says::Words(words)];
+        let says = match (self.says_question(), self.agent(focus)) {
+            (Some(question), _) => words(question),
+            (None, Some(agent)) => {
+                footer::ended(agent).map_or(Vec::new(), |word| words(word.to_owned()))
+            }
+            (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
+        };
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
-        let has_missed = self.notices().any(|(notice, ..)| notice.is_missed());
+        let has_missed = self.notices().any(|(at, one)| self.is_missed(at, one));
         footer::view(other, folder, says, self.trouble(), has_missed, &self.theme)
     }
 
-    /// What the editors said last, the newest first, with their panes. Those of an editor that is gone are over.
-    fn notices(&self) -> impl Iterator<Item = (&Notice, Waiting, &kea_client::Pane)> {
-        self.notices.all().filter_map(|notice| {
-            let (to, pane) = sidebar::find(&self.machines, notice.pane)?;
-            let is_its = matches!(&pane.content, Content::Editor(editor) if editor.program == notice.program);
-            is_its.then_some((notice, to, pane))
+    // ---- The notifications ----
+
+    /// Those of all machines that nobody closed, the newest first.
+    fn notices(&self) -> impl Iterator<Item = (At, &Notification)> {
+        let all = self.machines.iter().enumerate().flat_map(|(at, machine)| {
+            let work = machine.server.last().into_iter();
+            work.flat_map(move |work| work.notifications.iter().map(move |one| (At(at), one)))
+        });
+        let is_there = |(_, one): &(At, &Notification)| one.state != NotificationState::Dismissed;
+        let mut all: Vec<_> = all.filter(is_there).collect();
+        all.sort_by_key(|(_, one)| std::cmp::Reverse(one.since));
+        all.into_iter()
+    }
+
+    fn runs(&self, pane: On<PaneId>) -> bool {
+        self.running.iter().any(|running| running.id == pane)
+    }
+
+    fn notification(&self, id: On<u64>) -> Option<&Notification> {
+        let work = self.machines[id.machine.0].server.last()?;
+        work.notifications.iter().find(|one| one.id == id.id)
+    }
+
+    /// Who says it, for a person.
+    fn says_who(&self, at: At, one: &Notification) -> String {
+        let pane = notices::pane(at, one).and_then(|pane| sidebar::find(&self.machines, pane));
+        if let Some((_, pane)) = pane {
+            return agent::title(pane, self.agent(Some(at.on(pane.id))));
+        }
+        let name = match &one.from {
+            Sender::Pane { name, .. } => name.as_ref().map_or("a closed pane", Label::as_str),
+            Sender::Plugin { name } => name,
+            Sender::Kea { .. } => "Kea",
+            Sender::Unknown => "a script",
+        };
+        name.to_owned()
+    }
+
+    /// The editor with the note of this notification, and the note.
+    fn note_of(&self, at: At, one: &Notification) -> Option<(On<PaneId>, Note)> {
+        let is_kea = matches!(one.from, Sender::Kea { .. });
+        let key = one.key.as_ref().filter(|_| is_kea)?;
+        self.running.iter().find_map(|running| match &running.what {
+            What::Editor(editor) if running.id.machine == at => {
+                let said = editor.said.borrow();
+                let mut notes = said.notes().0.iter();
+                let note = notes.find(|note| note.key(running.program.0) == *key)?;
+                Some((running.id, note.clone()))
+            }
+            _ => None,
         })
     }
 
-    /// Opens the panel with them.
+    /// Nobody saw it, and it has no card now.
+    fn is_missed(&self, at: At, one: &Notification) -> bool {
+        let shows = |pane: Option<On<PaneId>>, number| {
+            let mut running = self
+                .running
+                .iter()
+                .filter(|running| Some(running.id) == pane);
+            running.any(|running| running.says_now().shows(number))
+                || pane.is_none() && self.said.borrow().shows(number)
+        };
+        let mut placed = self.notices.placed.iter();
+        let has_card = placed
+            .any(|placed| placed.id == at.on(one.id) && shows(placed.pane, one.id))
+            || match self.note_of(at, one) {
+                Some((pane, note)) => shows(Some(pane), note.number),
+                // Its editor can say it a moment later than the server.
+                None => {
+                    let is_kea = matches!(one.from, Sender::Kea { .. });
+                    is_kea
+                        && self.time < one.since + 2
+                        && notices::pane(at, one).is_some_and(|pane| self.runs(pane))
+                }
+            };
+        one.state == NotificationState::New && !has_card
+    }
+
+    fn sent(&self, placed: &Placed) -> Option<Sent> {
+        let one = self.notification(placed.id)?.clone();
+        Some(Sent {
+            id: placed.id,
+            who: self.says_who(placed.id.machine, &one),
+            one,
+            details: placed.details.clone(),
+        })
+    }
+
+    /// Gives the cards what the servers say, and takes what came of the commands.
+    fn take_notices(&mut self, tx: &mut Tx) -> bool {
+        let asks = std::mem::take(&mut self.notices.asks);
+        let before = asks.len();
+        for (id, asks, mut answer) in asks {
+            match (answer.take(), asks) {
+                (None, asks) => self.notices.asks.push((id, asks, answer)),
+                (Some(Ended::Did(_)), For::Does(nth)) => {
+                    self.mark(id.machine, &[id.id], Some(nth));
+                }
+                (Some(Ended::Did(result)), For::Details) => {
+                    let mut placed = self.notices.placed.iter_mut();
+                    if let Some(placed) = placed.find(|placed| placed.id == id) {
+                        let details = result.get("details").and_then(Value::as_str);
+                        placed.details = details.map(str::to_owned);
+                    }
+                }
+                (Some(_), _) => {}
+            }
+        }
+        let is_new = self.notices.asks.len() != before;
+        let mut placed = std::mem::take(&mut self.notices.placed);
+        placed.retain(|placed| {
+            self.notification(placed.id).is_some_and(notices::is_open)
+                && placed.pane.is_none_or(|pane| self.runs(pane))
+        });
+        self.notices.placed = placed;
+        let sent = |s: &Window, pane: Option<On<PaneId>>| -> Vec<Sent> {
+            let own = s.notices.placed.iter().filter(|placed| placed.pane == pane);
+            own.filter_map(|placed| s.sent(placed)).collect()
+        };
+        let now = tx.clock();
+        let own = sent(self, None);
+        self.said.get_mut().send(own, true, now);
+        for at in 0..self.running.len() {
+            let own = sent(self, Some(self.running[at].id));
+            let (machine, program) = (self.running[at].id.machine, self.running[at].program);
+            let over = match &self.running[at].what {
+                What::Terminal(_) => None,
+                What::Editor(editor) => {
+                    let work = self.machines[machine.0].server.last();
+                    let over = work.into_iter().flat_map(|work| &work.notifications);
+                    let over: Vec<_> = over.filter(|one| !notices::is_open(one)).collect();
+                    let said = editor.said.borrow();
+                    let notes = said.notes().0.iter().filter(|note| {
+                        let key = note.key(program.0);
+                        over.iter().any(|one| one.key.as_ref() == Some(&key))
+                    });
+                    Some(notes.map(|note| note.number).collect::<Vec<_>>())
+                }
+            };
+            let said = self.running[at].said();
+            said.send(own, over.is_none(), now);
+            said.over = over.unwrap_or_default();
+        }
+        is_new
+    }
+
+    /// The person saw these, or did the action with this number.
+    fn mark(&self, machine: At, ids: &[u64], action: Option<u64>) {
+        let mut args = Map::from_iter([("notifications".to_owned(), json!(ids))]);
+        args.extend(action.map(|action| ("action".to_owned(), json!(action))));
+        drop(self.call("notify.mark", machine, None, args));
+    }
+
+    /// Opens the panel with them. All of them count as seen, also those with a card.
     fn find_notices(&mut self) {
-        let all = self.notices().map(|(notice, _, pane)| (notice, pane));
-        let panel = Panel::notices(all, self.time);
-        self.notices.listed();
+        let all = self
+            .notices()
+            .map(|(at, one)| (at.on(one), self.says_who(at, one)));
+        let asks = works(&self.machines).flat_map(|(at, _, work)| {
+            let asked = work.questions.iter();
+            asked.map(move |asked| at.on(asked.pane))
+        });
+        let asks = asks.filter_map(|id| {
+            let (to, pane) = sidebar::find(&self.machines, id)?;
+            Some((to, agent::title(pane, self.agent(Some(id)))))
+        });
+        let panel = Panel::notices(all, asks, self.time);
+        for at in (0..self.machines.len()).map(At) {
+            let mut new: Vec<_> = self.notices().collect();
+            new.retain(|(of, one)| *of == at && one.state == NotificationState::New);
+            let new: Vec<_> = new.iter().map(|(_, one)| one.id).collect();
+            if !new.is_empty() {
+                self.mark(at, &new, None);
+            }
+        }
         self.composed.clear();
         self.hear(Hears::Panel(Box::new(panel)));
     }
 
-    /// Goes to the pane that said something, and does what that offers, or else shows all of it.
-    fn go_to_notice(&mut self, pane: On<PaneId>, offer: Option<Offer>, tx: &mut Tx) {
-        match sidebar::find(&self.machines, pane).map(|(to, _)| to) {
-            Some(Waiting::Shown(tab, _)) => {
-                self.go(tab, Some(pane), tx);
-                match offer {
-                    Some(offer) => self.take_offer(pane, offer, tx),
-                    None => self.show_messages(pane, tx),
-                }
-            }
+    /// Goes to the pane of a notification, and does its action with this number, or else opens its card there.
+    fn go_to_notice(&mut self, id: On<u64>, action: Option<u64>, tx: &mut Tx) {
+        let Some(one) = self.notification(id).cloned() else {
+            return self.complain("This notification is gone.", tx.clock());
+        };
+        let pane = notices::pane(id.machine, &one);
+        let place = pane.and_then(|pane| Some(sidebar::find(&self.machines, pane)?.0));
+        match place {
+            Some(Waiting::Shown(tab, _)) => self.go(tab, pane, tx),
             // The rest waits until it is there.
-            Some(Waiting::Hidden(_)) => {
+            Some(Waiting::Hidden(pane)) => {
                 self.bring_back(pane, tx);
                 if self.order.waits() {
-                    self.does(Did::Chose(Choice::Notice(pane, offer)), tx);
+                    self.does(Did::Chose(Choice::Notice(id, action)), tx);
                 }
+                return;
             }
-            None => self.complain("The pane of this notification is closed.", tx.clock()),
+            None => {}
+        }
+        let pane = pane.filter(|_| place.is_some());
+        let nth = action.and_then(|nth| Some((nth, one.actions.get(nth as usize - 1)?)));
+        let Some((nth, action)) = nth else {
+            return self.show_notice(id, pane, &one);
+        };
+        let words: Vec<_> = action.command.iter().map(OsString::from).collect();
+        match self.ask_server(&words, id.machine, pane, tx) {
+            Ok(Some(answer)) => self.notices.asks.push((id, For::Does(nth), answer)),
+            Ok(None) => self.mark(id.machine, &[id.id], Some(nth)),
+            Err(why) => self.complain(&clean(&why), tx.clock()),
         }
     }
 
-    /// The cross of a note that offers something.
-    pub fn close_note(&mut self, pane: On<PaneId>, number: u64) {
-        self.notices.close(pane, number);
-        if let Some(said) = self.said(Some(pane)) {
-            said.closed.push(number);
+    fn show_notice(&mut self, id: On<u64>, pane: Option<On<PaneId>>, one: &Notification) {
+        if let Some((pane, note)) = self.note_of(id.machine, one) {
+            let said = self.said(Some(pane)).into_iter();
+            return said.for_each(|said| said.open(note.clone()));
         }
+        let placed = Placed::new(id, pane);
+        if let Some(sent) = self.sent(&placed)
+            && let Some(said) = self.said(pane)
+        {
+            said.open(sent.note());
+        }
+        self.notices.placed.retain(|placed| placed.id != id);
+        self.notices.placed.push(placed);
+        self.ask_details(id);
+    }
+
+    fn ask_details(&mut self, id: On<u64>) {
+        let has_details = self.notification(id).is_some_and(|one| one.has_details);
+        let mut placed = self.notices.placed.iter();
+        let is_missing = placed.any(|placed| placed.id == id && placed.details.is_none());
+        if has_details && is_missing {
+            let args = Map::from_iter([("notification".to_owned(), json!(id.id))]);
+            let answer = self.call("notify.show", id.machine, None, args);
+            let answer = answer.map(|answer| (id, For::Details, answer));
+            self.notices.asks.extend(answer);
+        }
+    }
+
+    /// The notification of the card with this number. `pane`: as for [`Window::hover_notes`].
+    fn notice_of(&self, pane: Option<On<PaneId>>, number: u64) -> Option<On<u64>> {
+        let mut placed = self.notices.placed.iter();
+        if let Some(placed) = placed.find(|one| one.pane == pane && one.id.id == number) {
+            return Some(placed.id);
+        }
+        let machine = pane?.machine;
+        let work = self.machines[machine.0].server.last()?;
+        let mut all = work.notifications.iter();
+        let is_it = |one: &&Notification| {
+            (self.note_of(machine, one))
+                .is_some_and(|(of, note)| (Some(of), note.number) == (pane, number))
+        };
+        all.find(is_it).map(|one| machine.on(one.id))
+    }
+
+    /// The cross of a folded card, or a click on a small one. `pane`: as for [`Window::hover_notes`].
+    pub fn close_note(&mut self, pane: Option<On<PaneId>>, number: u64) {
+        if let Some(id) = self.notice_of(pane, number) {
+            let args = Map::from_iter([("notification".to_owned(), json!(id.id))]);
+            drop(self.call("notify.dismiss", id.machine, None, args));
+        }
+        self.said(pane)
+            .into_iter()
+            .for_each(|said| said.dismiss(number));
+    }
+
+    /// Shows all of a note in its card.
+    pub fn open_note(&mut self, pane: Option<On<PaneId>>, number: u64) {
+        if let Some(id) = self.notice_of(pane, number) {
+            self.mark(id.machine, &[id.id], None);
+            self.ask_details(id);
+        }
+        if let Some(said) = self.said(pane)
+            && let Some(note) = said.find(number).cloned()
+        {
+            said.open(note);
+        }
+    }
+
+    pub fn fold_note(&mut self, pane: Option<On<PaneId>>) {
+        self.said(pane).into_iter().for_each(|said| {
+            said.fold();
+        });
+    }
+
+    /// Escape folds an open card. True: nobody else gets the key. Neovim does, because who writes there leaves Insert
+    /// with it, and what they type next would be text.
+    fn escapes_note(&mut self) -> bool {
+        let focus = self.focus();
+        let is_editor = focus
+            .and_then(|pane| self.what(pane))
+            .is_some_and(|what| matches!(what, What::Editor(_)));
+        self.said(focus).is_some_and(Said::fold) && !is_editor
     }
 
     /// What the window says in the place of a tab.
@@ -1384,6 +1636,19 @@ impl Window {
             let new = new.filter(|asked| is_own || self.half_line != Some(at.on(asked.pane)));
             let new = new.filter(|_| self.composed.is_empty());
             self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
+        }
+        // What came while nobody looked has only the bell, but not what came since the last word of this server.
+        if let (Some(before), Some(work)) = (before.last(), self.machines[at.0].server.now()) {
+            for one in notices::new(&before.notifications, &work.notifications) {
+                let pane = notices::pane(at, one).filter(|pane| {
+                    let is_it = |running: &&Running| running.id == *pane;
+                    let running = self.running.iter().find(is_it);
+                    running.is_some_and(|running| matches!(running.what, What::Terminal(_)))
+                });
+                let id = at.on(one.id);
+                self.notices.placed.retain(|placed| placed.id != id);
+                self.notices.placed.push(Placed::new(id, pane));
+            }
         }
         let before = before.last().filter(|_| self.shown.machine() == at);
         let begins = matches!(self.shown, Shown::First | Shown::With(_));
@@ -1655,7 +1920,7 @@ impl Window {
                 // They wait for nothing, so they are done above.
                 Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
-                Choice::Notice(pane, offer) => self.go_to_notice(pane, offer, tx),
+                Choice::Notice(id, action) => self.go_to_notice(id, action, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
             },
@@ -1780,7 +2045,7 @@ impl Window {
         } else if let Some(terminal) = self.focused() {
             terminal.trouble()(why.to_owned());
         } else {
-            self.said.get_mut().tell(why.to_owned(), now);
+            self.said.get_mut().tell(why, now);
         }
     }
 
@@ -1823,9 +2088,7 @@ impl Window {
                 if !link.want(Want::Edit(pane.id, Box::new(reader))) {
                     half.shown().contact = Contact::Over("Not connected.".to_owned());
                 }
-                let mut editor = Editor::new(half);
-                editor.said.get_mut().closed = self.notices.closed(pane, program);
-                let editor = What::Editor(Box::new(editor));
+                let editor = What::Editor(Box::new(Editor::new(half)));
                 self.running.push(Running::new(pane, program, editor, now));
                 continue;
             }
@@ -2482,37 +2745,24 @@ impl Window {
         running.map(Running::said)
     }
 
-    /// Those of an editor open as a list, and the others have no more than their box shows.
-    pub fn press_notes(&mut self, pane: Option<On<PaneId>>, tx: &mut Tx) {
-        match pane {
-            Some(id) if matches!(self.what(id), Some(What::Editor(_))) => {
-                self.show_messages(id, tx)
-            }
-            _ => self.said(pane).into_iter().for_each(Said::close),
-        }
-    }
-
-    pub fn show_messages(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+    fn show_messages(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         self.click_pane(pane, tx);
-        self.notices.read(pane);
+        let own = self
+            .notices()
+            .filter(|(at, one)| notices::pane(*at, one) == Some(pane));
+        let own: Vec<_> = own.map(|(_, one)| one.id).collect();
+        self.mark(pane.machine, &own, None);
         match self.what(pane) {
             Some(What::Editor(editor)) => editor.show_messages(),
             _ => self.complain("This pane has no editor.", tx.clock()),
         }
     }
 
-    /// What a note of this pane offers.
-    pub fn take_offer(&mut self, pane: On<PaneId>, offer: Offer, tx: &mut Tx) {
-        self.click_pane(pane, tx);
-        let Some(What::Editor(editor)) = self.what(pane) else {
-            return;
-        };
-        editor.take_offer(offer);
-        // The pane can be new, and get its notes only now.
-        let is_it = |one: &&Notice| one.pane == pane && one.note.offer == Some(offer);
-        let taken = self.notices.all().find(is_it).map(|one| one.note.number);
-        if let Some(number) = taken {
-            self.close_note(pane, number);
+    /// Does what the note with this number offers.
+    pub fn take_offer(&mut self, pane: Option<On<PaneId>>, number: u64, tx: &mut Tx) {
+        match self.notice_of(pane, number) {
+            Some(id) => self.does(Did::Chose(Choice::Notice(id, Some(1))), tx),
+            None => self.complain("This notification is gone.", tx.clock()),
         }
     }
 
@@ -2588,7 +2838,8 @@ impl Window {
                 }
             }
             Call::Server(words) => {
-                if let Err(why) = self.ask_server(&words, tx) {
+                let machine = focus.map_or(self.shown.machine(), |pane| pane.machine);
+                if let Err(why) = self.ask_server(&words, machine, focus, tx) {
                     self.complain(&clean(&why), tx.clock());
                 }
             }
@@ -2605,10 +2856,14 @@ impl Window {
         }
     }
 
-    /// Nobody waits for the result, but the keys wait when they go to another pane. An error is for the person.
-    fn ask_server(&mut self, words: &[OsString], tx: &mut Tx) -> Result<(), String> {
-        let focus = self.focus();
-        let machine = focus.map_or(self.shown.machine(), |pane| pane.machine);
+    /// The keys wait when they go to another pane, and nobody else then. `focus`: "this pane". An error is for the person.
+    fn ask_server(
+        &mut self,
+        words: &[OsString],
+        machine: At,
+        focus: Option<On<PaneId>>,
+        tx: &mut Tx,
+    ) -> Result<Option<Answer>, String> {
         let link = &self.machines[machine.0].link;
         let not_connected = || "Not connected.".to_owned();
         let commands = link.commands.borrow().clone().ok_or_else(not_connected)?;
@@ -2645,8 +2900,9 @@ impl Window {
         let answer = answer.ok_or_else(not_connected)?;
         if moves_keys {
             self.wait(To::Next, machine, Some(answer), tx);
+            return Ok(None);
         }
-        Ok(())
+        Ok(Some(answer))
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -2753,15 +3009,13 @@ impl Window {
                 }
             }
             // To choose it is the yes. Without an editor here, the pane says why not.
-            Action::Colours => match focus.map(|pane| (pane, self.what(pane))) {
-                Some((pane, Some(What::Editor(_)))) => {
-                    self.take_offer(pane, Offer::Colours(0), tx);
+            Action::Colours => {
+                if let Some(pane) = focus {
+                    let mut args = about(pane.id);
+                    args.insert("get".to_owned(), json!(true));
+                    drop(self.call("editor.colours", pane.machine, focus, args));
                 }
-                Some((pane, _)) => {
-                    drop(self.call("editor.colours", pane.machine, focus, about(pane.id)));
-                }
-                None => {}
-            },
+            }
             Action::Copy => self.copy(tx),
             Action::Notices => self.find_notices(),
             Action::Messages => {
@@ -2782,7 +3036,11 @@ impl Window {
             }
             // An editor asks about text that is not saved. Without one here, the pane says what is in the way.
             Action::Restart => match focus.map(|pane| (pane, self.what(pane))) {
-                Some((pane, Some(What::Editor(_)))) => self.take_offer(pane, Offer::Restart, tx),
+                Some((pane, Some(What::Editor(_)))) => {
+                    let mut args = about(pane.id);
+                    args.insert("ask".to_owned(), json!(true));
+                    drop(self.call("editor.restart", pane.machine, focus, args));
+                }
                 Some((pane, _)) => {
                     drop(self.call("editor.restart", pane.machine, focus, Map::new()));
                 }
@@ -3358,7 +3616,7 @@ impl Window {
                 naming.field(runs, font, room_for_field, theme)
             }
             (_, Some(ProgramStatus::Working)) => shows.shimmer.over(&title, font, theme.ink, room),
-            _ => text(title).font(font).color(rgb(color)).truncate(),
+            _ => text(title.clone()).font(font).color(rgb(color)).truncate(),
         };
         let bar = bar(buttons, theme)
             .child(sign)
@@ -3459,8 +3717,10 @@ impl Window {
         let notes = terminal.filter(|_| !self.has_hints()).and_then(|running| {
             let shows = self.shows(running, is_active, shows);
             match &running.what {
-                What::Terminal(terminal) => terminal.notes(id, (size.0, size.1 - below), &shows),
-                What::Editor(editor) => editor.notes(id, size, below, &shows),
+                What::Terminal(terminal) => {
+                    terminal.notes(id, &title, (size.0, size.1 - below), &shows)
+                }
+                What::Editor(editor) => editor.notes(id, &title, size, below, &shows),
             }
         });
         // Else the panel has it.
@@ -3734,6 +3994,17 @@ pub mod tests {
                 projects,
                 statuses,
                 questions: Vec::new(),
+                notifications: Vec::new(),
+            };
+            self.server.send_replace(Server::Known(Arc::new(work)));
+            self.frame();
+        }
+
+        fn says(&mut self, notifications: Vec<Notification>) {
+            let work = self.window.state.machines[0].server.now().unwrap();
+            let work = Work {
+                notifications,
+                ..Work::clone(work)
             };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
@@ -5376,6 +5647,7 @@ pub mod tests {
             projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
             statuses: Vec::new(),
             questions: Vec::new(),
+            notifications: Vec::new(),
         })));
         let there = On {
             machine: At(1),
@@ -5485,6 +5757,7 @@ pub mod tests {
             projects,
             statuses,
             questions: Vec::new(),
+            notifications: Vec::new(),
         }))
     }
 
@@ -5936,65 +6209,122 @@ pub mod tests {
         }
     }
 
+    /// One of an editor or of an agent, as the server says it.
+    fn told(id: u64, from: Value, key: &str, state: &str, actions: Value) -> Notification {
+        serde_json::from_value(json!({
+            "id": id, "key": key, "title": format!("Note {id}"), "level": "warning", "from": from,
+            "since": 5, "times": 1, "actions": actions, "state": state,
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn a_note_that_went_away_has_a_sign_until_the_list_opens_and_the_list_does_its_offer() {
+    fn a_note_that_went_away_has_a_sign_until_the_list_opens_and_the_list_opens_its_card() {
         use kea_nvim::input::Input;
-        use kea_nvim::talk::{Level, Note, Notes};
+        use kea_nvim::talk::{Level, Notes, Says};
         let mut fake = Fake::empty();
-        let shop = || project(1, "shop", vec![tab(10, &[1]), tab(11, &[2])]);
-        fake.has_editor(vec![shop()], 1);
+        fake.has_editor(
+            vec![project(1, "shop", vec![tab(10, &[1]), tab(11, &[2])])],
+            1,
+        );
         fake.frame();
         fake.called();
         fake.editors[0].1.draws(true);
         fake.frame();
         let pane = HERE.on(PaneId(1));
-        let says = |fake: &mut Fake, notes: &[(u64, Level, Option<Offer>)]| {
-            let notes = notes.iter().map(|&(number, level, offer)| Note {
-                number,
-                level,
-                text: format!("Note {number}"),
-                times: 1,
-                offer,
-            });
-            let now = fake.now;
-            let said = fake.window.state.said(Some(pane)).unwrap();
-            said.take(Notes(notes.collect()), now);
-            fake.frame();
-        };
+        let kea = json!({ "who": "kea", "pane": 1 });
+        let notes = [(1, Level::Info), (2, Level::Warning)].map(|(number, level)| Note {
+            number,
+            level,
+            says: Says::of(&format!("Note {number}")),
+            times: 1,
+            offer: None,
+        });
+        let now = fake.now;
+        let said = fake.window.state.said(Some(pane)).unwrap();
+        said.take(Notes(notes.to_vec()), now);
         let has_sign = |fake: &Fake| {
-            let mut all = fake.window.state.notices();
-            all.any(|(notice, ..)| notice.is_missed())
+            let s = &fake.window.state;
+            s.notices().any(|(at, one)| s.is_missed(at, one))
         };
-        let plain = (1, Level::Info, None);
-        says(&mut fake, &[plain]);
-        fake.waits_for(4.5);
-        assert!(!has_sign(&fake));
-        let warning = (2, Level::Warning, None);
-        let offer = (3, Level::Info, Some(Offer::Colours(5)));
-        says(&mut fake, &[plain, warning, offer]);
+        fake.says(vec![told(2, kea.clone(), "7/2", "new", json!([]))]);
         assert!(!has_sign(&fake));
         fake.waits_for(6.5);
         assert!(has_sign(&fake));
-        fake.window
-            .update(|s, tx| s.pick(Choice::Act(Action::Notices), tx));
+        let lists = |fake: &mut Fake| {
+            fake.window
+                .update(|s, tx| s.pick(Choice::Act(Action::Notices), tx));
+        };
+        lists(&mut fake);
+        let mark = ("notify.mark", json!({ "notifications": [2] }));
+        assert_eq!(fake.called(), [mark]);
+        fake.says(vec![told(2, kea.clone(), "7/2", "seen", json!([]))]);
         assert!(!has_sign(&fake));
-        // The offer is still there, and goes with its tab.
-        fake.window.update(|s, _| s.close_panel());
-        fake.window
-            .update(|s, tx| s.click(HERE.on(TabId(11)), None, tx));
-        fake.frame();
-        assert!(has_sign(&fake));
-        fake.window
-            .update(|s, tx| s.pick(Choice::Act(Action::Notices), tx));
+        // The row opens its card, although its time is over.
+        fake.editors[0].1.heard();
         fake.gets(rune::Key::Enter, false);
         fake.frame();
+        fake.waits_for(60.0);
+        let first = |fake: &mut Fake, pane| {
+            let said = fake.window.state.said(pane).unwrap();
+            said.first().map(str::to_owned)
+        };
+        assert_eq!(first(&mut fake, Some(pane)).as_deref(), Some("Note 2"));
+        assert_eq!(fake.editors[0].1.heard(), []);
+        // Neovim gets this key too, for who writes there.
+        fake.gets(rune::Key::Escape, false);
+        fake.frame();
+        assert_eq!(first(&mut fake, Some(pane)), None);
+        assert_eq!(
+            fake.editors[0].1.heard(),
+            [Input::Keys(vec!["escape".to_owned()])]
+        );
+    }
+
+    #[test]
+    fn a_notification_of_an_agent_has_its_card_in_its_pane_or_in_the_window_and_only_success_is_done()
+     {
+        let mut fake = Fake::new(1, nested());
+        let commands = watch::channel(Some(Arc::new(some_commands()))).1;
+        fake.window.state.machines[0].link.commands = commands;
+        fake.frame();
         fake.called();
-        let heard = fake.editors.last_mut().unwrap().1.heard();
-        assert_eq!(heard, [Input::Colours(5)]);
-        assert!(!has_sign(&fake));
-        // Its card does not come back with the pane.
-        says(&mut fake, &[offer]);
-        assert_eq!(fake.window.state.said(Some(pane)).unwrap().first(), None);
+        let agent = json!({ "who": "pane", "pane": 1 });
+        let script = json!({ "who": "unknown" });
+        let action = json!([{ "label": "Do it", "command": ["pane", "rename", "1", "shop"] }]);
+        let mut all = vec![told(3, script.clone(), "a", "new", json!([]))];
+        all.push(told(4, agent, "b", "new", action));
+        fake.says(all.clone());
+        let first = |fake: &mut Fake, pane| {
+            let said = fake.window.state.said(pane).unwrap();
+            said.first().map(str::to_owned)
+        };
+        let pane = Some(HERE.on(PaneId(1)));
+        assert_eq!(first(&mut fake, None).as_deref(), Some("Note 3"));
+        assert_eq!(first(&mut fake, pane).as_deref(), Some("Note 4"));
+        let does = Choice::Notice(HERE.on(4), Some(1));
+        fake.window.update(|s, tx| s.pick(does.clone(), tx));
+        assert_eq!(fake.called().len(), 1);
+        fake.refuses();
+        assert_eq!(fake.called(), []);
+        fake.window.update(|s, tx| s.pick(does, tx));
+        fake.called();
+        fake.did(json!({}));
+        let mark = json!({ "notifications": [4], "action": 1 });
+        assert_eq!(fake.called(), [("notify.mark", mark)]);
+        // The cross closes it for all windows, and the server says it.
+        fake.window.update(|s, _| s.close_note(None, 3));
+        assert_eq!(
+            fake.called(),
+            [("notify.dismiss", json!({ "notification": 3 }))]
+        );
+        all[0].state = NotificationState::Dismissed;
+        all[1].state = NotificationState::Done { action: 1 };
+        fake.says(all);
+        assert_eq!(
+            (first(&mut fake, None), first(&mut fake, pane)),
+            (None, None)
+        );
     }
 
     #[test]
@@ -6056,6 +6386,7 @@ pub mod tests {
             projects,
             statuses: panes.map(blocked).collect(),
             questions: questions.collect(),
+            notifications: Vec::new(),
         })));
         fake.frame();
     }

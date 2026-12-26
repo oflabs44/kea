@@ -128,6 +128,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     before: Default::default(),
                     questions: Vec::new(),
                     notifications: Arc::default(),
+                    tasks: Arc::default(),
                 },
             };
             // Now, so that a disk that takes nothing is told at once.
@@ -179,6 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         before: Default::default(),
         questions: Vec::new(),
         notifications: Arc::default(),
+        tasks: Arc::default(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {

@@ -15,13 +15,13 @@ use std::time::Duration;
 
 use kea_nvim::feed::{Feed, Mouse, Step, Took};
 use kea_nvim::input::{Input, OfPage};
-use kea_nvim::talk::{Answer, Level, Offer, Question};
+use kea_nvim::talk::{Answer, Level, Note, Question};
 use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    self, Action, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected,
-    SelectedText, Selection, Spot, Window, WorkerId,
+    self, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText,
+    Selection, Spot, Window, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
@@ -259,8 +259,6 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
-    /// Get the finer colours for the language of this buffer. Only a window sends it.
-    Colours(u64),
     /// The mouse rests on this cell, or left the word and its card.
     Hover(Option<(u16, u16)>),
     /// What the window says of a page, for this function of `page.lua`.
@@ -362,7 +360,6 @@ impl Typed {
             | Typed::Answer { .. }
             | Typed::Messages
             | Typed::Show(_)
-            | Typed::Colours(_)
             | Typed::Faults(_)
             | Typed::Fix { .. }
             | Typed::Choose { .. }
@@ -382,7 +379,6 @@ impl Typed {
             Typed::Answer { .. } => true,
             Typed::Messages
             | Typed::Show(_)
-            | Typed::Colours(_)
             | Typed::Hover(_)
             | Typed::Page(..)
             | Typed::Faults(_)
@@ -718,19 +714,6 @@ pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left
         tokio::spawn(editor.clone().type_all()),
     ];
     Kept { editor, tasks }
-}
-
-/// The same as a command, for the list of the notifications.
-fn action(PaneId(pane): PaneId, offer: Offer) -> Action {
-    let command = match offer {
-        Offer::Show(buffer) => format!("editor bring {pane} {buffer}"),
-        Offer::Colours(buffer) => format!("editor colours {pane} --get --buffer {buffer}"),
-        Offer::Restart => format!("editor restart {pane} --ask"),
-    };
-    Action {
-        label: offer.says().to_owned(),
-        command: command.split(' ').map(str::to_owned).collect(),
-    }
 }
 
 impl Editor {
@@ -1245,43 +1228,27 @@ impl Editor {
 
     /// Takes the notes of this Neovim that stay into the list of the server. It never ends.
     async fn notifies(&self, nvim: &Nvim) {
-        let mut before: Vec<(u64, u64, bool)> = Vec::new();
-        let mut last = 0;
+        let mut before: Vec<(Note, PaneId)> = Vec::new();
         loop {
             nvim.said_more().await;
             let own = self.panes();
-            let said: Vec<_> = nvim.screen(|screen| {
-                let notes = screen.last_notes();
-                let stays = notes.filter(|(_, note)| {
+            let now: Vec<_> = nvim.screen(|screen| {
+                let notes = screen.last_notes().filter(|(_, note)| {
                     note.offer.is_some() || matches!(note.level, Level::Warning | Level::Error)
                 });
-                let said = stays.filter_map(|(pane, note)| {
-                    let pane = pane.map(PaneId).or(own.first().map(|(pane, _)| *pane))?;
-                    Some(notify::Said {
-                        program: self.program,
-                        pane,
-                        number: note.number,
-                        level: match note.level {
-                            Level::Error => state::Level::Error,
-                            Level::Warning => state::Level::Warning,
-                            Level::Info | Level::Progress => state::Level::Info,
-                        },
-                        text: note.text.clone(),
-                        times: note.times,
-                        action: note.offer.map(|offer| action(pane, offer)),
-                    })
-                });
-                said.collect()
+                let first = own.first().map(|(pane, _)| *pane);
+                let notes = notes
+                    .filter_map(|(pane, note)| Some((note.clone(), pane.map(PaneId).or(first)?)));
+                notes.collect()
             });
-            let is = |one: &notify::Said| (one.number, one.times, one.action.is_some());
-            let now: Vec<_> = said.iter().map(is).collect();
-            if now != before {
-                let offered = before.iter().filter(|(.., offers)| *offers);
-                let is_there = |number| now.iter().any(|(there, ..)| *there == number);
-                let over = offered.map(|(number, ..)| *number);
-                let over: Vec<_> = over.filter(|number| !is_there(*number)).collect();
-                notify::hear(&self.core, self.program, &said, &over, last);
-                last = now.iter().map(|(number, ..)| *number).fold(last, u64::max);
+            // Most of what it says is no note.
+            if !now
+                .iter()
+                .map(|(note, _)| note)
+                .eq(before.iter().map(|(note, _)| note))
+            {
+                self.core
+                    .learn(|model| notify::hear(model, self.program, &before, &now));
                 before = now;
             }
         }
@@ -1976,12 +1943,6 @@ impl Editor {
                 let args = vec![(nth as u64).into(), text.into()];
                 nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
             }
-            Typed::Colours(buffer) => {
-                nvim.tell(
-                    "nvim_exec_lua",
-                    nvim::lua("colours_get", vec![buffer.into()]),
-                );
-            }
             Typed::Show(buffer) => {
                 let shown = nvim.lua("show_buffer", vec![buffer.into()]).await;
                 if shown.or_else(refused)?.as_bool() != Some(true) {
@@ -2172,9 +2133,6 @@ impl Shows {
             Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
             Some(Input::Page(what, args)) => Typed::Page(what, args),
             Some(Input::Messages) => Typed::Messages,
-            Some(Input::Show(buffer)) => Typed::Show(buffer),
-            Some(Input::Colours(buffer)) => Typed::Colours(buffer),
-            Some(Input::Restart) => Typed::Restart,
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {

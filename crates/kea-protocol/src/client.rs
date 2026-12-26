@@ -16,7 +16,7 @@ use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
     Notification, PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen,
-    TabId, Worker,
+    TabId, Task, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -509,6 +509,26 @@ pub enum PickState {
     Failed,
 }
 
+/// A plugin that somebody added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    pub folder: Text,
+    #[serde(flatten)]
+    pub state: PluginState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PluginState {
+    Starting,
+    Running,
+    /// Nothing of it runs.
+    Broken {
+        why: String,
+    },
+}
+
 /// Something to pick.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickRow {
@@ -609,6 +629,9 @@ pub struct Changed {
     /// Always all of them, the oldest first. `None`: they are as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<Vec<Notification>>,
+    /// All of them, the oldest first, without their long texts. `None`: as before. They are many, and change seldom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<Task>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -706,6 +729,8 @@ pub enum Kind {
     Notification,
     /// What the person can do about it: [`crate::state::Action`]. Somebody types `label = command`.
     Action,
+    /// A piece of work: [`crate::state::Task`].
+    Task,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the
@@ -719,6 +744,8 @@ pub enum Kind {
     Diagnosis,
     /// Places in files: [`crate::state::Places`].
     Places,
+    /// A plugin with its state: [`Plugin`].
+    Plugin,
     /// The colours of a preview: [`Colours`].
     Colours,
     /// Lines of a file, as one text. For a person, they are the whole result.

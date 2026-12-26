@@ -20,10 +20,6 @@ pub enum Input {
     },
     /// `["messages"]`: shows the last messages as a list, as `:messages` does.
     Messages,
-    /// `["show", buffer]`: shows the text of this buffer in the pane, as `:buffer` does.
-    Show(u64),
-    /// `["colours", buffer]`: the person said yes to the finer colours for the language of this buffer.
-    Colours(u64),
     /// `["hover", row, column]`: the mouse rests on this cell of the pane. `["hover"]`: it left the word and its
     /// [`crate::card::Card`].
     Hover(Option<(u16, u16)>),
@@ -35,8 +31,6 @@ pub enum Input {
     Choose { nth: usize, text: String },
     /// `["ahead", window, …]` and the others: what the client says of a page.
     Page(OfPage, Vec<Value>),
-    /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
-    Restart,
 }
 
 /// What a client says of a page, by its name. `page.lua` has a function for each.
@@ -95,9 +89,6 @@ impl Input {
             }
             Input::Page(what, args) => [&[what.name().into()], &args[..]].concat(),
             Input::Messages => vec!["messages".into()],
-            Input::Restart => vec!["restart".into()],
-            Input::Colours(buffer) => vec!["colours".into(), (*buffer).into()],
-            Input::Show(buffer) => vec!["show".into(), (*buffer).into()],
         };
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &Value::Array(value))
@@ -148,9 +139,6 @@ impl Input {
                 text: text(2)?,
             },
             "messages" => Input::Messages,
-            "restart" => Input::Restart,
-            "colours" => Input::Colours(parts.get(1)?.as_u64()?),
-            "show" => Input::Show(parts.get(1)?.as_u64()?),
             name => {
                 let what = OfPage::ALL.into_iter().find(|what| what.name() == name)?;
                 Input::Page(what, parts[1..].to_vec())

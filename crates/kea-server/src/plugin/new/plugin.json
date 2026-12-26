@@ -1,0 +1,11 @@
+{
+  "name": "NAME",
+  "about": "Says hello",
+  "commands": [
+    {
+      "name": "greet",
+      "about": "Greet somebody",
+      "args": [{ "name": "who", "type": "text", "about": "Their name" }]
+    }
+  ]
+}

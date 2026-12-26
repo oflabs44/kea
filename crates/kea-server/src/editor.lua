@@ -24,6 +24,18 @@ kept.sizes = kept.sizes or {}
 kept.copied = kept.copied or {}
 kept.paused = kept.paused or {}
 local M = {}
+
+-- What Kea itself says: a title of a few words, and, where they help, a `text` of at most two short sentences and
+-- `details`, such as the words of a program. The window draws the parts, and `:messages` has them as lines. A note with
+-- the same `id` takes the place of the one before.
+local GROUPS = { warning = 'WarningMsg', error = 'ErrorMsg' }
+function M.note(says, id)
+  local level, parts = says.level or 'info', { says.title }
+  table.insert(parts, says.text)
+  table.insert(parts, says.details)
+  pcall(vim.rpcnotify, channel, 'kea_note', id or vim.NIL, level, says.title, says.text or '', says.details or '')
+  api.nvim_echo({ { table.concat(parts, '\n'), GROUPS[level] } }, true, { id = id or 'kea_note' })
+end
 _G.kea_editor = M
 -- Not in the middle of a setup that waits, such as for a download.
 if vim.v.vim_did_enter == 1 and _G.kea_setup_ran then
@@ -1315,7 +1327,7 @@ local function copy(register)
     -- In JSON, a control character is up to 6 bytes, and a frame has at most 4 MiB.
     local _, controls = text:gsub('%c', '')
     if #text > 1048576 or #text + 5 * controls > 3000000 then
-      vim.notify('Kea: this text is too long for the clipboard. A paste in this editor has it.', vim.log.levels.WARN)
+      M.note({ title = 'This text is too long for the clipboard', text = 'A paste in this editor has it.', level = 'warning' })
     else
       -- Between two servers nobody listens.
       pcall(vim.rpcnotify, channel, 'kea_copy', register, text)
@@ -1334,7 +1346,7 @@ local function paste(register)
       return mine
     elseif text == false then
       vim.schedule(function()
-        vim.notify('Kea: the window did not give its clipboard, so nothing was pasted.', vim.log.levels.WARN)
+        M.note({ title = 'Nothing was pasted', text = 'The window did not give its clipboard.', level = 'warning' })
       end)
       return { {}, 'v' }
     elseif text == table.concat(mine[1], '\n') then
@@ -2060,9 +2072,9 @@ api.nvim_create_autocmd('QuitPre', {
 })
 -- A note that offers something stays until the person takes it or closes it. By its ID: whether the offer has sense still.
 local offers = {}
-function M.offer(id, says, group_name, has_sense)
+function M.offer(id, says, has_sense)
   offers[id] = has_sense
-  api.nvim_echo({ { says, group_name } }, true, { id = id })
+  M.note(says, id)
 end
 function M.check_offers()
   for id, has_sense in pairs(offers) do
@@ -2098,9 +2110,11 @@ api.nvim_create_autocmd('WinClosed', {
         return
       end
       local file = file_of(buf, ':~:.')
-      local note = "%s is not saved, and no pane shows it now. ':buffer %d' brings it back."
-      note = note:format(file ~= '' and file or 'Text without a file name', buf)
-      M.offer('kea_hidden_' .. buf, note, 'WarningMsg', is_lost)
+      M.offer('kea_hidden_' .. buf, {
+        title = (file ~= '' and file or 'Text without a file name') .. ' is not saved',
+        text = ('No pane shows it now. `:buffer %d` brings it back.'):format(buf),
+        level = 'warning',
+      }, is_lost)
     end)
   end,
 })
@@ -2344,7 +2358,7 @@ function M.ask_close(panes, texts)
   end)
 end
 function M.not_closed(why)
-  api.nvim_echo({ { 'Not closed: ' .. why, 'ErrorMsg' } }, true, {})
+  M.note({ title = 'Not closed', text = why, level = 'error' })
 end
 
 -- ---- A restart, such as after a change of the setup ----
@@ -2447,7 +2461,7 @@ function M.ask_restart(texts)
   local names, saves = {}, {}
   for _, one in ipairs(texts) do
     if one[3] == '' then
-      return M.not_restarted('there is text without a file name that is not saved.')
+      return M.not_restarted('Some text has no file name, and is not saved.')
     end
     table.insert(names, vim.fs.basename(one[3]))
     table.insert(saves, { one[1], one[2] })
@@ -2464,7 +2478,7 @@ function M.ask_restart(texts)
   end)
 end
 function M.not_restarted(why)
-  api.nvim_echo({ { 'Not restarted: ' .. why, 'ErrorMsg' } }, true, {})
+  M.note({ title = 'Not restarted', text = why, level = 'error' })
 end
 
 -- The setup counts when a Neovim starts. So a save in its folder offers a restart, while it is another one than at the
@@ -2504,7 +2518,7 @@ api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
     end
     -- The same ID, so that several saves have one note.
     if is_new and differs() then
-      M.offer('kea_setup', 'The setup changed.', nil, differs)
+      M.offer('kea_setup', { title = 'The setup changed', text = 'It counts after a restart of the editor.' }, differs)
     end
   end,
 })
@@ -2570,7 +2584,7 @@ ask_changed = function()
     local view = vim.fn.winsaveview()
     M.read_over(buf)
     vim.fn.winrestview(view)
-    api.nvim_echo({ { ('%s is the new file now. u brings your text back.'):format(short_name(buf)) } }, false, {})
+    M.note({ title = short_name(buf) .. ' is the new file now', text = '`u` brings your text back.' })
   elseif chosen == 3 then
     compare(buf)
   else
@@ -2596,9 +2610,8 @@ api.nvim_create_autocmd('FileChangedShell', {
       return
     elseif why == 'deleted' then
       vim.schedule(function()
-        api.nvim_echo({
-          { ('%s is gone from the disk. Its text is still here.'):format(short_name(event.buf)), 'WarningMsg' },
-        }, true, {})
+        local title = short_name(event.buf) .. ' is gone from the disk'
+        M.note({ title = title, text = 'Its text is still here.', level = 'warning' })
       end)
     end
     vim.v.fcs_choice = ''
@@ -2770,13 +2783,16 @@ api.nvim_create_autocmd('SwapExists', {
       if copy then
         local ok, lines, is_broken = pcall(text_of, copy)
         if not ok then
-          api.nvim_echo({ { 'The text cannot come back: ' .. lines, 'ErrorMsg' } }, true, {})
+          M.note({ title = 'The text cannot come back', details = lines, level = 'error' })
           return
         end
         api.nvim_buf_set_lines(buf, 0, -1, true, lines)
         if is_broken then
-          local warns = 'A part of that text is broken: look for lines that begin with ???. The old copy stays.'
-          api.nvim_echo({ { warns, 'WarningMsg' } }, true, {})
+          M.note({
+            title = 'A part of that text is broken',
+            text = 'Look for lines that begin with ???. The old copy stays.',
+            level = 'warning',
+          })
           return
         elseif #copies > 1 then
           -- The others are still there to take, and Neovim asks only while the first one is.
@@ -3084,7 +3100,7 @@ local function open_card(win, line, byte, how)
     elseif waits == 0 and #own.parts == 0 then
       close_card()
       if how.says then
-        vim.notify('Nothing is known about this')
+        M.note({ title = 'Nothing is known about this word' })
       end
     end
   end
@@ -3649,7 +3665,8 @@ function draws.apply_workspace_edit()
     end
     if #names > 0 then
       local more = #names > 3 and (' and %d more'):format(#names - 3) or ''
-      vim.notify(('Also changed, and not saved: %s%s. `:wall` saves all.'):format(table.concat(names, ', ', 1, math.min(#names, 3)), more))
+      local files = table.concat(names, ', ', 1, math.min(#names, 3)) .. more
+      M.note({ title = 'Other files changed too', text = files .. '. `:wall` saves all.' })
     end
   end)
   return false

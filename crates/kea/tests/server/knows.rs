@@ -512,8 +512,11 @@ fn a_language_server_that_does_not_start_says_why_once() {
         let setup = editors.file(
             "broken.lua",
             r#"Told = {}
-            local tells = kea_kept.notify
-            kea_kept.notify = function(text, ...) table.insert(Told, text) return tells(text, ...) end
+            local tells = kea_editor.note
+            kea_editor.note = function(says)
+              table.insert(Told, says.title .. ': ' .. says.details)
+              return tells(says)
+            end
             vim.filetype.add({ extension = { broken = 'broken' } })
             vim.lsp.config('broken', { filetypes = { 'broken' }, cmd = { 'sh', '-c',
               'echo "No \\"version\\" is set" >&2; echo more >&2; exit 1' } })
@@ -527,7 +530,7 @@ fn a_language_server_that_does_not_start_says_why_once() {
         thread::sleep(Duration::from_millis(700));
         let says = editors.lua(&pane, "table.concat(Told, '|')");
         assert!(
-            says.contains("The language server broken does not start: No \"version\" is set")
+            says.contains("The Broken helper does not start: No \"version\" is set")
                 && !says.contains('|')
                 && !says.contains("more"),
             "{says}"

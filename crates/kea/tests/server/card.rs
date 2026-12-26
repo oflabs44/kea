@@ -265,7 +265,7 @@ fn a_fix_never_goes_into_a_text_that_changed_since() {
             window.press(&["O", "x", "y", "z", "escape"]).await;
             sees(&mut window, "a note", |screen| {
                 let note = screen.notes().0.last();
-                note.is_some_and(|note| note.text.starts_with("The text changed"))
+                note.is_some_and(|note| note.says.title.starts_with("The text changed"))
             })
             .await;
             let rows = window.text();
@@ -331,7 +331,7 @@ fn a_card_never_holds_up_a_key_and_never_comes_for_a_word_that_one_left() {
                 let notes = &screen.notes().0;
                 notes
                     .last()
-                    .is_some_and(|note| note.text == "Nothing is known about this")
+                    .is_some_and(|note| note.says.title == "Nothing is known about this word")
             })
             .await;
         });
@@ -412,7 +412,7 @@ async fn notes(window: &mut Window, text: &str) {
             .notes()
             .0
             .iter()
-            .any(|note| note.text.starts_with(text))
+            .any(|note| note.says.whole().starts_with(text))
     })
     .await;
 }
@@ -431,7 +431,7 @@ fn a_fix_that_changes_another_file_says_so() {
                 let connection = open(&editors.home).await;
                 let mut window = window(&connection, &pane).await;
                 fixes(&mut window, Duration::ZERO).await;
-                notes(&mut window, "Also changed, and not saved: b.txt.").await;
+                notes(&mut window, "Other files changed too\nb.txt.").await;
             });
             assert_eq!(
                 editors.lua(&pane, "vim.fn.getbufline('b.txt', 2)[1]"),

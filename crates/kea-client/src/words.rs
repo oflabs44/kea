@@ -236,7 +236,10 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
     if !args.contains_key("pane")
         && !args.contains_key("from")
         && let Some(own) = &caller.pane
-        && let Some(field) = command.args.iter().find(|field| field.name == "from")
+        && let Some(field) = command
+            .args
+            .iter()
+            .find(|field| field.name == "from" && field.kind == Kind::Pane)
     {
         set(&mut args, field, own, caller)?;
     }
@@ -397,6 +400,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         | Kind::Comment
         | Kind::Message
         | Kind::Notification
+        | Kind::Task
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -463,6 +467,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Asked => "question".to_owned(),
         Kind::Diagnosis => "diagnosis".to_owned(),
         Kind::Places => "places".to_owned(),
+        Kind::Plugin => "plugin".to_owned(),
         Kind::Colours => "colours".to_owned(),
         Kind::Lines => "lines".to_owned(),
         Kind::Choice(values) => values.join("|"),
@@ -473,6 +478,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Message => "message".to_owned(),
         Kind::Notification => "notification".to_owned(),
         Kind::Action => "label = command".to_owned(),
+        Kind::Task => "task".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),

@@ -2,11 +2,13 @@
 //! can end and come back, and say in the same words what is wrong with it.
 
 use std::borrow::Cow;
+use std::cell::Ref;
 
 use kea_client::{PaneId, ProgramId};
 
 use crate::editor::Editor;
 use crate::editor::talk::Said;
+use crate::footer::Says;
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -71,13 +73,20 @@ impl Running {
         if let Some((contact, trouble)) = new {
             self.contact = contact;
             if let Some(why) = trouble {
-                self.said().tell(why, now);
+                self.said().tell(&why, now);
             }
         }
         is_new
     }
 
     /// The notes, and what went wrong.
+    pub fn says_now(&self) -> Ref<'_, Said> {
+        match &self.what {
+            What::Terminal(terminal) => terminal.said.borrow(),
+            What::Editor(editor) => editor.said.borrow(),
+        }
+    }
+
     pub fn said(&mut self) -> &mut Said {
         match &mut self.what {
             What::Terminal(terminal) => terminal.said.get_mut(),
@@ -165,14 +174,14 @@ impl Running {
     }
 
     /// For the right end of the footer: where the cursor is.
-    pub fn says(&self) -> Option<String> {
+    pub fn says(&self) -> Option<Vec<Says>> {
         if self.contact != Contact::Showing {
             return None;
         }
         match &self.what {
             What::Terminal(terminal) => {
                 let (row, col) = terminal.cursor()?;
-                Some(format!("{row}:{col}"))
+                Some(vec![Says::Words(format!("{row}:{col}"))])
             }
             What::Editor(editor) => editor.says(),
         }

@@ -6,7 +6,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use kea_nvim::input::Input as Typed;
 use kea_nvim::screen::Screen;
 use kea_nvim::talk::Offer;
 
@@ -83,7 +82,13 @@ fn offered(screen: &Screen) -> Option<u64> {
 }
 
 fn says(part: &str) -> impl Fn(&Screen) -> bool {
-    move |screen| screen.notes().0.iter().any(|note| note.text.contains(part))
+    move |screen| {
+        screen
+            .notes()
+            .0
+            .iter()
+            .any(|note| note.says.whole().contains(part))
+    }
 }
 
 const COLOURS: &str = "vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] ~= nil";
@@ -114,8 +119,7 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
 
             network("fails");
             // The second offer took the place of the first one.
-            let offers = list(&editors.home).into_iter();
-            let offers: Vec<_> = offers.filter(|one| one.get("actions").is_some()).collect();
+            let offers = list(&editors.home);
             assert_eq!(offers.len(), 1);
             let get = words(&offers[0]);
             assert!(
@@ -128,19 +132,19 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             editors
                 .home
                 .call(&get.iter().map(|word| &word[..]).collect::<Vec<_>>());
-            sees(&mut window, "why", says("Rust did not come: curl: (6)")).await;
+            sees(&mut window, "why", says("\ncurl: (6)")).await;
             network("works");
             // The row of the command panel, which knows no buffer.
-            let row = Typed::Colours(0).encode();
-            window.input.send_whole(row.clone()).await;
+            let row = ["editor", "colours", &pane, "--get"];
+            editors.home.call(&row);
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
-            window.input.send_whole(row).await;
-            sees(
-                &mut window,
-                "why not",
-                says("This file has finer colours already"),
-            )
-            .await;
+            assert!(
+                editors
+                    .home
+                    .fails(&row)
+                    .2
+                    .contains("has finer colours already")
+            );
         });
         // The one of another folder too, and one that opens later. The indent is the one from before.
         fs::write(home.join("shop/later.rs"), FILE).unwrap();
@@ -165,7 +169,7 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         });
         block_on(async {
             let mut window = window(&open(&editors.home).await, &pane).await;
-            window.input.send_whole(Typed::Colours(0).encode()).await;
+            editors.home.call(&["editor", "colours", &pane, "--get"]);
             sees(&mut window, "the begin", says("Getting the finer")).await;
         });
         let mut asked = String::new();

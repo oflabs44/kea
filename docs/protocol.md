@@ -534,7 +534,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `editor.attach` | `stream`, `pane`, `room`, and `draws`, the last two optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
 | `pick.open` | `source`, `project` (not for a question), and `all`, optional | `{}`, and then a [picker](#the-picker) |
 
-**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
+**A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"plugin"` (`name`, `folder`, and `state`: `starting`, `running`, or `broken` with `why`), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
 **`commands.call`** answers when its change is on disk. `revision` is the state after it, and `result` has the fields of the description. `notices`, optional, is a list of texts that a person should read, such as that a logout ends the programs. When the disk takes nothing, `saved` is false: the command is done all the same, so do not send it again. The server keeps trying to save. A command that changed nothing does not wait for the disk. Its `saved` is false only when the last write failed.
 
@@ -812,7 +812,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, and `notifications`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, and `notifications`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -840,6 +840,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
 - **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
+- **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), `since`, `no_agent`, optional (true: nothing runs in the pane that does it), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done`. `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`. Long texts are not here.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -952,7 +953,7 @@ The output has the questions that a program asks its terminal, such as the place
 - **The command line is `kea_command`**, for a client that says in `draws` that it draws it: `[sign, prompt, in_command, text, at, pending, list, matches, has_more, before]`, whole each time it changes, and `[]` when it closes. `sign` is `:`, `/`, `?`, or `=` (after `Ctrl+R =`; `in_command`: over a command). `at` is the place of the cursor in the bytes of `text`. `pending` is the sign of a key that Neovim waits for, such as `"`. `list` is nil or `[source, all, before, chosen, rows]`: what can take the place of the text, from the `completion` of Neovim, `files` when those are names of files (a folder has a `/` at its end), or the `history`, at most 50 rows around the chosen one. `matches` is how many places have what one searches. It comes only when a person sees it: a mapping that types a whole command sends nothing. Its keys go to the pane as all others.
   `before`, the last value, has the lines before it of a command that takes several, such as `:function`.
 - **What Neovim says and asks is `kea_notes`, `kea_question`, and `kea_foot`**, for a client that says in `draws` that it draws `messages`. Each comes whole when it changed.
-  - `kea_notes`: the last 3 notes of this pane and all that offer something, the newest at the end, each `[number, level, text, times, offer]`. `level` is `progress` (it stays until it is done, and its number is 0), `info`, `warning`, or `error`. `number` grows with each new note, and `times` counts the same one in a row. `offer` is what the person can do about it, or nil: the number of a buffer with unsaved text that no pane shows (`["show", buffer]` brings it back), `"restart"` after a change of the setup (`["restart"]`), or `"kea_colours_<buffer>"` for the finer colours of its language (`["colours", buffer]`). It comes at most 10 times a second, and a client that comes new gets no note that is older than 10 seconds, but for those with an offer. Such a note goes when its offer has no sense any more, such as when its buffer is gone. The server decides what is a note at all: `shows` in `crates/kea-nvim/src/talk.rs` is the one table.
+  - `kea_notes`: the last 10 notes of this pane and all that offer something, the newest at the end, each `[number, level, title, times, offer, text, details]`. `text` is at most two short sentences and `details` is all else, such as the words of a program: both can be empty, and an older server sends neither, with all of it in `title`. `level` is `progress` (it stays until it is done, and its number is 0), `info`, `warning`, or `error`. `number` grows with each new note, and `times` counts the same one in a row. `offer` is what the person can do about it, or nil: the number of a buffer with unsaved text that no pane shows (`["show", buffer]` brings it back), `"restart"` after a change of the setup (`["restart"]`), or `"kea_colours_<buffer>"` for the finer colours of its language (`["colours", buffer]`). It comes at most 10 times a second, and a client that comes new gets no note that is older than 10 seconds, but for those with an offer. Such a note goes when its offer has no sense any more, such as when its buffer is gone. The server decides what is a note at all: `shows` in `crates/kea-nvim/src/talk.rs` is the one table.
   - `kea_question`: `[number, says, kind, …]`, or `[]` when none is open. `choice` and `replace` (`:s///c`) have `[[label, key], …]` and the place of the first choice. `text` and `secret` have the text and the place of the cursor in its bytes. The letters of a secret never leave Neovim: its text is only `*`.
   - `kea_foot`: `[keys, found]`, the keys of a command that is not whole, and nil or `[this, all]` for the match of a search.
   - **Such a client answers a question with choices only by `answer`.** The server drops its keys while one is open: somebody typed them before they saw it.
@@ -991,9 +992,6 @@ The output has the questions that a program asks its terminal, such as the place
 | `["keys", [name, …]]` | The names of [`pane.press`](#typing-and-waiting). A character is a key too. |
 | `["answer", number, choice]` | The answer to the question with this number: the place of a choice from 0, or nil for none of them (Esc). Another question gets nothing. |
 | `["messages"]` | Shows the last messages as a list |
-| `["colours", buffer]` | The person said yes to the finer colours for the language of this buffer, as a note offered them. 0 is the buffer that they are in |
-| `["restart"]` | Restarts all editors. With text that is not saved, the person gets a question first |
-| `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["hover", row, column]` | The mouse rests on this cell of the pane, which opens the card of the word there. `["hover"]`: it left the word and its card |
 | `["faults", row]` | Puts the cursor on the worst fault of the line in this row, and opens the card with all that is wrong there |
 | `["fix", card, number]` | Does what this card offers, and only to the text that it was made for. A card that is gone does nothing |
@@ -1155,7 +1153,11 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
 - 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
-- They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken`, says so in its log, and starts without the messages.
+- They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken-` with the time in seconds, says so in its log, and starts without the messages and the tasks.
+
+### Tasks
+
+[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
 ### Notifications
 
@@ -1168,8 +1170,8 @@ Something for the person that needs no answer, from anybody: one list on the ser
 - **An action is a command of the server, and only the person starts it.** No shell reads it.
 - **`notify.dismiss`** takes one back, and **`notify.mark`** is for a window: it says that the person saw some, or did an action.
 - **`notify.list`** has the last 20, or as many as `last` says, and all [questions](#questions) that wait, with `question` in place of `id`.
-- **The editors are in it too:** each error and warning, and what offers the person something. `from` is `kea` with the pane, and `key` is the program and the number of the note in `kea_notes`, such as `7/1766762400001`. When an offer has no sense any more, or its Neovim ends, the entry stays without `actions`.
-- Characters that hide are replaced. A title has at most 100 characters and a text 1000, and a longer one is cut with `…`. The list has at most 100, and 20 of one sender. Its own oldest goes first.
+- **The editors are in it too:** each error and warning, and what offers the person something. `from` is `kea` with the pane, and `key` is the program and the number of the note in `kea_notes`, such as `7/1766762400001`. An offer has one key for each kind instead, such as `7/show/5` for buffer 5, `7/colours/5`, and `7/restart`, so the same offer again takes the place of the old one. When an offer has no sense any more, or its Neovim ends, the entry stays without `actions`.
+- Characters that hide are replaced. A title has at most 100 characters and a text 1000, and a longer one is cut with `…`. The list has at most 100, and 20 of one sender. Of those, the oldest that is over goes first, and one with an action goes last.
 - They are in `notifications.json`, beside `state.json`. A change counts before it is on the disk. When the disk does not take it within 2 seconds, the command says so, and has done it.
 
 ### Events
@@ -1186,10 +1188,11 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
 | `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
 | `notifications` | [The notifications](#notifications), all of them. Left out when they are as before. |
+| `tasks` | [The tasks](#tasks), all of them, as in the state, also when there is none. Left out when they are as before, because they are many and change seldom. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, take `notifications` when they are there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
-- **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
+- **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
 - **An event says what is, not each step.** Several changes can come as one, when the client was slow. Nothing waits for it, and nothing piles up.
 - `kea-client` has this rule as `StateCopy`, and `kea events` prints the events. While nobody takes them, the client keeps one event, and joins each new one into it.
@@ -1228,6 +1231,9 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 122 | `no_window` | No window of Kea is open, so nobody would see the question |
 | 123 | `no_such_question` | It was answered or taken back, or its pane or the server ended |
 | 124 | `no_link` | No agent runs in the pane that Kea can hand a message to |
+| 125 | `plugin` | There is no such plugin, or it does not run, or its command failed. The text says which, with the file and line |
+| 126 | `not_your_task` | Another pane gave the task, and another one does it |
+| 127 | `task_state` | The task is in a state that has no such way |
 
 ### Choices that can grow
 

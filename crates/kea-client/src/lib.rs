@@ -40,7 +40,8 @@ pub use kea_protocol::state::{
     Doubt, Editor, EditorView, HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification,
     NotificationState, Pane, PaneId, PaneStatus, Part, Places, Position, Project, ProjectId,
     Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
-    Status as ProgramStatus, Tab, TabId, Terminal, Truth, Worker, WorkerState, with_worker,
+    Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, Truth, WaitsFor, Worker,
+    WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -56,7 +57,7 @@ pub use pick::Pick;
 pub use profile::{Profile, home};
 pub use settings::{Settings, Variables};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
-use task::{Carrier, Job, Listener, Shared, Task};
+use task::{Carrier, Job, Listener, Shared};
 
 /// A command that the server did not do.
 pub type Refused = rpc::Refused<RequestId>;
@@ -205,7 +206,7 @@ impl Connection {
     ) -> Connection {
         let (jobs, todo) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
-        let task = Task::new(
+        let task = task::Task::new(
             stream,
             carrier,
             buffer,

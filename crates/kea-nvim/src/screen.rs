@@ -378,7 +378,7 @@ impl Screen {
     }
 
     /// The errors that Neovim said, the oldest first. On the server.
-    pub fn errors(&self) -> impl Iterator<Item = &str> {
+    pub fn errors(&self) -> impl Iterator<Item = String> {
         self.talk.errors()
     }
 

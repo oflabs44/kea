@@ -34,6 +34,7 @@ mod notify;
 mod nvim;
 mod person;
 mod pick;
+mod plugin;
 mod questions;
 mod registry;
 mod restart;
@@ -47,6 +48,7 @@ mod streams;
     reason = "the system's calls: all of them are in this file"
 )]
 mod sys;
+mod tasks;
 
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
@@ -64,6 +66,7 @@ use kea_protocol::text::Environment;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
+pub use plugin::is_added;
 pub use registry::{folded, is_key, time};
 
 use crate::core::{Core, Phase};
@@ -184,6 +187,7 @@ pub fn run(config: Config) -> io::Result<()> {
         core.find_workers()?;
         restart::go_on(&core);
         core.start_claude(claude);
+        plugin::start(&core);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();

@@ -217,6 +217,7 @@ profile = "dev"
 | `kea agents --on pc` | The agents on another machine |
 | `kea send <pane> <text>`, `kea messages` | A message to the agent in a pane. It waits for its prompt, and says if it arrived. And what waits and what came |
 | `kea notify "The build failed" --action "Show it = edit src/main.rs"` | Tells the person something, with what they can do about it. `notify list` has the last ones, and `kea events` says what the person did |
+| `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
@@ -245,6 +246,7 @@ profile = "dev"
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
+| `kea plugin new hello`, `add`, `load`, `list`, `remove` | Makes a plugin, runs it again after a change, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
@@ -265,9 +267,9 @@ A known command wins over a file with that name. `kea ./split` opens the file. E
 
 ### The one exception
 
-**Only a person grants access:** a plugin's permissions, and what another machine may do. The app asks, and only the app can answer.
+**Only a person grants what another machine may do.** The app asks, and only the app can answer. About a plugin Kea asks nothing ([decision 14](decisions/14-no-question-for-plugins.md)).
 
-This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what it was not allowed is enforced. The guard is only about who can give the permission.
+This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what its manifest does not name is out of its reach.
 
 ## 7. Apps in a pane
 
@@ -346,8 +348,10 @@ The core stays small because everything else is a plugin. You describe what you 
 **The main idea is that an agent can build plugins while Kea runs, from inside Kea.** In Oladayo's words: "I should be able to use Kea to build Kea."
 
 - **The author of a plugin is first of all an agent in a pane.** So the manifest, the errors, `kea guide`, and the documentation are written for an agent that has never seen Kea.
-- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart, and no person except to allow the permissions.
+- **The whole round works from inside a pane, with `kea` commands only:** make the plugin, load it, read the error, look at the view, change it. It needs no restart and no person.
 - **The first real plugins are built that way, inside Kea.** Plugins are done when Oladayo says a wish to an agent inside Kea, and the plugin appears.
+
+**Built so far:** commands, with nothing in reach outside the plugin ([Plugins](plugins.md)). The host is in `crates/kea-server/src/plugin.rs`.
 
 A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
@@ -360,21 +364,21 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - **A view is optional.** A plugin that only agents use has none.
 - **A view has no powers.** It shows the plugin's state and calls its commands. So an agent can always do what the view can do.
 - The server sends the view's code to the app. This is how a plugin on the PC shows its view on the Mac.
-- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over a permission question.
+- **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over Kea's own parts.
 - The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
 - A view is **TSX with Rune's own elements**, with no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
 - The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors. Node runs TypeScript that only adds types: no `enum`, and imports end in `.ts`.
 - **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
 - Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
 
-**Loading.** Kea watches the plugin folders. It checks a changed plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it. Kea holds commands during the swap, so no change is lost.
+**Loading.** Only a plugin that somebody added runs, so a cloned project starts none. `kea plugin load` loads a changed one: Kea does not watch the folders ([decision 13](decisions/13-what-a-plugin-may-run.md)). It checks the plugin, loads it beside the old one, and swaps. If it fails, the last good version stays, and the error is readable by a command, so the agent that wrote it can fix it. Kea holds commands during the swap, so no change is lost.
 
 **Safety.**
 - Plugins never run in a worker or in the server's process. Each has a process of its own.
-- The manifest says what it needs: network, files, running programs, control of panes. Each is off until the person allows it. A new version that asks for more, asks again.
-- Network, files, and programs are enforced by the sandbox. Where there is no sandbox, Kea says that they are only a promise. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
+- The manifest says what it needs: network, files, command lines to run, control of panes. To add or load the plugin gives it exactly that, with no question, and `kea plugin list` says it in plain words. A list that grew on the disk counts only after `kea plugin load` ([decision 14](decisions/14-no-question-for-plugins.md)).
+- Network and files are enforced by the sandbox, and no program runs in it. Without a sandbox, no plugin runs. A limit to one host is a promise. Control of panes is full trust, and Kea says so.
 - **Open for milestone E:** the view engine runs in the app, so a view is checked by an app. With no app connected, the command says that the view is not checked yet. An agent that writes a view then gets no error to read.
-- **Open for milestone E:** an allowed program runs inside the sandbox too, so it cannot read its own sign-in, unless the person also allows that file, and then the plugin can read it too. A pull request watcher that runs `gh` would find no login there. The first idea: the person allows a named program "with its sign-in", Kea runs it outside the sandbox with the arguments the plugin gives, and shows this permission as full trust for that program.
+- **A program with the person's login, such as `gh`, runs by whole command lines.** The manifest has the line, such as `gh pr list --repo {repo}`, and Kea runs exactly that, outside the sandbox. The plugin only fills in the words in `{ }`. The line does all that it says, and the plugin sees all that comes back.
 
 **The rule for Kea itself:** build with the same plugin interface whatever can be built with it. Only the terminal and the editor are native, for speed.
 
