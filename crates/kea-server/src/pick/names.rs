@@ -253,14 +253,14 @@ fn config() -> Config {
 const OWN_NAME: u16 = 6;
 
 /// Finds the files that get [`OWN_NAME`].
-struct Own {
+pub struct Own {
     words: Matcher,
     last: Matcher,
 }
 
 impl Own {
     /// `None`: nothing is typed, or a word to leave out.
-    fn of(query: &str) -> Option<Own> {
+    pub fn of(query: &str) -> Option<Own> {
         let last = Pattern::parse_query(query).pop()?;
         let is_name = !last.negated && !last.needle.is_empty();
         // Letter for letter: else `terminla` is in `terminal-landscape`.
@@ -290,11 +290,15 @@ fn end_of(name: &str, parts: usize) -> &str {
     ends.nth(parts - 1).map_or(name, |(at, _)| &name[at + 1..])
 }
 
-/// All that match, the best first. `None`: nobody wants them any more.
-pub fn search<T: AsRef<str> + Sync>(files: &[T], query: &str, stop: &Stop) -> Option<Vec<Match>> {
+/// All that match, the best first. `own`: for the names of files. `None`: nobody wants them any more.
+pub fn search<T: AsRef<str> + Sync>(
+    files: &[T],
+    query: &str,
+    mut own: Option<Own>,
+    stop: &Stop,
+) -> Option<Vec<Match>> {
     let mut matcher = matcher(query);
     let mut parts = Vec::new();
-    let mut own = Own::of(query);
     for (at, part) in files.chunks(PART).enumerate() {
         if stop.is_old() {
             return None;
