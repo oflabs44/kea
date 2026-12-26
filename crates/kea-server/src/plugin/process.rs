@@ -346,19 +346,24 @@ fn place(error: &str, seen: &Path) -> Option<String> {
     };
     let (said, stack) = error.split_once("\n    at ").unwrap_or((error, ""));
     let lines: Vec<&str> = said.lines().collect();
-    // Node can show the line, with a mark below the column. The message comes after that.
+    // Node can say the place first and show the code there, often with a mark below the column. Then the message comes
+    // after an empty line.
     let mark = lines
         .iter()
         .rposition(|line| line.trim_start().starts_with('^'));
-    let after = &lines[mark.map_or(0, |mark| mark + 1)..];
-    let message = after.iter().find(|line| !line.trim().is_empty())?;
+    let header = lines.iter().rposition(|line| own(line).is_some());
+    let after = match header {
+        Some(at) => at + (lines[at..].iter().position(|line| line.is_empty())).unwrap_or(0),
+        None => mark.map_or(0, |mark| mark + 1),
+    };
+    let message = (lines[after..].iter()).find(|line| !line.trim().is_empty())?;
     let marked = mark.and_then(|mark| {
         let file = lines[..mark].iter().rev().find_map(|line| own(line))?;
         Some(format!("{file}:{}", lines[mark].find('^')? + 1))
     });
     let called = || stack.lines().find_map(own);
     let message = message.replace(&folder, "");
-    let whole = match marked.or_else(called) {
+    let whole = match marked.or_else(called).or_else(|| own(lines[header?])) {
         Some(place) => format!("{place}: {message}"),
         None => message,
     };

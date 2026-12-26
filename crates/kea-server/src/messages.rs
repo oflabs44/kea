@@ -58,6 +58,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// Not one on another machine. Its [`chain`](Caller::chain) is empty when it has ended.
+    pub fn is_known() -> bool {
+        matches!(CALLER.try_with(|caller| *caller), Ok(Some(_)))
+    }
+
     /// The process, its parent, and so on. A number that the system gave away again ends it: a parent is never younger
     /// than its child, and the caller not younger than its connection. The leader of its session is the last one: it
     /// tells the pane of a command in the background whose shell has ended.

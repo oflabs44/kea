@@ -74,6 +74,15 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
             "background.ts:2:17: ",
         ),
         ("export let a = 1;\nlet a = 2;", "background.ts:2:5: "),
+        // Node shows the code of these in two other ways.
+        (
+            "enum A { B }\nexport let a = 1;",
+            "background.ts:1:1: SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript enum",
+        ),
+        (
+            "export let a = 1;\noops(\n",
+            "background.ts:2: SyntaxError [ERR_INVALID_TYPESCRIPT_SYNTAX]: Expression",
+        ),
         (
             "export let a = 1;\n\nthrow new Error('no');",
             "background.ts:3:7: Error: no",
@@ -886,6 +895,10 @@ export const dies = () => process.exit(1);"#;
     drop(server);
     let _server = home.serve();
     assert_eq!(add(), "3");
+    let own = home.folder().join("state.json");
+    assert!(own.exists());
+    home.fails(&["plugin", "remove", "../state"]);
+    assert!(own.exists());
     home.call(&["plugin", "remove", "keeps"]);
     home.call(&["plugin", "add", &folder]);
     assert_eq!(add(), "0");

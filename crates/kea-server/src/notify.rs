@@ -495,7 +495,12 @@ async fn change<R>(
 }
 
 async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Number>, Refusal> {
-    let plugin = core.plugins.of_program(&Caller::chain());
+    let chain = Caller::chain();
+    // It could be a program of a plugin, and nobody can tell any more.
+    if chain.is_empty() && Caller::is_known() {
+        return refuse(Reason::System, "the program that sent this is gone");
+    }
+    let plugin = core.plugins.of_program(&chain);
     send_from(&core, args, plugin).await
 }
 

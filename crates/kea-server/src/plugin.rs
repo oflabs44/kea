@@ -6,7 +6,7 @@ mod manifest;
 mod needs;
 mod process;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -48,8 +48,6 @@ type List = BTreeMap<String, Added>;
 /// What the plugins keep, beside it: one file for each.
 const KEPT: &str = "plugin-state";
 const MOST_KEPT: usize = 64 << 10;
-/// Each ends after 30 seconds, and only a few can run at once.
-const MOST_PROGRAMS: usize = 1000;
 
 #[derive(Serialize, Deserialize)]
 struct Added {
@@ -66,8 +64,8 @@ pub struct Plugins {
     /// Held while the list on the disk changes.
     list: Arc<Mutex<()>>,
     turns: AtomicU64,
-    /// The last programs that ran for plugins: the process, when it started, and the name of the plugin.
-    programs: std::sync::Mutex<VecDeque<(u32, u64, String)>>,
+    /// The programs that run for plugins, by the process that leads the group: when it started, and the plugin.
+    programs: std::sync::Mutex<BTreeMap<u32, (u64, String)>>,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
 }
@@ -299,7 +297,12 @@ const NOT_ADDED: &str = "no plugin with this name was added. 'kea plugin list' s
 
 async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed>, Refusal> {
     let own = name.clone();
-    let folder = change_list(&core, move |list| Ok(list.remove(&own))).await?;
+    let folder = change_list(&core, move |list| match list.remove(&own) {
+        Some(Added { folder, .. }) => Ok(folder),
+        // Such a name can also be a path, so nothing below may see it.
+        None => refuse(Reason::Plugin, NOT_ADDED),
+    });
+    let folder = folder.await?;
     core.plugins.all.send_modify(|all| drop(all.remove(&name)));
     let kept = core.starter.folder.join(KEPT).join(format!("{name}.json"));
     // Only now, when nothing of it writes any more.
@@ -313,10 +316,7 @@ async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed
         true => Ok(()),
     })
     .await?;
-    match folder {
-        Some(Added { folder, .. }) => Ok(Removed { folder }.into()),
-        None => refuse(Reason::Plugin, NOT_ADDED),
-    }
+    Ok(Removed { folder }.into())
 }
 
 async fn switch(
@@ -671,21 +671,21 @@ impl Plugins {
     fn runs_program(&self, process: u32, name: &str) {
         let started = sys::process(process).map_or(0, |found| found.started);
         let mut programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
-        programs.push_back((process, started, name.to_owned()));
-        if programs.len() > MOST_PROGRAMS {
-            programs.pop_front();
-        }
+        // Not when it ends: what it started can live a moment longer, and the system gives its number to nobody then.
+        programs.retain(|process, _| sys::group_lives(*process));
+        programs.insert(process, (started, name.to_owned()));
     }
 
     /// The plugin that a command comes from through a program of its list. `chain`: [`Caller::chain`], which has the
     /// first process of the program also when that ended already.
     pub fn of_program(&self, chain: &[u32]) -> Option<String> {
         let programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_it = |(process, started, _): &&(u32, u64, String)| {
-            chain.contains(process)
-                && sys::process(*process).is_none_or(|found| found.started == *started)
-        };
-        Some(programs.iter().rev().find(is_it)?.2.clone())
+        chain.iter().find_map(|process| {
+            let (started, name) = programs.get(process)?;
+            // Else the system gave its number to another one.
+            let is_it = sys::process(*process).is_none_or(|found| found.started == *started);
+            is_it.then(|| name.clone())
+        })
     }
 
     /// See [`Needs::offers`].
