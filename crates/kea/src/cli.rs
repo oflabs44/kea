@@ -631,7 +631,7 @@ async fn once(
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
         false if let Some(value) = value => text = value,
-        false => show_result(&mut text, command, called.result),
+        false => show_result(&mut text, command, called.result, place.is_far()),
     }
     Ok(Done { text, code })
 }
@@ -915,7 +915,7 @@ fn list(commands: &[&Command]) -> String {
 }
 
 /// The types that have a form of their own, and everything else by its shape.
-fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>) {
+fn show_result(text: &mut String, command: &Command, mut result: Map<String, Value>, is_far: bool) {
     if command.result.iter().any(|field| field.kind == Kind::Rows) {
         *text += &rows(command, &result);
         for field in &command.result {
@@ -961,9 +961,8 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::Task => {
                 (serde_json::from_value(value.clone()).ok()).map(crate::tasks::list)
             }
-            (Kind::Task, Some(value)) => {
-                (serde_json::from_value(value.clone()).ok()).map(crate::tasks::whole)
-            }
+            (Kind::Task, Some(value)) => (serde_json::from_value(value.clone()).ok())
+                .map(|task| crate::tasks::whole(task, is_far)),
             (Kind::List(kind), Some(value))
                 if **kind == Kind::PickRow && command.name != "pick.question" =>
             {

@@ -234,8 +234,13 @@ fn messages_do_not_keep_the_server_from_its_end_or_its_start() {
     fs::write(&file, "{").unwrap();
     let _server = home.serve();
     assert!(states(&home).is_empty());
-    let aside = home.folder().join("work.json.broken");
-    assert_eq!(fs::read_to_string(aside).unwrap(), "{");
+    let aside = || {
+        let mut files = fs::read_dir(home.folder())
+            .unwrap()
+            .map(|file| file.unwrap().path());
+        files.find(|file| file.to_string_lossy().contains("work.json.broken-"))
+    };
+    assert_eq!(fs::read_to_string(aside().unwrap()).unwrap(), "{");
 }
 
 /// Also when they are so many that the first ones are forgotten.

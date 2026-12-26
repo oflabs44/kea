@@ -24,6 +24,8 @@ use crate::{file, sys, tasks};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
+/// It goes up with each new state of a task or a message: an older Kea puts the whole file aside for one that it does
+/// not know.
 const VERSION: u32 = 1;
 /// In bytes.
 pub const LONGEST: usize = 16 << 10;
@@ -57,7 +59,8 @@ pub struct Caller {
 
 impl Caller {
     /// The process, its parent, and so on. A number that the system gave away again ends it: a parent is never younger
-    /// than its child, and the caller not younger than its connection.
+    /// than its child, and the caller not younger than its connection. The leader of its session is the last one: it
+    /// tells the pane of a command in the background whose shell has ended.
     pub fn chain() -> Vec<u32> {
         let Ok(Some(Caller { process, came })) = CALLER.try_with(|caller| *caller) else {
             return Vec::new();
@@ -69,6 +72,7 @@ impl Caller {
             chain.push(next);
             (next, latest) = (found.parent, found.started);
         }
+        chain.extend(chain.first().and_then(|first| sys::session_of(*first)));
         chain
     }
 }
@@ -82,8 +86,9 @@ pub struct Saved {
     links: Vec<Link>,
     /// From, to, and when, for one hour: `messages` forgets faster when many are sent.
     sent: Vec<(Option<PaneId>, PaneId, u64)>,
+    /// Shared, because each look for a message copies all of this while a key waits.
     #[serde(default)]
-    pub tasks: Vec<Task>,
+    pub tasks: Arc<Vec<Task>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -116,15 +121,14 @@ impl Default for Saved {
             messages: Vec::new(),
             links: Vec::new(),
             sent: Vec::new(),
-            tasks: Vec::new(),
+            tasks: Arc::default(),
         }
     }
 }
 
 impl Saved {
-    /// What the end of a pane means for its messages and tasks. It can be found out again, so it need not be saved at once.
+    /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
-        tasks::settle(&mut self.tasks, model);
         for Kept { program, message } in &mut self.messages {
             if message.state == MessageState::Waiting
                 && model.program_in(message.to) != Some(*program)
@@ -164,7 +168,9 @@ impl Messages {
     pub fn load(folder: &Path) -> Messages {
         let path = folder.join(NAME);
         let saved = read_file(&path).unwrap_or_else(|why| {
-            let aside = folder.join(format!("{NAME}.broken"));
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(0, |now| now.as_secs());
+            let aside = folder.join(format!("{NAME}.broken-{now}"));
             let moved = match fs::rename(&path, &aside) {
                 Ok(()) => format!("It is now {}", aside.display()),
                 Err(e) => format!("It cannot be moved away: {e}"),
@@ -230,7 +236,11 @@ pub async fn change<R: Send + 'static>(
             Refusal::new(Reason::System, why)
         })?;
         let tasks = Arc::new(tasks::without_texts(&saved.tasks));
-        *all.saved.lock().unwrap_or_else(PoisonError::into_inner) = saved;
+        let mut current = all.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = std::mem::replace(&mut *current, saved);
+        drop(current);
+        // Not under the lock: it can have many long texts.
+        drop(old);
         core.learn(|model| model.tasks = tasks);
         all.changes.send_replace(());
         Ok(result)

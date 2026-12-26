@@ -23,8 +23,9 @@ kea task list --mine                              # those that my pane gave or d
 `cancel` takes a task away that is not done. Each other way is refused, and the refusal names the command that helps.
 
 - **Nothing wakes an agent yet,** also not the end of a task that another one waits for. So a worker says it with `kea send`.
-- **When the pane or its program ends,** also by a restart of the machine, the task stays and says "no agent". Then any pane can take it. While that program runs, only its own pane can give the task away.
+- **When the pane or its program ends,** also by a restart of the machine, the task stays and says "no agent". Then any pane can take it. While that program runs, only its own pane, the pane that gave the task, and the person can give it away. An agent that ended in a shell which goes on is such a case.
 - **After a new start of the server,** all is as before.
-- **`kea project remove`** takes the tasks of the project away too.
-- **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`. In a shell in a pane, you are that pane.
+- **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
+- **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
+- **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on`, and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
 - **A window gets the tasks with the state,** without their long texts. The view of them comes next.

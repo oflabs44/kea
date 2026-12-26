@@ -21,7 +21,18 @@ const LONGEST_TITLE: usize = 100;
 /// So many of those that are done are in the list.
 const DONE_IN_LIST: usize = 10;
 
-fn is_done(task: &Task) -> bool {
+/// The number of the other task.
+fn waits_for(task: &Task) -> Option<u64> {
+    match task.state {
+        TaskState::Waits {
+            on: WaitsFor::Task { task },
+            ..
+        } => Some(task),
+        _ => None,
+    }
+}
+
+pub fn is_done(task: &Task) -> bool {
     matches!(task.state, TaskState::Done { .. })
 }
 
@@ -174,6 +185,7 @@ async fn change_by<R: Send + 'static>(
 ) -> Result<R, Refusal> {
     let chain = Caller::chain();
     change(core, move |saved, model| {
+        settle(Arc::make_mut(&mut saved.tasks), model);
         by(saved, model, caller(&chain, model))
     })
     .await
@@ -201,15 +213,19 @@ fn at(saved: &Saved, id: u64) -> Result<usize, Refusal> {
     found.ok_or_else(gone)
 }
 
+fn is_of(task: &Task, caller: Option<PaneId>) -> bool {
+    caller.is_none() || caller == task.from || caller == task.pane()
+}
+
 /// The task, for the pane that gave it, the one that does it, and the person. This stops mistakes. It stops nobody who
 /// wants to cheat: all of them run as the same user.
 fn own(saved: &mut Saved, id: u64, caller: Option<PaneId>) -> Result<&mut Task, Refusal> {
     let at = at(saved, id)?;
-    let task = &mut saved.tasks[at];
+    let task = &mut Arc::make_mut(&mut saved.tasks)[at];
     if is_done(task) {
         return is_over(id);
     }
-    if caller.is_none() || caller == task.from || caller == task.pane() {
+    if is_of(task, caller) {
         return Ok(task);
     }
     let gave = task
@@ -249,11 +265,11 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             return refuse(Reason::TaskState, why);
         }
         (TaskState::Working { pane: old } | TaskState::Waits { pane: old, .. }, Way::Take(new))
-            if *old != new && caller != Some(*old) && !task.no_agent =>
+            if *old != new && !is_of(task, caller) && !task.no_agent =>
         {
             let PaneId(old) = old;
             let why = format!(
-                "pane {old} does task {id}, and its program runs. When that has ended, another pane can take the task: kea pane end {old}"
+                "pane {old} does task {id}, and its program runs. Only that pane, the one that gave the task, and the person can give it away: kea split --task {id}"
             );
             return refuse(Reason::TaskState, why);
         }
@@ -289,7 +305,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
         }
         let id = saved.next;
         saved.next += 1;
-        saved.tasks.push(Task {
+        Arc::make_mut(&mut saved.tasks).push(Task {
             id,
             project: model.projects[project].id,
             title,
@@ -335,15 +351,21 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     let chain = Caller::chain();
     let task = core.look(|model| {
         let saved = core.messages.read(model);
+        let settled = |task: &Task| {
+            let mut one = vec![task.clone()];
+            settle(&mut one, model);
+            let gone = || Refusal::new(Reason::InvalidParams, "the project of this task is gone");
+            one.pop().ok_or_else(gone)
+        };
         if let Some(id) = args.task {
-            return at(&saved, id).map(|at| saved.tasks[at].clone());
+            return settled(&saved.tasks[at(&saved, id)?]);
         }
         let pane = caller(&chain, model);
-        let mut own: Vec<_> = (saved.tasks.into_iter())
+        let own: Vec<_> = (saved.tasks.iter())
             .filter(|task| pane.is_some() && task.pane() == pane)
             .collect();
-        if own.len() == 1 {
-            return Ok(own.remove(0));
+        if let [task] = own[..] {
+            return settled(task);
         }
         let all: Vec<_> = own.iter().map(|task| task.id.to_string()).collect();
         let why = match all.is_empty() {
@@ -362,7 +384,11 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
 pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal> {
     change_by(core, move |saved, _, caller| {
         let at = at(saved, id)?;
-        go(&mut saved.tasks[at], Way::Take(pane), caller)
+        go(
+            &mut Arc::make_mut(&mut saved.tasks)[at],
+            Way::Take(pane),
+            caller,
+        )
     })
     .await
 }
@@ -396,12 +422,21 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
     };
     change_by(&core, move |saved, _, caller| {
         if let WaitsFor::Task { task } = on {
-            let other = &saved.tasks[at(saved, task)?];
-            if task == args.task || is_done(other) {
-                let why = format!(
-                    "task {task} is the same one, or it is done, so there is nothing to wait for"
-                );
+            if is_done(&saved.tasks[at(saved, task)?]) {
+                let why = format!("task {task} is done, so there is nothing to wait for");
                 return refuse(Reason::InvalidParams, why);
+            }
+            let mut next = Some(task);
+            // No more steps than tasks, whatever the file has.
+            for _ in 0..saved.tasks.len() {
+                if next == Some(args.task) {
+                    let why = format!(
+                        "task {task} is the same one, or it waits for this one itself, so both would wait for ever"
+                    );
+                    return refuse(Reason::InvalidParams, why);
+                }
+                let found = saved.tasks.iter().find(|one| Some(one.id) == next);
+                next = found.and_then(waits_for);
             }
         }
         go(own(saved, args.task, caller)?, Way::Wait(on), caller)
@@ -420,7 +455,7 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
             && ends.len() > MOST_DONE
         {
             let oldest = oldest.id;
-            saved.tasks.retain(|task| task.id != oldest);
+            Arc::make_mut(&mut saved.tasks).retain(|task| task.id != oldest);
         }
         Ok(())
     })
@@ -432,7 +467,14 @@ async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusa
     change_by(&core, move |saved, _, caller| {
         let id = args.task;
         own(saved, id, caller)?;
-        saved.tasks.retain(|task| task.id != id);
+        if let Some(other) = saved.tasks.iter().find(|task| waits_for(task) == Some(id)) {
+            let other = other.id;
+            let why = format!(
+                "task {other} waits for task {id}. First end or cancel it, or say what else it waits for: kea task wait {other}"
+            );
+            return refuse(Reason::TaskState, why);
+        }
+        Arc::make_mut(&mut saved.tasks).retain(|task| task.id != id);
         Ok(())
     })
     .await?;

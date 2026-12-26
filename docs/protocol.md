@@ -1153,7 +1153,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
 - 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
-- They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken`, says so in its log, and starts without the messages and the tasks.
+- They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken-` with the time in seconds, says so in its log, and starts without the messages and the tasks.
 
 ### Tasks
 

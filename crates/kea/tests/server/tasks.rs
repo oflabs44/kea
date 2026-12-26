@@ -68,11 +68,29 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     assert_eq!(first.tasks.len(), 1);
     assert_eq!(first.tasks[0].about, None, "no long texts in the state");
     asks(&home, worker, "take", &format!("task take {task}"))();
-    let done = format!("task done {task} --report 'All of it.'");
-    asks(&home, worker, "done", &done)();
+    // The lines that it read work in a shell as they are, also with a word of the usual kind in the report.
+    let after = |start: &str| {
+        let line = shown.lines().find_map(|line| line.strip_prefix(start));
+        line.unwrap_or_else(|| panic!("{start}: {shown}"))
+    };
+    let (done, tell) = (
+        after("when it is done: "),
+        after(&format!("then tell pane {lead}: ")),
+    );
+    let report = "It's \"all\" of it.\nEND\n\techo $HOME";
+    let script = format!("{done}\n{report}\nKEA_END\n{tell}\n{report}\nKEA_END\n");
+    fs::write(home.path.join("script"), script).unwrap();
+    let said = home.path.join("said");
+    let script = home.path.join("script");
+    let line = format!(". '{}' >'{}' 2>&1", script.display(), said.display());
+    home.run(&["pane", "send", &worker.to_string(), &line, "--enter"]);
+    eventually("both commands ran", || {
+        // Nothing in the pane of the lead has a link, and Kea says so when it understood the command.
+        fs::read_to_string(&said).is_ok_and(|said| said.starts_with("kea: no agent with a link"))
+    });
     let mine = asks(&home, lead, "mine", "task list --mine")();
     assert_eq!(mine["tasks"][0]["state"], "done");
-    assert_eq!(state(&home, task)["report"], "All of it.");
+    assert_eq!(state(&home, task)["report"], report);
     eventually("a window hears of it", || {
         serde_json::to_value(&window.changed().tasks[0]).unwrap()["state"] == "done"
     });
@@ -105,16 +123,36 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     refused(other, "cancel", "not_your_task", "kea task take");
 
     asks(&home, worker, "take", &format!("task take {id}"))();
-    refused(other, "take", "task_state", "kea pane end");
+    refused(other, "take", "task_state", "kea split --task");
     refused(other, "done", "not_your_task", "kea send");
     refused(worker, "wait --for person", "invalid_params", "title");
     refused(worker, "wait --for 999", "invalid_params", "no task 999");
     let itself = format!("wait --for {id}");
     refused(worker, &itself, "invalid_params", "the same one");
+    // Two that wait for each other, and one that waits for nothing.
+    let waits = format!("task take {second}; \"$KEA_BIN\" task wait {second} --for {id}");
+    asks(&home, worker, "waits", &waits)();
+    refused(worker, &wait, "invalid_params", "for ever");
+    refused(lead, "cancel", "task_state", "kea task wait");
+    // A command in the background, whose shell has ended, is still of its pane.
+    let file = home.path.join("behind");
+    let behind = format!(
+        r#"sh -c '(sleep 1; "$KEA_BIN" task done {id} --json >"{}" 2>&1) &'"#,
+        file.display()
+    );
+    home.run(&["pane", "send", &other.to_string(), &behind, "--enter"]);
+    eventually("it is refused", || {
+        fs::read_to_string(&file).is_ok_and(|said| said.contains("not_your_task"))
+    });
     let long = home.path.join("long");
     fs::write(&long, vec![b'x'; (16 << 10) + 1]).unwrap();
     let long = format!("done --report - <'{}'", long.display());
     refused(worker, &long, "invalid_params", "16 KiB");
+
+    asks(&home, lead, "ends", &format!("task done {id}"))();
+    for command in ["done", "take", "cancel"] {
+        refused(lead, command, "task_state", "kea task new");
+    }
 
     // A pane that could not get its task does not stay.
     let shop = || home.run(&["project", "show", "shop"]).to_string();
@@ -122,11 +160,6 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let before = panes();
     let (_, reason, _) = home.fails(&["split", &lead.to_string(), "--task", &id.to_string()]);
     assert_eq!((&*reason, panes()), ("task_state", before));
-
-    asks(&home, lead, "ends", &format!("task done {id}"))();
-    for command in ["done", "take", "cancel"] {
-        refused(lead, command, "task_state", "kea task new");
-    }
 }
 
 #[test]
@@ -149,6 +182,12 @@ fn a_task_outlives_its_pane_and_goes_with_its_project() {
     let other = home.run(&["task", "new", "Tests", "--project", "shop"])["task"].to_string();
     home.run(&["task", "cancel", &other]);
     home.run(&["pane", "end", &next.to_string()]);
+    let mut why = String::new();
+    eventually("only the task keeps the project", || {
+        why = home.fails(&["project", "remove", "shop"]).2;
+        why.contains("tasks that are not done")
+    });
+    home.run(&["task", "done", &task.to_string()]);
     eventually("the project goes", || {
         home.kea(&["project", "remove", "shop"]).status.success()
     });

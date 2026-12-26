@@ -70,7 +70,7 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.remove",
-        "Remove a project that has no panes, and its tasks. Its folders stay on the disk",
+        "Remove a project that has no panes and no open tasks. Its folders stay on the disk",
         project_remove,
     );
     all.add("folder.add", "Add a folder to a project", folder_add);
@@ -2305,6 +2305,14 @@ fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Ref
              kea worker list",
         );
     }
+    let mut tasks = draft.model.tasks.iter();
+    if let Some(task) = tasks.find(|task| task.project == project.id && !tasks::is_done(task)) {
+        let why = format!(
+            "the project has tasks that are not done, such as {}. To see them: kea task list --project {}",
+            task.id, project.id.0
+        );
+        return refuse(Reason::NotEmpty, why);
+    }
     draft.model.projects.remove(at);
     Ok(Nothing {})
 }
@@ -2395,14 +2403,16 @@ async fn open<R>(
         let worker = draft.model.worker_for(pane, id)?;
         Ok((pane, worker, new))
     })?;
-    if let Some(task) = task
-        && let Err(refusal) = tasks::give(&core, task, pane).await
-    {
-        core.act(|draft| undo(&mut draft.model, pane))?;
-        return Err(refusal);
+    if let Some(task) = task {
+        // The number of the pane is on the disk first, or another one could get it after a crash, and the task too.
+        core.settled().await;
+        if let Err(refusal) = tasks::give(&core, task, pane).await {
+            core.act(|draft| undo(&mut draft.model, pane))?;
+            return Err(refusal);
+        }
     }
     let mut tries = 1;
-    let refusal = loop {
+    let mut refusal: Refusal = loop {
         core.settled().await;
         match give(&core, pane, &worker, &command, &args, &env).await {
             Ok(()) => {
@@ -2424,6 +2434,10 @@ async fn open<R>(
     };
     // Somebody else can have ended it.
     let _ = core.act(|draft| undo(&mut draft.model, pane));
+    if let Some(task) = task {
+        refusal.why +=
+            &format!(". Nobody does task {task} now: kea task take {task}, or give it again");
+    }
     Err(refusal)
 }
 
