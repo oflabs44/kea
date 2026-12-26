@@ -46,53 +46,124 @@ vim.o.complete = 'o,.,w,b'
 vim.o.completeopt = 'menuone,noselect,fuzzy,nosort'
 vim.o.pumheight = 10
 
--- The last list of a language server: `from`, where its word begins, in bytes, and then `rows`, all of them.
+-- Neovim needs long for many rows, and it gets them again with each letter. Nobody reads more than these.
+local MOST = 100
+-- The last list of a language server: where its word begins (`from`, in bytes), all its `rows` in the order of the
+-- server, and for which `text` the best of them are in the menu.
 local offers
--- The words of files come last, and there Neovim leaves out those that the server has too.
-local WORD = '9'
-
--- The best match first, one that nobody should use any more below the others, and then the order of the server.
-local function rank(item, typed)
-  local name = item.label:lower()
-  local at = name:find(typed, 1, true)
-  local match = name == typed and 0 or at == 1 and 1 or at and 2 or 3
-  local is_old = item.deprecated or vim.list_contains(item.tags or {}, 1)
-  return ('%d%d%s\0%s'):format(match, is_old and 1 or 0, item.sortText or item.label, item.label), is_old
-end
 
 -- What is typed of a word that begins there. Some servers count the `.` before it.
 local function typed_since(from)
   local before = vim.api.nvim_get_current_line():sub(1, vim.api.nvim_win_get_cursor(0)[2])
-  return before:sub(from + 1), vim.fn.matchstr(before, '\\k*$'):lower()
+  return before:sub(from + 1):lower(), vim.fn.matchstr(before, '\\k*$'):lower()
 end
 
--- A server that gave its whole list is not asked again for the next letter, so the rows get their new order here.
-local function rank_again()
+local function has_letters(word, letters)
+  local at = 0
+  for _, letter in ipairs(letters) do
+    at = word:find(letter, at + 1, true)
+    if not at then
+      return false
+    end
+  end
+  return true
+end
+
+-- The best match first, one that nobody should use any more below the others, and then the order of the server. A server
+-- that gave its whole list is not asked again for the next letter, so the rows get their new order here.
+local function rank()
   if not offers or vim.fn.complete_info({ 'selected' }).selected >= 0 then
     return
   end
-  offers.rows = offers.rows or vim.fn.complete_info({ 'items' }).items
   local text, typed = typed_since(offers.from)
-  -- Only those that fit, because Neovim needs long for many.
-  local letters = vim.tbl_map(vim.pesc, vim.fn.split(text:lower(), '\\zs'))
-  local fits = table.concat(letters, '.-')
-  local rows = vim.tbl_filter(function(row)
-    return row.word:lower():find(fits) ~= nil
-  end, offers.rows)
-  for _, row in ipairs(rows) do
-    local item = type(row.user_data) == 'table' and vim.tbl_get(row.user_data, 'nvim', 'lsp', 'completion_item')
-    row.rank = item and rank(item, typed) or WORD .. row.word
+  if text == offers.text then
+    return
   end
-  table.sort(rows, function(a, b)
-    return a.rank < b.rank
-  end)
-  vim.fn.complete(offers.from + 1, rows)
+  offers.text = text
+  if not offers.rows and vim.fn.pumvisible() == 0 then
+    return
+  elseif not offers.rows then
+    offers.rows = vim.fn.complete_info({ 'items' }).items
+    for _, row in ipairs(offers.rows) do
+      row.lower, row.name = row.word:lower(), row.abbr:lower()
+    end
+  end
+  local letters = vim.fn.split(text, '\\zs')
+  -- The name itself, its begin, inside it, letters apart, and the words of files.
+  local groups = { {}, {}, {}, {}, {} }
+  for _, row in ipairs(offers.rows) do
+    if has_letters(row.lower, letters) then
+      local at = row.name:find(typed, 1, true)
+      local group = type(row.user_data) ~= 'table' and 5 or row.name == typed and 1 or at == 1 and 2 or at and 3 or 4
+      table.insert(groups[group], row)
+    end
+  end
+  local best = vim.list_slice(vim.iter(groups):flatten():totable(), 1, MOST)
+  -- This ends the menu before, which `CompleteDone` below must not take for the end of the list.
+  local own = offers
+  offers = nil
+  vim.fn.complete(own.from + 1, best)
+  offers = own
 end
+-- Not in the group `kea_menu`, which somebody can remove.
+vim.api.nvim_create_autocmd({ 'TextChangedI', 'TextChangedP', 'InsertCharPre', 'InsertLeave', 'CompleteDone' }, {
+  group = vim.api.nvim_create_augroup('kea_rank', {}),
+  callback = function(event)
+    if event.event:find('^TextChanged') then
+      -- `TextChangedI`: none of the best ones fits any more, so Neovim closed the menu, but others can fit.
+      rank()
+    elseif event.event == 'CompleteDone' then
+      -- Somebody took a row or closed the menu, or another list came. One that just came from a server has no rows yet.
+      offers = offers and not offers.rows and offers or nil
+    elseif vim.fn.pumvisible() == 0 then
+      offers = nil
+    end
+  end,
+})
+
+-- A text of a row. Some servers send `null`.
+local function text_of(item, ...)
+  local text = vim.tbl_get(item, ...)
+  return type(text) == 'string' and text or ''
+end
+
+local function row_of(item, encoding)
+  if not offers or offers.rows then
+    offers = { from = vim.api.nvim_win_get_cursor(0)[2] - #select(2, typed_since(0)) }
+    -- When all rows are in the menu, and not first at the next letter.
+    vim.schedule(rank)
+  end
+  local range = item.textEdit and (item.textEdit.range or item.textEdit.insert)
+  if range and range.start.line == vim.api.nvim_win_get_cursor(0)[1] - 1 then
+    local line = vim.api.nvim_get_current_line()
+    offers.from = math.min(offers.from, vim.str_byteindex(line, encoding, range.start.character, false))
+  end
+  local is_old = item.deprecated == true or vim.list_contains(item.tags or {}, 1)
+  local from = vim.trim(text_of(item, 'labelDetails', 'detail') .. ' ' .. text_of(item, 'labelDetails', 'description'))
+  local sort = text_of(item, 'sortText')
+  return {
+    -- Neovim puts a part of the type behind the name.
+    abbr = item.label,
+    -- It does not tell a window what is struck through, so a sign at the end does (`menu.rs`).
+    kind = (vim.lsp.protocol.CompletionItemKind[item.kind] or '') .. (is_old and '\u{336}' or ''),
+    menu = from ~= '' and from or text_of(item, 'detail'),
+    -- It can be long, and Kea asks for it when somebody chooses the row.
+    info = '',
+    order = ('%d%s\0%s'):format(is_old and 1 or 0, sort ~= '' and sort or item.label, item.label),
+  }
+end
+
+-- The words of files come last, and there Neovim leaves out those that the server has too.
+local function is_before(a, b)
+  return (a.order or '9' .. a.word) < (b.order or '9' .. b.word)
+end
+
 vim.api.nvim_create_autocmd('LspAttach', {
   group = vim.api.nvim_create_augroup('kea_setup', {}),
-  callback = function(event)
+  -- Later, because Neovim takes the first one who calls `enable`, and that can be an `LspAttach` of the person.
+  callback = vim.schedule_wrap(function(event)
     local client = vim.lsp.get_client_by_id(event.data.client_id)
-    if not client or not client:supports_method('textDocument/completion') then
+    if not client or not vim.lsp.buf_is_attached(event.buf, client.id) or not client:supports_method('textDocument/completion') then
       return
     end
     -- With `autotrigger`, Neovim asks again after each letter when the server did not give all. But the signs of the
@@ -103,35 +174,12 @@ vim.api.nvim_create_autocmd('LspAttach', {
     vim.lsp.completion.enable(true, client.id, event.buf, {
       autotrigger = true,
       convert = function(item)
-        if not offers or offers.rows then
-          offers = { from = vim.api.nvim_win_get_cursor(0)[2] - #select(2, typed_since(0)) }
-        end
-        local range = item.textEdit and (item.textEdit.range or item.textEdit.insert)
-        if range and range.start.line == vim.api.nvim_win_get_cursor(0)[1] - 1 then
-          local line = vim.api.nvim_get_current_line()
-          offers.from = math.min(offers.from, vim.str_byteindex(line, client.offset_encoding, range.start.character, false))
-        end
-        local order, is_old = rank(item, select(2, typed_since(0)))
-        local kind = vim.lsp.protocol.CompletionItemKind[item.kind] or ''
-        -- Neovim puts a part of the type behind the name, and does not tell a window what is struck through, so a sign at
-        -- the end does (`menu.rs`). The text about it can be long, and all rows go to Kea with each letter. Kea asks for
-        -- it when somebody chooses the row.
-        local more = item.labelDetails or {}
-        local from = vim.trim((more.detail or '') .. ' ' .. (more.description or ''))
-        return {
-          abbr = item.label,
-          kind = kind .. (is_old and '\u{336}' or ''),
-          menu = from ~= '' and from or item.detail or '',
-          info = '',
-          rank = order,
-        }
+        return row_of(item, client.offset_encoding)
       end,
-      cmp = function(a, b)
-        return (a.rank or WORD .. a.word) < (b.rank or WORD .. b.word)
-      end,
+      cmp = is_before,
     })
     provider.triggerCharacters = signs
-  end,
+  end),
 })
 
 -- Neovim would open the menu after every character, also after `(`, `,`, and a space. Kea lets it come with a letter of a
@@ -144,7 +192,10 @@ local function opens(char)
   if col > 0 and vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] then
     -- It is not up to date yet with the last letter.
     vim.treesitter.get_parser():parse({ row - 1, row })
-    for _, capture in ipairs(vim.treesitter.get_captures_at_pos(0, row - 1, col - 1)) do
+    -- Neovim 0.14 has a new name for it, and says so to the person.
+    local new = vim.treesitter.get_captures
+    local captures = new and new(0, { row - 1, col - 1 }) or vim.treesitter.get_captures_at_pos(0, row - 1, col - 1)
+    for _, capture in ipairs(captures) do
       names[capture.capture:match('^%a+')] = true
     end
   elseif col > 0 then
@@ -165,17 +216,13 @@ local function opens(char)
     return vim.list_contains(client.server_capabilities.completionProvider.triggerCharacters or {}, char)
   end) or false
 end
+
 -- The option of the buffer, only in Insert mode, and not when the person set it. Without this group, the menu comes as
 -- Neovim has it.
 local is_ours = false
-vim.api.nvim_create_autocmd({ 'InsertEnter', 'InsertCharPre', 'InsertLeave', 'TextChangedP' }, {
+vim.api.nvim_create_autocmd({ 'InsertEnter', 'InsertCharPre', 'InsertLeave' }, {
   group = vim.api.nvim_create_augroup('kea_menu', {}),
   callback = function(event)
-    if event.event == 'TextChangedP' then
-      return rank_again()
-    elseif vim.fn.pumvisible() == 0 then
-      offers = nil
-    end
     if event.event == 'InsertEnter' then
       is_ours = vim.go.autocomplete and vim.bo.autocomplete == nil
     end

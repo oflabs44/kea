@@ -23,7 +23,7 @@ local function rows()
   local all = {
     { label = 'count', kind = 3, sortText = '1', labelDetails = { description = 'shop' } },
     { label = 'cost', kind = 5, sortText = '1', tags = { 1 } },
-    { label = 'crayon', kind = 6, sortText = '0' },
+    { label = 'crayon', kind = 6, sortText = '0', detail = vim.NIL, labelDetails = vim.NIL, deprecated = vim.NIL },
     { label = 'code', kind = 15, sortText = '2', insertTextFormat = 2, insertText = 'code(${1:a})' },
   }
   for nth = 1, Many do
@@ -130,6 +130,8 @@ fn it_comes_with_a_letter_or_a_sign_that_means_something_and_never_else() {
         sees(window, "Enter takes nothing", |s| s.menu().is_none()).await;
         types(window, "c").await;
         menu(window, "after a letter", |menu| menu.all >= 3).await;
+        // A function that a new Neovim calls old tells the person so.
+        assert_eq!(window.screen().notes().0, []);
     });
 }
 
@@ -175,14 +177,47 @@ fn a_window_gets_each_row_and_later_what_is_known_about_the_chosen_one() {
 }
 
 #[test]
-fn of_ten_thousand_rows_a_window_gets_those_around_the_chosen_one() {
+fn of_ten_thousand_rows_the_best_are_there_and_a_letter_brings_others() {
     typing("Many = 10000", async |_, _, window| {
         types(window, "c").await;
-        let first = menu(window, "the rows", |menu| menu.all == 10004).await;
+        let first = menu(window, "the rows", |menu| menu.all == 100).await;
         assert_eq!((first.before, first.rows.len()), (0, 50));
         window.press(&["ctrl+p"]).await;
-        let last = menu(window, "the last one", |menu| menu.chosen == Some(10003)).await;
-        assert_eq!((last.before, last.rows.len()), (9954, 50));
+        let last = menu(window, "the last one", |menu| menu.chosen == Some(99)).await;
+        assert_eq!((last.before, last.rows.len()), (50, 50));
+        window.press(&["ctrl+n"]).await;
+        menu(window, "none", |menu| menu.chosen.is_none()).await;
+        // None of those 100 has it.
+        types(window, "9").await;
+        let more = menu(window, "others", |menu| menu.typed == "c9").await;
+        assert_eq!(more.rows[0].text, "c00009");
+    });
+}
+
+#[test]
+fn a_list_that_somebody_asks_for_stays_and_an_own_setup_wins() {
+    let own = "vim.keymap.set('i', '<F5>', function() vim.fn.complete(1, { 'come', 'cold' }) end)
+        vim.api.nvim_create_autocmd('LspAttach', { callback = function(event)
+          if not Own then return end
+          vim.lsp.completion.enable(true, event.data.client_id, event.buf, {
+            convert = function(item) return { abbr = 'own ' .. item.label } end })
+        end })";
+    typing(own, async |_, _, window| {
+        types(window, "c").await;
+        menu(window, "the rows of the server", |menu| menu.all == 4).await;
+        window.press(&["f5"]).await;
+        menu(window, "the own rows", |menu| menu.all == 2).await;
+        types(window, "o").await;
+        let own = menu(window, "one more letter", |menu| menu.typed == "co").await;
+        let rows: Vec<_> = own.rows.iter().map(|row| &row.text[..]).collect();
+        assert_eq!(rows, ["come", "cold"]);
+    });
+    typing(&format!("Own = true {own}"), async |_, _, window| {
+        types(window, "c").await;
+        menu(window, "its rows", |menu| {
+            menu.rows[0].text.starts_with("own ")
+        })
+        .await;
     });
 }
 

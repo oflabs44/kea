@@ -3114,12 +3114,16 @@ local function choose_row()
   local function tell_about(found)
     local parts = {}
     -- A keyword is only its own name there.
-    if (found.detail or '') ~= '' and found.detail ~= found.label then
-      parts[1] = said(('```%s\n%s\n```'):format(vim.bo.filetype, found.detail), false)
+    local detail, about = found.detail, found.documentation
+    if type(detail) == 'string' and detail ~= '' and detail ~= found.label then
+      parts[1] = said(('```%s\n%s\n```'):format(vim.bo.filetype, detail), false)
     end
-    local text = found.documentation or ''
-    local is_plain = type(text) == 'string' or text.kind == 'plaintext'
-    parts[#parts + 1] = said(type(text) == 'table' and text.value or text, is_plain)
+    -- Some servers send `null`.
+    if type(about) == 'table' then
+      parts[#parts + 1] = said(about.value or '', about.kind == 'plaintext')
+    elseif type(about) == 'string' then
+      parts[#parts + 1] = said(about, true)
+    end
     tell(parts)
   end
   local ours = type(item.user_data) == 'table' and vim.tbl_get(item.user_data, 'nvim', 'lsp') or {}
