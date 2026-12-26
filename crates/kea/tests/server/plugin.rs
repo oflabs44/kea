@@ -84,14 +84,11 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
         fs::write(&code, text).unwrap();
         let (exit, reason, why) = home.fails(&["plugin", "load", "hello"]);
         assert_eq!((exit, &*reason), (1, "plugin"));
-        assert!(why.contains(named), "{why}");
-        assert!(
-            state(&home, "hello")["why"]
-                .as_str()
-                .unwrap()
-                .contains(named)
-        );
-        assert!(home.fails(&["hello", "greet", "Ada"]).2.contains(named));
+        assert!(why.contains(named) && why.ends_with("goes on"), "{why}");
+        let state = state(&home, "hello");
+        assert_eq!(state["state"], "last_good");
+        assert!(state["why"].as_str().unwrap().contains(named));
+        assert_eq!(home.call(&["hello", "greet", "Ada"])["text"], "Hello Ada");
     }
     // What a command throws ends only that call.
     fs::write(
@@ -115,6 +112,49 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
     assert_eq!(home.fails(&["hello", "greet", "Ada"]).1, "usage");
     assert!(code.exists());
     home.call(&["server", "stop"]);
+}
+
+#[test]
+fn a_new_version_takes_over_without_a_gap() {
+    let home = home_with_node();
+    let server = home.serve();
+    let old = "export const run = () => 'old';
+        export const slow = () => new Promise((yes) => setTimeout(yes, 3000, 'old'));";
+    let folder = write(&home, "tool", &["run", "slow"], old);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| home.call(&["tool", "slow"]));
+        std::thread::sleep(Duration::from_millis(500));
+        let new = "await new Promise((yes) => setTimeout(yes, 1000));
+            export const run = () => 'new';";
+        write(&home, "tool", &["run"], new);
+        let load = scope.spawn(|| home.call(&["plugin", "load", "tool"]));
+        let mut client = server.client();
+        let mut said = Vec::new();
+        while !load.is_finished() {
+            let asked = Instant::now();
+            let answer = client.call("tool.run", json!({})).unwrap().result;
+            assert!(asked.elapsed() < Duration::from_millis(500), "a gap");
+            said.push(answer["text"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(said[0], "old");
+        assert_eq!(home.call(&["tool", "run"])["text"], "new");
+        assert!(!slow.is_finished());
+        assert_eq!(slow.join().unwrap()["text"], "old");
+    });
+    assert_eq!(home.fails(&["tool", "slow"]).1, "usage");
+
+    // The old one has its own commands and rights, also while the files say something else.
+    write(&home, "tool", &["run", "more"], "export const run = 1;");
+    ask_for(&home, "tool", "network", json!(true));
+    home.fails(&["plugin", "load", "tool"]);
+    assert_eq!(home.call(&["tool", "run"])["text"], "new");
+    assert_eq!(home.fails(&["tool", "more"]).1, "usage");
+    assert_eq!(state(&home, "tool")["may"][0], "nothing outside its folder");
+    // Only the files are left after a new start.
+    drop(server);
+    let _server = home.serve();
+    assert!(home.fails(&["tool", "run"]).2.contains("is broken: "));
 }
 
 #[test]
@@ -702,9 +742,10 @@ export const floods = (_, { run }) => run("floods");"#;
 
         scope.spawn(|| home.fails(&["w", "waits"]));
         let id = begins();
-        home.call(&["plugin", "load", "w"]);
+        home.call(&["plugin", "remove", "w"]);
         eventually("it ends with the plugin", || !lives(id));
 
+        home.call(&["plugin", "add", &folder]);
         scope.spawn(|| home.kea(&["w", "waits"]));
         let id = begins();
         server.kill();

@@ -178,7 +178,8 @@ impl Process {
         }
     }
 
-    /// Answers calls until nobody can send one any more, or until something is wrong, which it gives.
+    /// Answers calls until nobody can send one any more and the last one ended, or until something is wrong, which it
+    /// gives.
     pub async fn answer(
         mut self,
         core: Weak<Core>,
@@ -189,12 +190,17 @@ impl Process {
         let (mut last, mut unsent) = (0, Vec::new());
         let (tell, mut ran) = mpsc::unbounded_channel();
         loop {
+            // A new version took its place.
+            let is_old = calls.is_closed() && calls.is_empty();
+            if is_old && waits.is_empty() {
+                return None;
+            }
             // The numbers grow, so the first one is the oldest.
             let oldest = waits.values().next().map(|wait| wait.until);
             tokio::select! {
                 // Also when there are too many, or it would not see that the plugin was removed.
-                call = calls.recv() => {
-                    let call = call?;
+                call = calls.recv(), if !is_old => {
+                    let Some(call) = call else { continue };
                     if waits.len() >= MOST_CALLS {
                         let why = "the plugin has too much to do. Try it again later";
                         let _ = call.answer.send(refuse(Reason::NoRoom, why));
