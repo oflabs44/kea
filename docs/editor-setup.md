@@ -27,7 +27,7 @@ The `XDG_*_HOME` variables of your login shell move them. `:echo stdpath('config
 
 **Text that is not saved is never lost.** Then Kea names the files, and offers to save them first or to leave it. A command is refused, and no option goes around that. Also nothing restarts while you type, select, or have a question open, or while a program runs in a `:terminal` of an editor.
 
-**When the setup is wrong,** the panes open all the same, with Kea's defaults and what your file did before the error. The note has the file and the line. Mend it, save, and restart again. A loop in Lua that works for more than 5 seconds is stopped and is such an error. When the setup hangs in another way, no file opens: mend the file in a terminal, and `kea editor restart` ends that Neovim.
+**When the setup is wrong,** the panes open all the same, with Kea's defaults and what your file did before the error. The note has the file and the line, and `kea editor restart` prints the same and fails. Mend it, save, and restart again. A loop in Lua that works for more than 5 seconds is stopped and is such an error. When the setup hangs in another way, no file opens: mend the file in a terminal, and `kea editor restart` ends that Neovim.
 
 **Remove a plugin:** delete its line and restart, and it does not load any more. Its files stay in `~/.local/share/kea-<profile>/nvim/site/pack/core/opt`, where you can delete its folder.
 

@@ -3,6 +3,7 @@
 //! [`Life`] has the states. Each one is on disk before the next step, so a server that starts in the middle goes on with
 //! it ([`go_on`]). No Neovim ends that has text to lose: it looks itself, in the same step in which it ends.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,12 +54,12 @@ enum Leaves {
 }
 
 /// Restarts these: all of them, or none when one of them cannot. It waits until their files are open again. `saves`: the
-/// buffers that somebody wants saved before.
+/// buffers that somebody wants saved before. Gives the errors that they had at the start, such as one in the setup.
 pub async fn restart(
     core: &Arc<Core>,
     programs: Vec<ProgramId>,
     saves: &[(ProgramId, u64)],
-) -> Result<(), No> {
+) -> Result<BTreeSet<String>, No> {
     let mut ready = Vec::new();
     let mut unsaved = Vec::new();
     let mut to_save = Vec::new();
@@ -140,11 +141,16 @@ pub async fn restart(
         });
     }
     let mut done = Ok(());
+    // Neovims that share a setup have the same ones.
+    let mut errors = BTreeSet::new();
     while let Some(one) = all.join_next().await {
-        let one = one.unwrap_or_else(|_| failed("the restart stopped"));
-        done = done.and(one);
+        match one.unwrap_or_else(|_| failed("the restart stopped")) {
+            Ok(one) => errors.extend(one),
+            Err(why) => done = done.and(Err(why)),
+        }
     }
-    done.map_err(No::Refused)
+    done.map_err(No::Refused)?;
+    Ok(errors)
 }
 
 fn ended() -> Refusal {
@@ -186,12 +192,12 @@ async fn joins(core: &Core, program: ProgramId) -> Result<(), Refusal> {
     }
 }
 
-/// Waits until its files are open, or its setup asks something.
-async fn opens(core: &Core, program: ProgramId) -> Result<(), Refusal> {
+/// Waits until its files are open, or its setup asks something. Gives the errors that it had until then.
+async fn opens(core: &Core, program: ProgramId) -> Result<Vec<String>, Refusal> {
     let found = core.look(|model| model.neovim(program));
     let editor = found.and_then(|found| editor_of(core, &found, program));
     match editor {
-        Some(editor) => editor.to_show().await.map(drop),
+        Some(editor) => Ok(editor.to_show().await?.errors()),
         None => refuse(Reason::Ended, "Neovim ended as it started again"),
     }
 }
@@ -307,7 +313,8 @@ async fn ends(
 /// hears it in the Neovim that they are in.
 pub async fn for_person(core: Arc<Core>, nvim: Nvim, saves: Vec<(ProgramId, u64)>) {
     let says = match restart(&core, running(&core), &saves).await {
-        Ok(()) => return,
+        // Its notes say what is wrong in the setup.
+        Ok(_) => return,
         Err(No::Unsaved(texts)) => {
             let texts = texts.into_iter().map(|(program, buffer, file)| {
                 Value::Array(vec![program.0.into(), buffer.into(), file.into()])

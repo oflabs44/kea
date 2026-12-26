@@ -269,6 +269,12 @@ impl Nvim {
         (!is_choice || question.number > drawn.answered).then_some(question)
     }
 
+    /// The errors that it said, the oldest first.
+    pub fn errors(&self) -> Vec<String> {
+        let drawn = lock(&self.shared.drawn);
+        drawn.screen.errors().map(str::to_owned).collect()
+    }
+
     /// For a person or an agent who has no window.
     pub fn asked(&self, pane: PaneId) -> Option<Asked> {
         let is_current = {
