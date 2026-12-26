@@ -606,6 +606,13 @@ impl ScreenState {
 ///
 /// One way leads back, from `Ending` to `Running`: the pane of an idle shell was closed, and the
 /// shell got something to do before it was hung up.
+///
+/// A Neovim can start again for the same panes, with the same ID:
+///
+/// ```text
+/// Running -> Restarting -> StartingAgain -> Running
+///    |<----------|               |-> Lost
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Life {
@@ -619,6 +626,12 @@ pub enum Life {
     Ending,
     /// Its worker is gone, or does not have it. Nobody saw how it ended.
     Lost,
+    /// This Neovim is to end, and then another one starts. When it stays after all, it is `Running` again.
+    Restarting {
+        pid: u32,
+    },
+    /// It has ended, and the server starts the other one. So does a server that finds this in its file.
+    StartingAgain,
 }
 
 /// What the program of a pane says that it does. It is not in the [`Pane`], because it changes often

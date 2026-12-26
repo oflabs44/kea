@@ -31,7 +31,9 @@ mod nvim;
 mod person;
 mod pick;
 mod registry;
+mod restart;
 mod servers;
+mod setup;
 mod shell;
 mod start;
 mod streams;
@@ -174,6 +176,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        restart::go_on(&core);
         core.start_claude(claude);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.

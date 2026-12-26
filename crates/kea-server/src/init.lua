@@ -1,0 +1,63 @@
+-- Your setup for the editor in Kea. This file is yours: Kea wrote it once and never changes it.
+--
+-- It is apart from the Neovim of your terminal: ~/.config/nvim does not count here, and plugins,
+-- data, and undo files have folders of their own too (`:echo stdpath('data')`).
+--
+-- Kea's own defaults run before this file, so what you set here wins. They are in
+-- docs/editor-setup.md of Kea's repository. `:checkhealth vim.lsp` shows the language servers.
+--
+-- For example:
+-- vim.o.relativenumber = true
+--
+-- Language servers run in the folders of a project, and can run code of the project. To turn all off:
+-- vim.lsp.enable({ 'rust_analyzer', 'vtsls', 'svelte', 'gopls', 'intelephense', 'lua_ls' }, false)
+--
+-- Plugins are welcome. Kea brings none and downloads nothing: what you add here, Neovim's own
+-- `vim.pack` gets on this machine. For finer colours, folds, and indent, this is nvim-treesitter.
+-- Its first start needs the network, git, a C compiler, and the `tree-sitter` program, and takes a while.
+-- After that first install, close the files of this project once: the Neovim that installed does not get
+-- the finer colours, the next one does.
+--
+-- vim.pack.add({ { src = 'https://github.com/nvim-treesitter/nvim-treesitter', version = 'main' } }, { confirm = false })
+-- require('nvim-treesitter').install({ 'typescript', 'tsx', 'javascript', 'svelte', 'html', 'css', 'rust', 'go' })
+-- vim.api.nvim_create_autocmd('FileType', {
+--   callback = function(event)
+--     -- A Svelte file of more than 1000 lines makes each key wait while a tag is not finished.
+--     if event.match == 'svelte' and vim.api.nvim_buf_line_count(event.buf) > 1000 then
+--       return
+--     end
+--     -- Without a parser for the file type, Neovim's own colours stay.
+--     if pcall(vim.treesitter.start, event.buf) then
+--       -- Neovim's own indent goes wrong for these when the finer colours are on.
+--       if vim.list_contains({ 'typescript', 'typescriptreact', 'javascript', 'svelte', 'html', 'css' }, event.match) then
+--         vim.bo[event.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+--       end
+--     end
+--   end,
+-- })
+--
+-- For the files of a folder, this is oil.nvim, with mini.icons for its icons. Its first start needs the
+-- network and git. Space e opens the folder of the file, and Space E the working folder. There, Enter opens,
+-- `-` goes up, and `g?` shows all keys. A folder is text: change a name, add or delete a line, and `:w` does
+-- it to the files, after a question that `y` or `n` answers. What you delete goes to the system's trash.
+--
+-- vim.g.mapleader = ' '
+-- if not pcall(vim.pack.add, { 'https://github.com/nvim-mini/mini.icons', 'https://github.com/stevearc/oil.nvim' }, { confirm = false }) then
+--   vim.notify('oil.nvim could not be installed. The next start tries again.', vim.log.levels.WARN)
+-- else
+--   require('mini.icons').setup()
+--   local oil = require('oil')
+--   oil.setup({
+--     delete_to_trash = true,
+--     view_options = {
+--       show_hidden = true,
+--       is_always_hidden = function(name)
+--         return name == '.DS_Store'
+--       end,
+--     },
+--   })
+--   vim.keymap.set('n', '<leader>e', oil.open, { desc = 'The folder of this file' })
+--   vim.keymap.set('n', '<leader>E', function()
+--     oil.open(vim.uv.cwd())
+--   end, { desc = 'The working folder' })
+-- end

@@ -17,6 +17,10 @@ pub enum Action {
     Copy,
     /// Shows what the editor of the pane said, as a list.
     Messages,
+    /// Opens the setup of the editor.
+    Setup,
+    /// Restarts all editors, so that a change of their setup counts.
+    Restart,
     /// Opens the panel.
     Find,
     /// Opens the panel with the files of the project.
@@ -87,6 +91,8 @@ pub const COMMANDS: &[Command] = &[
         "Messages of this editor",
         Action::Messages,
     ),
+    command("editor.setup", "Setup of the editor", Action::Setup),
+    command("editor.restart", "Restart the editor", Action::Restart),
     command("pane.close", "Close this pane", Action::Close),
     command("panel.hidden", "Bring back a hidden pane", Action::Hidden),
     command("tab.new", "New tab", Action::NewTab),

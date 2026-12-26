@@ -164,7 +164,7 @@ impl Editors {
     }
 
     /// The setup of the person, before the first Neovim starts.
-    fn with_setup(folder: &Path, init: Option<&str>) -> Editors {
+    pub fn with_setup(folder: &Path, init: Option<&str>) -> Editors {
         let editors = Editors::new(folder);
         let setup = setup_folder(&editors.home);
         fs::remove_file(setup.join("init.vim")).unwrap();
@@ -180,12 +180,12 @@ impl Editors {
         super::panes(&project.tabs[0].layout, None).len() + project.hidden.len()
     }
 
-    fn capture(&self, pane: &str) -> Value {
+    pub fn capture(&self, pane: &str) -> Value {
         self.home.call(&["capture", pane])
     }
 
     /// The same while Neovim waits for a key, which is said beside it.
-    fn capture_waiting(&self, pane: &str) -> Value {
+    pub fn capture_waiting(&self, pane: &str) -> Value {
         let out = self.home.kea(&["capture", pane, "--json"]);
         serde_json::from_slice(&out.stdout).unwrap()
     }

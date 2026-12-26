@@ -13,6 +13,7 @@ use kea_client::{
     ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId,
     look::ReduceMotion,
 };
+use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, Key, KeyEvent, KeyboardDispatch,
@@ -1796,10 +1797,11 @@ impl Window {
         }
     }
 
-    pub fn show_hidden(&mut self, pane: On<PaneId>, buffer: u64, tx: &mut Tx) {
+    /// What a note of this pane offers.
+    pub fn take_offer(&mut self, pane: On<PaneId>, offer: Offer, tx: &mut Tx) {
         self.click_pane(pane, tx);
         if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.show_hidden(buffer);
+            editor.take_offer(offer);
         }
     }
 
@@ -1938,6 +1940,20 @@ impl Window {
                     self.name_pane(pane);
                 }
             }
+            Action::Setup => {
+                if let Some(pane) = focus {
+                    let answer = self.call("editor.setup", pane.machine, focus, about(pane.id));
+                    self.wait(To::NewPane, pane.machine, answer, tx);
+                }
+            }
+            // An editor asks about text that is not saved. Without one here, the pane says what is in the way.
+            Action::Restart => match focus.map(|pane| (pane, self.what(pane))) {
+                Some((pane, Some(What::Editor(_)))) => self.take_offer(pane, Offer::Restart, tx),
+                Some((pane, _)) => {
+                    drop(self.call("editor.restart", pane.machine, focus, Map::new()));
+                }
+                None => {}
+            },
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
