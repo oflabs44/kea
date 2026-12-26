@@ -198,7 +198,10 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
     if !args.contains_key("pane")
         && !args.contains_key("from")
         && let Some(own) = &caller.pane
-        && let Some(field) = command.args.iter().find(|field| field.name == "from")
+        && let Some(field) = command
+            .args
+            .iter()
+            .find(|field| field.name == "from" && field.kind == Kind::Pane)
     {
         set(&mut args, field, own, caller)?;
     }
@@ -418,6 +421,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Asked => "question".to_owned(),
         Kind::Diagnosis => "diagnosis".to_owned(),
         Kind::Places => "places".to_owned(),
+        Kind::Plugin => "plugin".to_owned(),
         Kind::Colours => "colours".to_owned(),
         Kind::Lines => "lines".to_owned(),
         Kind::Choice(values) => values.join("|"),

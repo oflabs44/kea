@@ -480,7 +480,17 @@ fn without_server(
         Wanted::Attach(_) => return Ok(Alone::NeedsServer),
         Wanted::Call(words) => words,
     };
-    if is_server(words, "start") {
+    // The next server knows the commands of a plugin.
+    let first = words
+        .first()
+        .and_then(|word| word.to_str()?.split('.').next());
+    let is_plugin = match (place, first) {
+        (Place::Here(socket), Some(name)) => {
+            (socket.parent()).is_some_and(|folder| kea_server::is_added(folder, name))
+        }
+        _ => false,
+    };
+    if is_plugin || is_server(words, "start") {
         return Ok(Alone::NeedsServer);
     }
     match read(&kea_server::commands(), words, json, place.is_far())? {

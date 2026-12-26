@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_protocol::client::{Colours, Command, Field, Kind, PickRow};
+use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Agent, Asked, Comment, Diagnosis, EditorView, Label, PaneId, Places, Project, ProjectId, TabId,
@@ -537,6 +537,7 @@ arguments! {
     Vec<Worker> => Kind::List(Box::new(Kind::WholeWorker)),
     Vec<Agent> => Kind::List(Box::new(Kind::WholeAgent)),
     Vec<PickRow> => Kind::List(Box::new(Kind::PickRow)),
+    Vec<Plugin> => Kind::List(Box::new(Kind::Plugin)),
     Vec<Comment> => Kind::List(Box::new(Kind::Comment)),
     Exit => Kind::Exit,
     EditorView => Kind::EditorView,

@@ -27,6 +27,7 @@ mod own;
 mod page;
 mod pick;
 mod pictures;
+mod plugin;
 mod questions;
 mod remote;
 mod restart;
