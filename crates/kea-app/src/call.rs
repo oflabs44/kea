@@ -5,7 +5,7 @@ use std::io;
 use std::process::{Command as Process, Stdio};
 
 use kea_client::words::{self, Caller, Found, Parsed};
-use kea_client::{Calls, Command, Direction, Placed, Profile};
+use kea_client::{Calls, Command, Direction, Profile};
 use serde_json::{Map, Value};
 
 use crate::command::{self, Action};
@@ -88,7 +88,9 @@ pub fn run(profile: &Profile, words: &[String]) -> Result<(), String> {
     kea.args(["--profile", profile.name()]).args(words);
     let ran = kea.stdin(Stdio::null()).stdout(Stdio::null()).output();
     let ran = ran.map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => "No Kea server has run on this machine yet.".to_owned(),
+        io::ErrorKind::NotFound => {
+            "The program 'kea' is not there. The next start of the Kea server brings it.".to_owned()
+        }
         _ => format!("Cannot run kea: {e}"),
     })?;
     let says = String::from_utf8_lossy(&ran.stderr);
@@ -114,12 +116,4 @@ pub fn anybody() -> Caller {
 
 pub fn is_key(word: &str) -> bool {
     word.parse::<kea_term::Key>().is_ok()
-}
-
-/// How the window writes it.
-pub fn written(calls: &Placed<Calls>) -> String {
-    match &calls.is {
-        Calls::Command(written) => written.clone(),
-        Calls::Program(program, _) => program.join(" "),
-    }
 }

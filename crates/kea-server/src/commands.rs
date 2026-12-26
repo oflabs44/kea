@@ -609,12 +609,14 @@ fields! {
 
 fields! {
     struct EditorShow {
-        /// The editor pane. Without it: the one with a file that had the keys of the person last, also while a terminal has them now
+        /// The editor pane. Without it: the one with a file that somebody opened or went to last
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
     }
 
     struct ShownEditor {
-        /// What the person sees. Not there when no editor pane with a file had their keys yet
+        /// What the person sees. Not there when no editor with a file is open
         editor: Option<EditorView>,
     }
 
@@ -633,6 +635,8 @@ fields! {
     struct EditorRead {
         /// The editor pane. Without it and without `file`: the one of `editor show`
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
         /// A file that an editor has open, also when no pane shows it now
         file: Option<Text>,
         /// The first line, from 1. Without it: 1
@@ -1259,8 +1263,10 @@ fields! {
     }
 
     struct EditorMessages {
-        /// The pane of the editor. Without one, the editor that the person used last
+        /// The editor pane. Without it: the one of `editor show`
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
     }
 
     struct EditorSetup {
@@ -1293,7 +1299,7 @@ async fn editor_messages(
     core: Arc<Core>,
     args: EditorMessages,
 ) -> Result<Answer<Messages>, Refusal> {
-    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
         return refuse(Reason::NoEditor, NONE_SEEN);
     };
     let (_, editor) = the_editor_of(&core, &pane).await?;
@@ -1331,7 +1337,13 @@ async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<N
         })?,
     };
     match restart(&core, programs, &[]).await {
-        Ok(()) => Ok(Nothing {}.into()),
+        Ok(errors) if errors.is_empty() => Ok(Nothing {}.into()),
+        Ok(errors) => {
+            let errors = errors.into_iter().collect::<Vec<_>>().join("\n");
+            let why =
+                format!("the editor restarted, and its files are open, but it says: {errors}");
+            refuse(Reason::Setup, why)
+        }
         Err(No::Refused(refusal)) => Err(refusal),
         Err(No::Unsaved(texts)) => {
             let files = texts.into_iter().map(|(_, _, file)| match &file[..] {
@@ -1347,10 +1359,20 @@ async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<N
     }
 }
 
-/// Which editor pane an agent means that names none.
-fn seen(core: &Core) -> Option<PaneRef> {
-    core.look(|model| model.seen())
-        .map(|seen| PaneRef::Id(seen.pane))
+/// Which editor pane an agent means, also when it names none. `from`: its own pane.
+fn editor_meant(
+    core: &Core,
+    pane: Option<PaneRef>,
+    from: Option<PaneRef>,
+) -> Result<Option<PaneRef>, Refusal> {
+    if pane.is_some() {
+        return Ok(pane);
+    }
+    let seen = core.look(|model| match from {
+        Some(from) => Ok::<_, Refusal>(model.seen_from(model.resolve(&from)?)),
+        None => Ok(model.seen()),
+    })?;
+    Ok(seen.map(|seen| PaneRef::Id(seen.pane)))
 }
 
 async fn pick_files(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, Refusal> {
@@ -1514,11 +1536,10 @@ async fn pick(
     Ok(Answer { result, notices })
 }
 
-const NONE_SEEN: &str = "no editor pane with a file had the keys of the person yet, so nobody knows which \
-                         one they mean. 'kea project show' has the panes";
+const NONE_SEEN: &str = "no editor with a file is open. 'kea edit <file>' opens one";
 
 async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEditor>, Refusal> {
-    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
         return Ok(Answer {
             result: ShownEditor { editor: None },
             notices: vec![NONE_SEEN.to_owned()],
@@ -1539,15 +1560,15 @@ async fn editor_mention(
     core: Arc<Core>,
     args: EditorMention,
 ) -> Result<Answer<Mentioned>, Refusal> {
-    let Some(editor) = seen(&core) else {
-        return refuse(Reason::NoEditor, NONE_SEEN);
-    };
     let agent = match args.pane {
         Some(pane) => core.look(|model| model.resolve(&pane))?,
         None => core.look(Model::agent_meant).ok_or_else(|| {
             let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
             Refusal::new(Reason::NoSuchPane, why)
         })?,
+    };
+    let Some(editor) = editor_meant(&core, None, Some(PaneRef::Id(agent)))? else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
     };
     let (pane, editor) = the_editor_of(&core, &editor).await?;
     let view = editor.see(pane).await?;
@@ -1609,7 +1630,7 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
             read
         }
         (pane, None) => {
-            let Some(pane) = pane.or_else(|| seen(&core)) else {
+            let Some(pane) = editor_meant(&core, pane, args.from)? else {
                 return refuse(Reason::NoEditor, NONE_SEEN);
             };
             let (pane, editor) = the_editor_of(&core, &pane).await?;
@@ -2276,6 +2297,7 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         let (_, editor) = the_editor_of(&core, &PaneRef::Id(pane)).await?;
         let file = args.file;
         editor.types(pane, editor::Typed::File { file, at }).await?;
+        core.person_types_in(pane);
         return Ok(NewPane { pane }.into());
     }
     let around = file.parent().unwrap_or(&file).as_os_str().to_owned();

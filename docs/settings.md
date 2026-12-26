@@ -126,7 +126,7 @@ active = "#2f6b78"
 ```
 
 - **An action of the window** has its own name. The command panel shows all actions, and `keys.toml` starts with the usual ones. Ten of them are also the name of a command, such as `pane.close` and `tab.new`. Then the action wins: `pane.rename` opens the field in the title. With a space or with arguments, it is the command: `pane rename server`.
-- **A command of Kea** is each one of `kea --help`, with its arguments. Quotes keep words together. No shell reads it, so `$HOME`, `~`, and `|` mean nothing special. A command without a pane takes the pane with the keys, also on another machine, and then the Kea there does it. A path starts from the folder of that pane.
+- **A command of Kea** is each one of `kea --help`, with its arguments. Quotes keep words together. No shell reads it, so `$HOME`, `~`, and `|` mean nothing special. A command that needs a pane takes the one with the keys, also on another machine, and then the Kea there does it. Where the pane is a choice, such as in `editor restart`, the help says what happens without one. A path starts from the folder of that pane.
 - **It says nothing when it worked.** An error is a note in the pane. What a command prints, such as `pane capture`, is dropped: run it in a terminal to read it.
 - **Not from a key:** `attach`, `connect`, `events`, `guide`, `machine`, `serve`, `server start`, `server stop`, and `worker` work only in a terminal, and so do the options `--on`, `--json`, and `--profile`.
 - **`settings` and `theme`** change the files of the machine where the window is.
@@ -148,7 +148,7 @@ Only this file counts. No file of a project can give a key something to do.
 
 - **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
 - **An action that you leave out keeps its key from this table.** One that you give a key has only yours.
-- **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins.
+- **A key that types a character**, such as `"j"`, goes to the field when the list has one, so it works only in a question, and there the letter of an answer wins. Held down, it counts once.
 - A question with a text field, and the command line of the editor, are Neovim's: their keys are mappings in your `init.lua`.
 
 ## An older keys file

@@ -73,13 +73,7 @@ struct Raw {
 #[serde(deny_unknown_fields)]
 struct Program {
     program: Vec<String>,
-    #[serde(default = "right")]
-    side: Direction,
-}
-
-/// As `kea split` without a side.
-fn right() -> Direction {
-    Direction::Right
+    side: Option<Direction>,
 }
 
 fn calls(
@@ -96,7 +90,8 @@ fn calls(
             if program.first().is_none_or(|program| program.is_empty()) {
                 return Err(wrong("the program is missing".to_owned()));
             }
-            Calls::Program(program, side)
+            // As `kea split` without a side.
+            Calls::Program(program, side.unwrap_or(Direction::Right))
         }
         _ => {
             let why =

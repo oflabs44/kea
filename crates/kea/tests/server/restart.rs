@@ -213,6 +213,15 @@ fn a_loop_in_the_setup_is_an_error_with_its_line() {
                     said.contains("init.lua:") && said.contains("Kea stopped it"),
                     "{said}"
                 );
+                // Whoever restarts it by a command has no note to read.
+                let init = setup_folder(&editors.home).join("init.lua");
+                fs::write(&init, "vim.o.number = false\nvim.keymap.set(1)\n").unwrap();
+                let (_, reason, why) = editors.home.fails(&["editor", "restart"]);
+                assert_eq!(reason, "setup");
+                assert!(why.contains("(init.lua, line 2)"), "{why}");
+                assert_eq!(rows(&editors.capture(&pane))[0].trim(), "other");
+                fs::write(&init, "vim.o.number = false\n").unwrap();
+                editors.home.call(&["editor", "restart"]);
             });
         }
     });
@@ -316,7 +325,7 @@ fn a_setup_with_an_error_at_each_file_keeps_no_pane_away() {
         let setup = setup_folder(&editors.home).join("init.vim");
         for event in ["BufReadPre", "BufReadPost", "BufEnter"] {
             fs::write(&setup, format!("autocmd {event} * nosuch\n")).unwrap();
-            editors.home.call(&["editor", "restart"]);
+            assert_eq!(editors.home.fails(&["editor", "restart"]).1, "setup");
             assert!(
                 rows(&editors.capture(&pane))[0].ends_with("line 39"),
                 "{event}"

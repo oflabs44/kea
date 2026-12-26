@@ -798,31 +798,35 @@ fn read<'a>(
             return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
         }
     };
-    match arguments(command, words, &caller(is_far)) {
-        Ok(Parsed::Args(mut args)) => {
-            // The system limits the length of an argument, on Linux to 128 KiB.
-            if command.name == "pane.send"
-                && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
-            {
-                *text = json!(piped("text", 1 << 20).map_err(Failure::Usage)?);
-            }
-            if command.name == "pick.show" {
-                if !args.contains_key("rows") && !io::stdin().is_terminal() {
-                    let rows = piped("rows", 4 << 20).map_err(Failure::Usage)?;
-                    args.insert("rows".to_owned(), json!(rows));
-                }
-                if !is_far {
-                    if let Ok(folder) = std::env::current_dir() {
-                        let folder = Text::from(folder.into_os_string());
-                        args.entry("base").or_insert(json!(folder));
-                    }
-                    if crate::attach::is_typed() {
-                        args.insert("typed".to_owned(), json!(true));
-                    }
-                }
-            }
-            Ok(Asked::Call(command, args))
+    let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
+        // The system limits the length of an argument, on Linux to 128 KiB.
+        if command.name == "pane.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+        {
+            *text = json!(piped("text", 1 << 20)?);
         }
+        if command.name == "pick.show"
+            && let Parsed::Args(args) = &mut parsed
+        {
+            if !args.contains_key("rows") && !io::stdin().is_terminal() {
+                let rows = piped("rows", 4 << 20)?;
+                args.insert("rows".to_owned(), json!(rows));
+            }
+            if !is_far {
+                if let Ok(folder) = std::env::current_dir() {
+                    let folder = Text::from(folder.into_os_string());
+                    args.entry("base").or_insert(json!(folder));
+                }
+                if crate::attach::is_typed() {
+                    args.insert("typed".to_owned(), json!(true));
+                }
+            }
+        }
+        Ok(parsed)
+    });
+    match parsed {
+        Ok(Parsed::Args(args)) => Ok(Asked::Call(command, args)),
         Ok(Parsed::Help) if json => Ok(Asked::Help(format!("{}\n", json!(command)))),
         Ok(Parsed::Help) => Ok(Asked::Help(command_help(command))),
         Err(why) => {

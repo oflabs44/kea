@@ -212,9 +212,10 @@ impl Keys {
         found.map(|(_, does)| *does).or_else(|| always(key))
     }
 
-    /// The first key that does this in a list, for a hint.
+    /// The first key that does this in a list with a field, for a hint. The field gets one that types a character.
     pub fn list_key(&self, does: InList) -> Option<&str> {
-        let found = self.lists.iter().find(|(_, other)| *other == does);
+        let mut lists = self.lists.iter();
+        let found = lists.find(|(combo, other)| *other == does && combo.key.types().is_none());
         found.map(|(combo, _)| &combo.written[..])
     }
 
@@ -272,7 +273,10 @@ impl Keys {
             let Call::Server(words) = &bound.call else {
                 return None;
             };
-            let why = call::asks(words, commands, &call::anybody()).err()?;
+            // Where `..` leads depends on the folder of the pane.
+            let words = words.iter().map(|word| word.to_string_lossy());
+            let words: Vec<_> = words.map(|word| word.replace("..", "-").into()).collect();
+            let why = call::asks(&words, commands, &call::anybody()).err()?;
             Some((bound.line, why))
         });
         let (line, why) = wrong.min_by_key(|(line, _)| *line)?;
@@ -384,9 +388,10 @@ fn shortcut(key: &Placed<String>) -> Result<Combo, Wrong> {
 fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
     let line = calls.line;
     let call = Call::read(&calls.is).or_else(|why| wrong(line, why))?;
-    let says = match &call {
-        Call::Act(action) => command::says(*action).to_owned(),
-        _ => call::written(calls),
+    let says = match (&call, &calls.is) {
+        (Call::Act(action), _) => command::says(*action).to_owned(),
+        (_, Calls::Command(written)) => written.clone(),
+        (_, Calls::Program(program, _)) => program.join(" "),
     };
     Ok(Bound { call, says, line })
 }
@@ -673,6 +678,13 @@ mod tests {
         assert_eq!(does(&keys, "enter"), Some(InList::Take));
         assert_eq!(does(&keys, "escape"), Some(InList::Close));
         assert_eq!(does(&keys, "up"), Some(InList::Previous));
+        // The field gets a letter, so no hint names it.
+        let keys = with("[list_keys]\n'o' = 'look-into'\n'ctrl+o' = 'look-into'");
+        assert_eq!(keys.list_key(InList::Into), Some("ctrl+o"));
+        assert_eq!(
+            with("[list_keys]\n'o' = 'look-into'").list_key(InList::Into),
+            None
+        );
     }
 
     #[test]

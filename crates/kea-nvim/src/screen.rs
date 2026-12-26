@@ -343,6 +343,11 @@ impl Screen {
         &self.talk
     }
 
+    /// The errors that Neovim said, the oldest first. On the server.
+    pub fn errors(&self) -> impl Iterator<Item = &str> {
+        self.talk.errors()
+    }
+
     /// In the picture of a client.
     pub fn notes(&self) -> &Notes {
         self.talk.told_notes()

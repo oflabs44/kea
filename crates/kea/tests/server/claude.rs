@@ -364,9 +364,10 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
                 editors.edit("shop/a.txt", &[]),
                 editors.edit("shop/b.txt", &[]),
             );
-            // Only a person counts, and not an agent that presses keys.
+            // The one that opened last, before anybody goes to it. An agent that presses keys goes nowhere.
+            editors.press(&one, &["0"]);
             for claude in &mut claudes {
-                claude.sees(Path::new(""), None, "").await;
+                claude.sees(&b, None, "").await;
             }
             let connection = crate::streams::open(home).await;
             let room = || Some(crate::pictures::room((60, 20), (100, 30)));

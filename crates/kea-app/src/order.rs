@@ -47,7 +47,7 @@ pub enum To {
     Start(PaneId),
     /// A hidden pane that comes back to a tab.
     Back(PaneId),
-    /// The pane that has the focus when this one is closed.
+    /// The pane that has the focus after this, such as when one is closed.
     Next,
 }
 
@@ -196,7 +196,7 @@ impl Order {
                 To::NewTab => "Opening a tab… What you type goes there.",
                 To::Start(_) => "Starting… What you type goes to the program.",
                 To::Back(_) => "Bringing the pane back… What you type goes there.",
-                To::Next => "Closing this pane… What you type goes to the next one.",
+                To::Next => "Going to the next pane… What you type goes there.",
             }),
             Order::Waits(_) | Order::Direct => None,
         }

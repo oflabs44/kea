@@ -353,7 +353,9 @@ impl Core {
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
         // A number is used only once, also after a new start.
-        let is_saved = same_projects && model.next_id == current.model.next_id;
+        let is_saved = same_projects
+            && model.next_id == current.model.next_id
+            && model.person.is_saved_as(&current.model.person);
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
@@ -513,7 +515,7 @@ impl Core {
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.
     pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
         if !self.look(|model| model.person.is_in(pane)) {
-            self.learn(|model| model.person.types_in(pane));
+            self.learn(|model| model.person.goes_to(pane));
         }
     }
 
