@@ -179,11 +179,11 @@ pub fn run(config: Config) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let ended = runtime.block_on(async {
         core.find_workers()?;
         restart::go_on(&core);
         core.start_claude(claude);
-        plugin::start(&core).await;
+        plugin::start(&core);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();
@@ -217,7 +217,10 @@ pub fn run(config: Config) -> io::Result<()> {
         let _ = tokio::time::timeout(LAST, places.acquire_many(all)).await;
         mark::remove(&core.starter.folder);
         Ok(())
-    })
+    });
+    // A thread that asks a drive that is gone would keep this process, and with it the lock, for ever.
+    runtime.shutdown_timeout(LAST);
+    ended
 }
 
 /// Makes the folder, or checks that no other user can look into the one that is there. Adapted

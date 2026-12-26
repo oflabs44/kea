@@ -1,38 +1,27 @@
 //! The sandbox around a plugin: no network, no files but its own folder, no other program, and no variable.
 //! There is no way around it here: without one, no plugin runs. Adapted from trial 1 (decision 1).
+//!
+//! One gap on Linux: a socket in the folder of a plugin can be reached, and only Node's own switch refuses it.
 
-use std::io::ErrorKind;
 use std::path::Path;
 
 use tokio::process::Command;
 
 /// Where a plugin sees its folder.
-#[cfg(target_os = "linux")]
-pub fn seen(_: &Path) -> &Path {
-    Path::new("/plugin")
-}
-
-#[cfg(target_os = "macos")]
 pub fn seen(folder: &Path) -> &Path {
-    folder
+    match cfg!(target_os = "macos") {
+        true => folder,
+        false => Path::new("/plugin"),
+    }
 }
 
-const PROGRAM: &str = match cfg!(target_os = "macos") {
+pub const PROGRAM: &str = match cfg!(target_os = "macos") {
     true => "/usr/bin/sandbox-exec",
     false => "/usr/bin/bwrap",
 };
 
 /// Node in the sandbox. Its arguments come after this.
 pub async fn node(node: &Path, folder: &Path) -> Result<Command, String> {
-    if let Err(e) = std::fs::metadata(PROGRAM) {
-        let why = match e.kind() {
-            ErrorKind::NotFound => "it is not on this machine".to_owned(),
-            _ => e.to_string(),
-        };
-        return Err(format!(
-            "a plugin runs only in a sandbox, and Kea makes it with {PROGRAM}: {why}"
-        ));
-    }
     let mut command = Command::new(PROGRAM);
     command.env_clear();
     fill(&mut command, node, folder).await?;
@@ -51,13 +40,10 @@ async fn fill(command: &mut Command, node: &Path, folder: &Path) -> Result<(), S
     command.args(["--clearenv", "--cap-drop", "ALL", "--dev", "/dev"]);
     // Only the libraries that Node loads, because their folders have programs too.
     let mut ldd = Command::new("/usr/bin/ldd");
-    let ldd = ldd.arg(node).env_clear().env("LC_ALL", "C").output().await;
+    let ldd = ldd.arg(node).env_clear().kill_on_drop(true).output().await;
     let ldd = ldd.map_err(|e| format!("cannot run /usr/bin/ldd: {e}"))?;
     let libraries = String::from_utf8_lossy(&ldd.stdout).into_owned();
     for line in libraries.lines() {
-        if let Some((name, _)) = line.split_once("=> not found") {
-            return Err(format!("Node needs the library {}", name.trim()));
-        }
         if let Some(path) = line.split_whitespace().find(|word| word.starts_with('/')) {
             command.args(["--ro-bind", path, path]);
         }

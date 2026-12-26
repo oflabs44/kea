@@ -11,6 +11,7 @@ use kea_protocol::text::Text;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::aside;
 use crate::commands;
 use crate::core::Core;
 use crate::model::{Refusal, refuse};
@@ -46,13 +47,15 @@ struct Does {
 struct Takes {
     name: String,
     about: String,
-    r#type: Type,
+    #[serde(rename = "type", with = "Type")]
+    kind: Kind,
     #[serde(default)]
     optional: bool,
 }
 
+/// What an argument can be.
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(remote = "Kind", rename_all = "snake_case")]
 enum Type {
     Text,
     Number,
@@ -75,46 +78,38 @@ pub fn can_be_called(name: &str) -> Result<(), String> {
     };
     match OF_THE_PROGRAM.contains(&name) || commands::all().list().iter().any(is_own) {
         true => Err(format!(
-            "'{name}' is a command of Kea itself. Give the plugin another name"
+            "'{name}' is a command of Kea itself. Take another name"
         )),
         false => Ok(()),
     }
 }
 
 /// Reads and checks the manifest. Gives the real folder.
-pub async fn read(core: &Core, folder: Text) -> Result<(PathBuf, Manifest), String> {
+pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String> {
     let (home, state) = (core.home.clone(), core.starter.folder.clone());
     let read = move || {
         let folder = PathBuf::from(std::ffi::OsString::from(folder));
         let real = fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         // It can read all that is in its folder, and reach a socket there.
-        let has = |path: &Path| {
-            path.canonicalize()
-                .is_ok_and(|path| path.starts_with(&real))
-        };
+        let has = |path: &Path| (path.canonicalize()).is_ok_and(|path| path.starts_with(&real));
         if has(&home) || has(&state) {
-            return Err(
-                "a plugin needs a folder of its own, and this one has your other files".to_owned(),
-            );
+            let why = "a plugin needs a folder of its own, and this one has your other files";
+            return Err(why.to_owned());
         }
         let bad = |e: io::Error| format!("plugin.json: {e}");
-        // A pipe would keep the server waiting.
-        let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK))
+        // A pipe would keep the server waiting, and a link could show a file from outside.
+        let file = (OpenOptions::new().read(true))
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(real.join("plugin.json"))
             .map_err(bad)?;
         let mut text = Vec::new();
-        file.take(MOST_MANIFEST)
-            .read_to_end(&mut text)
-            .map_err(bad)?;
-        let manifest: Manifest = serde_json::from_slice(&text).map_err(|e| {
-            let why = e.to_string();
-            let why = why.rsplit_once(" at line ").map_or(&*why, |(why, _)| why);
-            format!("plugin.json:{}:{}: {why}", e.line(), e.column())
-        })?;
+        (file.take(MOST_MANIFEST).read_to_end(&mut text)).map_err(bad)?;
+        let manifest: Manifest =
+            serde_json::from_slice(&text).map_err(|e| format!("plugin.json: {e}"))?;
         check(&manifest).map_err(|why| format!("plugin.json: {why}"))?;
-        Ok((real, manifest))
+        Ok((real.into_os_string().into(), manifest))
     };
-    (tokio::task::spawn_blocking(read).await).unwrap_or_else(|e| Err(e.to_string()))
+    aside(read).await
 }
 
 fn check(manifest: &Manifest) -> Result<(), String> {
@@ -133,9 +128,8 @@ fn check(manifest: &Manifest) -> Result<(), String> {
         return Err("it has no command".to_owned());
     }
     if let Some((_, name)) = names.iter().find(|(_, name)| !is_word(name, '_')) {
-        return Err(format!(
-            "{name:?} is not a name: 1 to 32 small letters, digits, and '_'"
-        ));
+        let rule = "1 to 32 small letters, digits, and '_'";
+        return Err(format!("{name:?} is not a name: {rule}"));
     }
     let of_kea = ["help", "json", "on", "profile"];
     if let Some((_, name)) =
@@ -147,34 +141,22 @@ fn check(manifest: &Manifest) -> Result<(), String> {
     if let Some(twice) = names.windows(2).find(|two| two[0] == two[1]) {
         return Err(format!("'{}' is there twice", twice[0].1));
     }
-    match abouts
-        .iter()
-        .all(|about| !about.chars().any(char::is_control))
-    {
+    // The help and the guide have each in full, and agents read them.
+    let is_good =
+        |about: &&String| about.chars().count() <= 200 && !about.contains(char::is_control);
+    match abouts.iter().all(is_good) {
         true => Ok(()),
-        false => Err("an 'about' is one line of plain text".to_owned()),
+        false => Err("an 'about' is one line of plain text, at most 200 characters".to_owned()),
     }
 }
 
 pub fn described(manifest: Manifest) -> Vec<Command> {
-    let field = |Takes {
-                     name,
-                     about,
-                     r#type,
-                     optional,
-                 }| {
-        let (kind, optional) = match r#type {
-            Type::Text => (Kind::Text, optional),
-            Type::Number => (Kind::Number, optional),
-            // One that is not there is a no.
-            Type::Flag => (Kind::Flag, true),
-        };
-        Field {
-            name,
-            about,
-            kind,
-            optional,
-        }
+    let field = |arg: Takes| Field {
+        name: arg.name,
+        about: arg.about,
+        // A flag that is not there is a no.
+        optional: arg.optional || arg.kind == Kind::Flag,
+        kind: arg.kind,
     };
     let result = Field {
         name: "text".to_owned(),
@@ -203,10 +185,8 @@ pub fn check_arguments(command: &Command, args: &Object) -> Result<(), Refusal> 
             (_, Some(value)) => value.is_string(),
         };
         if !fits {
-            return refuse(
-                Reason::InvalidParams,
-                format!("`{}` is missing or has a wrong value", field.name),
-            );
+            let why = format!("`{}` is missing or has a wrong value", field.name);
+            return refuse(Reason::InvalidParams, why);
         }
     }
     nothing_left(&left, &command.args)?;

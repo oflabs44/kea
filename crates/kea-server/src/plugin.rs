@@ -6,10 +6,11 @@ mod manifest;
 mod process;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,11 +19,10 @@ use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
 use serde_json::Value;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-use self::manifest::{can_be_called, check_arguments, described, read};
+use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::process::Process;
 use crate::core::Core;
 use crate::file;
@@ -31,8 +31,8 @@ use crate::registry::{Answer, Object, Registry, fields};
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
-/// How many calls one plugin works on. As many more can wait for it.
-const MOST_CALLS: usize = 100;
+/// With the reading of its files, so that a drive that is gone ends it too.
+const STARTS_IN: Duration = Duration::from_secs(10);
 
 /// The names of the added plugins with their folders, in the folder of the profile.
 const LIST: &str = "plugins.json";
@@ -44,6 +44,8 @@ pub struct Plugins {
     /// Held while the list on the disk changes.
     list: Mutex<()>,
     turns: AtomicU64,
+    /// Whether the server knows the commands of all that it started with, or waited long enough.
+    known: watch::Sender<bool>,
 }
 
 struct Plugin {
@@ -60,7 +62,7 @@ struct Plugin {
 enum State {
     Starting,
     /// The process ends when this is dropped.
-    Running(mpsc::Sender<Call>),
+    Running(mpsc::UnboundedSender<Call>),
     Broken(String),
 }
 
@@ -131,57 +133,43 @@ async fn new(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Ref
     can_be_called(&name).or_else(|why| refuse(Reason::InvalidParams, why))?;
     let around = core.settings.with_file_name("plugins");
     let folder = around.join(&name);
-    let write = || {
+    let own = folder.clone();
+    let write = move || {
         (DirBuilder::new().recursive(true).mode(0o700)).create(&around)?;
-        fs::create_dir(&folder)?;
+        fs::create_dir(&own)?;
         let manifest = include_str!("plugin/new/plugin.json").replace("NAME", &name);
-        fs::write(folder.join("plugin.json"), manifest)?;
-        fs::write(
-            folder.join("background.ts"),
-            include_str!("plugin/new/background.ts"),
-        )
+        fs::write(own.join("plugin.json"), manifest)?;
+        let code = include_str!("plugin/new/background.ts");
+        fs::write(own.join("background.ts"), code)
     };
-    write().or_else(|e| {
-        refuse(
-            Reason::System,
-            format!("cannot make {}: {e}", folder.display()),
-        )
-    })?;
+    let failed = |e: io::Error| format!("cannot make {}: {e}", folder.display());
+    (aside(write).await).or_else(|e| refuse(Reason::System, failed(e)))?;
     let folder = folder.into_os_string().into();
     add(core, Add { folder }).await
 }
 
 async fn add(core: Arc<Core>, Add { folder }: Add) -> Result<Answer<Runs>, Refusal> {
-    let (folder, manifest) =
-        (read(&core, folder).await).or_else(|why| refuse(Reason::Plugin, why))?;
-    let name = manifest.name;
-    let folder = Text::from(folder.into_os_string());
-    let own = folder.clone();
-    change_list(&core, |list| {
+    let read = in_time(read(&core, folder)).await;
+    let (folder, Manifest { name, .. }) = read.or_else(|why| refuse(Reason::Plugin, why))?;
+    let (added, own) = (name.clone(), folder.clone());
+    change_list(&core, move |list| {
         if list.get(&name).is_some_and(|other| *other != folder) {
             let why = "another plugin has this name. 'kea plugin list' shows its folder";
             return refuse(Reason::NameTaken, why);
         }
         if list.len() >= MOST_PLUGINS && !list.contains_key(&name) {
-            return refuse(
-                Reason::NoRoom,
-                format!("{MOST_PLUGINS} plugins are the most"),
-            );
+            let why = format!("{MOST_PLUGINS} plugins are the most");
+            return refuse(Reason::NoRoom, why);
         }
-        list.insert(name.clone(), folder);
+        list.insert(name, folder);
         Ok(())
     })
     .await?;
-    load(&core, &name, own).await
+    load(&core, &added, own).await
 }
 
 async fn load_again(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Runs>, Refusal> {
-    let folder = core
-        .plugins
-        .all
-        .borrow()
-        .get(&name)
-        .map(|plugin| plugin.folder.clone());
+    let folder = (core.plugins.all.borrow().get(&name)).map(|plugin| plugin.folder.clone());
     match folder {
         Some(folder) => load(&core, &name, folder).await,
         None => refuse(Reason::Plugin, NOT_ADDED),
@@ -191,12 +179,8 @@ async fn load_again(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Run
 const NOT_ADDED: &str = "no plugin with this name was added. 'kea plugin list' shows them all";
 
 async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed>, Refusal> {
-    let mut folder = None;
-    change_list(&core, |list| {
-        folder = list.remove(&name);
-        Ok(())
-    })
-    .await?;
+    let own = name.clone();
+    let folder = change_list(&core, move |list| Ok(list.remove(&own))).await?;
     core.plugins.all.send_modify(|all| drop(all.remove(&name)));
     match folder {
         Some(folder) => Ok(Removed { folder }.into()),
@@ -206,7 +190,9 @@ async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed
 
 async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     // Only to say when it cannot be read.
-    read_list(&core.starter.folder).or_else(|e| refuse(Reason::System, e.to_string()))?;
+    let folder = core.starter.folder.clone();
+    let read = aside(move || read_list(&folder)).await;
+    read.or_else(|e| refuse(Reason::System, e.to_string()))?;
     let all = core.plugins.all.borrow();
     let plugins = all.iter().map(|(name, plugin)| Shown {
         name: name.clone(),
@@ -217,10 +203,8 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
             State::Broken(why) => PluginState::Broken { why: why.clone() },
         },
     });
-    Ok(All {
-        plugins: plugins.collect(),
-    }
-    .into())
+    let plugins = plugins.collect();
+    Ok(All { plugins }.into())
 }
 
 // ---- The list ----
@@ -235,16 +219,21 @@ fn read_list(folder: &Path) -> io::Result<List> {
     }
 }
 
-async fn change_list(
+async fn change_list<T: Send + 'static>(
     core: &Core,
-    change: impl FnOnce(&mut List) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
+    change: impl FnOnce(&mut List) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
     let _alone = core.plugins.list.lock().await;
-    let failed = |e: io::Error| Refusal::new(Reason::System, e.to_string());
-    let mut list = read_list(&core.starter.folder).map_err(failed)?;
-    change(&mut list)?;
-    let bytes = serde_json::to_vec_pretty(&list).expect("it has only string keys");
-    file::swap(&core.starter.folder, LIST, &bytes).map_err(failed)
+    let folder = core.starter.folder.clone();
+    let change = move || {
+        let failed = |e: io::Error| Refusal::new(Reason::System, e.to_string());
+        let mut list = read_list(&folder).map_err(failed)?;
+        let changed = change(&mut list)?;
+        let bytes = serde_json::to_vec_pretty(&list).expect("it has only string keys");
+        file::swap(&folder, LIST, &bytes).map_err(failed)?;
+        Ok(changed)
+    };
+    aside(change).await
 }
 
 /// Whether a plugin was added, for a command line that finds no server. `folder`: of the profile.
@@ -254,60 +243,79 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
 
 // ---- Loading ----
 
-/// Runs what was added, when the server starts. Waits until their commands are known, but not for a slow disk.
-pub async fn start(core: &Arc<Core>) {
+/// Runs what was added, when the server starts. Nothing waits for it but [`Plugins::known_commands`].
+pub fn start(core: &Arc<Core>) {
     for (name, folder) in read_list(&core.starter.folder).unwrap_or_default() {
         let core = core.clone();
-        core.plugins.set(&name, &folder, State::Starting);
+        core.plugins.set(&name, &folder);
         tokio::spawn(async move { load(&core, &name, folder).await.map(drop) });
     }
-    let mut all = core.plugins.all.subscribe();
-    let known =
-        |plugin: &Plugin| !plugin.commands.is_empty() || matches!(plugin.state, State::Broken(_));
-    let known = all.wait_for(|all| all.values().all(known));
-    let _ = timeout(Duration::from_secs(2), known).await;
+    let core = core.clone();
+    tokio::spawn(async move {
+        let known = |plugin: &Plugin| {
+            !plugin.commands.is_empty() || matches!(plugin.state, State::Broken(_))
+        };
+        let mut all = core.plugins.all.subscribe();
+        let known = all.wait_for(|all| all.values().all(known));
+        // Not for a slow disk.
+        let _ = timeout(Duration::from_secs(2), known).await.map(drop);
+        core.plugins.known.send_replace(true);
+    });
+}
+
+/// On a thread of its own, because a disk can stand still, and the server has only one thread.
+async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|broke| std::panic::resume_unwind(broke.into_panic()))
+}
+
+async fn in_time<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let late = "it was not ready after 10 seconds";
+    (timeout(STARTS_IN, work).await).unwrap_or_else(|_| Err(late.to_owned()))
 }
 
 async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>, Refusal> {
-    let turn = core.plugins.set(name, &folder, State::Starting);
+    let turn = core.plugins.set(name, &folder);
     let started = async {
         let (real, manifest) = read(core, folder.clone()).await?;
         if manifest.name != name {
             let why = "to give a plugin another name, remove it and add it again";
             return Err(format!("plugin.json: the name was '{name}'. {why}"));
         }
+        if real != folder {
+            let why = "its folder is a link now. To run what is there, remove it and add it again";
+            return Err(why.to_owned());
+        }
         let commands = described(manifest);
-        core.plugins
-            .when(name, turn, |plugin| plugin.commands = commands.clone());
-        Process::start(core, &real, &commands).await
+        (core.plugins).when(name, turn, |plugin| plugin.commands = commands.clone());
+        Process::start(core, &PathBuf::from(OsString::from(real)), &commands).await
     };
-    let process = match started.await {
+    let mut all = core.plugins.all.subscribe();
+    let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
+    let started = tokio::select! {
+        started = in_time(started) => started,
+        // What it started ends here.
+        _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
+    };
+    let process = match started {
         Ok(process) => process,
         Err(why) => {
-            core.plugins.when(name, turn, |plugin| {
+            (core.plugins).when(name, turn, |plugin| {
                 plugin.state = State::Broken(why.clone())
             });
             return refuse(Reason::Plugin, format!("{name} does not start: {why}"));
         }
     };
-    let (calls, take) = mpsc::channel(MOST_CALLS);
-    if !core
-        .plugins
-        .when(name, turn, |plugin| plugin.state = State::Running(calls))
-    {
-        return refuse(
-            Reason::Plugin,
-            format!("{name} was loaded again or removed meanwhile"),
-        );
-    }
+    let (calls, take) = mpsc::unbounded_channel();
+    // If it is old by now, `calls` is dropped, and the process ends.
+    (core.plugins).when(name, turn, |plugin| plugin.state = State::Running(calls));
     let (weak, own) = (Arc::downgrade(core), name.to_owned());
     tokio::spawn(async move {
         let mut waits = BTreeMap::new();
         if let Some(why) = process.answer(take, &mut waits).await
             && let Some(core) = weak.upgrade()
         {
-            core.plugins
-                .when(&own, turn, |plugin| plugin.state = State::Broken(why));
+            (core.plugins).when(&own, turn, |plugin| plugin.state = State::Broken(why));
         }
         // Now, so that those who wait find out why.
         drop(waits);
@@ -317,53 +325,44 @@ async fn load(core: &Arc<Core>, name: &str, folder: Text) -> Result<Answer<Runs>
 }
 
 impl Plugins {
-    /// Puts a plugin there, or in a new state. What ran before ends.
-    fn set(&self, name: &str, folder: &Text, state: State) -> u64 {
+    /// Puts a plugin there, or starts it again. What ran before ends.
+    fn set(&self, name: &str, folder: &Text) -> u64 {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         self.all.send_modify(|all| {
-            let commands = all
-                .remove(name)
-                .map_or(Vec::new(), |before| before.commands);
-            let folder = folder.clone();
-            all.insert(
-                name.to_owned(),
-                Plugin {
-                    folder,
-                    commands,
-                    turn,
-                    state,
-                },
-            );
+            let new = Plugin {
+                folder: folder.clone(),
+                commands: all.remove(name).map_or(Vec::new(), |old| old.commands),
+                turn,
+                state: State::Starting,
+            };
+            all.insert(name.to_owned(), new);
         });
         turn
     }
 
     /// Changes it if this is still the newest load.
-    fn when(&self, name: &str, turn: u64, change: impl FnOnce(&mut Plugin)) -> bool {
-        self.all.send_if_modified(|all| match all.get_mut(name) {
-            Some(plugin) if plugin.turn == turn => {
+    fn when(&self, name: &str, turn: u64, change: impl FnOnce(&mut Plugin)) {
+        self.all.send_modify(|all| {
+            if let Some(plugin) = all.get_mut(name).filter(|plugin| plugin.turn == turn) {
                 change(plugin);
-                true
             }
-            _ => false,
-        })
+        });
+    }
+
+    /// Waits after a start of the server, for at most 2 seconds.
+    pub async fn known_commands(&self) {
+        let _ = self.known.subscribe().wait_for(|known| *known).await;
     }
 
     pub fn commands(&self) -> Vec<Command> {
         let all = self.all.borrow();
-        all.values()
-            .flat_map(|plugin| plugin.commands.clone())
-            .collect()
+        let commands = all.values().flat_map(|plugin| &plugin.commands);
+        commands.cloned().collect()
     }
 
     pub fn describe(&self, command: &str) -> Option<Command> {
-        let all = self.all.borrow();
-        let plugin = all.get(command.split_once('.')?.0)?;
-        plugin
-            .commands
-            .iter()
-            .find(|own| own.name == command)
-            .cloned()
+        let mut all = self.commands().into_iter();
+        all.find(|own| own.name == command)
     }
 
     /// Runs a command of a plugin, which can be one that just starts.
@@ -371,42 +370,24 @@ impl Plugins {
         check_arguments(&own, &args)?;
         let (name, command) = own.name.split_once('.').expect("`described` made it");
         let (answer, answered) = oneshot::channel();
+        let command = command.to_owned();
         let call = Call {
-            command: command.to_owned(),
+            command,
             args,
             answer,
         };
         let mut all = self.all.subscribe();
-        let is_there = |all: &BTreeMap<String, Plugin>| {
-            !matches!(
-                all.get(name),
-                Some(Plugin {
-                    state: State::Starting,
-                    ..
-                })
-            )
+        let is_there = |all: &BTreeMap<_, Plugin>| {
+            (all.get(name)).is_none_or(|plugin| !matches!(plugin.state, State::Starting))
         };
-        // What is not sent is dropped here, or the answer below would never come.
-        let is_full = {
-            let all = all
-                .wait_for(is_there)
-                .await
-                .expect("the sender is in `self`");
+        {
+            let all = all.wait_for(is_there).await;
+            let all = all.expect("the sender is in `self`");
+            // What is not sent is dropped here, or the answer below would never come.
             match all.get(name).map(|plugin| &plugin.state) {
-                Some(State::Running(calls)) => {
-                    matches!(calls.try_send(call), Err(TrySendError::Full(_)))
-                }
-                _ => {
-                    drop(call);
-                    false
-                }
+                Some(State::Running(calls)) => drop(calls.send(call)),
+                _ => drop(call),
             }
-        };
-        if is_full {
-            return refuse(
-                Reason::NoRoom,
-                format!("{name} has too much to do. Try it again later"),
-            );
         }
         if let Ok(answered) = answered.await {
             let text = answered?;

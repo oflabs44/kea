@@ -122,10 +122,11 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
     let manifest = |text: &str| fs::write(home.path.join("tool/plugin.json"), text).unwrap();
     let command = r#""about":"","commands":[{"name":"run","about":""}]"#;
+    let long = format!(r#""about":"{}""#, "x".repeat(201));
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"run\":[],{command}}}"),
-            "plugin.json:2:19: unknown field `run`",
+            "unknown field `run`, expected one of `name`, `about`, `commands` at line 2 column 19",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -140,12 +141,27 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
             r#"{"name":"tool","about":"","commands":[]}"#.to_owned(),
             "no command",
         ),
+        (
+            format!(r#"{{"name":"tool",{command}}}"#).replace(r#""about":"""#, &long),
+            "at most 200 characters",
+        ),
     ];
     for (text, named) in cases {
         manifest(&text);
         let why = home.fails(&["plugin", "add", &folder]).2;
         assert!(why.contains(named), "{why}");
     }
+    // The error would tell what is in the other file.
+    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("other"));
+    fs::write(&other, r#"{"secret": 1}"#).unwrap();
+    fs::remove_file(&own).unwrap();
+    symlink(&other, &own).unwrap();
+    let why = home.fails(&["plugin", "add", &folder]).2;
+    assert!(
+        why.contains("plugin.json: ") && !why.contains("secret"),
+        "{why}"
+    );
+    fs::remove_file(&own).unwrap();
     // It could read all that is in there, and reach the socket.
     let around = home.path.to_str().unwrap();
     assert!(
@@ -154,6 +170,14 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
             .contains("a folder of its own")
     );
     assert_eq!(home.call(&["plugin", "list"]), json!({"plugins": []}));
+
+    // Somebody looked at the folder that they added, and not at this one.
+    let moved = write(&home, "moved", &["run"], "export const run = () => 1;");
+    home.call(&["plugin", "add", &moved]);
+    fs::rename(&moved, home.path.join("elsewhere")).unwrap();
+    symlink(home.path.join("elsewhere"), &moved).unwrap();
+    let why = home.fails(&["plugin", "load", "moved"]).2;
+    assert!(why.contains("is a link now"), "{why}");
 
     // As when a later Kea gets a command with the name of a plugin.
     drop(server);
@@ -437,14 +461,80 @@ fn a_bad_plugin_harms_only_itself() {
             scope.spawn(|| server.client().call("good.run", json!({})).unwrap());
         }
     });
-    // Too long only for this answer.
-    let long = write(
-        &home,
-        "long",
-        &["run"],
-        "export const run = () => 'x'.repeat(1e8);",
-    );
-    home.call(&["plugin", "add", &long]);
-    assert!(home.fails(&["long", "run"]).2.contains("longer than 1 MB"));
-    assert_eq!(state(&home, "long")["state"], "running");
+    // Wrong only for this answer.
+    let code = r#"export const long = () => "x".repeat(1e8);
+        export const odd = () => { throw Object.create(null); };
+        export const half = () => "hi 😀".slice(0, 4);"#;
+    let odd = write(&home, "odd", &["long", "odd", "half"], code);
+    home.call(&["plugin", "add", &odd]);
+    assert!(home.fails(&["odd", "long"]).2.contains("longer than 1 MB"));
+    assert!(home.fails(&["odd", "odd"]).2.contains("no text"));
+    assert_eq!(home.call(&["odd", "half"])["text"], "hi \u{fffd}");
+}
+
+#[test]
+fn a_disk_that_stands_still_stops_only_the_plugin_command() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
+    // Whoever opens it to write waits for somebody who reads.
+    let new = home.folder().join("plugins.json.new");
+    assert!(Command::new("mkfifo").arg(&new).status().unwrap().success());
+    std::thread::scope(|scope| {
+        let add = scope.spawn(|| home.kea(&["plugin", "add", &folder]));
+        for _ in 0..50 {
+            let asked = Instant::now();
+            home.call(&["project", "list"]);
+            assert!(
+                asked.elapsed() < Duration::from_secs(2),
+                "the server stood still"
+            );
+        }
+        assert!(!add.is_finished());
+        // The next server gets the lock only when this one has really ended.
+        home.call(&["server", "stop"]);
+        assert!(!add.join().unwrap().status.success());
+    });
+    home.call(&["server", "start"]);
+    home.call(&["server", "stop"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_plugin_ends_at_once() {
+    let home = home_with_node();
+    let server = home.serve();
+    let gone = |folder: &str, why: &str| {
+        let since = Instant::now();
+        eventually(why, || processes(folder).is_empty());
+        assert!(since.elapsed() < Duration::from_secs(3), "{why}");
+    };
+    let code = "export const run = () => new Promise(() => {});";
+    let busy = write(&home, "busy", &["run"], code);
+    home.call(&["plugin", "add", &busy]);
+    let spins = write(&home, "spins", &["run"], "for (;;) {}");
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..101)
+            .map(|_| scope.spawn(|| server.client().call("busy.run", json!({})).err()))
+            .collect();
+        eventually("one call is too much", || {
+            calls.iter().any(|call| call.is_finished())
+        });
+        home.call(&["plugin", "remove", "busy"]);
+        gone(&busy, "with 100 open calls");
+        let said: Vec<_> = calls.into_iter().map(|call| call.join().unwrap()).collect();
+        let count = |reason| said.iter().filter(|said| **said == Some(reason)).count();
+        assert_eq!((count(Reason::NoRoom), count(Reason::Plugin)), (1, 100));
+
+        scope.spawn(|| home.kea(&["plugin", "add", &spins]));
+        eventually("it starts", || !processes(&spins).is_empty());
+        let one = processes(&spins).len().max(3);
+        for _ in 0..4 {
+            scope.spawn(|| home.kea(&["plugin", "load", "spins"]));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(processes(&spins).len() <= one, "only the newest load runs");
+        home.call(&["plugin", "remove", "spins"]);
+        gone(&spins, "while it starts");
+    });
 }

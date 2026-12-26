@@ -23,10 +23,13 @@ lines.on("line", async (line) => {
 	const { id, command, args } = JSON.parse(line);
 	try {
 		const given = await plugin[command](args);
-		const text = typeof given === "string" ? given : (JSON.stringify(given) ?? "");
+		// Half an emoji is no text for the server.
+		const text = (typeof given === "string" ? given : (JSON.stringify(given) ?? "")).toWellFormed();
 		if (Buffer.byteLength(JSON.stringify(text)) > MOST - 100) throw new Error("the answer is longer than 1 MB");
 		say({ done: { id, text } });
 	} catch (error) {
-		say({ failed: { id, error: String(error?.stack ?? error).slice(0, 5000) } });
+		let why = "it threw something that is no text";
+		try { why = String(error?.stack ?? error).slice(0, 5000).toWellFormed(); } catch {}
+		say({ failed: { id, error: why } });
 	}
 });

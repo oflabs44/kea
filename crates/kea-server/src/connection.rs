@@ -191,6 +191,7 @@ impl Shows {
 
 enum Finished {
     Command(RequestId, Result<Called, Refusal>),
+    Commands(RequestId, Commands),
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
     Earlier(RequestId, Result<Earlier, Refusal>),
@@ -712,6 +713,7 @@ impl Connection {
     fn finish(&mut self, finished: Finished) -> io::Result<()> {
         match finished {
             Finished::Command(id, called) => self.done(id, called),
+            Finished::Commands(id, commands) => self.done(id, Ok(commands)),
             Finished::Earlier(id, earlier) => self.done(id, earlier),
             Finished::Attach(id, attach, found) => {
                 let attached = match self.stage {
@@ -747,8 +749,14 @@ impl Connection {
         let core = self.core.clone();
         match ask {
             Ask::ListCommands {} => {
-                let commands = core.commands();
-                self.done(id, Ok(Commands { commands }))
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    core.plugins.known_commands().await;
+                    let commands = core.commands();
+                    let _ = (tell.send(Finished::Commands(id, Commands { commands }))).await;
+                });
+                Ok(())
             }
             Ask::DescribeCommand { command } => self.done(id, core.describe(&command)),
             // A guard against mistakes, as for the permissions: the person reads the whole message first.
