@@ -11,8 +11,10 @@ use tokio::time::timeout;
 
 use crate::client::eventually;
 use crate::editor::{Editors, neovims, rows};
+use crate::pictures::{Window, room};
 use crate::remote::Near;
 use crate::streams::{block_on, open};
+use crate::turns::on_each;
 
 /// Mappings of a person, and a plugin that opens a window by itself.
 const INIT: &str = "
@@ -27,7 +29,25 @@ vim.keymap.set('n', 'P', function()
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'plugin' })
 end)
 vim.keymap.set('n', 'K', '<Cmd>help motion.txt<CR>')
-vim.keymap.set('n', 'M', '<Cmd>terminal<CR>')
+vim.keymap.set('n', 'M', '<Cmd>Kea terminal<CR>')
+-- A terminal as many plugins have it: it opens, hides, and comes back, and gets text by its channel.
+vim.o.shell = '/bin/sh'
+local buf, win, job
+vim.keymap.set('n', 'T', function()
+  if win and vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_win_close(win, true)
+    return
+  end
+  vim.cmd('botright 10split')
+  win = vim.api.nvim_get_current_win()
+  if buf then
+    vim.api.nvim_win_set_buf(win, buf)
+  else
+    vim.cmd.terminal()
+    buf, job = vim.api.nvim_get_current_buf(), vim.bo.channel
+  end
+end)
+vim.keymap.set('n', 'S', function() vim.fn.chansend(job, 'echo sent-$((40+2))\\n') end)
 ";
 
 /// An editor with `a.txt`, alone in its tab.
@@ -217,19 +237,21 @@ fn what_a_person_types_acts_on_the_panes_and_tabs_of_kea() {
     }
 }
 
+const LOOK: Look = Look {
+    text: [0; 3],
+    background: [255; 3],
+    cursor: [0; 3],
+    palette: [[0; 3]; 16],
+    light: true,
+};
+
 #[test]
 fn tabs_and_the_window_follow_what_a_person_types() {
     for folder in neovims() {
         let editors = alone(&folder);
         block_on(async {
             let window = open(&editors.home).await;
-            window.looks(Look {
-                text: [0; 3],
-                background: [255; 3],
-                cursor: [0; 3],
-                palette: [[0; 3]; 16],
-                light: true,
-            });
+            window.looks(LOOK);
             let mut shows = window.shows();
             // An answer comes after the look got there.
             window.commands().await.unwrap();
@@ -257,6 +279,21 @@ fn tabs_and_the_window_follow_what_a_person_types() {
             }
             types(&editors, at, ":tabclose");
             becomes(&editors, ":tabclose", &["a*", "(b | a*)"]);
+
+            // Of two windows, only the one that typed goes there.
+            let other = open(&editors.home).await;
+            other.looks(LOOK);
+            let mut other_shows = other.shows();
+            let pane = focus(&project(&editors).tabs[0]).0.to_string();
+            let own = Some(room((60, 20), (120, 20)));
+            let mut typing = Window::attach(&other, &pane, own).await;
+            typing.press(&["g", "t"]).await;
+            let shown = timeout(Duration::from_secs(10), other_shows.changed()).await;
+            shown.expect("the other window goes").unwrap();
+            let shown = other_shows.borrow_and_update().unwrap();
+            assert_eq!(shown, project(&editors).tabs[1].id);
+            window.commands().await.unwrap();
+            assert!(!shows.has_changed().unwrap(), "the first one stays");
         });
     }
 }
@@ -308,6 +345,18 @@ fn help_and_a_terminal_are_panes_and_the_window_of_a_plugin_is_not() {
         });
         types(&editors, 0, ":only");
         becomes(&editors, ":only", &["a*"]);
+
+        // The terminal of a plugin is its own.
+        types(&editors, 0, "T");
+        types(&editors, 0, "S");
+        let has = |text: &str| rows(&editors.capture(&file)).join("\n").contains(text);
+        eventually("the shell got it", || has("sent-42"));
+        types(&editors, 0, "T");
+        eventually("it is hidden", || has("line 50"));
+        types(&editors, 0, "T");
+        eventually("it is back", || has("sent-42"));
+        types(&editors, 0, "T");
+        becomes(&editors, "T", &["a*"]);
 
         // A shell, also from a mapping, and a program.
         types(&editors, 0, ":terminal");
@@ -385,6 +434,23 @@ fn no_way_to_close_loses_text_or_a_program() {
         );
         types(&editors, 0, ":tabnew b.txt");
         becomes(&editors, ":tabnew", &["(a* / sh)", "b*"]);
+        // Neovim would count the windows of both tabs, or close those of the other one.
+        let b = focus(&project(&editors).tabs[1]).0.to_string();
+        for typed in [
+            ":1close",
+            ":1quit",
+            ":1only",
+            ":only | echo",
+            ":echo | only",
+        ] {
+            types(&editors, 1, ":messages clear");
+            types(&editors, 1, typed);
+            eventually(typed, || {
+                let said = editors.home.call(&["editor", "messages", &b]).to_string();
+                said.contains("Kea")
+            });
+            assert_eq!(tabs(&editors), ["(a* / sh)", "b*"], "{typed}");
+        }
         types(&editors, 0, ":tabclose");
         becomes(&editors, ":tabclose", &["b*"]);
         let runs = |pane: &Pane| matches!(&pane.content, Content::Terminal(t) if matches!(t.state, Life::Running { .. }));
@@ -395,6 +461,95 @@ fn no_way_to_close_loses_text_or_a_program() {
                 .any(|hidden| runs(&hidden.pane))
         );
     }
+}
+
+/// Each key comes at once, and so before the window can know of another pane.
+#[test]
+fn what_a_person_types_ahead_goes_to_the_pane_where_they_went() {
+    const TYPED: [&str; 7] = ["g", "g", "i", "N", "E", "W", "escape"];
+    let cases: [(&[&str], &[&str], usize, &str); 7] = [
+        (&["ctrl+w", "h"], &["((a* | b | f) / sh)"], 0, "NEWline 1"),
+        (
+            &["ctrl+w", "h", "ctrl+w", "l"],
+            &["((a | b* | f) / sh)"],
+            1,
+            "NEWother",
+        ),
+        (&["ctrl+w", "l"], &["((a | b | f*) / sh)"], 2, "NEWfar"),
+        (&["ctrl+w", "j"], &["((a | b | f) / sh*)"], 3, "ggiNEW"),
+        (&["ctrl+w", "n"], &["((a | (b / *) | f) / sh)"], 2, "NEW"),
+        (&["H"], &["((a* | b | f) / sh)"], 0, "NEWline 1"),
+        (
+            &[":", "t", "a", "b", "e", "enter"],
+            &["((a | b* | f) / sh)", "*"],
+            4,
+            "NEW",
+        ),
+    ];
+    on_each(|folder| {
+        for (keys, wanted, at, text) in &cases {
+            let editors = alone(folder);
+            let a = focus(&project(&editors).tabs[0]).0.to_string();
+            editors
+                .home
+                .call(&["pane", "split", &a, "down", "--", "cat"]);
+            types(&editors, 0, ":vsplit b.txt");
+            becomes(&editors, ":vsplit", &["((a | b*) / sh)"]);
+            let b = focus(&project(&editors).tabs[0]).0.to_string();
+            std::fs::create_dir(editors.home.path.join("far")).unwrap();
+            std::fs::write(editors.home.path.join("far/f.txt"), "far\n").unwrap();
+            editors.home.call(&["edit", &b, "far/f.txt"]);
+            editors.home.call(&["pane", "focus", &b]);
+            block_on(async {
+                let connection = open(&editors.home).await;
+                let own = Some(room((60, 20), (120, 20)));
+                let mut left = Window::attach(&connection, &a, own).await;
+                let mut window = Window::attach(&connection, &b, own).await;
+                for key in keys.iter().chain(&TYPED) {
+                    window.press(&[key]).await;
+                }
+                window.settle().await;
+                becomes(&editors, &keys.join(" "), wanted);
+                let shown = || {
+                    let tabs = project(&editors).tabs;
+                    let panes = tabs.iter().flat_map(|tab| super::panes(&tab.layout, None));
+                    let pane = panes.map(|pane| pane.id.0.to_string()).nth(*at).unwrap();
+                    rows(&editors.capture(&pane))[0].to_owned()
+                };
+                eventually(&keys.join(" "), || shown().contains(text));
+                // Now the person clicks another pane, and is there.
+                editors.home.call(&["pane", "focus", &a]);
+                left.press(&[]).await;
+                left.press(&["g", "g", "i", "X", "escape"]).await;
+                left.settle().await;
+                eventually("the pane that they clicked", || {
+                    rows(&editors.capture(&a))[0].contains("X")
+                });
+            });
+        }
+    });
+}
+
+/// The rest of it would run before Kea is in the other pane.
+#[test]
+fn a_macro_ends_where_it_would_change_the_panes() {
+    on_each(|folder| {
+        let editors = alone(folder);
+        types(&editors, 0, ":vsplit b.txt");
+        becomes(&editors, ":vsplit", &["(a | b*)"]);
+        let b = focus(&project(&editors).tabs[0]).0.to_string();
+        for keys in ["\\<C-w>hx", "Hx", "gtx"] {
+            types(&editors, 0, ":messages clear");
+            types(&editors, 0, &format!(":let @q = \"{keys}\""));
+            types(&editors, 0, "@q");
+            eventually(keys, || {
+                let said = editors.home.call(&["editor", "messages", &b]).to_string();
+                said.contains("A macro cannot change the panes of Kea.")
+            });
+            assert_eq!(editors.lua(&b, "vim.api.nvim_get_current_line()"), "other");
+            assert_eq!(tabs(&editors), ["(a | b*)"]);
+        }
+    });
 }
 
 /// Each editor pane of the first tab, with the size that a window of 200 by 60 gives it.

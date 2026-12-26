@@ -2400,13 +2400,14 @@ struct OpenEditor {
     shows: Option<u64>,
 }
 
-/// Does `:split`, `:tabnew`, and the like, of the person in an editor. The new pane gets the keys.
-pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<(), Refusal> {
+/// Does `:split`, `:tabnew`, and the like, of the person in an editor. Gives the new pane, which has the keys.
+pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<PaneId, Refusal> {
     let beside = opens.beside;
     if let Some(used) = opens.uses
         && core.look(|model| model.beside(beside).contains(&used))
     {
-        return core.act(|draft| draft.model.focus(used)).map(drop);
+        core.act(|draft| draft.model.focus(used))?;
+        return Ok(used);
     }
     let (folders, own) = core.look(|model| {
         let own = match &model.look(beside)?.0.content {
@@ -2434,20 +2435,60 @@ pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<()
     if opens.side.is_none() {
         core.shows_tab(core.look(|model| model.tab_of(pane).map(|(p, at)| p.tabs[at].id))?);
     }
-    Ok(())
+    Ok(pane)
 }
 
-/// Does what a key or a command of the person in an editor calls. A new pane gets the keys.
-pub async fn call_all(core: Arc<Core>, calls: Vec<(String, Object)>) -> Result<(), Refusal> {
-    for (command, args) in calls {
-        let result = core.call(&command, args).await?.result;
-        if command == "pane.split"
-            && let Some(pane) = result.get("pane").and_then(serde_json::Value::as_u64)
-        {
-            core.act(|draft| draft.model.focus(PaneId(pane)))?;
-        }
+/// Does what a key or a command of the person in an editor calls. A new pane gets the keys. Gives a pane of the tab where
+/// the person is then.
+pub async fn call_for_person(
+    core: Arc<Core>,
+    command: String,
+    args: Object,
+) -> Result<PaneId, Refusal> {
+    let pane = |of: &Object, name| of.get(name).and_then(serde_json::Value::as_u64).map(PaneId);
+    let from = pane(&args, "pane").or(pane(&args, "from"));
+    let result = core.call(&command, args).await?.result;
+    if let Some(new) = pane(&result, "pane") {
+        core.act(|draft| draft.model.focus(new))?;
     }
-    Ok(())
+    let shown = result.get("tab").and_then(serde_json::Value::as_u64);
+    let there = shown.and_then(|tab| {
+        core.look(|model| model.panes_of(TabId(tab)))
+            .ok()?
+            .first()
+            .copied()
+    });
+    there
+        .or(from)
+        .ok_or_else(|| Refusal::new(Reason::NoSuchPane, "there is no such pane"))
+}
+
+/// Gives a pane what a person typed before their window knew that they are there.
+pub async fn types_there(
+    core: &Arc<Core>,
+    pane: PaneId,
+    typed: editor::Typed,
+    from: Arc<Stream>,
+    bytes: usize,
+) {
+    let to = PaneRef::Id(pane);
+    let done = match (editor_of(core, &to).await, typed) {
+        (Ok(Some((_, editor))), typed) => return editor.types_from(pane, typed, from, bytes),
+        (Ok(None), editor::Typed::Keys(names)) => {
+            let keys = names.iter().filter_map(|name| name.parse().ok()).collect();
+            type_into(core, &to, engine::Typed::Keys(keys))
+                .await
+                .map(drop)
+        }
+        (Ok(None), editor::Typed::Text { text, enter }) => {
+            type_into(core, &to, engine::Typed::Text { text, enter })
+                .await
+                .map(drop)
+        }
+        (Ok(None), _) => Ok(()),
+        (Err(refusal), _) => Err(refusal),
+    };
+    from.passed(bytes, done.err().map(|refusal| refusal.reason));
 }
 
 async fn open_editor(

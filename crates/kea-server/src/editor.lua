@@ -756,7 +756,10 @@ local function resume(pane)
   end
 end
 
+-- How often. The server presses keys of its own before it, and a person does not wait for those.
+local focused = 0
 function M.focus(pane)
+  focused = focused + 1
   local win = shown()[pane]
   if not win then
     error('the pane has no window', 0)
@@ -1253,6 +1256,23 @@ vim.on_key(function()
     end)
   end
 end, api.nvim_create_namespace('kea_keys'))
+-- Says when a key ran, and what it left for later, such as `:help`. Kea's own keys before `M.focus` do not count.
+local runs_since
+vim.on_key(function()
+  local since = focused
+  if runs_since == since then
+    return
+  end
+  runs_since = since
+  vim.schedule(function()
+    runs_since = nil
+    vim.schedule(function()
+      if since == focused then
+        pcall(vim.rpcnotify, channel, 'kea_ran')
+      end
+    end)
+  end)
+end, api.nvim_create_namespace('kea_ran'))
 local function is_typed()
   if opens or M.is_idle() then
     return false
@@ -1525,9 +1545,18 @@ end
 local function complain(why)
   api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
 end
--- Commands of Kea, each with its arguments, one after the other.
-local function call(...)
-  pcall(vim.rpcnotify, channel, 'kea_calls', vim.json.encode({ ... }))
+-- The rest of a macro would run before Kea is in the other pane, so it ends here, as with any error.
+local function in_macro()
+  local is_one = vim.fn.reg_executing() ~= ''
+  if is_one then
+    while vim.fn.getchar(0) ~= 0 do
+    end
+    complain('A macro cannot change the panes of Kea.')
+  end
+  return is_one
+end
+local function call(command, args)
+  pcall(vim.rpcnotify, channel, 'kea_calls', vim.json.encode({ command, args }))
 end
 
 -- What a person means with these is the pane. `closes`: more than that, as in `Closes` (`nvim.rs`). `keeps`: `!` drops
@@ -1543,9 +1572,14 @@ local quits = {
 -- one pane. A window that covers the one of the pane, such as a list, is Neovim's.
 local function closes_panes(cmd, win, pane)
   local how = quits[cmd.cmd]
+  -- Neovim counts the windows of all panes, also in other tabs.
+  if #(cmd.range or {}) > 0 then
+    complain('Kea does not count panes. Go to the pane, and close it without a number.')
+    return true
+  end
   -- From a float, `:qa` would else end Neovim, with the panes of all tabs.
   pane = pane or how.closes and kept.pane
-  if not pane or #cmd.args > 0 or #(cmd.range or {}) > 0 then
+  if not pane or #cmd.args > 0 then
     return false
   end
   if not how.closes then
@@ -1589,7 +1623,7 @@ end
 local function resizes(pane, is_wide, by)
   local percent = math.min(math.abs(by) / (is_wide and vim.o.columns or vim.o.lines) * 100, 100)
   local words = is_wide and { 'wider', 'narrower' } or { 'taller', 'shorter' }
-  call({ 'pane.resize', { pane = pane, direction = words[by > 0 and 1 or 2], by = percent } })
+  call('pane.resize', { pane = pane, direction = words[by > 0 and 1 or 2], by = percent })
 end
 
 -- `:split` and its family. `how`: `wide` for a pane on the right or left, `new` for one without the text of this one.
@@ -1639,7 +1673,7 @@ local function goes_to_tab(to)
     elseif to == 'next' and arg ~= '' then
       how = sign == '+' and 'next' or sign == '-' and 'previous' or 'first'
     end
-    call({ 'tab.focus', { from = pane, to = how, count = tonumber(count) } })
+    call('tab.focus', { from = pane, to = how, count = tonumber(count) })
     return true
   end
 end
@@ -1705,6 +1739,8 @@ local function window(key, count)
   local pane = is_real(win) and pane_of(win)
   if not pane or vim.fn.getcmdwintype() ~= '' then
     return false
+  elseif in_macro() then
+    return true
   end
   local steps = count > 0 and count or nil
   if sides[key] then
@@ -1713,18 +1749,18 @@ local function window(key, count)
       api.nvim_set_current_win(beside)
       return true
     end
-    call({ 'pane.focus', { pane = pane, to = sides[key], count = steps } })
+    call('pane.focus', { pane = pane, to = sides[key], count = steps })
   elseif toward[key] then
     local to = key:lower() == 'w' and steps and 'first' or toward[key]
-    call({ 'pane.focus', { pane = pane, to = to, count = to == 'first' and steps or nil } })
+    call('pane.focus', { pane = pane, to = to, count = to == 'first' and steps or nil })
   elseif typed_for[key] then
     M.run((steps or '') .. typed_for[key])
   elseif sides[key:lower()] then
-    call({ 'pane.move', { pane = pane, to = sides[key:lower()] } })
+    call('pane.move', { pane = pane, to = sides[key:lower()] })
   elseif key == 'x' then
-    call({ 'pane.swap', { pane = pane, to = 'next' } })
+    call('pane.swap', { pane = pane, to = 'next' })
   elseif key == '=' then
-    call({ 'pane.even', { pane = pane } })
+    call('pane.even', { pane = pane })
   elseif sized[key] then
     resizes(pane, sized[key][2], sized[key][1] * math.max(count, 1))
   elseif (key == '_' or key == '|') and not steps then
@@ -1793,12 +1829,12 @@ local does = {
     elseif text then
       vim.list_extend(program, { vim.o.shellcmdflag, vim.fn.expandcmd(text) })
     end
-    call({ 'pane.split', {
+    call('pane.split', {
       pane = pane,
       direction = side_of(cmd, cmd.mods.vertical) or 'right',
       folder = vim.fn.getcwd(),
       program = text and program or nil,
-    } })
+    })
     return true
   end,
 }
@@ -1809,8 +1845,20 @@ end
 -- Whether Kea does this line, which a person typed, and not Neovim. One with more than one command is Neovim's.
 local function takes(typed)
   local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
+  local one = ok and cmd
+  while one and one.nextcmd ~= '' do
+    local parsed, next_one = pcall(api.nvim_parse_cmd, one.nextcmd, {})
+    one = parsed and next_one
+    -- Neovim would close the panes of all tabs.
+    if cmd.cmd == 'only' or one and one.cmd == 'only' then
+      complain("Type ':only' alone: Kea closes the panes.")
+      return true
+    end
+  end
   if not ok or not does[cmd.cmd] or cmd.nextcmd ~= '' or vim.fn.getcmdwintype() ~= '' then
     return false
+  elseif in_macro() then
+    return true
   end
   local win = api.nvim_get_current_win()
   local did, result = pcall(does[cmd.cmd], cmd, win, is_real(win) and pane_of(win) or nil, typed)
@@ -1842,11 +1890,13 @@ vim.on_key(function(key)
     is_after = false
     local map = vim.fn.maparg('<C-w>' .. vim.fn.keytrans(key), 'n', false, true)
     if map.desc == 'Panes of Kea' and map.callback then
-      local count = vim.v.count
+      local count, ends = vim.v.count, in_macro()
       api.nvim_feedkeys('\27', 'in', false)
-      vim.schedule(function()
-        map.callback(count)
-      end)
+      if not ends then
+        vim.schedule(function()
+          map.callback(count)
+        end)
+      end
       return ''
     end
   elseif key == '\23' then
@@ -1861,35 +1911,6 @@ vim.cmd.wincmd = function(how, ...)
     return kept.wincmd(how, ...)
   end
 end
--- A shell that something else opened in a terminal of Neovim's own gets a pane of Kea. Another program there has begun
--- already, and can be the work of a plugin, so it stays.
-api.nvim_create_autocmd('TermOpen', {
-  group = group,
-  callback = function(event)
-    local win, buf = api.nvim_get_current_win(), event.buf
-    local pane = is_real(win) and (pane_of(win) or kept.pane)
-    local argv = api.nvim_get_chan_info(vim.bo[buf].channel).argv or {}
-    if not pane or #argv ~= 1 or argv[1] ~= vim.o.shell then
-      return
-    end
-    vim.schedule(function()
-      if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
-        local covers = vim.iter(api.nvim_list_wins()):any(function(other)
-          return other ~= win and is_real(other) and pane_of(other) == pane
-        end)
-        if covers then
-          api.nvim_win_close(win, true)
-        else
-          local before = vim.fn.bufnr('#')
-          api.nvim_win_set_buf(win, before > 0 and before or api.nvim_create_buf(true, false))
-        end
-      end
-      pcall(api.nvim_buf_delete, buf, { force = true })
-      M.run('terminal')
-    end)
-  end,
-})
-
 -- A `:q` that nobody typed out. In a mapping, only Neovim can tell what it does, so Neovim refuses it, as it does with a
 -- buffer that may not be hidden, and then Kea asks. What runs without a key, such as a timer, is not refused.
 local refuses = false

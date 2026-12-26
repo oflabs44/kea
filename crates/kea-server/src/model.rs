@@ -458,6 +458,13 @@ impl Model {
         Ok((&self.projects[at], tab_at))
     }
 
+    /// The pane that has the keys in the tab of this one.
+    pub fn has_keys(&self, beside: PaneId) -> Option<PaneId> {
+        let (project, at) = self.tab_of(beside).ok()?;
+        let tab = &project.tabs[at];
+        tab.focus.or_else(|| Some(panes(&tab.layout).first()?.id))
+    }
+
     /// The panes of a tab.
     pub fn panes_of(&self, tab: TabId) -> Result<Vec<PaneId>, Refusal> {
         let (at, tab_at) = self.find_tab(tab)?;

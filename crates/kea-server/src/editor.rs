@@ -540,6 +540,8 @@ pub struct Editor {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Neovim has one request for colours at a time, also after nobody waits for its answer any more.
     colours: Arc<tokio::sync::Mutex<()>>,
+    /// A pane of the tab where the last command of a person about panes left them, until their next key.
+    went: Arc<Mutex<Option<PaneId>>>,
 }
 
 /// A new pane that a person wants, with a window of an editor.
@@ -656,6 +658,7 @@ pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left
         hidden: Arc::new(Mutex::new(left.hidden)),
         places: Arc::new(Mutex::new(left.places)),
         turn: Arc::default(),
+        went: Arc::default(),
         colours: Arc::default(),
     };
     let tasks = [
@@ -1359,9 +1362,9 @@ impl Editor {
                     self.does(nvim, opened).await;
                     continue;
                 }
-                Quit::Calls(calls) => {
-                    self.does(nvim, commands::call_all(self.core.clone(), calls))
-                        .await;
+                Quit::Calls(command, args) => {
+                    let called = commands::call_for_person(self.core.clone(), command, args);
+                    self.does(nvim, called).await;
                     continue;
                 }
                 Quit::Answered {
@@ -1447,12 +1450,17 @@ impl Editor {
     async fn does(
         &self,
         nvim: &Nvim,
-        work: impl Future<Output = Result<(), Refusal>> + Send + 'static,
+        work: impl Future<Output = Result<PaneId, Refusal>> + Send + 'static,
     ) {
-        if let Ok(Err(refusal)) = tokio::spawn(work).await {
-            let says = nvim::lua("not_done", vec![refusal.why.into()]);
-            nvim.tell("nvim_exec_lua", says);
+        match tokio::spawn(work).await {
+            Ok(Ok(there)) => *lock(&self.went) = Some(there),
+            Ok(Err(refusal)) => {
+                let says = nvim::lua("not_done", vec![refusal.why.into()]);
+                nvim.tell("nvim_exec_lua", says);
+            }
+            Err(_) => {}
         }
+        nvim.did_move();
     }
 
     // ---- Typing ----
@@ -1473,11 +1481,58 @@ impl Editor {
         });
     }
 
+    /// The same for a client that typed it in a pane of another Neovim.
+    pub fn types_from(&self, pane: PaneId, typed: Typed, from: Arc<Stream>, bytes: usize) {
+        self.queue(pane, typed, Reply::Stream(from, bytes));
+    }
+
+    /// Where the keys of a person go who went to another pane with a key, such as with `Ctrl+W`: their window sends them
+    /// to the pane before until it hears of that. `None`: they are not for this Neovim, and have gone there.
+    async fn follow(&self, went: &mut Option<Last>, mut typing: Typing) -> Option<Typing> {
+        let is_same = |went: &Last| {
+            let both = went.typist.as_ref().zip(typing.typist());
+            both.is_some_and(|(went, typist)| went.is_same_client(typist))
+        };
+        let Some(there) = went.as_ref().filter(|went| is_same(went)) else {
+            return Some(typing);
+        };
+        let has_keys = |pane| self.core.look(|model| model.has_keys(pane));
+        let Some(to) = has_keys(there.pane) else {
+            // That pane is gone.
+            *went = None;
+            return Some(typing);
+        };
+        match &typing.typed {
+            // The window went to this pane, so it knows.
+            Typed::Keys(names)
+                if names.is_empty() && has_keys(typing.pane) == Some(typing.pane) =>
+            {
+                *went = None;
+                return Some(typing);
+            }
+            Typed::Keys(_) | Typed::Text { .. } if to != typing.pane => {}
+            _ => return Some(typing),
+        }
+        if self.panes().iter().any(|(pane, _)| *pane == to) {
+            typing.pane = to;
+            return Some(typing);
+        }
+        if let Reply::Stream(from, bytes) = typing.reply {
+            commands::types_there(&self.core, to, typing.typed, from, bytes).await;
+        }
+        None
+    }
+
     async fn type_all(self) {
         let mut feed = Feed::default();
         let mut last = None;
+        // Where a person went with a key.
+        let mut went = None;
         loop {
             let typing = self.next(last.as_ref()).await;
+            let Some(typing) = self.follow(&mut went, typing).await else {
+                continue;
+            };
             let Ok(turn) = self.turn.try_lock() else {
                 self.queue.put_back(typing);
                 drop(self.turn.lock().await);
@@ -1485,6 +1540,7 @@ impl Editor {
             };
             let typist = typing.typist().cloned();
             let needs_focus = typing.needs_focus();
+            let is_key = matches!(&typing.typed, Typed::Keys(names) if !names.is_empty());
             let Typing {
                 pane, typed, reply, ..
             } = typing;
@@ -1506,8 +1562,12 @@ impl Editor {
                         .await
                 }
             };
-            if needs_focus && done.is_ok() {
-                last = Some(Last { pane, typist });
+            let is_done = done.is_ok();
+            if needs_focus && is_done {
+                last = Some(Last {
+                    pane,
+                    typist: typist.clone(),
+                });
             }
             // The next input must not begin with the rest of this one.
             feed.clear();
@@ -1521,6 +1581,14 @@ impl Editor {
             drop(turn);
             if let Some(nvim) = self.connected() {
                 nvim.look_again();
+                if is_key && is_done {
+                    nvim.moved().await;
+                    let there = lock(&self.went).take();
+                    // An agent says for each key where it goes.
+                    if let Some(pane) = there.filter(|_| typist.is_some()) {
+                        went = Some(Last { pane, typist });
+                    }
+                }
             }
         }
     }
@@ -1730,6 +1798,7 @@ impl Editor {
                 self.learn(&nvim);
             }
             Typed::Keys(names) => {
+                nvim.begins_key();
                 // A command, or a client that has the question as rows.
                 let is_held = matches!(&*self.stage.borrow(), Stage::Held(_));
                 let wants_text = |open: &Question| matches!(open.answer, Answer::Text { .. });

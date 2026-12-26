@@ -304,7 +304,8 @@ fn what_an_agent_starts_never_reaches_the_clipboard_of_a_person() {
                 (&["i", "ctrl+o"], &["escape", "escape"]),
                 (
                     &[
-                        "escape", ":", "t", "e", "r", "m", "space", "c", "a", "t", "enter", "i",
+                        "escape", ":", "e", "x", "e", "space", "'", "t", "e", "r", "m", "space",
+                        "c", "a", "t", "'", "enter", "i",
                     ],
                     &["ctrl+\\", "ctrl+n"],
                 ),

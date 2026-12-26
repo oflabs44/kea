@@ -27,6 +27,11 @@ use crate::model::Refusal;
 use crate::registry::Object;
 use crate::streams::Stream;
 
+/// How long the next key waits for the one before it: until Neovim did it, and then until Kea has the pane for it.
+const BUSY: Duration = Duration::from_millis(100);
+const MOVE: Duration = Duration::from_secs(5);
+/// After this time, Neovim has begun with a key, and says whether it waits for the rest of a command.
+const BEGUN: Duration = Duration::from_millis(20);
 /// How long Neovim may do something else, such as a long search, before a request gives up.
 const SILENT: Duration = Duration::from_secs(5);
 /// The same when it did not answer the request before either. It still gets this one.
@@ -85,6 +90,10 @@ struct Shared {
     drawn: Mutex<Drawn>,
     /// The panes that a person closes with a command of Neovim.
     quits: mpsc::UnboundedSender<Quit>,
+    /// How many of them can take the person to another pane, and are not done yet.
+    moves: watch::Sender<usize>,
+    /// Whether it ran the last key.
+    ran: watch::Sender<bool>,
     /// Some client does not have the last notes yet.
     late: Notify,
     /// The requests of Neovim for a clipboard that wait for this client.
@@ -119,8 +128,8 @@ pub enum Quit {
     },
     /// The person split a pane, or opened a tab.
     Opens(Opens),
-    /// Commands of Kea, each with its arguments, one after the other.
-    Calls(Vec<(String, Object)>),
+    /// A command of Kea, with its arguments.
+    Calls(String, Object),
     /// All editors restart, after the text in these buffers is saved: those that the question named.
     Restart(Vec<(ProgramId, u64)>),
 }
@@ -223,6 +232,8 @@ impl Nvim {
             }),
             drawn: Mutex::default(),
             quits,
+            moves: watch::Sender::new(0),
+            ran: watch::Sender::new(false),
             late: Notify::new(),
             pastes: Mutex::default(),
             look: Notify::new(),
@@ -541,6 +552,38 @@ impl Nvim {
         Ok(message || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
     }
 
+    /// A key of a person comes next, for [`Nvim::moved`].
+    pub fn begins_key(&self) {
+        self.shared.ran.send_replace(false);
+    }
+
+    /// Waits until it ran the last key, or waits for the rest of a command, and then until what that began with the panes
+    /// of Kea is done. A request would end a command that waits, so Neovim says it itself.
+    pub async fn moved(&self) {
+        let mut ran = self.shared.ran.subscribe();
+        let waits = async {
+            loop {
+                sleep(BEGUN).await;
+                if matches!(self.waits().await, Ok(true)) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            _ = ran.wait_for(|ran| *ran) => {}
+            () = waits => {}
+            // It is busy, and the next key can be the one that ends that.
+            () = sleep(BUSY) => {}
+        }
+        let mut moves = self.shared.moves.subscribe();
+        let _ = timeout(MOVE, moves.wait_for(|moves| *moves == 0)).await;
+    }
+
+    /// One of [`Quit::Opens`] and [`Quit::Calls`] is done.
+    pub fn did_move(&self) {
+        self.shared.moves.send_modify(|moves| *moves -= 1);
+    }
+
     /// Whether it shows a message and waits for any key, to go on.
     pub async fn shows_message(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
@@ -610,6 +653,11 @@ pub fn lua(name: &str, args: Vec<Value>) -> Vec<Value> {
 }
 
 impl Shared {
+    fn moves(&self, quit: Quit) {
+        self.moves.send_modify(|moves| *moves += 1);
+        let _ = self.quits.send(quit);
+    }
+
     fn hear(self: &Arc<Self>, message: Message, tell: &watch::Sender<Said>) {
         match message {
             Message::Answer { id, result } => {
@@ -712,13 +760,15 @@ impl Shared {
             }
             Message::Notice { name, args } if name == "kea_opens" => {
                 if let Some(opens) = editor::opens(&args) {
-                    let _ = self.quits.send(Quit::Opens(opens));
+                    self.moves(Quit::Opens(opens));
                 }
             }
+            Message::Notice { name, .. } if name == "kea_ran" => drop(self.ran.send_replace(true)),
             Message::Notice { name, args } if name == "kea_calls" => {
-                let calls = args.first().and_then(Value::as_str);
-                if let Some(calls) = calls.and_then(|calls| serde_json::from_str(calls).ok()) {
-                    let _ = self.quits.send(Quit::Calls(calls));
+                let call = args.first().and_then(Value::as_str);
+                if let Some((command, args)) = call.and_then(|call| serde_json::from_str(call).ok())
+                {
+                    self.moves(Quit::Calls(command, args));
                 }
             }
             Message::Notice { name, args } if name == "kea_leaves" => {
