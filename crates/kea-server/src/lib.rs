@@ -67,7 +67,7 @@ use kea_protocol::text::Environment;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
-pub use plugin::is_added;
+pub use plugin::{is_added, node_of};
 pub use registry::{folded, is_key, time};
 
 use crate::core::{Core, Phase};

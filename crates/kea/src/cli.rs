@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_client::words::{
     Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
@@ -14,8 +14,9 @@ use kea_client::words::{
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
     EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneName,
-    PickRow, Places, Plugin, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState,
-    Selected, Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
+    PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason, Refused, Role,
+    ScreenState, Selected, Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker,
+    WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -633,7 +634,7 @@ async fn once(
     };
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
-        None => line.connection().call(command.name.clone(), args).await,
+        None => patiently(line.connection(), command, args, json).await,
     };
     let called = called.map_err(|error| match error {
         Error::Ended(_) | Error::Lost(_) if gives_answer(command) => {
@@ -676,6 +677,41 @@ async fn once(
     }
     Ok(Done { text, code })
 }
+
+/// Calls a command. When a plugin keeps it waiting for something that takes longer, such as a download, it says so.
+/// Not with `--json`, where the errors are for a program.
+async fn patiently(
+    connection: &Connection,
+    command: &Command,
+    args: Map<String, Value>,
+    json: bool,
+) -> Result<Called, Error> {
+    let call = connection.call(command.name.clone(), args);
+    let is_own = || (kea_server::commands().iter()).any(|own| own.name == command.name);
+    if json || !(command.name.starts_with("plugin.") || !is_own()) {
+        return call.await;
+    }
+    tokio::pin!(call);
+    tokio::select! {
+        called = &mut call => return called,
+        () = tokio::time::sleep(MOMENT) => {}
+    }
+    if let Ok(mut list) = (connection.call("plugin.list".to_owned(), Map::new())).await {
+        let all = list.result.remove("plugins").unwrap_or_default();
+        let all: Vec<Plugin> = serde_json::from_value(all).unwrap_or_default();
+        let why = all.into_iter().find_map(|plugin| match plugin.state {
+            PluginState::Starting { why } => why,
+            _ => None,
+        });
+        if let Some(why) = why {
+            say(&why);
+        }
+    }
+    call.await
+}
+
+/// A command that takes no longer needs no word about it.
+const MOMENT: Duration = Duration::from_secs(1);
 
 /// Waits for the end of a program, on another machine also over a lost connection. It changes nothing, so
 /// it can be asked again, with the time that is left.

@@ -27,7 +27,7 @@ use std::time::Duration;
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
     EditorRoom, Field, Highlight, Kind, Look, MOST_COPIED, PaneName, PickRow, PickSource,
-    PickState, Picked, Plugin, Register, Role,
+    PickState, Picked, Plugin, PluginState, Register, Role,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};

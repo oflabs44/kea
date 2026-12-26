@@ -150,7 +150,7 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 
 | Limit | |
 | --- | --- |
-| To start, with the reading of its files, and to answer a call | 10 seconds, and 30 seconds. Then the plugin is ended |
+| To read its files, to start, and to answer a call | 10 seconds, 10 seconds, and 30 seconds. Then the plugin is ended |
 | Arguments, and an answer | 64 KB, and 1 MB |
 | Calls at once | 100. The next one is refused |
 | Plugins | 32 |
@@ -161,4 +161,11 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 
 ## Node
 
-Plugins need Node 26. Kea does not get it by itself yet. Unpack the download for your system from <https://nodejs.org>, so that `node/bin/node` is in the state folder of the profile, such as `~/.local/state/kea-dev/node/bin/node`. The error of `plugin load` names the folder. Kea never uses the Node on your PATH.
+Plugins run in Node 26, and **Kea gets it by itself**: one fixed version from <https://nodejs.org>, at the first plugin. That is about 60 MB to download and 150 MB on the disk, once for all profiles. Kea never uses the Node on your PATH.
+
+- **While it comes,** `plugin add`, `plugin load`, and a call of the plugin wait. After a second they say why (not with `--json`), and `plugin list` says it too. Everything else in Kea goes on.
+- **It needs** `curl` and `tar` on the PATH of your login shell. macOS and most Linux systems have both.
+- **Its checksum is built into Kea,** and Kea compares it before it unpacks or runs anything.
+- **When it does not work,** such as without a network, the error says why and what to do. The next `plugin load` or start of the server begins anew.
+- **It is in `~/.local/state/kea_node`** (or in `$XDG_STATE_HOME`), such as `node-v26.15.1-linux-x64`, which is only the program itself.
+- **A later Kea can bring a newer Node.** It gets that one, and then removes the older ones that Kea itself put there. An older Kea that still runs beside it gets its own again when it next loads a plugin.

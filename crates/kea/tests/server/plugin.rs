@@ -28,7 +28,9 @@ fn with_node(home: Home) -> Home {
     fs::create_dir_all(&state).unwrap();
     let private = Command::new("chmod").arg("700").arg(&state).status();
     assert!(private.unwrap().success());
-    symlink(node(), state.join("node")).unwrap();
+    let own = kea_server::node_of(&state).unwrap();
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    symlink(node().join("bin/node"), own).unwrap();
     home
 }
 
@@ -641,6 +643,54 @@ fn serve_with_login(home: &Home) -> Server {
         .env("SHELL", "/bin/bash")
         .env("PATH", "/usr/bin:/bin");
     Server::start(serve, home.socket())
+}
+
+/// Stand-ins take the place of the network. That the real Node comes is tested in `plugin/node.rs`.
+#[test]
+fn a_plugin_waits_for_node_and_says_so_and_the_rest_goes_on() {
+    let home = Home::new();
+    write_program(&home, "curl", "echo $$ > \"$HOME/asked\"; exec sleep 600");
+    let server = serve_with_login(&home);
+    let folder = write(&home, "tool", &["run"], "export const run = () => 'x';");
+    std::thread::scope(|scope| {
+        let add = scope.spawn(|| home.kea(&["plugin", "add", &folder]));
+        eventually("it waits", || {
+            let all = home.call(&["plugin", "list"]);
+            all["plugins"][0]["why"].is_string()
+        });
+        let state = state(&home, "tool");
+        assert_eq!(state["state"], "starting");
+        assert!(state["why"].as_str().unwrap().contains("downloads Node"));
+        let call = scope.spawn(|| home.kea(&["tool", "run"]));
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!add.is_finished() && !call.is_finished());
+
+        // Its end is the end of the download too.
+        let asked = fs::read_to_string(home.path.join("asked")).unwrap();
+        drop(server);
+        eventually("the download ends", || {
+            let there = Command::new("kill").args(["-0", asked.trim()]).output();
+            !there.unwrap().status.success()
+        });
+        for waited in [add, call] {
+            let said = waited.join().unwrap().stderr;
+            let said = String::from_utf8_lossy(&said).into_owned();
+            assert!(said.starts_with("kea: Kea downloads Node"), "{said}");
+        }
+    });
+
+    write_program(&home, "curl", "echo 'curl: (6) no host' >&2; exit 6");
+    let _server = serve_with_login(&home);
+    eventually("it gives up", || state(&home, "tool")["state"] == "broken");
+    write_program(&home, "curl", "echo '<p>Sign in here</p>'");
+    let why = home.fails(&["plugin", "load", "tool"]).2;
+    assert!(why.contains("wrong checksum"), "{why}");
+    write_program(&home, "curl", "echo 'curl: (6) no host' >&2; exit 6");
+    let why = home.fails(&["plugin", "load", "tool"]).2;
+    assert!(why.contains("(6) no host. Check the network"), "{why}");
+    let home = with_node(home);
+    home.call(&["plugin", "load", "tool"]);
+    assert_eq!(home.call(&["tool", "run"])["text"], "x");
 }
 
 #[test]

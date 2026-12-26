@@ -6,8 +6,9 @@ rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt"
 just = "1.60.0"
 # Builds libghostty-vt, the terminal in `kea-term`. It needs 0.17.
 zig = "0.17.1"
-# Only for the tests of plugins. Kea itself never takes a Node from here (decision 1).
-node = "26.15.0"
+# Only for the tests of plugins. Kea itself never takes a Node from here (decision 1). Keep it the same as the one
+# that Kea gets (`crates/kea-server/src/plugin/node.rs`).
+node = "26.15.1"
 
 [env]
 KEA_TEST_NODE = { value = "{{ tools.node.path }}", tools = true }

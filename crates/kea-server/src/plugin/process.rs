@@ -1,7 +1,6 @@
 //! The process of one plugin, and what it says. Nothing that comes out of it is believed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +19,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::needs::Needs;
-use super::{Call, LATE, STARTS_IN, aside, cage};
+use super::{Call, LATE, STARTS_IN, cage};
 use crate::core::Core;
 use crate::model::refuse;
 use crate::notify;
@@ -126,24 +125,14 @@ pub struct Wait {
 
 impl Process {
     pub async fn start(
-        core: &Core,
+        node: &Path,
         name: &str,
         folder: &Path,
         commands: &[Command],
         needs: Needs,
         turn: u64,
     ) -> Result<Process, String> {
-        let around = core.starter.folder.join("node");
-        // Its real path, because a link leads nowhere in the sandbox.
-        let node = around.join("bin/node");
-        let node = aside(|| fs::canonicalize(node)).await.map_err(|_| {
-            let around = around.display();
-            format!(
-                "plugins need Node 26, and Kea has none. Unpack the download for this system from \
-                 https://nodejs.org so that {around}/bin/node is there"
-            )
-        })?;
-        let mut command = cage::node(&node, folder, needs.network).await?;
+        let mut command = cage::node(node, folder, needs.network).await?;
         command.args(["--input-type=module", "-e", include_str!("host.js"), "--"]);
         command.arg(cage::seen(folder));
         let names = commands.iter().filter_map(|c| c.name.split_once('.'));

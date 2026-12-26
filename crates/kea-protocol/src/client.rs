@@ -536,7 +536,11 @@ pub struct Plugin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PluginState {
-    Starting,
+    Starting {
+        /// What it waits for, when that takes longer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
     Running,
     /// Its commands work. What it does by itself had an error, the last one.
     Faulty {
