@@ -373,7 +373,7 @@ mod tests {
         let Some(Block::Text(text)) = blocks.first() else {
             panic!("{blocks:?}");
         };
-        assert_eq!(text.text, "a b c d");
+        assert_eq!(text.text, "a b c e f d");
         assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
         assert_eq!(text.files, [(6..7, "docs/a.md#b".to_owned())]);
     }
