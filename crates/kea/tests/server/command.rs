@@ -470,7 +470,8 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
 
             // A window over the one of the pane goes first. A mapping is Neovim's.
             let mut own = window(&connection, &pane).await;
-            own.command("cexpr 'covers' | copen").await;
+            own.command("new | setlocal buftype=nofile | call setline(1, 'covers')")
+                .await;
             sees(&mut own, "the list", |screen| {
                 let grid = screen.pane().grid.and_then(|own| screen.grid(own));
                 grid.is_some_and(|grid| grid.text().join(" ").contains("covers"))
