@@ -65,6 +65,7 @@ pub fn runs(content: &Content, agent: Option<&Reported>) -> String {
         }
         Content::Empty => crate::choice::NAME.to_owned(),
         Content::Editor(editor) => file(editor),
+        Content::View(view) => view.plugin.clone(),
         Content::Unknown(_) => "This needs a newer Kea".to_owned(),
     }
 }
@@ -138,7 +139,7 @@ impl Sign {
             None => match content {
                 Content::Empty => Self::Empty,
                 Content::Editor(editor) => Self::File(sign(editor)),
-                Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
+                Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => Self::Terminal,
             },
             Some("pi") => Self::Pi,
             Some(_) => Self::Agent,

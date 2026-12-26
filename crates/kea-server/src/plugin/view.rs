@@ -1,0 +1,354 @@
+//! The view of a plugin in a pane. The window draws it, and has the engine for it, so the server asks the program of
+//! the window to check one. That needs no screen and no window.
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::sync::{Arc, PoisonError, Weak};
+use std::time::Duration;
+
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::{PaneId, PluginView};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
+
+use super::{ByItself, Plugin, State, Version, is_on, kept};
+use crate::core::Core;
+use crate::model::{PaneRef, Refusal, refuse};
+use crate::pick::harmless;
+use crate::registry::{Answer, Object, Registry, fields};
+use crate::sys;
+
+const VIEW: &str = "plugin.view";
+const PRESS: &str = "plugin.press";
+const SHOWS: &str = "plugin.shows";
+/// What only the window does, as with [`crate::comments::SEND`].
+pub const OF_THE_WINDOW: [&str; 2] = [PRESS, SHOWS];
+
+/// It is in the same folder as `kea`.
+const APP: &str = "kea-app";
+const CHECKED_IN: Duration = Duration::from_secs(10);
+/// The most of its words that the server keeps, in bytes. The window sends no more.
+const MOST_WORDS: usize = 256 << 10;
+
+/// What a window showed last in a pane.
+pub struct Shown {
+    load: u64,
+    kept: u64,
+    says: Says,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Says {
+    /// What is there, row by row.
+    Words(String),
+    /// Why it cannot be drawn.
+    Wrong(String),
+}
+
+/// What the check of a view gave.
+pub enum Checked {
+    Words(String),
+    Wrong(String),
+    /// And why.
+    Not(String),
+}
+
+fields! {
+    struct Which {
+        /// The pane with the view
+        pane: PaneRef,
+        /// The number of the load whose code you have. Then the code comes only when it is another one
+        has: Option<u64>,
+    }
+    struct View {
+        /// The plugin
+        plugin: String,
+        /// The number of its load
+        load: u64,
+        /// How many times it kept something
+        kept: u64,
+        /// The code of the view
+        code: Option<String>,
+        /// What the plugin keeps, as JSON
+        state: String,
+    }
+    struct Press {
+        /// The pane with the view
+        pane: PaneRef,
+        /// The command of its plugin, without the name of the plugin
+        command: String,
+        /// The arguments, as a JSON object
+        args: String,
+    }
+    struct Did {
+        /// What the plugin answered
+        text: String,
+    }
+    struct Showed {
+        /// The pane with the view
+        pane: PaneRef,
+        /// The number of the load that it shows
+        load: u64,
+        /// The number of what the plugin kept, as the view has it
+        kept: u64,
+        /// The words that are there
+        words: Option<String>,
+        /// Why it cannot be drawn
+        wrong: Option<String>,
+    }
+    struct Nothing {}
+}
+
+pub fn add_to(all: &mut Registry) {
+    all.add_wait(
+        VIEW,
+        "Show the code of the view in a pane, and the state that it draws. 'kea pane capture' has its words",
+        view,
+    );
+    all.add_wait(
+        PRESS,
+        "Run a command of a plugin because the person pressed something in its view. Only the window does this",
+        press,
+    );
+    all.add_wait(
+        SHOWS,
+        "Say what a view shows now, for 'kea pane capture'. Only the window does this",
+        shows,
+    );
+}
+
+// ---- Commands ----
+
+/// The plugin of a pane, when it has a view that can be shown there.
+fn plugin_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, String), Refusal> {
+    core.look(|model| {
+        let pane = model.resolve(pane)?;
+        let (view, project) = model.view_in(pane)?;
+        is_on(core, &view.plugin, project)?;
+        Ok((pane, view.plugin.clone()))
+    })
+}
+
+/// The view of the version that answers, or why there is none, for the person who looks at the pane.
+fn found(core: &Core, name: &str) -> Result<(u64, u64, Arc<str>), Refusal> {
+    let all = core.plugins.all.borrow();
+    let why = match all.get(name) {
+        None => format!("The plugin {name} is not here. To add it: kea plugin add <its folder>"),
+        Some(plugin) => match (plugin.state.answers(), &plugin.state) {
+            (Some(Version { turn, view, .. }), _) => match view {
+                Some(code) => return Ok((*turn, plugin.kept, code.clone())),
+                None => format!(
+                    "The plugin {name} has no view. It needs a file view.tsx, and in plugin.json: \"view\": \"view.tsx\""
+                ),
+            },
+            (None, State::Broken(why)) => format!(
+                "The plugin {name} is broken: {why}. When it is mended: kea plugin load {name}"
+            ),
+            (None, _) => format!("The plugin {name} starts…"),
+        },
+    };
+    refuse(Reason::Plugin, why)
+}
+
+/// Whether a new pane can have the view of this plugin. One that starts is waited for, but not for long.
+pub async fn is_there(core: &Core, name: &str) -> Result<(), Refusal> {
+    let _ = timeout(CHECKED_IN, until_decided(core, name)).await;
+    found(core, name).map(drop)
+}
+
+/// Waits while the plugin starts. The first one can wait for Node to come.
+async fn until_decided(core: &Core, name: &str) {
+    let mut all = core.plugins.all.subscribe();
+    let decided = |all: &BTreeMap<_, Plugin>| {
+        !(all.get(name)).is_some_and(|plugin| matches!(plugin.state, State::Starting))
+    };
+    // The sender is in the core.
+    let _ = all.wait_for(decided).await;
+}
+
+async fn view(core: Arc<Core>, Which { pane, has }: Which) -> Result<Answer<View>, Refusal> {
+    let (_, plugin) = plugin_of(&core, &pane)?;
+    until_decided(&core, &plugin).await;
+    // The number first: a state that is newer than it only comes twice.
+    let (load, count, code) = found(&core, &plugin)?;
+    let state = now(&core, &plugin).await;
+    Ok(View {
+        plugin,
+        load,
+        kept: count,
+        code: (has != Some(load)).then(|| code.to_string()),
+        state: state.or_else(|why| refuse(Reason::System, why))?,
+    }
+    .into())
+}
+
+async fn now(core: &Core, plugin: &str) -> Result<String, String> {
+    Ok((kept(core, plugin).await?).unwrap_or_else(|| "null".to_owned()))
+}
+
+/// The pane says whose command it is, so a view reaches those of its own plugin only.
+async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
+    let (pane, plugin) = plugin_of(&core, &args.pane)?;
+    let name = format!("{plugin}.{}", args.command);
+    let Some(command) = core.plugins.describe(&name) else {
+        let why = format!("{plugin} has no command '{}'", args.command);
+        return refuse(Reason::UnknownCommand, why);
+    };
+    let Ok(args) = serde_json::from_str::<Object>(&args.args) else {
+        return refuse(Reason::InvalidParams, "`args` is not a JSON object");
+    };
+    let mut answer = core.plugins.call(command, args, Some(pane)).await?.result;
+    let text = match answer.remove("text") {
+        Some(Value::String(text)) => text,
+        _ => String::new(),
+    };
+    Ok(Did { text }.into())
+}
+
+async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal> {
+    let (pane, plugin) = plugin_of(&core, &args.pane)?;
+    let says = match (args.words, args.wrong) {
+        (Some(words), None) if words.len() <= MOST_WORDS => Says::Words(words),
+        (None, Some(why)) if why.len() <= MOST_WORDS => Says::Wrong(why),
+        _ => {
+            let why = "either `words` or `wrong`, of at most 256 KB";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    if let Says::Wrong(why) = &says {
+        core.plugins.all.send_modify(|all| {
+            let version = (all.get_mut(&plugin)).and_then(|own| own.state.version(args.load));
+            if let Some(version) = version {
+                version.by_itself = ByItself::Failed(harmless(why));
+            }
+        });
+    }
+    let (load, kept) = (args.load, args.kept);
+    let mut shown = (core.plugins.shown.lock()).unwrap_or_else(PoisonError::into_inner);
+    shown.retain(|pane, _| core.look(|model| model.view_in(*pane).is_ok()));
+    shown.insert(pane, Shown { load, kept, says });
+    Ok(Nothing {}.into())
+}
+
+/// The words of the view in a pane, and what to say about them. A window that shows it said them. Else they are made
+/// here, as if somebody just opened it.
+pub async fn capture(core: &Core, pane: PaneId) -> Result<(Vec<String>, Vec<String>), Refusal> {
+    let plugin = plugin_of(core, &PaneRef::Id(pane));
+    let found = plugin.and_then(|(_, plugin)| Ok((found(core, &plugin)?, plugin)));
+    let ((load, count, code), plugin) = match found {
+        Ok(found) => found,
+        // This is what the pane shows.
+        Err(refusal) => return Ok((rows(&refusal.why), Vec::new())),
+    };
+    let shown = {
+        let shown = (core.plugins.shown.lock()).unwrap_or_else(PoisonError::into_inner);
+        let shown = shown.get(&pane);
+        let shown = shown.filter(|shown| (shown.load, shown.kept) == (load, count));
+        shown.map(|shown| shown.says.clone())
+    };
+    match shown {
+        Some(Says::Words(words)) => return Ok((rows(&words), Vec::new())),
+        Some(Says::Wrong(why)) => {
+            let says = format!("the view cannot be drawn: {}", harmless(&why));
+            return Ok((Vec::new(), vec![says]));
+        }
+        None => {}
+    }
+    let state = now(core, &plugin).await;
+    let state = state.or_else(|why| refuse(Reason::System, why))?;
+    match check(core, &code, vec![state]).await {
+        Checked::Words(words) => {
+            let says = "no window showed this yet, so it is as when somebody opens it";
+            Ok((rows(&words), vec![says.to_owned()]))
+        }
+        Checked::Wrong(why) => {
+            let says = format!("the view cannot be drawn: {why}");
+            Ok((Vec::new(), vec![says]))
+        }
+        Checked::Not(why) => refuse(
+            Reason::System,
+            format!("no window shows this now, and {why}"),
+        ),
+    }
+}
+
+fn rows(words: &str) -> Vec<String> {
+    words.lines().map(harmless).collect()
+}
+
+// ---- The check ----
+
+/// Draws a view once with each of these states, in a process of its own.
+pub async fn check(core: &Core, code: &str, states: Vec<String>) -> Checked {
+    let app = core.starter.binary.with_file_name(APP);
+    if !app.is_file() {
+        return Checked::Not(format!("'{APP}' is not beside 'kea'"));
+    }
+    let mut command = Command::new(app);
+    command.arg("--check-view").env_clear().kill_on_drop(true);
+    (command.stdin(Stdio::piped()).stdout(Stdio::piped())).stderr(Stdio::null());
+    sys::leave_no_core(command.as_std_mut());
+    let asks = serde_json::json!({ "code": code, "states": states }).to_string();
+    let checks = async {
+        let mut child = command.spawn()?;
+        let mut to = child.stdin.take().expect("it is a pipe");
+        // When it reads nothing, it says nothing that counts either.
+        let _ = to.write_all(asks.as_bytes()).await;
+        drop(to);
+        child.wait_with_output().await
+    };
+    match timeout(CHECKED_IN, checks).await {
+        Err(_) => Checked::Not(format!("'{APP}' gave no answer in 10 seconds")),
+        Ok(Err(e)) => Checked::Not(format!("'{APP}' does not run: {e}")),
+        Ok(Ok(ran)) => match serde_json::from_slice(&ran.stdout) {
+            Ok(Says::Words(words)) => Checked::Words(words),
+            Ok(Says::Wrong(why)) => Checked::Wrong(harmless(&why)),
+            Err(_) => Checked::Not(format!("'{APP}' is of an older Kea ({})", ran.status)),
+        },
+    }
+}
+
+/// For a load: with nothing, as a plugin begins, and with what it kept. The words are for nobody. Gives what the person
+/// should know.
+pub async fn check_new(core: &Core, name: &str, code: &str) -> Result<Vec<String>, String> {
+    let nothing = "null".to_owned();
+    let mut states = vec![nothing.clone()];
+    states.extend(Some(now(core, name).await?).filter(|state| *state != nothing));
+    match check(core, code, states).await {
+        Checked::Words(_) => Ok(Vec::new()),
+        Checked::Wrong(why) => Err(why),
+        Checked::Not(why) => Ok(vec![format!("the view is not checked: {why}")]),
+    }
+}
+
+// ---- The state ----
+
+/// Gives the clients what can be shown, as part of the state.
+pub(super) async fn tell(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<String, Plugin>>) {
+    /// Many changes in a moment are one.
+    const EACH: Duration = Duration::from_millis(50);
+    // An error: the server ends.
+    while all.changed().await.is_ok() {
+        let views = (all.borrow_and_update().iter())
+            .filter_map(|(name, plugin)| {
+                let version = plugin.state.answers()?;
+                version.view.as_ref()?;
+                Some(PluginView {
+                    plugin: name.clone(),
+                    load: version.turn,
+                    kept: plugin.kept,
+                    off: plugin.off.clone(),
+                })
+            })
+            .collect();
+        let Some(core) = core.upgrade() else { return };
+        core.learn(|model| model.views = views);
+        drop(core);
+        sleep(EACH).await;
+    }
+}

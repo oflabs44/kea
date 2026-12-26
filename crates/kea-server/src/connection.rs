@@ -35,6 +35,7 @@ use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
+use crate::plugin::view;
 use crate::streams::{Next, Source, Stream};
 use crate::{commands, comments, sys};
 
@@ -771,6 +772,13 @@ impl Connection {
             // A guard against mistakes, as for the permissions: the person reads the whole message first.
             Ask::CallCommand { command, .. } if command == comments::SEND && !self.is_window => {
                 let why = "only the person sends comments, in the window of Kea. 'kea comment list' prints them";
+                self.refuse(Some(id), Reason::InvalidParams, why)
+            }
+            Ask::CallCommand { command, .. }
+                if view::OF_THE_WINDOW.contains(&&command[..]) && !self.is_window =>
+            {
+                let why = "only the window of Kea does this. An agent runs the command of the plugin itself, and \
+                           'kea pane capture' says what a view shows";
                 self.refuse(Some(id), Reason::InvalidParams, why)
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::AnyTime => {

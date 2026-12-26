@@ -183,7 +183,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -209,6 +209,14 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         (
             format!(r#"{{"name":"tool","claude":"../other",{command}}}"#),
             "'claude' is a folder in that of the plugin",
+        ),
+        (
+            format!(r#"{{"name":"tool","view":"../../secret",{command}}}"#),
+            "'view' is always \"view.tsx\"",
+        ),
+        (
+            format!(r#"{{"name":"tool","view":"view.tsx",{command}}}"#),
+            "view.tsx: No such file",
         ),
     ];
     for (text, named) in cases {
@@ -1372,4 +1380,83 @@ export const end = () => process.exit(1);"#;
     eventually("it is mended", || footer().len() == 1);
     home.call(&["plugin", "remove", "week"]);
     eventually("it goes with the plugin", || footer().is_empty());
+}
+
+/// A plugin with a view, which adds the numbers that it gets.
+fn with_view(home: &Home, name: &str) -> PathBuf {
+    let code = "export const add = ({ number }, { state }) => state.change((old) => (old ?? 0) + number).then(String);";
+    let folder = PathBuf::from(write(home, name, &[], code));
+    let manifest = json!({"name": name, "about": "Test", "view": "view.tsx", "commands": [
+        {"name": "add", "about": "Test", "args": [{"name": "number", "type": "number", "about": "Test"}]}]});
+    fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    let view = "export const render = (sum) => <text>Sum {sum ?? 0}</text>;";
+    fs::write(folder.join("view.tsx"), view).unwrap();
+    folder
+}
+
+#[test]
+fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
+    let home = home_with_node();
+    let server = home.serve();
+    home.call(&["project", "new", "shop"]);
+    let folder = with_view(&home, "sums");
+    // It can say that the view is not checked: `kea-app` can be missing here, or be an old one.
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success());
+    let other = write(&home, "other", &["run"], "export const run = () => 'x';");
+    home.call(&["plugin", "add", &other]);
+
+    let open = |plugin| ["tab", "new", "shop", "--view", plugin];
+    let refused = |plugin| home.fails(&open(plugin)).2;
+    assert!(refused("nobody").contains("kea plugin add"));
+    assert!(refused("other").contains("\"view\": \"view.tsx\""));
+    let both = home.fails(&[&open("sums")[..], &["--app", "empty"]].concat());
+    assert_eq!(both.1, "invalid_params");
+    let pane = home.run(&open("sums"))["pane"].as_u64().unwrap();
+
+    let mut window = server.client();
+    let shown = window.call("plugin.view", json!({"pane": pane})).unwrap();
+    assert_eq!(shown.result["state"], "null");
+    assert!(shown.result["code"].as_str().unwrap().contains("Sum {sum"));
+    let load = shown.result["load"].clone();
+    let press =
+        |command: &str| json!({"pane": pane, "command": command, "args": "{\"number\": 5}"});
+    let pressed = window.call("plugin.press", press("add")).unwrap();
+    assert_eq!(pressed.result["text"], "5");
+    // Neither those of others, nor those of Kea.
+    for command in ["run", "other.run", "../other.run", "pane.close"] {
+        let refused = window.call("plugin.press", press(command)).err();
+        assert_eq!(refused, Some(Reason::UnknownCommand), "{command}");
+    }
+    eventually("the state says so", || {
+        window
+            .state()
+            .views
+            .first()
+            .is_some_and(|view| view.kept == 1)
+    });
+    let args = json!({"pane": pane, "has": load});
+    let after = window.call("plugin.view", args).unwrap().result;
+    assert_eq!((&after["state"], after.get("code")), (&json!("5"), None));
+
+    // What the window says counts until there is something newer, and is safe to print.
+    let says = json!({"pane": pane, "load": load, "kept": 1, "words": "Sum 5\n\u{1b}[2J"});
+    window.call("plugin.shows", says).unwrap();
+    let screen = home.call(&["pane", "capture", &pane.to_string()])["screen"].clone();
+    assert_eq!(screen, json!(["Sum 5", "\u{fffd}[2J"]));
+    // An agent is not the person who presses.
+    let id = pane.to_string();
+    let agent = home.fails(&["plugin", "press", &id, "add", "{}"]);
+    assert_eq!(agent.1, "invalid_params");
+
+    // The pane stays when the plugin does not, and says what helps.
+    let words = || home.call(&["pane", "capture", &id])["screen"].to_string();
+    home.call(&["plugin", "off", "sums", "--project", "shop"]);
+    assert!(words().contains("kea plugin on sums"), "{}", words());
+    home.call(&["plugin", "on", "sums", "--project", "shop"]);
+    home.call(&["plugin", "remove", "sums"]);
+    assert!(words().contains("kea plugin add"), "{}", words());
+    drop(server);
+    let _server = home.serve();
+    assert!(words().contains("kea plugin add"), "{}", words());
 }

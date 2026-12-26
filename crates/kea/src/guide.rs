@@ -42,6 +42,9 @@ above its input, hears of it with each message, and knows Kea from its start. Ru
 plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
+/// How the window shows the view of a plugin: nothing for an agent.
+const OF_THE_WINDOW: [&str; 3] = ["plugin.press", "plugin.shows", "plugin.view"];
+
 /// Behind the words about a command of a plugin.
 pub const CHANGES: &str = " (changes something)";
 
@@ -457,6 +460,9 @@ gives its result as JSON:
 "
     );
     let is_own = |command: &&Command| {
+        if OF_THE_WINDOW.contains(&&command.name[..]) {
+            return false;
+        }
         let group = command.name.split('.').next();
         !all.iter().any(|plugin| Some(&*plugin.name) == group)
     };

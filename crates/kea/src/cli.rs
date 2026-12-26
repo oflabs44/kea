@@ -1580,6 +1580,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
                 Content::Empty => "  empty".to_owned(),
                 Content::Terminal(terminal) => format!("  {}", program(&terminal)),
                 Content::Editor(shown) => format!("  {}", editor(&shown)),
+                Content::View(view) => format!("  the view of {}", clean(&view.plugin)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
             let name = name.map_or(String::new(), |name| format!(": {}", clean(name.as_str())));

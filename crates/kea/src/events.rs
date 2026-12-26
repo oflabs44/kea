@@ -391,6 +391,13 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
                     found.push(format!("pane {}: {}", id.0, program(terminal)));
                 }
                 Content::Editor(shown) => found.push(format!("pane {}: {}", id.0, editor(shown))),
+                Content::View(view) => {
+                    found.push(format!(
+                        "pane {}: the view of {}",
+                        id.0,
+                        clean(&view.plugin)
+                    ));
+                }
                 Content::Empty | Content::Unknown(_) => {}
             }
         }

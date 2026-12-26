@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
@@ -23,6 +24,9 @@ const MOST_MANIFEST: u64 = 64 << 10;
 
 const MOST_HELP: usize = 4 << 10;
 
+const VIEW: &str = "view.tsx";
+const MOST_VIEW: u64 = 128 << 10;
+
 /// What the program `kea` does itself, without the server.
 const OF_THE_PROGRAM: [&str; 10] = [
     "app", "attach", "connect", "events", "guide", "help", "machine", "serve", "settings", "theme",
@@ -40,6 +44,11 @@ pub struct Manifest {
     #[serde(default)]
     run: Vec<String>,
     claude: Option<String>,
+    /// Always [`VIEW`], as the code of the commands is always in `background.ts`.
+    view: Option<String>,
+    /// What is in that file.
+    #[serde(skip)]
+    pub code: Option<Arc<str>>,
     commands: Vec<Does>,
 }
 
@@ -118,15 +127,8 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
             let why = "a plugin needs a folder of its own, and this one has your other files";
             return Err(why.to_owned());
         }
-        let bad = |e: io::Error| format!("plugin.json: {e}");
-        // A pipe would keep the server waiting, and a link could show a file from outside.
-        let file = (OpenOptions::new().read(true))
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(real.join("plugin.json"))
-            .map_err(bad)?;
-        let mut text = Vec::new();
-        (file.take(MOST_MANIFEST).read_to_end(&mut text)).map_err(bad)?;
-        let manifest: Manifest =
+        let text = read_file(&real, "plugin.json", MOST_MANIFEST)?;
+        let mut manifest: Manifest =
             serde_json::from_slice(&text).map_err(|e| format!("plugin.json: {e}"))?;
         check(&manifest).map_err(|why| format!("plugin.json: {why}"))?;
         if let Some(claude) = &manifest.claude {
@@ -139,14 +141,39 @@ pub async fn read(core: &Core, folder: Text) -> Result<(Text, Manifest), String>
                 return Err("a folder with a mod for Claude Code has no ':' in its path".to_owned());
             }
         }
+        if manifest.view.is_some() {
+            let code = read_file(&real, VIEW, MOST_VIEW + 1)?;
+            if code.len() as u64 > MOST_VIEW {
+                return Err(format!("{VIEW} is longer than 128 KB"));
+            }
+            let code = String::from_utf8(code).map_err(|_| format!("{VIEW} is no UTF-8 text"))?;
+            manifest.code = Some(code.into());
+        }
         Ok((real.into_os_string().into(), manifest))
     };
     aside(read).await
 }
 
+fn read_file(folder: &Path, name: &str, most: u64) -> Result<Vec<u8>, String> {
+    let bad = |e: io::Error| format!("{name}: {e}");
+    // A pipe would keep the server waiting, and a link could show a file from outside.
+    let file = (OpenOptions::new().read(true))
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(folder.join(name))
+        .map_err(bad)?;
+    let mut text = Vec::new();
+    (file.take(most).read_to_end(&mut text)).map_err(bad)?;
+    Ok(text)
+}
+
 fn check(manifest: &Manifest) -> Result<(), String> {
     can_be_called(&manifest.name)?;
     manifest.needs().check()?;
+    if manifest.view.as_ref().is_some_and(|view| view != VIEW) {
+        return Err(format!(
+            "'view' is always \"{VIEW}\", a file beside plugin.json"
+        ));
+    }
     let is_text = |c: char| c == '\n' || !c.is_control();
     if manifest.help.len() > MOST_HELP || !manifest.help.chars().all(is_text) {
         return Err("'help' is plain text of at most 4 KiB".to_owned());

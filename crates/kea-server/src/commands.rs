@@ -503,6 +503,8 @@ fields! {
         folder: Option<Text>,
         /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
         app: Option<App>,
+        /// Show the view of this plugin in the pane. 'kea guide plugin' says how a plugin gets one
+        view: Option<String>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
@@ -559,6 +561,8 @@ fields! {
         folder: Option<Text>,
         /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
         app: Option<App>,
+        /// Show the view of this plugin in the pane. 'kea guide plugin' says how a plugin gets one
+        view: Option<String>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
@@ -582,6 +586,8 @@ fields! {
     struct PaneStart {
         /// The empty pane
         pane: PaneRef,
+        /// Show the view of this plugin in the pane. 'kea guide plugin' says how a plugin gets one
+        view: Option<String>,
         /// The program and its arguments, after `--`. Without it: the shell of the user
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
@@ -1252,7 +1258,7 @@ fn is_starting(content: &Content) -> bool {
             Life::Starting | Life::Restarting { .. } | Life::StartingAgain => true,
             Life::Running { .. } | Life::Ended(_) | Life::Ending | Life::Lost => false,
         },
-        Content::Empty | Content::Unknown(_) => false,
+        Content::Empty | Content::View(_) | Content::Unknown(_) => false,
     }
 }
 
@@ -1299,7 +1305,7 @@ pub fn to_show(
                 Life::Ended(exit) => Some(exit),
                 _ => None,
             },
-            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::View(_) | Content::Unknown(_) => None,
         };
         Ok((terminal(model, &pane)?, ended))
     })
@@ -1334,6 +1340,19 @@ const MOST_TEXT: usize = MAX_JSON / 4 * 3;
 
 /// Reads the screen as it is when all output is in it that the server has now.
 async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captured>, Refusal> {
+    let id = core.look(|model| model.resolve(&args.pane))?;
+    if core.look(|model| model.view_in(id).is_ok()) {
+        if args.lines.is_some() || args.unwrap.is_some() || args.layers.is_some() {
+            let why =
+                "a view has no `lines`, no `unwrap`, and no `layers`: all of it is in the answer";
+            return refuse(Reason::InvalidParams, why);
+        }
+        let (rows, notices) = plugin::view::capture(&core, id).await?;
+        return Ok(Answer {
+            result: view_captured(rows),
+            notices,
+        });
+    }
     if let Some((pane, editor)) = editor_of(&core, &args.pane).await? {
         if args.lines.is_some() || args.unwrap.is_some() {
             let why = "an editor has no `lines` and no `unwrap`: scroll in it, or read the file";
@@ -1400,6 +1419,29 @@ async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captu
         layers: None,
     };
     Ok(Answer { result, notices })
+}
+
+fn view_captured(rows: Vec<String>) -> Captured {
+    let widest = rows.iter().map(|row| row.chars().count()).max();
+    Captured {
+        lines: Rows(Vec::new()),
+        cols: widest.unwrap_or(0) as u64,
+        rows: rows.len() as u64,
+        screen: Rows(rows),
+        cursor_row: None,
+        cursor_col: None,
+        title: None,
+        alternate: false,
+        lost: false,
+        left_out: 0,
+        lines_hidden: None,
+        mode: None,
+        unsaved: None,
+        command_line: None,
+        question: None,
+        waits: None,
+        layers: None,
+    }
 }
 
 fn captured(picture: editor::Picture) -> Result<Answer<Captured>, Refusal> {
@@ -2085,7 +2127,9 @@ async fn editor_of(
         let (pane, worker) = model.look(id)?;
         match &pane.content {
             Content::Editor(editor) => Ok::<_, Refusal>(Some((editor.clone(), worker.cloned()))),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => Ok(None),
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => {
+                Ok(None)
+            }
         }
     })?;
     let Some((shown, worker)) = found else {
@@ -2399,6 +2443,8 @@ pub enum App {
 /// What runs in a new pane.
 struct Opening {
     app: Option<App>,
+    /// The plugin whose view it shows.
+    view: Option<String>,
     program: Option<Vec<Text>>,
     env: Option<Environment>,
     /// The task that its pane does.
@@ -2415,10 +2461,25 @@ async fn open<R>(
 ) -> Result<Answer<R>, Refusal> {
     let Opening {
         app,
+        view,
         program,
         env,
         task,
     } = opening;
+    if let Some(plugin) = view {
+        if app.is_some() || program.is_some() || env.is_some() || task.is_some() {
+            let why = "a pane with a `view` has no `app`, no `program`, no `env`, and no `task`";
+            return refuse(Reason::InvalidParams, why);
+        }
+        plugin::view::is_there(&core, &plugin).await?;
+        let new = core.act(|draft| {
+            let (pane, new) = place(draft, Some(Runs::View(plugin.clone())))?;
+            // Only now its project is known.
+            plugin::is_on(&core, &plugin, draft.model.view_in(pane)?.1)?;
+            Ok(new)
+        });
+        return new.map(Into::into);
+    }
     if let App::Empty = app.unwrap_or(App::Terminal) {
         if program.is_some() || env.is_some() || task.is_some() {
             let why = "an empty pane has no `program`, no `env`, and no `task`";
@@ -2440,7 +2501,7 @@ async fn open<R>(
     let mut words = program.unwrap_or_default().into_iter();
     let command = words.next().unwrap_or_else(|| environment::shell(&env));
     let args: Vec<_> = words.collect();
-    let runs = Runs {
+    let runs = Runs::Program {
         interactive: shell::is_interactive(&command, &args),
         command: command.clone(),
     };
@@ -2529,7 +2590,7 @@ async fn give(
                 let project = model.projects[model.project_with(pane.id).ok()?].id;
                 Some((terminal.program, pane.folder.clone(), project))
             }
-            Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Editor(_) | Content::View(_) | Content::Unknown(_) => None,
         },
         Err(_) => None,
     });
@@ -2554,6 +2615,7 @@ async fn give(
 async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusal> {
     let opening = Opening {
         app: args.app,
+        view: args.view,
         program: args.program,
         env: args.env,
         task: args.task,
@@ -2594,6 +2656,7 @@ async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<Answer<ClosedTab>,
 async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>, Refusal> {
     let opening = Opening {
         app: args.app,
+        view: args.view,
         program: args.program,
         env: args.env,
         task: args.task,
@@ -2633,7 +2696,8 @@ fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> 
 
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
     let opening = Opening {
-        app: Some(App::Terminal),
+        app: None,
+        view: args.view,
         program: args.program,
         env: args.env,
         task: None,
@@ -2730,7 +2794,7 @@ pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<Pa
     let (folders, own) = core.look(|model| {
         let own = match &model.look(beside)?.0.content {
             Content::Editor(editor) => editor.root.clone(),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => None,
         };
         Ok::<_, Refusal>((model.folders_of(beside)?, own))
     })?;
@@ -2952,7 +3016,7 @@ async fn start_neovim(
     let found = core.look(|model| match model.look(pane) {
         Ok((pane, _)) => match &pane.content {
             Content::Editor(editor) => Some((editor.clone(), pane.folder.clone())),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => None,
         },
         Err(_) => None,
     });
@@ -3090,7 +3154,9 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
         model.is_shown(pane)?;
         match &model.look(pane)?.0.content {
             Content::Editor(editor) => Ok::<_, Refusal>(Some(editor.state)),
-            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => Ok(None),
+            Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => {
+                Ok(None)
+            }
         }
     })?;
     if let Some(state) = state {
@@ -3111,7 +3177,7 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
     let (terminal, worker) = core.look(|model| {
         let (pane, worker) = model.look(pane)?;
         match &pane.content {
-            Content::Empty | Content::Editor(_) => Ok((None, None)),
+            Content::Empty | Content::Editor(_) | Content::View(_) => Ok((None, None)),
             Content::Terminal(terminal) => Ok((Some(terminal.clone()), worker.cloned())),
             Content::Unknown(_) => refuse(Reason::System, "it has an unknown content"),
         }
@@ -3204,7 +3270,7 @@ fn end(
         match &pane.content {
             Content::Terminal(terminal) => Some((terminal.program, worker?.clone())),
             Content::Editor(editor) => Some((editor.program, worker?.clone())),
-            Content::Empty | Content::Unknown(_) => None,
+            Content::Empty | Content::View(_) | Content::Unknown(_) => None,
         }
     });
     let told = found.map(|(program, worker)| {
