@@ -320,7 +320,7 @@ impl Core {
             return refuse(Reason::NoRoom, "the server has no new revisions left");
         }
         let revision = current.revision + 1;
-        if !same_projects {
+        if !same_projects || !model.person.is_saved_as(&current.model.person) {
             let mut bytes = file::encode(revision, &model);
             if bytes.len() > MAX_STATE {
                 // They are only hints, and hiding a pane must not be refused for one.

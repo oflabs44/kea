@@ -43,6 +43,7 @@ struct Saving<'a> {
     revision: u64,
     next_id: u64,
     projects: Vec<&'a Project>,
+    person: &'a Person,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,9 @@ struct Loading {
     revision: u64,
     next_id: u64,
     projects: Vec<Project>,
+    /// An older Kea did not save it.
+    #[serde(default)]
+    person: Person,
 }
 
 /// The state of a server that starts.
@@ -167,7 +171,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         projects: file.projects.into_iter().map(Arc::new).collect(),
         workers: Vec::new(),
         statuses: Vec::new(),
-        person: Person::default(),
+        person: file.person,
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {
@@ -196,6 +200,7 @@ pub fn encode(revision: u64, model: &Model) -> Vec<u8> {
         revision,
         next_id: model.next_id,
         projects: model.projects.iter().map(|project| &**project).collect(),
+        person: &model.person,
     };
     serde_json::to_vec(&saving).expect("the state has only string keys")
 }

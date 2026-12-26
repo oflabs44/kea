@@ -617,7 +617,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 
 - With two windows, the last one that did something wins.
 - A pane that is hidden, closed, or without a file (help) is not seen, and the one before it is.
-- After a restart of the server, nobody is seen until a window says it again: at once when an editor has the keys, and else when the person goes to one.
+- It stays over a restart of the server, also without a window: the server saves which panes had the keys, and their Neovims say again what they show.
 - Each server knows its own panes. With a project on another machine, ask there (`--on`).
 
 **`editor.show`** gives what the person sees in a pane, or without `pane` in that one: `editor`, with

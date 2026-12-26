@@ -1,5 +1,5 @@
 //! What the server knows of the person at the window: which editors had their keys, and what is selected
-//! there. It is never saved.
+//! there. Only which panes had the keys is saved, so that agents see the same editor after a restart.
 //!
 //! The rule is from Kea v1 (`src/editor_state.rs`): the last editor pane with a file is the one that agents
 //! see, also while a terminal has the keys.
@@ -8,14 +8,16 @@ use std::collections::BTreeMap;
 
 use kea_protocol::state::{PaneId, Seen, Selection, Spot};
 use kea_protocol::text::Text;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     /// The editor panes that had the keys. The last one is at the end.
     typed_in: Vec<PaneId>,
     /// The agent that had the keys last.
     talked_to: Option<PaneId>,
-    /// What each editor pane shows, as its Neovim said it last.
+    /// What each editor pane shows, as its Neovim said it last. The next server hears it from there again.
+    #[serde(skip)]
     shown: BTreeMap<PaneId, Shown>,
 }
 
@@ -29,6 +31,11 @@ pub struct Shown {
 }
 
 impl Person {
+    /// Whether what is saved of both is the same.
+    pub fn is_saved_as(&self, other: &Person) -> bool {
+        self.typed_in == other.typed_in && self.talked_to == other.talked_to
+    }
+
     pub fn is_in(&self, pane: PaneId) -> bool {
         self.typed_in.last() == Some(&pane)
     }

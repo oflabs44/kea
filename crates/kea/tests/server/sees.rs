@@ -444,9 +444,15 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             assert_eq!(seen(), id(&long));
             editors.home.call(&["pane", "show", &short]);
             assert_eq!(seen(), id(&short));
-            drop(second);
-            editors.home.call(&["pane", "close", &short]);
+            // The next server knows the last one too, before a window says it again.
+            first.does(&[]).await;
             assert_eq!(seen(), id(&long));
+            drop((first, second));
+            assert!(editors.home.kea(&["server", "stop"]).status.success());
+            editors.home.call(&["project", "list"]);
+            eventually("it is seen after a restart", || seen() == id(&long));
+            editors.home.call(&["pane", "close", &long]);
+            assert_eq!(seen(), id(&short));
         });
     });
 }
