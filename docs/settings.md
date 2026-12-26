@@ -109,6 +109,7 @@ active = "#2f6b78"
 - A file with the name of one of Kea's themes takes its place.
 - The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.
 - **A program that asks its terminal for colours, or for light or dark, hears those of the window.** So one that chooses its look that way, such as Claude Code with the theme `auto`, follows each change. With two windows in different themes, it follows the one that you typed in last.
+- **Neovim in the editor** has its `background` from the theme too, unless your own setup sets it.
 
 ## The row "Open a file" in an older keys file
 

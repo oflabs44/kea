@@ -61,6 +61,8 @@ pub struct Core {
     pub clients: AtomicU64,
     /// The client whose look the programs have. `None`: it is gone, and its look stays until another one says its own.
     look_of: Mutex<Option<u64>>,
+    /// Whether that look is a light one. `None`: no window said it yet.
+    is_light: watch::Sender<Option<bool>>,
     /// The places for open pickers.
     pub picks: Arc<Semaphore>,
     /// Whether somebody was told what a logout does to the programs.
@@ -152,6 +154,7 @@ impl Core {
             streams: Streams::default(),
             clients: AtomicU64::new(0),
             look_of: Mutex::new(None),
+            is_light: watch::Sender::new(None),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),
@@ -490,6 +493,14 @@ impl Core {
             cursor: look.cursor,
             is_light: look.light,
         });
+        self.is_light.send_if_modified(|is_light| {
+            let before = is_light.replace(look.light);
+            before != *is_light
+        });
+    }
+
+    pub fn is_light(&self) -> watch::Receiver<Option<bool>> {
+        self.is_light.subscribe()
     }
 
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.

@@ -7,6 +7,7 @@ use kea_protocol::client::{Ask, Look, PaneName, StreamId, Tell, encode_input};
 use kea_protocol::state::PaneId;
 
 use crate::client::{Client, Home, eventually};
+use crate::editor::{Editors, neovims};
 use crate::screens::{capture, home};
 use crate::workers::tab;
 
@@ -121,4 +122,26 @@ fn a_program_hears_the_look_of_the_window_that_had_the_keys_last() {
     says(&mut server.client(), look(0xf0, true));
     program.hears(LIGHT);
     program.asks(&colours(0xf0, LIGHT));
+}
+
+#[test]
+fn neovim_is_light_in_a_light_window_unless_the_person_says_otherwise() {
+    const SAW: &str = "vim.g.saw = vim.o.background";
+    for folder in neovims() {
+        for (own, dark, light) in [
+            ("", "dark", "light"),
+            ("vim.o.background = 'dark'", "dark", "dark"),
+        ] {
+            let editors = Editors::with_setup(&folder, Some(&format!("{SAW}\n{own}\n")));
+            let mut window = editors.home.client();
+            says(&mut window, look(0xe0, true));
+            let pane = editors.edit("shop/a.txt", &[]);
+            assert_eq!(editors.lua(&pane, "vim.g.saw"), "light");
+            assert_eq!(editors.lua(&pane, "vim.o.background"), light);
+            says(&mut window, look(0x10, false));
+            eventually("it hears of the change", || {
+                editors.lua(&pane, "vim.o.background") == dark
+            });
+        }
+    }
 }

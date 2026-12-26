@@ -1012,7 +1012,7 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 
 ### The look of a window
 
-**`window.look`** (no answer) says how a window looks, for [the programs that ask](#screens-of-terminals): `text`, `background`, `cursor`, `palette` (the 16 colours that programs name, in their order), and `light` (true: dark text on a light ground). A colour is a list of red, green, and blue, from 0 to 255. A window says it first on each connection, and again when its theme changes, but not for one that the person only looks at in a list. An older server skips it, and `kea attach` never says it.
+**`window.look`** (no answer) says how a window looks, for [the programs that ask](#screens-of-terminals): `text`, `background`, `cursor`, `palette` (the 16 colours that programs name, in their order), and `light` (true: dark text on a light ground). A colour is a list of red, green, and blue, from 0 to 255. A window says it first on each connection, and again when its theme changes, but not for one that the person only looks at in a list. An older server skips it, and `kea attach` never says it. Neovim in an editor pane gets `light` as its `background`.
 
 ### The picker
 

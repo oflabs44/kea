@@ -43,6 +43,8 @@ use crate::streams::Stream;
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
 const SERVERS: &str = include_str!("servers.lua");
+/// Whether the window is light.
+const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
 const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
@@ -600,6 +602,19 @@ impl Drop for Kept {
     }
 }
 
+/// Nothing when no window said it yet.
+async fn tell_background(
+    nvim: &Nvim,
+    is_light: &mut watch::Receiver<Option<bool>>,
+) -> Result<(), Trouble> {
+    let is_light = *is_light.borrow_and_update();
+    if let Some(is_light) = is_light {
+        let code = vec![BACKGROUND.into(), Value::Array(vec![is_light.into()])];
+        nvim.send("nvim_exec_lua", code).await?;
+    }
+    Ok(())
+}
+
 pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left) -> Kept {
     let editor = Editor {
         core,
@@ -671,6 +686,9 @@ impl Editor {
         let hidden = *lock(&self.hidden);
         nvim.asks_size(hidden);
         let screen = vec![hidden.0.into(), hidden.1.into(), Value::Map(options)];
+        // Before the setup of the person, which waits for the screen.
+        let mut is_light = self.core.is_light();
+        tell_background(&nvim, &mut is_light).await?;
         // These wait as long as the setup of the person takes, or a question in it.
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
@@ -705,13 +723,22 @@ impl Editor {
         self.stage.send_replace(Stage::Ready(nvim.clone()));
         // Somebody can have said it meanwhile.
         let _ = self.arrange(&nvim).await;
-        while said.changed().await.is_ok() {
-            self.learn(&nvim);
-            for shown in shown(&nvim) {
-                let _ = self.fit(&nvim, &shown).await;
+        loop {
+            tokio::select! {
+                changed = said.changed() => {
+                    if changed.is_err() {
+                        return Err(Trouble::Gone);
+                    }
+                    self.learn(&nvim);
+                    for shown in shown(&nvim) {
+                        let _ = self.fit(&nvim, &shown).await;
+                    }
+                }
+                Ok(()) = is_light.changed() => {
+                    let _ = tell_background(&nvim, &mut is_light).await;
+                }
             }
         }
-        Err(Trouble::Gone)
     }
 
     /// The panes are open again after a restart. Each scrolls to where it was, and the same one gets the keys. What
