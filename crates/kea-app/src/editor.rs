@@ -1127,7 +1127,7 @@ impl Editor {
                 .absolute(place.x - LINE, place.y - LINE)
                 .size(place.w + 2.0 * LINE, place.h + 2.0 * LINE)
                 .padding(LINE);
-            let sheet = el().w_full().h_full().clip_x().clip_y();
+            let sheet = el().w_full().h_full().clip_corners([0.0; 4]);
             let sheet = sheet.children(float.sheet.view(
                 pad,
                 theme.floats,

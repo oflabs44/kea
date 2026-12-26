@@ -357,7 +357,7 @@ impl Window {
             let card = page.card(width.floor(), height - 2.0 * PAD, shows);
             card.absolute(GROUP + rows + 2.0 * PAD, PAD)
         });
-        let body = el().w_full().h(height).clip_x().clip_y();
+        let body = el().w_full().h(height).clip_corners([0.0; 4]);
         let page = col().w_full().h_full().label(NAME).child(bar);
         page.child(body.child(list.key("settings")).children(card))
     }
@@ -651,7 +651,11 @@ impl Page {
         let part = |rows: f32, cell: (f32, f32), view: Option<El>| {
             let fit = (room * rows / (LINES.0 + LINES.1) - above - below) / cell.1;
             let height = above + fit.floor().clamp(1.0, rows) * cell.1;
-            let rows = el().w_full().h(height).clip_x().clip_y().children(view);
+            let rows = el()
+                .w_full()
+                .h(height)
+                .clip_corners([0.0; 4])
+                .children(view);
             col().w_full().pb(below).a11y_hidden().child(rows)
         };
         let view = self.editor.view(&editor).0;

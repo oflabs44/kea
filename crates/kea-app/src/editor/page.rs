@@ -1060,7 +1060,7 @@ impl Reading {
     /// The page in a pane of this size, and what Neovim must hear: what is ahead, and where the cursor goes.
     pub fn view(&mut self, size: (f32, f32), shows: &Shows) -> (El, Vec<Input>) {
         let theme = shows.theme;
-        let all = el().w_full().h_full().clip_x().clip_y();
+        let all = el().w_full().h_full().clip_corners([0.0; 4]);
         if self.blocks.is_empty() {
             let says = text("There is nothing to read in this file yet.")
                 .font(theme.font)

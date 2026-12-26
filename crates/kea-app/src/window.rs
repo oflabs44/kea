@@ -775,8 +775,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let window = el()
         .w_full()
         .h_full()
-        .clip_x()
-        .clip_y()
+        .clip_corners([0.0; 4])
         // A terminal does not fade between two screens, and a pane is there at once.
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
@@ -879,7 +878,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(lines)
         .children(active)
         .children(grabs)
-        .child(at(area).clip_x().clip_y().children(floats))
+        .child(at(area).clip_corners([0.0; 4]).children(floats))
         .children(cards)
         .children(said)
         .children(over)
@@ -3713,8 +3712,7 @@ impl Window {
         let frame = col()
             .w_full()
             .h_full()
-            .clip_x()
-            .clip_y()
+            .clip_corners([0.0; 4])
             .hover_group()
             .press_on_down()
             .on_press(move |s: &mut Window, tx: &mut Tx| {
@@ -3786,7 +3784,7 @@ impl Window {
         let terminal = self.running.iter().find(|terminal| terminal.id == id);
         let body = terminal.map(|running| {
             let shows = self.shows(running, is_active, shows);
-            let body = el().w_full().grow(1.0).min_h(0.0).clip_x().clip_y();
+            let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
             let opacity = if is_active { 1.0 } else { choice::QUIET };
             match &running.what {
                 What::Terminal(terminal) => {
@@ -3834,7 +3832,7 @@ impl Window {
         });
         let view = self.view_in(id).filter(|_| self.has_view(id));
         let body = body.or_else(|| {
-            let body = el().w_full().grow(1.0).min_h(0.0).clip_x().clip_y();
+            let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
             let typing = match &self.hears {
                 Hears::Field(pane, name) if *pane == id => Some(&name[..]),
                 _ => None,
