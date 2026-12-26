@@ -19,6 +19,9 @@ use crate::window::Window;
 /// With the line above it.
 pub const HEIGHT: f32 = 32.0 + LINE;
 
+/// The dot on the bell.
+const MARK: f32 = 6.0;
+
 static BELL: Icon = Icon::svg(
     "bell",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4 11.5V7a4 4 0 0 1 8 0v4.5M2 11.5h12M6.5 14h3"/></svg>"#,
@@ -147,7 +150,7 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
-/// `has_missed`: an offer, a warning, or an error went away before the person saw it.
+/// `has_missed`: an offer, a warning, or an error went away before the person saw it. Then the bell has a dot.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
@@ -198,22 +201,36 @@ pub fn view(
         Some(_) => 8.0,
         None => 18.0,
     };
-    let missed = has_missed.then(|| {
-        el().key("missed")
-            .role("button")
-            .label("Notifications")
-            .help("Notifications that you did not see")
-            .cursor(Cursor::Pointer)
-            .size(24.0, 24.0)
-            .center()
-            .hover_fill(rgb(theme.selected))
-            .on_press(|s: &mut Window, tx: &mut Tx| {
-                s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
-            })
-            .child(icon(&BELL, 16.0).color(ink))
+    let (color, help) = match has_missed {
+        true => (theme.ink, "Notifications that you did not see"),
+        false => (theme.quiet, "Notifications"),
+    };
+    let mark = has_missed.then(|| {
+        let dot = el().size(MARK, MARK).radius(MARK / 2.0);
+        dot.fill(rgb(theme.needs_you)).absolute(15.0, 3.0)
     });
+    let bell = el()
+        .key("bell")
+        .role("button")
+        .label(help)
+        .help(help)
+        .cursor(Cursor::Pointer)
+        .size(24.0, 24.0)
+        .center()
+        .hover_group()
+        .hover_fill(rgb(theme.selected))
+        .on_press(|s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
+        })
+        .child(
+            icon(&BELL, 16.0)
+                .color(rgb(color))
+                .group_color(rgb(theme.ink)),
+        )
+        .children(mark);
     row()
-        .px(14.0)
+        .pl(14.0)
+        .pr(8.0)
         .gap(gap)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -222,8 +239,9 @@ pub fn view(
         .children(machine)
         .children(folder)
         .child(spacer())
-        .children(missed)
         .children(says.map(|says| text(says).font(numbers).color(ink)))
+        // In the corner, where a longer or shorter text does not move it.
+        .child(bell)
 }
 
 #[cfg(test)]
