@@ -93,6 +93,7 @@ struct Connection {
     /// As the client said it. A command line has none.
     look: Option<Look>,
     alive: Alive,
+    is_window: bool,
 }
 
 /// Whether the client is still there. Only one that says so itself is asked for it: one on this
@@ -238,11 +239,21 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         pick: None,
         look: None,
         alive: Alive::default(),
+        is_window: false,
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
     if matches!(greeted, Ok(Ok(()))) {
+        let windows = usize::from(connection.is_window);
+        connection
+            .core
+            .windows
+            .fetch_add(windows, Ordering::Relaxed);
         // An error says only that the client is gone or makes no sense. Both end here.
         let _ = connection.talk().await;
+        connection
+            .core
+            .windows
+            .fetch_sub(windows, Ordering::Relaxed);
     }
     connection.detach_all();
     connection.core.forgets_look(connection.id);
@@ -269,6 +280,7 @@ impl Connection {
             return Err(io::ErrorKind::InvalidData.into());
         };
         self.agreement = client::VERSIONS.agree(hello.versions);
+        self.is_window = hello.role == client::Role::App;
         let hello = Hello {
             versions: client::VERSIONS,
             role: Role::Server,
@@ -589,7 +601,7 @@ impl Connection {
     fn open_pick(
         &mut self,
         source: PickSource,
-        project: ProjectId,
+        project: Option<ProjectId>,
         all: bool,
     ) -> Result<Done, Refusal> {
         // First, because it takes one of the places.
@@ -597,13 +609,23 @@ impl Connection {
         let source = match source {
             PickSource::Files => pick::Source::Files,
             PickSource::Text => pick::Source::Text,
+            PickSource::Question(id) => {
+                pick::Source::Question(self.core.look(|model| model.asks(id))?)
+            }
             PickSource::Unknown => {
                 let why = "this server has no such source";
                 return Err(Refusal::new(Reason::InvalidParams, why));
             }
         };
         let (folders, open_files) = self.core.look(|model| {
-            let folders = model.folders(&ProjectRef::Id(project))?;
+            let folders = match (&source, project) {
+                (pick::Source::Question(_), _) => Vec::new(),
+                (_, Some(project)) => model.folders(&ProjectRef::Id(project))?,
+                (_, None) => {
+                    let why = "`project` is missing";
+                    return Err(Refusal::new(Reason::InvalidParams, why));
+                }
+            };
             Ok::<_, Refusal>((folders, model.open_files()))
         })?;
         let wanted = pick::Wanted {

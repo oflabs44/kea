@@ -313,6 +313,7 @@ fn changed(revision: u64) -> Changed {
         workers: Vec::new(),
         statuses: Vec::new(),
         seen: None,
+        questions: Vec::new(),
     }
 }
 

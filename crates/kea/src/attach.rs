@@ -20,6 +20,7 @@ use crate::cli::{Done, Failure, Line, clean, clean_lines, exit_code, how_it_ende
 use filter::Filter;
 use keys::{Keys, Typed};
 use tty::Tty;
+pub use tty::is_typed;
 
 pub const HELP: &str = "\
 Shows the terminal of a pane here, and sends what you type to its program.

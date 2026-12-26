@@ -30,6 +30,7 @@ mod model;
 mod nvim;
 mod person;
 mod pick;
+mod questions;
 mod registry;
 mod restart;
 mod servers;

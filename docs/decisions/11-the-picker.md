@@ -162,6 +162,17 @@ Built on 25 December 2026. The panel of Kea has two more lists, `pick.files` and
   - What a language server says of a word is not in these colours, so an editor can show a few more.
 - **After 2 seconds without an answer,** the panel says whether the disk or the line does not answer. One can type on, or close it.
 
+## Rows from any program
+
+Oladayo asked for it: "any plugin, or app or even the agent" can put rows and questions into the picker (`kea pick show`).
+
+- **One description of a row** (`PickRow`) serves the files, the lines, the folders, and the rows of a program. A plugin will give the same.
+- **It is a question, and the server keeps it,** because a command of an agent ends after some minutes and the person answers later. Rows stay in the order of the program. They are read to their end first.
+- **It never takes the keys.** It opens by itself only when the person typed its command, and its pane has the keys. The sign is in the terminal: the command is the one in front, and the terminal collects lines. Below an agent it does not, because its screen takes each key. Every other question waits, and the key for the next waiting agent opens it.
+- **Escape is a no, and leaving is not.** The field says "Esc says no". After a click beside it, the question waits again.
+- **Enter waits for the rows of the last letter,** because a wrong answer cannot be taken back. A file can be closed.
+- **Not built:** to choose several rows, and rows that come while the picker is open.
+
 ## What it costs
 
 - Three settings of our own must stay right: no points for case, the shorter path first, and one typing error for each four letters. A test with the queries above guards them.

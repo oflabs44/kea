@@ -598,7 +598,7 @@ fn a_file_of_a_gigabyte_holds_nothing_up() {
 fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
     client.ask(&Ask::OpenPick {
         source,
-        project: ProjectId(1),
+        project: Some(ProjectId(1)),
         all: false,
     })
 }
@@ -675,7 +675,7 @@ fn a_window_gets_the_rows_that_it_shows() {
     // The next thing that comes is the answer.
     let nobody = client.ask(&Ask::OpenPick {
         source: PickSource::Files,
-        project: ProjectId(9),
+        project: Some(ProjectId(9)),
         all: false,
     });
     assert_eq!(nobody, Err(Reason::NoSuchProject));

@@ -8,20 +8,24 @@ mod view;
 use std::pin::Pin;
 
 use kea_client::{
-    Colours, Connection, Error, PickRow, PickSource, PickState, Picked, ProjectId, Reason, Text,
+    Colours, Connection, Error, Pick, PickRow, PickSource, PickState, Picked, ProjectId,
+    QuestionId, Reason, Text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::link::{Line, Wake, clean};
 use crate::machine::On;
-use crate::panel::{Edit, step};
+use crate::panel::{Answered, Choice, Edit, Reply, step};
 
-pub use view::{Place, has_preview};
+pub use view::has_preview;
 
 /// So many rows come at once: some above those that one sees, and more below.
 const ROWS: u64 = 200;
 const ABOVE: usize = 60;
+
+/// The question is gone.
+const NOBODY: &str = "Nobody asks this any more.";
 
 /// After so many seconds without an answer, the panel says so.
 const SLOW: f64 = 2.0;
@@ -39,19 +43,52 @@ struct Wants {
     preview: Option<At>,
 }
 
-/// A place in a file, for a preview.
+/// What a preview is of.
 #[derive(Clone, PartialEq)]
-struct At {
-    file: Text,
-    line: Option<u64>,
+enum At {
+    File {
+        file: Text,
+        line: Option<u64>,
+    },
+    /// The text that a program gave with this row of its question, if it gave one.
+    Row(QuestionId, u64),
 }
 
 impl At {
     fn args(&self) -> Map<String, Value> {
-        let mut args = Map::from_iter([("file".to_owned(), json!(self.file))]);
-        args.extend(self.line.map(|line| ("line".to_owned(), json!(line))));
-        args
+        let args = match self {
+            At::File { file, line } => vec![
+                Some(("file", json!(file))),
+                line.map(|l| ("line", json!(l))),
+            ],
+            At::Row(question, row) => vec![
+                Some(("question", json!(question))),
+                Some(("first", json!(row))),
+                Some(("limit", json!(1))),
+            ],
+        };
+        let args = args.into_iter().flatten();
+        args.map(|(name, value)| (name.to_owned(), value)).collect()
     }
+
+    fn line(&self) -> Option<u64> {
+        match self {
+            At::File { line, .. } => *line,
+            At::Row(..) => None,
+        }
+    }
+}
+
+/// What a program asks, above its rows.
+#[derive(Debug, Clone, PartialEq)]
+struct Heading {
+    title: String,
+    own_words: bool,
+    /// Some row has something to show beside the list.
+    previews: bool,
+    /// The number of a row, from 1.
+    recommended: Option<usize>,
+    total: usize,
 }
 
 /// What a preview shows.
@@ -68,6 +105,7 @@ enum Preview {
 
 /// What the thread of the connection says.
 enum Told {
+    Heading(Heading),
     /// For this text.
     Rows(String, Picked),
     Preview(At, Preview),
@@ -105,9 +143,12 @@ enum Slow {
 /// The half of the window.
 pub struct Search {
     pub source: PickSource,
-    pub project: On<ProjectId>,
+    /// `None`: a question has its rows itself.
+    pub project: On<Option<ProjectId>>,
     /// What the field asks for when it is empty.
     pub asks: String,
+    /// Of a question. `None`: it is not here yet, or this is none.
+    heading: Option<Heading>,
     /// The machine, when the window has several.
     elsewhere: Option<String>,
     wants: watch::Sender<Wants>,
@@ -136,7 +177,7 @@ pub struct Search {
 /// The half of the connection.
 pub struct Reader {
     source: PickSource,
-    project: ProjectId,
+    project: Option<ProjectId>,
     wants: watch::Receiver<Wants>,
     told: mpsc::UnboundedSender<Told>,
 }
@@ -145,7 +186,7 @@ impl Search {
     /// `text`: what is in the field at the start.
     pub fn new(
         source: PickSource,
-        project: On<ProjectId>,
+        project: On<Option<ProjectId>>,
         (name, elsewhere): (&str, Option<String>),
         text: String,
         now: f64,
@@ -162,11 +203,13 @@ impl Search {
         let asks = match source {
             PickSource::Text => format!("Find text in the files of {place}"),
             PickSource::Files | PickSource::Unknown => format!("Find a file in {place}"),
+            PickSource::Question(_) => String::new(),
         };
         let search = Search {
             source,
             project,
             asks,
+            heading: None,
             elsewhere,
             wants,
             told,
@@ -218,6 +261,15 @@ impl Search {
         while let Ok(told) = self.told.try_recv() {
             is_new = true;
             match told {
+                Told::Heading(heading) => {
+                    self.asks = match (heading.total, heading.own_words) {
+                        (0, _) => "Type an answer",
+                        (_, true) => "Find an answer, or type your own",
+                        (_, false) => "Find an answer",
+                    }
+                    .to_owned();
+                    self.heading = Some(heading);
+                }
                 Told::Rows(text, picked) => is_other |= self.has(text, picked, now),
                 Told::Preview(at, preview) => self.preview = Some((at, preview)),
                 Told::Colours(at, colours) => self.colours = Some((at, colours)),
@@ -240,12 +292,24 @@ impl Search {
         (is_new || was_slow != self.slow, is_other)
     }
 
-    /// The project is gone, and its files are of no use here. False: it says something already.
+    /// The question that this shows.
+    pub fn question(&self) -> Option<On<QuestionId>> {
+        match self.source {
+            PickSource::Question(id) => Some(self.project.machine.on(id)),
+            _ => None,
+        }
+    }
+
+    /// The project or the question is gone, and its rows are of no use here. False: it says something already.
     pub fn is_over(&mut self) -> bool {
         if matches!(self.far, Far::Failed(_)) {
             return false;
         }
-        self.far = Far::Failed("This project is not there any more.".to_owned());
+        let why = match self.source {
+            PickSource::Question(_) => NOBODY,
+            _ => "This project is not there any more.",
+        };
+        self.far = Far::Failed(why.to_owned());
         (self.rows, self.first, self.total) = (Vec::new(), 0, 0);
         self.kept = None;
         self.preview = None;
@@ -278,11 +342,18 @@ impl Search {
         self.rows = picked.rows;
         self.of = Some(text);
         if is_other {
-            (self.at, self.kept, self.before) = (0, None, None);
+            // Before one types, the one that the program would take is chosen.
+            let is_unasked = self.wants.borrow().text.trim().is_empty();
+            let recommended = self.heading.as_ref().filter(|_| is_unasked);
+            let recommended = recommended.and_then(|heading| heading.recommended);
+            let at = recommended.map_or(0, |row| row.saturating_sub(1).min(self.last()));
+            (self.at, self.kept, self.before) = (at, None, None);
             return true;
         }
         if let Some(chosen) = chosen {
-            let is_it = |row: &PickRow| row.file == chosen.file && row.line == chosen.line;
+            let is_it = |row: &PickRow| {
+                (&row.file, row.line, row.row) == (&chosen.file, chosen.line, chosen.row)
+            };
             // Who went down to a row keeps it. Else the best one is chosen, whichever it is.
             if self.at > 0
                 && let Some(at) = self.rows.iter().position(is_it)
@@ -293,7 +364,7 @@ impl Search {
                 self.before = Some((chosen, now));
             }
         }
-        self.at = self.at.min(self.total.saturating_sub(1));
+        self.at = self.at.min(self.last());
         false
     }
 
@@ -314,8 +385,36 @@ impl Search {
         self.row(self.at).or(kept.map(|(_, row)| row))
     }
 
-    /// What Enter opens: the row that the person saw.
-    pub fn chosen(&self, now: f64) -> Option<&PickRow> {
+    /// The words of the person are the row after all others, when the question takes them.
+    fn own_words(&self) -> Option<String> {
+        self.heading.as_ref().filter(|heading| heading.own_words)?;
+        let words = self.wants.borrow().text.trim().to_owned();
+        let is_over = matches!(self.far, Far::Failed(_));
+        (!words.is_empty() && !is_over).then_some(words)
+    }
+
+    /// The last row that one can choose.
+    fn last(&self) -> usize {
+        (self.total + usize::from(self.own_words().is_some())).saturating_sub(1)
+    }
+
+    /// What Enter does with the row that the person saw. `is_split`: a file gets a pane of its own.
+    pub fn enter(&self, is_split: bool, now: f64) -> Option<Choice> {
+        let Some(question) = self.question() else {
+            return Some(Choice::Edit(self.edit(self.chosen(now)?, is_split)?));
+        };
+        // Else the answer would be a row of the letters before.
+        if self.of.as_ref() != Some(&self.wants.borrow().text) {
+            return None;
+        }
+        let reply = match self.own_words().filter(|_| self.at >= self.total) {
+            Some(words) => Reply::Words(words),
+            None => Reply::Row(self.picked()?.row?),
+        };
+        Some(Choice::Answer(Answered { question, reply }))
+    }
+
+    fn chosen(&self, now: f64) -> Option<&PickRow> {
         match &self.before {
             Some((row, changed)) if now < changed + UNSEEN => Some(row),
             _ => self.picked(),
@@ -323,19 +422,19 @@ impl Search {
     }
 
     /// `is_split`: in a pane of its own.
-    pub fn edit(&self, row: &PickRow, is_split: bool) -> Edit {
-        Edit {
+    fn edit(&self, row: &PickRow, is_split: bool) -> Option<Edit> {
+        Some(Edit {
             machine: self.project.machine,
-            file: row.file.clone(),
+            file: row.file.clone()?,
             line: row.line,
             column: row.column,
             is_split,
-        }
+        })
     }
 
     /// Goes some rows on. After the last one comes the first, but not for a whole page.
     pub fn step(&mut self, by: isize) -> usize {
-        self.at = step(self.at, by, self.total.saturating_sub(1));
+        self.at = step(self.at, by, self.last());
         self.before = None;
         self.at
     }
@@ -355,12 +454,31 @@ impl Search {
         });
     }
 
+    /// Where the preview of this row comes from.
+    fn at_of(&self, row: &PickRow) -> Option<At> {
+        if let Some(file) = row.file.clone() {
+            return Some(At::File {
+                file,
+                line: row.line,
+            });
+        }
+        Some(At::Row(self.question()?.id, row.row?))
+    }
+
+    /// Whether the rows have something to show beside the list.
+    fn previews(&self) -> bool {
+        match self.question() {
+            Some(_) => self
+                .heading
+                .as_ref()
+                .is_some_and(|heading| heading.previews),
+            None => true,
+        }
+    }
+
     fn wants_preview(&self, has_preview: bool) {
-        let row = self.picked().filter(|_| has_preview);
-        let at = row.map(|row| At {
-            file: row.file.clone(),
-            line: row.line,
-        });
+        let row = self.picked().filter(|_| has_preview && self.previews());
+        let at = row.and_then(|row| self.at_of(row));
         self.wants.send_if_modified(|wants| {
             let is_new = wants.preview != at;
             wants.preview = at;
@@ -416,12 +534,33 @@ pub async fn keep(mut reader: Reader, mut line: watch::Receiver<Line>, wake: Wak
 type Reads<T> = Pin<Box<dyn Future<Output = Option<(At, T)>> + Send>>;
 
 impl Reader {
+    async fn open(&self, connection: &Connection) -> Result<Pick, Error> {
+        if let PickSource::Question(id) = self.source {
+            let args = [("question", json!(id)), ("limit", json!(0))];
+            let args = args.map(|(name, value)| (name.to_owned(), value));
+            let called = connection.call("pick.question".to_owned(), Map::from_iter(args));
+            let result = called.await?.result;
+            let is = |name: &str| result.get(name) == Some(&json!(true));
+            let number = |name: &str| result.get(name)?.as_u64()?.try_into().ok();
+            let title = result.get("title").and_then(Value::as_str);
+            let _ = self.told.send(Told::Heading(Heading {
+                title: title.unwrap_or_default().to_owned(),
+                own_words: is("own_words"),
+                previews: is("previews"),
+                recommended: number("recommended"),
+                total: number("total").unwrap_or(0),
+            }));
+        }
+        connection.pick(self.source, self.project).await
+    }
+
     async fn show(&mut self, connection: &Connection, wake: &Wake) -> Stop {
-        let mut pick = match connection.pick(self.source, self.project).await {
+        let mut pick = match self.open(connection).await {
             Ok(pick) => pick,
             Err(Error::Refused(refused)) => {
                 return Stop::Refused(match refused.reason {
                     Reason::UnknownMessage => "The Kea there needs an update for this.".to_owned(),
+                    Reason::NoSuchQuestion => NOBODY.to_owned(),
                     Reason::Folder => "This project has no folder to look in.".to_owned(),
                     _ => clean(&refused.why),
                 });
@@ -483,7 +622,18 @@ impl Reader {
 
 /// `None`: the connection ended.
 async fn read(connection: Connection, at: At) -> Option<(At, Preview)> {
-    let preview = match connection.call("pick.preview".to_owned(), at.args()).await {
+    let command = match at {
+        At::File { .. } => "pick.preview",
+        At::Row(..) => "pick.question",
+    };
+    let preview = match connection.call(command.to_owned(), at.args()).await {
+        Ok(called) if matches!(at, At::Row(..)) => {
+            let row = called.result.get("rows").and_then(|rows| rows.get(0));
+            let text = row.and_then(|row| row.get("preview")?.as_str());
+            let rows = text.unwrap_or_default().lines().map(str::to_owned);
+            let rows = rows.collect();
+            Preview::Lines { first: 1, rows }
+        }
         Ok(called) => lines(&called.result),
         Err(Error::Refused(refused)) if refused.reason == Reason::NoAnswer => {
             Preview::Nothing("The disk does not answer.")
@@ -496,6 +646,9 @@ async fn read(connection: Connection, at: At) -> Option<(At, Preview)> {
 
 /// `None`: there are none.
 async fn paint(connection: Connection, at: At) -> Option<(At, Colours)> {
+    if matches!(at, At::Row(..)) {
+        return None;
+    }
     let called = connection.call("pick.colours".to_owned(), at.args()).await;
     let colours = called.ok()?.result.remove("colours")?;
     let colours: Colours = serde_json::from_value(colours).ok()?;
@@ -523,7 +676,7 @@ mod tests {
     use crate::machine::HERE;
 
     fn search() -> (Search, Reader) {
-        let project = HERE.on(ProjectId(1));
+        let project = HERE.on(Some(ProjectId(1)));
         Search::new(
             PickSource::Files,
             project,
@@ -536,11 +689,8 @@ mod tests {
     fn row(name: &str) -> PickRow {
         PickRow {
             text: name.to_owned(),
-            marks: Vec::new(),
-            detail: None,
-            file: Text::Utf8(format!("/shop/{name}")),
-            line: None,
-            column: None,
+            file: Some(Text::Utf8(format!("/shop/{name}"))),
+            ..PickRow::default()
         }
     }
 

@@ -97,6 +97,10 @@ pub enum Reason {
     NoEditor = 119,
     /// The Neovim of the pane restarts, and shows the pane again after that. Ask for it again.
     Restarting = 120,
+    /// No window of Kea is open, so nobody can see a question.
+    NoWindow = 121,
+    /// It was answered or taken back, or its pane or the server ended.
+    NoSuchQuestion = 122,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -105,7 +109,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 39] = [
+    const ALL: [Reason; 41] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -145,6 +149,8 @@ impl Reason {
         Reason::Unsaved,
         Reason::NoEditor,
         Reason::Restarting,
+        Reason::NoWindow,
+        Reason::NoSuchQuestion,
     ];
 
     fn from_code(code: i64) -> Reason {

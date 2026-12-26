@@ -23,6 +23,7 @@ use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
+use crate::questions;
 use crate::registry::folded;
 
 /// The whole of a split.
@@ -148,10 +149,12 @@ pub struct Model {
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
     pub person: Person,
+    /// Those that wait for the person, and the last ones that they answered.
+    pub questions: Vec<questions::Asked>,
 }
 
 impl Model {
-    fn id(&mut self) -> u64 {
+    pub fn id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -1164,6 +1167,15 @@ impl Model {
         }
     }
 
+    /// Whether something runs in this pane.
+    pub fn runs(&self, pane: PaneId) -> bool {
+        self.find(pane).is_ok_and(|(_, pane)| match &pane.content {
+            Content::Terminal(terminal) => has_status(terminal.state),
+            Content::Editor(editor) => !matches!(editor.state, Life::Ended(_) | Life::Lost),
+            Content::Empty | Content::Unknown(_) => false,
+        })
+    }
+
     /// A status goes with its program.
     pub fn forget_statuses(&mut self) {
         let mut statuses = std::mem::take(&mut self.statuses);
@@ -1208,6 +1220,7 @@ impl Model {
     /// The panes that have a status, in the order of the projects and tabs.
     pub fn agents(&self) -> Vec<Agent> {
         let mut agents = Vec::new();
+        let statuses = self.shown_statuses();
         for project in &self.projects {
             let shown = (project.tabs.iter()).flat_map(|tab| {
                 panes(&tab.layout)
@@ -1216,7 +1229,7 @@ impl Model {
             });
             let hidden = project.hidden.iter().map(|hidden| (None, &hidden.pane));
             for (tab, pane) in shown.chain(hidden) {
-                let status = self.statuses.iter().find(|status| status.pane == pane.id);
+                let status = statuses.iter().find(|status| status.pane == pane.id);
                 agents.extend(status.map(|status| Agent {
                     project: project.id,
                     name: project.name.clone(),
@@ -2073,6 +2086,7 @@ mod tests {
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),
+            questions: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2104,6 +2118,7 @@ mod tests {
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 person: Person::default(),
+                questions: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs {

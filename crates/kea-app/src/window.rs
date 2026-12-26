@@ -14,8 +14,8 @@ use kea_client::theme::{self, Colours};
 use kea_client::words::Caller;
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, Look, PaneId, PickSource, Profile,
-    ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId, Text,
-    look::ReduceMotion,
+    ProgramStatus, Project, Question, QuestionId, Reason, Register, Reported, Settings, Size, Tab,
+    TabId, Text, look::ReduceMotion,
 };
 use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
@@ -46,7 +46,7 @@ use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
+use crate::panel::{self, Answered, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
@@ -124,6 +124,10 @@ pub struct Window {
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
     is_in_front: bool,
+    /// This question opens as soon as the keys are in its pane.
+    opens: Option<On<Question>>,
+    /// The person went away from this one last, without an answer.
+    left: Option<On<QuestionId>>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
     /// Text that an input method has not finished. Empty: none.
@@ -464,6 +468,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
+    is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
     is_new |= s.take_folders(now, tx);
     s.reveal(shown, tx);
@@ -876,6 +881,8 @@ impl Window {
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
+            opens: None,
+            left: None,
             entered: None,
             composed: String::new(),
             typed_at: 0.0,
@@ -956,6 +963,7 @@ impl Window {
         });
         let cursor = terminal.and_then(Running::says);
         let says = footer::says(self.agent(focus), cursor, self.time);
+        let says = self.says_question().or(says);
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         footer::view(other, folder, says, self.trouble(), &self.theme)
     }
@@ -1121,6 +1129,12 @@ impl Window {
             let tabs: Vec<_> = tabs(work).map(|tab| at.on(tab.id)).collect();
             self.zooms
                 .retain(|tab, _| tab.machine != at || tabs.contains(tab));
+        }
+        // The person typed a command that asks something.
+        if let (Some(before), Some(work)) = (before.now(), self.machines[at.0].server.now()) {
+            let mut asked = work.questions.iter().filter(|asked| asked.typed);
+            let new = asked.find(|asked| !before.questions.contains(asked));
+            self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
         }
         let before = before.last().filter(|_| self.shown.machine() == at);
         let begins = matches!(self.shown, Shown::First | Shown::With(_));
@@ -1374,7 +1388,7 @@ impl Window {
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // It waits for nothing, so it is done above.
-                Choice::Theme(..) => {}
+                Choice::Theme(..) | Choice::Answer(_) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
@@ -1688,15 +1702,95 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
         let text = match source {
             PickSource::Text => self.sought.clone(),
-            PickSource::Files | PickSource::Unknown => String::new(),
+            PickSource::Files | PickSource::Question(_) | PickSource::Unknown => String::new(),
         };
         let name = (&project.id.name[..], elsewhere);
-        let id = project.machine.on(project.id.id);
+        let id = project.machine.on(Some(project.id.id));
         let (search, reader) = Search::new(source, id, name, text.clone(), tx.clock());
+        self.show_search(search, reader, text);
+    }
+
+    fn show_search(&mut self, search: Search, reader: search::Reader, text: String) {
         // Without a connection, the search says so.
+        let machine = &self.machines[search.project.machine.0];
         machine.link.want(Want::Pick(Box::new(reader)));
         self.composed.clear();
         self.hear(Hears::Panel(Box::new(Panel::search(search, text))));
+    }
+
+    /// Opens the question that the person wants, when its pane has the keys. Else it waits as the others do, so it
+    /// never takes a letter from another pane. Gives whether it opened.
+    fn open_question(&mut self, tx: &mut Tx) -> bool {
+        if self.opens.is_none() || self.order.waits() {
+            return false;
+        }
+        let Some(On { machine, id: asked }) = self.opens.take() else {
+            return false;
+        };
+        let pane = asked.pane.map(|pane| machine.on(pane));
+        let is_free = matches!(self.hears, Hears::Leader(_)) && self.is_in_front;
+        if !is_free || (pane.is_some() && pane != self.focus()) {
+            return false;
+        }
+        let there = &self.machines[machine.0];
+        let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
+        let source = PickSource::Question(asked.id);
+        let (search, reader) = Search::new(
+            source,
+            machine.on(None),
+            ("", elsewhere),
+            String::new(),
+            tx.clock(),
+        );
+        self.show_search(search, reader, String::new());
+        true
+    }
+
+    /// Escape: the person does not want to answer. In every other list it only closes it.
+    pub fn say_no(&mut self) {
+        let question = self.searches().and_then(Search::question);
+        self.close_panel();
+        // One that is gone needs no answer.
+        if let Some(question) = question.filter(|question| self.waits_for(*question)) {
+            let reply = Reply::No;
+            self.reply(Answered { question, reply });
+        }
+    }
+
+    fn waits_for(&self, question: On<QuestionId>) -> bool {
+        let work = self.machines[question.machine.0].server.now();
+        work.is_some_and(|work| work.questions.iter().any(|asked| asked.id == question.id))
+    }
+
+    fn reply(&mut self, answer: Answered) {
+        self.left = None;
+        let On { machine, id } = answer.question;
+        let (name, reply) = match answer.reply {
+            Reply::Row(row) => ("row", json!(row)),
+            Reply::Words(words) => ("words", json!(words)),
+            Reply::No => ("no", json!(true)),
+        };
+        let args = [("question", json!(id)), (name, reply)];
+        let args = args.map(|(name, value)| (name.to_owned(), value));
+        drop(self.call("pick.answer", machine, self.focus(), Map::from_iter(args)));
+    }
+
+    /// A question that waits for the person in the active pane, or of no pane. One that shows is no news.
+    fn says_question(&self) -> Option<String> {
+        let own = self
+            .focus()
+            .and_then(|pane| sidebar::question(&self.machines, Some(pane)));
+        own.or_else(|| sidebar::question(&self.machines, None))?;
+        if self
+            .searches()
+            .is_some_and(|search| search.question().is_some())
+        {
+            return None;
+        }
+        Some(match &self.shortcuts.now.ways(Action::NextWaiting)[..] {
+            "" => "A question waits. Find “Next waiting agent” to open it.".to_owned(),
+            keys => format!("A question waits. {keys} opens it."),
+        })
     }
 
     /// Of the panel, when it searches.
@@ -1719,14 +1813,26 @@ impl Window {
     fn take_search(&mut self, now: f64, tx: &mut Tx) -> bool {
         let has_preview = self.size.is_some_and(|(size, _)| search::has_preview(size));
         let gone = self.searches().is_some_and(|search| {
+            if let Some(question) = search.question() {
+                let is_known = self.machines[question.machine.0].server.now().is_some();
+                return is_known && !self.waits_for(question);
+            }
             let On { machine, id } = search.project;
             let work = self.machines[machine.0].server.now();
-            work.is_some_and(|work| !work.projects.iter().any(|project| project.id == id))
+            work.is_some_and(|work| !work.projects.iter().any(|project| Some(project.id) == id))
         });
         let is_silent = self.searches().is_some_and(|search| {
             let server = &self.machines[search.project.machine.0].server;
             server.trouble().is_some()
         });
+        // Somebody answered it elsewhere. Who types here now must not type into the pane below.
+        let is_question = self
+            .searches()
+            .is_some_and(|search| search.question().is_some());
+        if gone && is_question && !self.is_in_front {
+            self.close_panel();
+            return true;
+        }
         let Some(search) = self.search_mut() else {
             return false;
         };
@@ -1738,7 +1844,7 @@ impl Window {
             tx.wake_at_key(SEARCH, next);
         }
         if is_other {
-            tx.scroll_into_view("found-0");
+            tx.scroll_into_view(format!("found-{}", search.step(0)));
         }
         is_new
     }
@@ -1886,6 +1992,8 @@ impl Window {
 
     /// The key that closes it can still be held, and its repeats are not for the program.
     pub fn close_panel(&mut self) {
+        // It waits again.
+        self.left = self.searches().and_then(Search::question).or(self.left);
         self.hears = Hears::Leader(Leader::Ended);
     }
 
@@ -1901,6 +2009,14 @@ impl Window {
             }
             // It closes when the project is there.
             Choice::Project(..) => {}
+            Choice::Answer(answer) => {
+                // Without a connection the words would be lost, and the panel says why nothing happens.
+                if self.waits_for(answer.question) {
+                    self.close_panel();
+                    self.reply(answer.clone());
+                }
+                return;
+            }
             _ => self.close_panel(),
         }
         self.does(Did::Chose(choice), tx);
@@ -2168,11 +2284,23 @@ impl Window {
                     self.find(Lists::Hidden(project.machine.on(project.id.id)));
                 }
             }
-            Action::NextWaiting => match sidebar::next_waiting(&self.machines, focus) {
-                Some(Waiting::Shown(tab, pane)) => self.go(tab, Some(pane), tx),
-                Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
-                None => {}
-            },
+            Action::NextWaiting => {
+                let next = sidebar::next_waiting(&self.machines, focus, self.left);
+                let Some((to, asks)) = next else {
+                    return;
+                };
+                match to {
+                    Waiting::Shown(tab, pane) => self.go(tab, Some(pane), tx),
+                    Waiting::Hidden(pane) => self.bring_back(pane, tx),
+                    Waiting::Nowhere => {}
+                }
+                self.opens = asks.and_then(|asks| {
+                    let work = self.machines[asks.machine.0].server.now()?;
+                    let asked = work.questions.iter().find(|asked| asked.id == asks.id)?;
+                    Some(asks.machine.on(*asked))
+                });
+                self.open_question(tx);
+            }
             // The server knows what is selected and which agent is meant.
             Action::Mention => {
                 if let Some(pane) = focus {
@@ -2825,7 +2953,14 @@ impl Window {
     /// What stands at the bottom of a pane.
     fn notice<'a>(&'a self, running: Option<&'a Running>, is_active: bool) -> Option<Cow<'a, str>> {
         let waits = self.order.says().filter(|_| is_active).map(Cow::from);
-        waits.or_else(|| running.and_then(|running| running.notice(is_active)))
+        let waits = waits.or_else(|| running.and_then(|running| running.notice(is_active)));
+        // The footer says it, when there is one.
+        let has_footer = self.footer_height() > 0.0;
+        waits.or_else(|| {
+            self.says_question()
+                .filter(|_| is_active && !has_footer)
+                .map(Cow::from)
+        })
     }
 
     /// What a pane needs to draw itself. `shows`: that of the window.
@@ -3063,7 +3198,11 @@ pub mod tests {
 
         fn has(&mut self, projects: Vec<Project>) {
             let statuses = Vec::new();
-            let work = Work { projects, statuses };
+            let work = Work {
+                projects,
+                statuses,
+                questions: Vec::new(),
+            };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
         }
@@ -4438,7 +4577,7 @@ pub mod tests {
             let projects = vec![project(1, "bar", vec![tab(10, &[1, 2])])];
             fake.other_is(Server::Known(Arc::new(Work {
                 projects,
-                statuses: Vec::new(),
+                ..Work::default()
             })));
             fake
         }
@@ -4539,7 +4678,7 @@ pub mod tests {
         let projects = vec![project(1, "bar", vec![tab(10, &[1])])];
         let work = Arc::new(Work {
             projects,
-            statuses: Vec::new(),
+            ..Work::default()
         });
         // Not before it is known what is here.
         fake.other_is(Server::Known(work));
@@ -4563,7 +4702,11 @@ pub mod tests {
 
     fn pc_work(projects: Vec<Project>) -> Server {
         let statuses = Vec::new();
-        Server::Known(Arc::new(Work { projects, statuses }))
+        Server::Known(Arc::new(Work {
+            projects,
+            statuses,
+            questions: Vec::new(),
+        }))
     }
 
     /// The other machine shows its only tab, with one pane.
@@ -5053,6 +5196,95 @@ pub mod tests {
             fake.mouse((600.0, 381.0), (600.0, 381.0));
             assert_eq!(fake.called().last(), Some(&starts(None)), "{focus}");
         }
+    }
+
+    /// A window with the panes 1 and 2, where 2 has the keys, and these questions.
+    fn with_questions(fake: &mut Fake, questions: &[(u64, Option<u64>, bool)]) {
+        let mut projects = shop(&[], &[]);
+        projects[0].tabs[0].focus = Some(PaneId(2));
+        let blocked = |pane: u64| {
+            let status = json!({ "pane": pane, "state": "blocked", "kind": "question" });
+            serde_json::from_value(status).unwrap()
+        };
+        let panes = questions.iter().filter_map(|(_, pane, _)| *pane);
+        let questions = questions.iter().map(|(id, pane, typed)| Question {
+            id: QuestionId(*id),
+            pane: pane.map(PaneId),
+            typed: *typed,
+        });
+        fake.server.send_replace(Server::Known(Arc::new(Work {
+            projects,
+            statuses: panes.map(blocked).collect(),
+            questions: questions.collect(),
+        })));
+        fake.frame();
+    }
+
+    /// The question that the panel has.
+    fn asked(fake: &Fake) -> Option<u64> {
+        let search = fake.window.state.searches()?;
+        search.question().map(|question| question.id.0)
+    }
+
+    #[test]
+    fn a_question_opens_by_itself_only_for_who_typed_its_command() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[]);
+        // An agent asks in the pane that has the keys, and somebody typed a command in another one.
+        with_questions(&mut fake, &[(5, Some(2), false), (6, Some(1), true)]);
+        assert_eq!(asked(&fake), None);
+        // One that waited does not come up when the focus comes to its pane.
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(1))));
+        fake.frame();
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(2))));
+        fake.window.state.is_in_front = false;
+        with_questions(&mut fake, &[(7, Some(2), true)]);
+        assert_eq!(asked(&fake), None);
+        fake.window.state.is_in_front = true;
+        with_questions(&mut fake, &[]);
+        with_questions(&mut fake, &[(8, Some(2), true)]);
+        assert_eq!(asked(&fake), Some(8));
+        // The next one waits behind it.
+        with_questions(&mut fake, &[(8, Some(2), true), (9, Some(2), true)]);
+        assert_eq!(asked(&fake), Some(8));
+    }
+
+    #[test]
+    fn escape_says_no_and_a_click_beside_a_question_lets_it_wait() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[(5, Some(2), false), (6, Some(1), false)]);
+        fake.called();
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        // Nothing shows before the question is here, but what one types meanwhile is for it.
+        fake.frame();
+        fake.writes("ab");
+        let panel = fake.window.state.panel().unwrap();
+        assert_eq!(panel.field_text(), "ab");
+        fake.mouse((5.0, 5.0), (5.0, 5.0));
+        assert_eq!(asked(&fake), None);
+        assert!(fake.called().iter().all(|(name, _)| *name != "pick.answer"));
+        // The next key goes on to the other one, and then comes back.
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(6));
+        fake.window.state.close_panel();
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        fake.called();
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(asked(&fake), None);
+        let no = json!({ "question": 5, "no": true });
+        assert_eq!(fake.called(), [("pick.answer", no)]);
+        // Somebody answered it elsewhere. Who types here now does not type into the pane.
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        with_questions(&mut fake, &[]);
+        assert_eq!(asked(&fake), Some(5));
+        fake.called();
+        fake.system_key(rune::Key::Escape);
+        assert_eq!((asked(&fake), fake.called()), (None, vec![]));
     }
 
     fn picks(file: &str, machine: At) -> Choice {

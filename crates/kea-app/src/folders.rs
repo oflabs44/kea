@@ -393,7 +393,7 @@ fn listed(typed: String, mut result: Map<String, Value>) -> Listed {
     let folder = take("folder").as_str().unwrap_or_default().to_owned();
     let rows: Vec<PickRow> = serde_json::from_value(take("rows")).unwrap_or_default();
     // Nobody can type a name with other characters than the ones that show.
-    let is_right = |row: &PickRow| matches!(&row.file, Text::Utf8(file) if Path::new(file).file_name() == Some(row.text.as_ref()));
+    let is_right = |row: &PickRow| matches!(&row.file, Some(Text::Utf8(file)) if Path::new(file).file_name() == Some(row.text.as_ref()));
     let rows = rows.into_iter().filter(is_right);
     Listed {
         typed,

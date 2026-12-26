@@ -3,7 +3,7 @@
 //! server that it would start, which is this same program. So a wrong word starts none.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -167,6 +167,14 @@ pub fn exit_code(exit: Exit) -> u8 {
     }
 }
 
+/// The person said no to a question.
+const SAID_NO: u8 = 4;
+
+/// Whether the command gives the answer to a question.
+fn gives_answer(command: &Command) -> bool {
+    ["pick.show", "pick.wait"].contains(&&*command.name)
+}
+
 /// Why nothing was done.
 pub enum Failure {
     Usage(String),
@@ -261,13 +269,17 @@ impl From<Error> for Failure {
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
     let until = limit(&invocation);
+    let commands = kea_server::commands();
+    let is_command = |so: fn(&Command) -> bool| match &invocation.wanted {
+        Wanted::Call(words) => {
+            matches!(find(&commands, words), Ok(Found::Command(command, _)) if so(command))
+        }
+        _ => false,
+    };
+    let asks = is_command(gives_answer);
     let ends_as_program = match &invocation.wanted {
         Wanted::Attach(_) => true,
-        Wanted::Call(words) => {
-            let commands = kea_server::commands();
-            let found = find(&commands, words);
-            matches!(found, Ok(Found::Command(command, _)) if tells_exit(command).is_some())
-        }
+        Wanted::Call(_) => is_command(|command| tells_exit(command).is_some()),
         Wanted::Help(_)
         | Wanted::Events
         | Wanted::Guide
@@ -294,6 +306,11 @@ pub fn run(invocation: Invocation) -> ExitCode {
         _ => COULD_NOT,
     };
     let (code, reason, why) = match failure {
+        Failure::Refused(reason @ Reason::TimeLimit, why) if asks => {
+            (TIME_OVER, json!(reason), why)
+        }
+        // As without a server: nobody is there to answer.
+        Failure::Refused(reason @ Reason::NoWindow, why) => (3, json!(reason), why),
         Failure::Refused(reason, why) => (1, json!(reason), why),
         Failure::Other(why) => (1, json!("failed"), why),
         // Not 3, which says that nothing was done.
@@ -470,7 +487,9 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name) =>
+            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name)
+                // A server that starts now has no window and no question.
+                || gives_answer(command) =>
         {
             Err(Failure::NoServer(why))
         }
@@ -577,6 +596,9 @@ async fn once(
         None => line.connection().call(command.name.clone(), args).await,
     };
     let called = called.map_err(|error| match error {
+        Error::Ended(_) | Error::Lost(_) if gives_answer(command) => {
+            Failure::Lost(format!("{error}. Nothing was answered"))
+        }
         // One that only waits did nothing.
         Error::Ended(_) | Error::Lost(_) if tells_exit(command).is_none() => {
             let what = "Nobody knows if this was done. Look before you do it again";
@@ -596,9 +618,17 @@ async fn once(
         // One that this program does not know is as good as unknown.
         exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
     });
+    let value = called.result.get("value").and_then(Value::as_str);
+    let (code, value) = match gives_answer(command) {
+        true if called.result.get("answer") == Some(&json!("no")) => (SAID_NO, Some(String::new())),
+        // As it was given, because a script goes on with it.
+        true => (0, value.map(|value| format!("{value}\n"))),
+        false => (code, None),
+    };
     let mut text = String::new();
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
+        false if let Some(value) = value => text = value,
         false => show_result(&mut text, command, called.result),
     }
     Ok(Done { text, code })
@@ -774,7 +804,22 @@ fn read<'a>(
             if command.name == "pane.send"
                 && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
             {
-                *text = json!(piped().map_err(Failure::Usage)?);
+                *text = json!(piped("text", 1 << 20).map_err(Failure::Usage)?);
+            }
+            if command.name == "pick.show" {
+                if !args.contains_key("rows") && !io::stdin().is_terminal() {
+                    let rows = piped("rows", 4 << 20).map_err(Failure::Usage)?;
+                    args.insert("rows".to_owned(), json!(rows));
+                }
+                if !is_far {
+                    if let Ok(folder) = std::env::current_dir() {
+                        let folder = Text::from(folder.into_os_string());
+                        args.entry("base").or_insert(json!(folder));
+                    }
+                    if crate::attach::is_typed() {
+                        args.insert("typed".to_owned(), json!(true));
+                    }
+                }
             }
             Ok(Asked::Call(command, args))
         }
@@ -789,12 +834,17 @@ fn read<'a>(
 
 /// The text on the standard input, without the end of its last line, as a shell gives the output of a
 /// command. The server says how long it can be.
-fn piped() -> Result<String, String> {
-    const MOST: u64 = 1 << 20;
+fn piped(name: &str, most: u64) -> Result<String, String> {
     let mut text = Vec::new();
-    let read = io::stdin().lock().take(MOST).read_to_end(&mut text);
-    read.map_err(|e| format!("cannot read the text from the standard input: {e}"))?;
-    let mut text = String::from_utf8(text).map_err(|_| "'text' is not UTF-8")?;
+    let read = io::stdin().lock().take(most).read_to_end(&mut text);
+    read.map_err(|e| format!("cannot read '{name}' from the standard input: {e}"))?;
+    let mut text = String::from_utf8(text).map_err(|e| {
+        let line = 1 + e.as_bytes()[..e.utf8_error().valid_up_to()]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        format!("'{name}' is not UTF-8 in line {line}")
+    })?;
     if text.ends_with('\n') {
         text.pop();
     }
@@ -895,11 +945,15 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             }
             (Kind::List(kind), Some(value)) if **kind == Kind::PickRow => {
                 // The rows are the whole result, for another program. A notice says what is missing.
-                if let Ok(rows) = serde_json::from_value(value.clone()) {
-                    *text += &picked(rows);
-                    return;
+                match serde_json::from_value(value.clone()) {
+                    // Its title and the rest come after them.
+                    Ok(rows) if command.name == "pick.question" => Some(asked(rows)),
+                    Ok(rows) => {
+                        *text += &picked(rows);
+                        return;
+                    }
+                    Err(_) => None,
                 }
-                None
             }
             _ => None,
         };
@@ -1241,13 +1295,28 @@ fn agents(agents: Vec<Agent>) -> String {
 /// One line for each: the path of a file, or `path:line:column: text`.
 fn picked(rows: Vec<PickRow>) -> String {
     let line = |row: PickRow| {
-        let file = folder(row.file);
+        let file = row.file.map_or(String::new(), folder);
         match (row.line, row.column) {
             (Some(line), Some(column)) => {
                 format!("{file}:{line}:{column}: {}\n", clean(&row.text))
             }
             _ => format!("{file}\n"),
         }
+    };
+    rows.into_iter().map(line).collect()
+}
+
+/// The rows of a question, with their numbers.
+fn asked(rows: Vec<PickRow>) -> String {
+    let line = |row: PickRow| {
+        let detail = row
+            .detail
+            .map_or(String::new(), |detail| format!("  ({})", clean(&detail)));
+        format!(
+            "{}: {}{detail}\n",
+            row.row.unwrap_or_default(),
+            clean(&row.text)
+        )
     };
     rows.into_iter().map(line).collect()
 }

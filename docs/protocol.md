@@ -532,7 +532,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 | `stream.earlier` | `stream`, `picture`, `part`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more`, `goes_on` |
 | `editor.attach` | `stream`, `pane`, `room`, and `draws`, the last two optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
-| `pick.open` | `source`, `project`, and `all`, the last one optional | `{}`, and then a [picker](#the-picker) |
+| `pick.open` | `source`, `project` (not for a question), and `all`, optional | `{}`, and then a [picker](#the-picker) |
 
 **A description** has `name`, `about`, `args`, and `result`, and `short` when a person can type a second name for it. `args` and `result` are lists of fields, each with `name`, `about`, `type`, and `optional`. A type is `"text"`, `"path"`, `"project"`, `"tab"`, `"pane"`, `"percent"` (a number above 0 and up to 100; the server rounds it to 0.01), `"number"` (a whole number from 0 on), `"flag"` (true or false; a person types only its name), `"whole_project"` and `"whole_worker"` (as in the state), `"whole_agent"` (a pane with a [status](#the-status-of-a-program)), `"pick_row"` (a row of [the picker](#the-picker)), `"program"` (a list of texts: a command and its arguments), `"environment"` (pairs of name and value), `"process"` (`pid`, `group`, `name`), `"rows"` (a list of texts: rows of a terminal, which a command line prints as they are), `"editor_picture"` (the `layers` of an editor), `"editor_view"` ([what a person sees](#what-agents-see-of-an-editor) in one), `"diagnosis"` and `"places"` ([what the language servers know](#what-the-language-servers-know)), `"lines"` (lines of a file as one text, which a command line prints as they are), `"keys"` (a list of texts: [keys](#typing-and-waiting) by name, one word for each), `"exit"` (how a program ended, as in the state; a command line ends in the same way), `{"choice":[…]}`, or `{"list":<type>}`. The type `project` is an ID or a name in an argument, and always an ID in a result. The type `pane` is an ID, or in an argument also the text in [`KEA_PANE`](#programs-in-panes). A newer server can have [other types](#choices-that-can-grow).
 
@@ -795,7 +795,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, and `seen`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, and `questions`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -822,6 +822,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 - **`statuses`**, left out when there is none, has [what programs say that they do](#the-status-of-a-program), one for each pane with a status: `pane`, `state`, `kind`, optional, `app`, optional, and `since`, optional, in seconds since 1970.
 - **`seen`**, left out when there is none, is [the editor that agents see](#what-agents-see-of-an-editor): `pane`, `file`, `folder` (of the project) and `cursor`, both optional, and `selection`, optional, with `kind` (`chars`, `lines`, or `block`), `start`, and `end`.
+- **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, optional, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -1018,7 +1019,7 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 
 The search behind one window to pick anything ([decision 11](decisions/11-the-picker.md)). It runs on the machine of the project, and a client gets only the rows that it shows.
 
-1. **`pick.open`** begins one. `source` is `files` (names of files) or `text` (lines in these files), and `project` its ID. A client has one picker: another `pick.open` takes its place, also one that is refused. The files are listed anew each time.
+1. **`pick.open`** begins one. `source` is `files` (names of files) or `text` (lines in these files), and `project` its ID. Or it is `{"question": 7}`: the rows of [a question](#questions), without a `project`. A client has one picker: another `pick.open` takes its place, also one that is refused. The files are listed anew each time.
 2. **`pick.query`** (no answer) says what the field has, on each letter and each scroll: `number`, `text`, `first` (a row, from 0), and `rows` (how many, at most 200). `number` is another one each time, and goes on over all pickers of the connection. Send the first one, with an empty `text`, right after `pick.open`.
 3. **`pick.rows`** comes from the server, with the fields below. Its rows take the place of all before. While `state` is `runs`, more events can come. **Skip one whose `number` is not the last that you sent.** The server never sends an older one after a newer one, and joins those that the client did not take yet.
 4. **Another `text` stops the search before it.** The same `text` with another `first` or `rows` only moves in what was found.
@@ -1055,6 +1056,30 @@ The search behind one window to pick anything ([decision 11](decisions/11-the-pi
 
 **`pick.colours`** takes the same `file` and `line`, and gives `colours` for the same rows. The Neovim that runs for that folder makes them, and nobody sees it there. Both lists are empty when there are none: no such Neovim runs, it is busy or has no parser for the language, or the text is too long. So a client shows the preview at once, and does not wait for this.
 
+### Questions
+
+A program puts rows into the picker of the window and gets the choice: `git branch | kea pick show --title "Which one?"`. [Decision 11](decisions/11-the-picker.md#rows-from-any-program) says why it is so.
+
+- **`pick.show`** asks and waits. `rows` is a text with one row on each line. When it begins with `{`, each line is JSON with the fields of a row below. A wrong line is refused by its number, and then nothing is asked. At most 100,000 rows in 3 MiB, and 32 questions at once.
+- **The answer** has `answer` (`row`, `words`, or `no`), `row` (its number, from 1), and `value`: that of the row, or the words.
+- **`pick.wait`** gives the answer to a question, also when it is there already. The server keeps the last 32 answers.
+- **`pick.question`** gives `title`, `own_words`, `previews` (some row has something to show), `recommended`, `total`, and some rows. **`pick.answer`** takes `question` and one of `row`, `words`, and `no`. A window uses both. **`pick.cancel`** takes a question back.
+- **A question ends** with its answer, with its pane, and with the server. One without a pane, or with `typed`, also ends with its command.
+- **A pane whose question waits** has the status `blocked` with the kind `question`, whatever its program says.
+- For the place beside the list, `pick.preview` gives the file of a row, and `pick.question` with `first` the text that came with it.
+
+| Field of a row | What |
+|---|---|
+| `text` | To show, and what the letters are looked for in |
+| `value` | What the program gets, or else `text` |
+| `detail` | Quiet, at the right |
+| `recommended` | It is chosen at the start |
+| `file`, `line` | Shown beside the list. In `pick.show`, a relative file starts at `base` |
+| `preview` | A text in the place of a file |
+| `icon` | The name of a file or folder that has the icon, such as `a.rs` or `src/` |
+
+In `pick.rows`, such a row has its number as `row`, and neither `value` nor `preview`.
+
 | Field of `colours` | What |
 | --- | --- |
 | `highlights` | Each with its `name` in Neovim, such as `Keyword`, and `bold`, `italic`, and `underline` as Neovim has them. The client has its own colours for the names |
@@ -1072,8 +1097,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `workers` | Every worker, whole. Left out when there is none. |
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
 | `seen` | [The editor that agents see](#what-agents-see-of-an-editor), as in the state. Left out when there is none. |
+| `questions` | [The questions](#questions) that wait, as in the state. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, and `seen` as they are, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, and `questions` as they are, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
@@ -1110,6 +1136,8 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 118 | `unsaved` | An editor has text that is not saved, or a program runs in it, and the command would end it |
 | 119 | `no_editor` | The pane has no editor, or no editor has the file |
 | 120 | `restarting` | The Neovim of this pane restarts. Ask for the pane again |
+| 121 | `no_window` | No window of Kea is open, so nobody would see the question |
+| 122 | `no_such_question` | It was answered or taken back, or its pane or the server ended |
 
 ### Choices that can grow
 

@@ -179,7 +179,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 14] = [
+const EXAMPLES: [Example; 15] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -221,6 +221,11 @@ const EXAMPLES: [Example; 14] = [
         "edit src/main.rs --line 20",
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),
+    Example {
+        about: "Ask the person to pick a row, or to answer in own words. '--help': the rows and the exit codes",
+        around: ["printf '%s\\n' price cost total | ", ""],
+        words: "pick show --title 'Which name?' --own-words --timeout 5m",
+    },
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
 
@@ -382,6 +387,6 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 80, "{guide}");
+        assert!(guide.lines().count() < 84, "{guide}");
     }
 }

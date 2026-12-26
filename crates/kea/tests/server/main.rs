@@ -19,6 +19,7 @@ mod names;
 mod own;
 mod pick;
 mod pictures;
+mod questions;
 mod remote;
 mod restart;
 #[path = "../common/room.rs"]

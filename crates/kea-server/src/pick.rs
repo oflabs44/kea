@@ -22,6 +22,7 @@ use kea_protocol::text::Text;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::model::{Refusal, refuse};
+use crate::questions::Asks;
 use crate::sys;
 use names::{File, Folder};
 
@@ -43,12 +44,14 @@ fn threads(places: &Semaphore) -> usize {
 }
 
 /// Where rows come from. A new source is a new line here, and what makes its rows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Source {
     /// All rows are there at the start, and each query picks some by their letters.
     Files,
     /// Each query is a new search in the files.
     Text,
+    /// The rows that a program gave with its question. They stay in its order.
+    Question(Arc<Asks>),
 }
 
 pub struct Wanted {
@@ -131,7 +134,7 @@ impl Pick {
         places: &Arc<Semaphore>,
         wake: Arc<Notify>,
     ) -> Result<Pick, Refusal> {
-        if wanted.folders.is_empty() {
+        if wanted.folders.is_empty() && !matches!(wanted.source, Source::Question(_)) {
             return refuse(Reason::Folder, "the project has no folder to search in");
         }
         let Ok(place) = places.clone().try_acquire_owned() else {
@@ -192,7 +195,12 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The thread of a picker. `_place` is given back when really nothing of it runs any more.
 fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
     sys::be_nice();
-    if catch_unwind(AssertUnwindSafe(|| search(desk, wanted))).is_err() {
+    if catch_unwind(AssertUnwindSafe(|| match &wanted.source {
+        Source::Question(asks) => search_rows(desk, wanted, &asks.rows),
+        Source::Files | Source::Text => search(desk, wanted),
+    }))
+    .is_err()
+    {
         let number = match &lock(&desk.now).asked {
             Asked::Query(query) => query.number,
             Asked::Nothing | Asked::Closed => return,
@@ -242,11 +250,8 @@ fn search(desk: &Desk, wanted: &Wanted) {
                 turn,
                 until: Instant::now() + TIME,
             };
-            let made = match (same, wanted.source) {
+            let made = match (same, &wanted.source) {
                 (Some((_, found)), _) => Some(found),
-                (None, Source::Files) => {
-                    names::search(&list.files, &query.text, &stop).map(Found::Names)
-                }
                 // It needs the order of the whole list.
                 (None, Source::Text) if listing == Listing::Runs => {
                     Some(Found::Lines(text::Lines::default()))
@@ -255,6 +260,10 @@ fn search(desk: &Desk, wanted: &Wanted) {
                     show.lines(turn, PickState::Runs, &list.files, lines);
                 })
                 .map(Found::Lines),
+                (None, _) => {
+                    let own = names::Own::of(&query.text);
+                    names::search(&list.files, &query.text, own, &stop).map(Found::Names)
+                }
             };
             // Without it, a newer query waits already.
             if let Some(made) = made {
@@ -277,6 +286,44 @@ fn search(desk: &Desk, wanted: &Wanted) {
             answered = Some((query, listing));
         }
     });
+}
+
+/// The same for rows that are all here.
+fn search_rows(desk: &Desk, wanted: &Wanted, rows: &[PickRow]) {
+    let show = Show {
+        desk,
+        wanted,
+        missing: Vec::new(),
+    };
+    lock(&desk.now).listing = Listing::Done;
+    let mut answered = None;
+    let mut last: Option<(u64, Vec<frizbee::Match>)> = None;
+    while let Some((query, turn, listing)) = desk.next(answered.as_ref(), FIRST_LOOK) {
+        let stop = Stop {
+            desk,
+            turn,
+            until: Instant::now() + TIME,
+        };
+        let same = last.take().filter(|(before, _)| *before == turn);
+        let found = match same {
+            Some((_, found)) => Some(found),
+            None => names::search(rows, &query.text, None, &stop),
+        };
+        if let Some(found) = found {
+            let mut marks = names::Marks::of(&query.text);
+            show.rows(turn, PickState::Done, found.len(), &found, |found| {
+                let row = &rows[found.index as usize];
+                PickRow {
+                    marks: marks.in_name(&row.text),
+                    value: None,
+                    preview: None,
+                    ..row.clone()
+                }
+            });
+            last = Some((turn, found));
+        }
+        answered = Some((query, listing));
+    }
 }
 
 enum Found {
@@ -355,10 +402,8 @@ impl Show<'_> {
             PickRow {
                 text: file.name.clone(),
                 marks: marks.in_name(&file.name),
-                detail: None,
-                file: file.path(),
-                line: None,
-                column: None,
+                file: Some(file.path()),
+                ..PickRow::default()
             }
         });
     }
@@ -370,9 +415,10 @@ impl Show<'_> {
                 text: line.text.clone(),
                 marks: line.marks.clone(),
                 detail: Some(file.name.clone()),
-                file: file.path(),
+                file: Some(file.path()),
                 line: Some(line.line),
                 column: Some(line.column),
+                ..PickRow::default()
             }
         });
     }
@@ -415,17 +461,19 @@ impl Show<'_> {
 /// About the most bytes that a row takes in a message.
 fn size(row: &PickRow) -> usize {
     let file = match &row.file {
-        Text::Utf8(file) => file.len() * 2,
+        None => 0,
+        Some(Text::Utf8(file)) => file.len() * 2,
         // Numbers.
-        Text::Bytes(file) => file.len() * 4,
+        Some(Text::Bytes(file)) => file.len() * 4,
     };
-    let detail = row.detail.as_ref().map_or(0, String::len);
+    let detail = [&row.detail, &row.icon].map(|text| text.as_ref().map_or(0, String::len));
+    let detail: usize = detail.iter().sum();
     150 + file + (row.text.len() + detail) * 2 + row.marks.len() * 12
 }
 
 /// A text that is safe to show, with as many characters as before. One that a terminal would obey, or that
 /// turns or hides others, becomes a sign for something unknown.
-fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     let safe = |c: char| match c {
         '\t' => ' ',
         c if c.is_control() || turns_or_hides(c) => char::REPLACEMENT_CHARACTER,
