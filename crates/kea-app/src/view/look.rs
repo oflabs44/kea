@@ -148,6 +148,9 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             // `<box grow>` is what everybody writes first.
             "grow" if p.value == &Value::Bool(true) => e.grow(1.0),
             "grow" => e.grow(p.within(0.0, MOST)?),
+            // As in CSS: 0 is no, 1 is yes.
+            "shrink" if p.value == &Value::from(0) => e,
+            "shrink" if p.value == &Value::from(1) => e.shrink(),
             "shrink" => p.when(e, El::shrink)?,
             "cols" => e.equal_columns(p.within(1.0, 100.0)? as usize),
             "minCol" => e.auto_fit_columns(p.within(1.0, MOST)?),
