@@ -10,7 +10,7 @@ They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), 
 
 - **With the mouse:** click what you want. A held plus or minus goes on. "Reset to ..." is there when a value is not the default.
 - **With the keys:** Up and Down go to a row, Left and Right change it, and Enter opens a list or takes the next word. Escape closes the page. More keys for the rows are in `[list_keys]`.
-- **A number between two steps** goes into the file by hand, or with `kea settings set`.
+- **A step stops at the default,** also when that is between two steps. Any other number between two goes into the file by hand, or with `kea settings set`.
 - **It writes this file** as `kea settings set` does: your comments stay. A held button or key writes once, when it is up. While the file has something wrong in it, the page changes nothing, and a click on its first line opens the file at that line.
 
 **To open them in an editor,** choose "Open the settings file" or "Open the keys file" in the command panel, or give `settings.open` and `keys.open` a key. A file that is not there yet is a new one, and nothing is written before you save. Both are files of the machine where the window is. So when the window shows a pane of another machine, it first goes to the first tab of this one, and without any tab here it opens the folder of the settings as a project.

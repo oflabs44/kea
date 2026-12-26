@@ -15,8 +15,7 @@ use crate::agent::{DOT, PLUS};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
-use crate::layout::{LINE, Rect, TITLE};
-use crate::leader::Leader;
+use crate::layout::{LINE, ROOM, Rect, TITLE};
 use crate::order::Did;
 use crate::pane::Pane;
 use crate::panel::{Choice, step};
@@ -24,7 +23,7 @@ use crate::shortcuts::InList;
 use crate::sidebar;
 use crate::terminal::{Shows, Terminal};
 use crate::theme::Theme;
-use crate::window::{Hears, Window, bar, cell, cross};
+use crate::window::{Window, bar, cell, cross};
 
 pub const NAME: &str = "Settings";
 
@@ -67,7 +66,7 @@ pub struct Page {
     /// The row that has the keys, in [`look::ALL`].
     at: usize,
     /// A key or a button is down and changes a setting. When it is up, the file changes once.
-    held: Option<Held>,
+    pub held: Option<Held>,
     /// Why the last change is not in the file.
     pub failed: Option<String>,
     editor: Editor,
@@ -76,10 +75,10 @@ pub struct Page {
 }
 
 /// The window has the new value already, and the file not yet.
-struct Held {
+pub struct Held {
     setting: &'static Setting,
     /// What the file has.
-    before: String,
+    pub before: String,
 }
 
 impl Page {
@@ -118,16 +117,20 @@ impl Page {
 }
 
 /// The value one step further, as it is written. `None`: this setting has no steps.
-fn stepped(takes: &Takes, now: &str, by: isize) -> Option<String> {
-    match takes {
+fn stepped(setting: &Setting, now: &str, by: isize) -> Option<String> {
+    match &setting.takes {
         Takes::Number(least, most, step) => {
             // To the next whole step, also from a number between two.
-            let at = now.parse::<f64>().ok()? / step;
+            let now = now.parse::<f64>().ok()?;
             let next = match by > 0 {
-                true => (at + 1e-6).floor() + 1.0,
-                false => (at - 1e-6).ceil() - 1.0,
+                true => (now / step + 1e-6).floor() + 1.0,
+                false => (now / step - 1e-6).ceil() - 1.0,
             };
             let next = (next * step * 1000.0).round() / 1000.0;
+            // Not past the default: it can be between two steps, and the keys must find it again.
+            let usual = usual(setting).parse::<f64>().ok()?;
+            let is_between = now.min(next) < usual && usual < now.max(next);
+            let next = if is_between { usual } else { next };
             Some(next.clamp(*least, *most).to_string())
         }
         Takes::One(words) => {
@@ -145,28 +148,27 @@ pub fn usual(setting: &Setting) -> String {
     word(&setting.of(&Settings::default()))
 }
 
-/// Those of the system, and the two in Kea.
-pub fn fonts() -> Vec<(&'static str, bool)> {
+/// Those of the system, and the two in Kea. With it: whether all its characters have one width.
+fn every_font() -> impl Iterator<Item = (&'static str, bool)> {
     let installed = installed_families().iter();
-    let mut all: Vec<_> = installed
-        .map(|font| (font.name(), font.monospace()))
-        .collect();
-    for own in [("JetBrains Mono", true), ("Instrument Sans", false)] {
-        if !all.iter().any(|(name, _)| *name == own.0) {
-            let at = all.partition_point(|(name, _)| name.to_lowercase() < own.0.to_lowercase());
-            all.insert(at, own);
-        }
-    }
+    let installed = installed.map(|font| (font.name(), font.monospace()));
+    installed.chain([("JetBrains Mono", true), ("Instrument Sans", false)])
+}
+
+/// Each one once, by its name.
+pub fn fonts() -> Vec<(&'static str, bool)> {
+    let mut all: Vec<_> = every_font().collect();
+    all.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    all.dedup_by_key(|(name, _)| *name);
     all
 }
 
 /// Whether one of these names, with commas between them, is that of a font here.
 fn is_installed(names: &str) -> bool {
-    let all = fonts();
     let mut names = names
         .split(',')
         .map(|name| name.trim().trim_matches(['"', '\'']));
-    names.any(|name| all.iter().any(|(font, _)| font.eq_ignore_ascii_case(name)))
+    names.any(|name| every_font().any(|(font, _)| font.eq_ignore_ascii_case(name)))
 }
 
 /// A word of the file, for a person.
@@ -189,12 +191,6 @@ impl Window {
             self.page = Some(Page::new(self.theme()));
         }
         self.show_page(tx.clock());
-    }
-
-    /// A click on its row in the sidebar.
-    pub fn go_to_page(&mut self, tx: &mut Tx) {
-        self.hear(Hears::Leader(Leader::Off));
-        self.does(Did::Chose(Choice::Act(Action::Settings)), tx);
     }
 
     /// The cross of the page, and Escape in it.
@@ -231,20 +227,27 @@ impl Window {
 
     /// Writes what the window has already. When that fails, the window goes back to what the file has.
     pub fn save_setting(&mut self) {
-        let Some(page) = &mut self.page else { return };
-        let Some(Held { setting, before }) = page.held.take() else {
+        let Some((setting, new)) = self.held_setting() else {
             return;
         };
-        let new = word(&setting.of(&self.settings.now));
-        // One went there and back.
-        if new == before {
+        let held = self.page.as_mut().and_then(|page| page.held.take());
+        // The same: one went there and back.
+        let Some(Held { before, .. }) = held.filter(|held| held.before != new) else {
             return;
-        }
-        if let Err(why) = Settings::set(&self.changes.profile, setting, &new) {
-            page.failed = Some(why);
+        };
+        if let Err(why) = self.write_setting(setting, &new) {
+            self.fail_setting(why);
             let had_sidebar = self.settings.now.sidebar.show;
             let _ = self.settings.now.change(setting, &before);
             self.looks_new(had_sidebar);
+        }
+    }
+
+    /// The page says why a change is not in the file. Without the folder: there is one line for all of it.
+    pub fn fail_setting(&mut self, why: String) {
+        if let Some(page) = &mut self.page {
+            let path = self.paths.settings.display().to_string();
+            page.failed = Some(why.replace(&path, "settings.toml"));
         }
     }
 
@@ -280,7 +283,7 @@ impl Window {
             return;
         };
         let now = word(&setting.of(&self.settings.now));
-        if let Some(new) = stepped(&setting.takes, &now, by) {
+        if let Some(new) = stepped(setting, &now, by) {
             self.try_setting(setting, &new);
         }
     }
@@ -327,7 +330,7 @@ impl Window {
 
     /// Why the last change is not in the file, or what is wrong with that.
     fn wrong_setting<'a>(&'a self, page: &'a Page) -> Option<&'a str> {
-        page.failed.as_deref().or(self.settings.fault())
+        self.settings.fault().or(page.failed.as_deref())
     }
 
     /// Opens the settings file, at the line with the fault.
@@ -348,16 +351,7 @@ impl Window {
             .child(title.ml(8.0))
             .child(spacer())
             .child(close);
-        let room = at.w - 2.0 * PAD - GROUP;
-        // The rows get most of it, and the card what is left. Without enough for both, the card goes.
-        let beside = room - PAD;
-        let rows = (beside * 0.58).clamp(ROWS.0, ROWS.1);
-        let card = (beside - rows >= CARD.0).then(|| (beside - rows).min(CARD.1));
-        let rows = if card.is_some() {
-            rows
-        } else {
-            room.min(ROWS.1)
-        };
+        let (rows, card) = widths(at.w);
         let height = at.h - TITLE;
         let (list, needs) = self.rows(page, GROUP + rows, theme);
         let list = list.w(GROUP + rows + 2.0 * PAD).h_full().px(PAD);
@@ -485,6 +479,17 @@ impl Window {
     }
 }
 
+/// Of the rows and the card. The rows get most of it, and without enough for both, there is no card.
+pub fn widths(all: f32) -> (f32, Option<f32>) {
+    let room = all - 2.0 * PAD - GROUP;
+    let beside = room - PAD;
+    let rows = (beside * 0.58).clamp(ROWS.0, ROWS.1);
+    match beside - rows {
+        card if card >= CARD.0 => (rows, Some(card.min(CARD.1))),
+        _ => (room.min(ROWS.1), None),
+    }
+}
+
 fn key_of(setting: &Setting) -> String {
     format!("setting-{}", setting.name)
 }
@@ -532,7 +537,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
     match &setting.takes {
         Takes::Number(..) => {
             let button = |sign: &'static Icon, by: isize, says: &str| {
-                let is_last = stepped(&setting.takes, now, by).as_deref() == Some(now);
+                let is_last = stepped(setting, now, by).as_deref() == Some(now);
                 let color = if is_last { theme.line } else { theme.ink };
                 part()
                     .key(says)
@@ -637,12 +642,11 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
 }
 
 impl Page {
-    /// The editor above the terminal. A row more or less does not matter: what has no room is cut.
+    /// The editor above the terminal. In a low window, each has fewer rows, and none is cut in half.
     fn card(&self, width: f32, room: f32, shows: &Shows) -> El {
         let theme = shows.theme;
         let editor = Shows {
             cell: cell(theme.text),
-            has_keys: true,
             composed: "",
             ..*shows
         };
@@ -651,14 +655,17 @@ impl Page {
             composed: "",
             ..*shows
         };
-        let height = |rows: f32, cell: (f32, f32)| (rows * cell.1 + 22.0).min(room * rows / 16.0);
-        let part = |rows, cell| {
-            let part = el().w_full().h(height(rows, cell).floor());
-            part.clip_x().clip_y().a11y_hidden()
+        let [above, _, below, _] = ROOM;
+        let part = |rows: f32, cell: (f32, f32), view: Option<El>| {
+            let fit = (room * rows / (LINES.0 + LINES.1) - above - below) / cell.1;
+            let height = above + fit.floor().clamp(1.0, rows) * cell.1;
+            let rows = el().w_full().h(height).clip_x().clip_y().children(view);
+            col().w_full().pb(below).a11y_hidden().child(rows)
         };
-        let above = part(LINES.0, editor.cell).child(self.editor.view(&editor).0);
-        let below = part(LINES.1, terminal.cell);
-        let below = below.children(self.terminal.as_ref().map(|t| t.view(&terminal)));
+        let view = self.editor.view(&editor).0;
+        let above = part(LINES.0, editor.cell, Some(view));
+        let view = self.terminal.as_ref().map(|t| t.view(&terminal));
+        let below = part(LINES.1, terminal.cell, view);
         col()
             .key("card")
             .w(width)
@@ -682,53 +689,33 @@ const SAID: &str = "\x1b[32m~/shop\x1b[0m $ cargo test\r\n\
 
 /// A few lines of code, as Neovim would send them. The cursor is in the fourth one.
 fn code() -> Screen {
-    const GROUPS: [&str; 10] = [
-        "Normal",
-        "LineNr",
-        "CursorLineNr",
-        "CursorLine",
-        "@comment",
-        "@keyword",
-        "@function",
-        "@type",
-        "@string",
-        "@number",
+    // The groups of Neovim, by the letters below.
+    const GROUPS: [(char, &str); 10] = [
+        (' ', "Normal"),
+        ('l', "LineNr"),
+        ('L', "CursorLineNr"),
+        ('_', "CursorLine"),
+        ('c', "@comment"),
+        ('k', "@keyword"),
+        ('f', "@function"),
+        ('t', "@type"),
+        ('s', "@string"),
+        ('n', "@number"),
     ];
-    const LINES: [&[(&str, &str)]; 9] = [
-        &[("@comment", "// With the tax.")],
-        &[
-            ("@keyword", "fn "),
-            ("@function", "price"),
-            ("Normal", "("),
-            ("Normal", "sum: "),
-            ("@type", "u32"),
-            ("Normal", ") {"),
-        ],
-        &[
-            ("@keyword", "    let "),
-            ("Normal", "tax = "),
-            ("@number", "19"),
-            ("Normal", ";"),
-        ],
-        &[
-            ("@keyword", "    if "),
-            ("Normal", "sum == "),
-            ("@number", "0"),
-            ("Normal", " {"),
-        ],
-        &[
-            ("@keyword", "        return "),
-            ("@string", "\"free\""),
-            ("Normal", ";"),
-        ],
-        &[("Normal", "    }")],
-        &[("@function", "    show"), ("Normal", "(sum + tax)")],
-        &[("Normal", "}")],
-        &[],
+    const LINES: [(&str, &str); 9] = [
+        ("// With the tax.", "cccccccccccccccc"),
+        ("fn price(sum: u32) {", "kk fffff      ttt"),
+        ("    let tax = 19;", "    kkk       nn"),
+        ("    if sum == 0 {", "    kk        n"),
+        ("        return \"free\";", "        kkkkkk ssssss"),
+        ("    }", ""),
+        ("    show(sum + tax)", "    ffff"),
+        ("}", ""),
+        ("", ""),
     ];
     const THIS: usize = 3;
     let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
-    let id = |name: &str| GROUPS.iter().position(|group| *group == name).unwrap_or(0) as u64;
+    let id = |letter: char| GROUPS.iter().position(|of| of.0 == letter).unwrap_or(0) as u64;
     let mut events = vec![
         event("grid_resize", vec![1.into(), 80.into(), 9.into()]),
         event("grid_resize", vec![2.into(), 80.into(), 9.into()]),
@@ -740,7 +727,7 @@ fn code() -> Screen {
         event("kea_pane", vec![2.into(), true.into(), false.into()]),
     ];
     // One look has the band of the line below its colour.
-    for (at, group) in GROUPS.iter().enumerate() {
+    for (at, (_, group)) in GROUPS.iter().enumerate() {
         for band in [0, 100] {
             let item = |name: &str| {
                 let item = [("kind", "ui"), ("ui_name", name), ("hi_name", name)];
@@ -749,44 +736,33 @@ fn code() -> Screen {
             let below = (band > 0).then(|| item("CursorLine"));
             let items = below.into_iter().chain([item(group)]).collect();
             let none = Value::Map(Vec::new());
-            let look = vec![
-                (at as u64 + band).into(),
-                none.clone(),
-                none,
-                Value::Array(items),
-            ];
+            let id = (at as u64 + band).into();
+            let look = vec![id, none.clone(), none, Value::Array(items)];
             events.push(event("hl_attr_define", look));
         }
     }
-    for (at, line) in LINES.iter().enumerate() {
-        let is_this = at == THIS;
-        let cell = |text: &str, id: u64, count: u64| {
-            Value::Array(vec![text.into(), id.into(), count.into()])
+    for (at, (words, letters)) in LINES.iter().enumerate() {
+        let (number, band, rest) = match at == THIS {
+            true => ('L', 100, id('_')),
+            false => ('l', 0, 0),
         };
-        let number = if is_this { "CursorLineNr" } else { "LineNr" };
-        let mut cells: Vec<_> = format!(" {} ", at + 1)
-            .chars()
-            .map(|c| cell(&c.to_string(), id(number), 1))
+        let cell = |text: String, id: u64, count: usize| {
+            Value::Array(vec![text.into(), id.into(), (count as u64).into()])
+        };
+        let before = format!(" {} ", at + 1);
+        let before = before.chars().map(|c| (c, id(number)));
+        let letters = letters.chars().chain(std::iter::repeat(' '));
+        let words = words.chars().zip(letters.map(|letter| id(letter) + band));
+        let mut cells: Vec<_> = (before.chain(words))
+            .map(|(c, id)| cell(c.to_string(), id, 1))
             .collect();
-        for (group, words) in *line {
-            let id = id(group) + if is_this { 100 } else { 0 };
-            cells.extend(words.chars().map(|c| cell(&c.to_string(), id, 1)));
-        }
-        let rest = 80 - cells.len() as u64;
-        cells.push(cell(" ", if is_this { id("CursorLine") } else { 0 }, rest));
-        let row = vec![
-            2.into(),
-            (at as u64).into(),
-            0.into(),
-            cells.into(),
-            false.into(),
-        ];
+        cells.push(cell(" ".to_owned(), rest, 80 - cells.len()));
+        let (at, cells) = ((at as u64).into(), cells.into());
+        let row = vec![2.into(), at, 0.into(), cells, false.into()];
         events.push(event("grid_line", row));
     }
-    events.push(event(
-        "grid_cursor_goto",
-        vec![2.into(), (THIS as u64).into(), 7.into()],
-    ));
+    let cursor = [2, THIS as u64, 7].map(Value::from).to_vec();
+    events.push(event("grid_cursor_goto", cursor));
     let mut screen = Screen::default();
     screen.redraw(&events);
     screen
@@ -798,14 +774,16 @@ mod tests {
 
     #[test]
     fn a_step_goes_to_the_next_whole_one_and_ends_at_the_ends() {
-        let step = |name: &str, now: &str, by| {
-            stepped(&Setting::named(name).unwrap().takes, now, by).unwrap()
-        };
+        let step =
+            |name: &str, now: &str, by| stepped(Setting::named(name).unwrap(), now, by).unwrap();
         for (name, now, less, more) in [
             ("font.size", "14", "13", "15"),
             ("font.size", "72", "71", "72"),
             ("font.size", "6.5", "6", "7"),
             ("line_height", "1.618", "1.6", "1.65"),
+            // The default is between two steps, and a person with keys alone finds it again.
+            ("line_height", "1.6", "1.55", "1.618"),
+            ("line_height", "1.65", "1.618", "1.7"),
             ("line_height", "1.15", "1.1", "1.2"),
             ("scroll.sensitivity", "0.3", "0.2", "0.4"),
             ("cursor.style", "solid", "solid", "outline"),

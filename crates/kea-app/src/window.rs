@@ -20,9 +20,9 @@ use kea_client::{
 use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
 use rune::{
-    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent, KeyboardDispatch,
-    Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
-    col, el, icon, row, spacer, text,
+    Anim, App, AppSpec, CloseResponse, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent,
+    KeyboardDispatch, Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx,
+    WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
@@ -45,7 +45,7 @@ use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
-use crate::page::Page;
+use crate::page::{self, Page};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
 use crate::running::{Running, What};
@@ -393,6 +393,11 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         .with_state(window)
         .on_key_capture(on_key)
         .on_ime(on_ime)
+        // The key that changes a setting can still be down.
+        .on_close_request(|s: &mut Window, _: &mut Tx| {
+            s.save_setting();
+            CloseResponse::Close
+        })
         // Else a key after the way back to the window would still be Kea's.
         .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
             #[cfg(all(feature = "timing", target_os = "linux"))]
@@ -509,8 +514,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     s.answer(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
-    let is_page = matches!(s.shown, Shown::Settings(_));
-    let blinks = may_blink && (is_page || s.focused().is_some_and(Running::blinks));
+    let blinks = s.page_blinks() || s.focused().is_some_and(Running::blinks);
+    let blinks = may_blink && blinks;
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
@@ -1076,12 +1081,12 @@ impl Window {
         let had_sidebar = self.settings.now.sidebar.show;
         let held = self.held_setting();
         self.settings.take(read);
-        if let Some((setting, word)) = held {
-            let _ = self.settings.now.change(setting, &word);
-        }
-        if let Some(page) = &mut self.page {
-            // What stood in the way of the last change can be gone.
-            page.failed = None;
+        if let Some((setting, new)) = held {
+            let before = word(&setting.of(&self.settings.now));
+            if let Some(held) = self.page.as_mut().and_then(|page| page.held.as_mut()) {
+                held.before = before;
+            }
+            let _ = self.settings.now.change(setting, &new);
         }
         self.looks_new(had_sidebar);
     }
@@ -1121,11 +1126,22 @@ impl Window {
         }
     }
 
+    /// Whether the card of the page has a cursor that a person sees blink.
+    fn page_blinks(&self) -> bool {
+        let area = self.area().map(|(area, _)| area.w);
+        matches!(self.shown, Shown::Settings(_))
+            && self.is_in_front
+            && matches!(self.hears, Hears::Leader(Leader::Off | Leader::Ended))
+            && area.is_some_and(|width| page::widths(width).1.is_some())
+    }
+
     /// Goes to the page, from the tab that shows now.
     pub fn show_page(&mut self, now: f64) {
         if !matches!(self.shown, Shown::Settings(_)) {
             let (machine, tab) = (self.shown.machine(), self.at().map(|tab| tab.id));
             self.stop();
+            // A key that is still held is not for the page. A name that one types is whole.
+            self.hear(Hears::Leader(Leader::Ended));
             self.show(Shown::Settings(Before { machine, tab }), now);
             self.keep_empty(now);
         }
@@ -1141,6 +1157,8 @@ impl Window {
         let shown = before.tab().map_or(first, Shown::Tab);
         // The tab can be gone since then.
         self.show(shown.next(None, &self.machines), now);
+        // Nor is the one that closed it for the program.
+        self.hear(Hears::Leader(Leader::Ended));
         self.keep_empty(now);
         self.went(now);
     }
@@ -1165,15 +1183,24 @@ impl Window {
         self.panel().inspect(|panel| panel.reveal(tx));
     }
 
+    /// What was read before this has the old value, and the file is read again now.
+    pub fn write_setting(&self, setting: &Setting, new: &str) -> Result<(), String> {
+        Settings::set(&self.changes.profile, setting, new)?;
+        while self.changes.settings.try_recv().is_ok() {}
+        Ok(())
+    }
+
     /// The person chose this theme. The other windows read it from the file.
     pub fn set_theme(&mut self, name: String, colours: Colours) {
         let setting = Setting::named("theme").expect("it is in the list of the settings");
-        self.colours.take(
-            Settings::set(&self.changes.profile, setting, &name).map(|()| {
-                self.settings.now.theme = name;
-                colours
-            }),
-        );
+        let wrote = self.write_setting(setting, &name);
+        if let Err(why) = &wrote {
+            self.fail_setting(why.clone());
+        }
+        self.colours.take(wrote.map(|()| {
+            self.settings.now.theme = name;
+            colours
+        }));
         self.resize();
     }
 
@@ -3547,10 +3574,56 @@ pub mod tests {
         fake.system_key(Left);
         fake.window.state.save_setting();
         assert!(fake.window.state.held_setting().is_none());
+        // The file changes while the key is down, and then the first value is a new one.
+        fake.system_key(Right);
+        fake.window.state.take_settings(read("font.size = 20"));
+        fake.system_key(Left);
+        assert_eq!(size(&fake), 14.0);
+        let held = fake.window.state.page.as_ref().unwrap().held.as_ref();
+        assert_eq!(held.unwrap().before, "20");
+        fake.window.state.page = None;
+        fake.window.state.take_settings(read(""));
+        fake.window.update(|s, tx| s.leave_page(tx));
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
         // A wrong file takes no change.
         fake.window.state.take_settings(read("font.size = 5"));
         fake.system_key(Right);
         assert_eq!(size(&fake), 14.0);
+    }
+
+    #[test]
+    fn a_key_that_is_still_held_goes_neither_into_the_page_nor_out_of_it() {
+        use rune::Key::{Down, Escape, Right};
+        let mut fake = Fake::new(1, pane(1));
+        let size = |fake: &Fake| fake.window.state.theme.mono.size;
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
+        fake.window.update(|s, tx| s.leave_page(tx));
+        fake.gets(Right, false);
+        fake.typed_into();
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.gets(Right, true);
+        assert_eq!(size(&fake), 14.0);
+        fake.gets(Escape, false);
+        assert!(fake.window.state.page.is_none());
+        fake.gets(Escape, true);
+        assert!(fake.typed_into().is_empty());
+        fake.gets(Escape, false);
+        assert_eq!(fake.typed_into(), [1]);
+    }
+
+    #[test]
+    fn the_page_blinks_only_where_one_sees_its_cursor() {
+        let mut fake = Fake::new(1, pane(1));
+        assert!(!fake.window.state.page_blinks());
+        fake.window.update(|s, tx| s.open_page(tx));
+        assert!(fake.window.state.page_blinks());
+        fake.window.update(|s, tx| s.find_theme(tx));
+        assert!(!fake.window.state.page_blinks());
+        fake.window.state.close_panel();
+        fake.window.state.size = Some(((700.0, 500.0), 1.0));
+        assert!(!fake.window.state.page_blinks());
     }
 
     #[test]

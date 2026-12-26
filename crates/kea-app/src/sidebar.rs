@@ -15,13 +15,15 @@ use rune::{
 };
 
 use crate::agent::{self, Files, Sign, word};
+use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer::short;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::{Server, Work};
 use crate::machine::{At, HERE, Machine, On, works};
+use crate::order::Did;
 use crate::page;
-use crate::panel::Lists;
+use crate::panel::{Choice, Lists};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -599,7 +601,9 @@ fn page_row(is_shown: bool, theme: &Theme) -> El {
         .items_center()
         .hover_group()
         .press_on_down()
-        .on_press(|s: &mut Window, tx: &mut Tx| s.go_to_page(tx));
+        .on_press(|s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(Action::Settings)), tx)
+        });
     let (line, font, color) = match is_shown {
         true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
         false => (line, theme.font, theme.quiet),

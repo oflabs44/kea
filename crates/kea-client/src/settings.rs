@@ -150,6 +150,10 @@ fn write(path: &Path, old: &str, text: &str) -> io::Result<()> {
     let mut file = File::create_new(&new)?;
     let written = (|| {
         if let Ok(old) = fs::metadata(path) {
+            // Else the new file would take the place of one that nobody may write.
+            if old.permissions().readonly() {
+                return Err(io::Error::other("it is read only"));
+            }
             file.set_permissions(old.permissions())?;
         }
         file.write_all(text.as_bytes())?;
