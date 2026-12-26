@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::iter::from_fn;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,10 +29,10 @@ use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
 use self::process::Process;
 use crate::core::Core;
-use crate::messages::CALLER;
+use crate::file;
+use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::registry::{Answer, Lines, Object, Registry, fields};
-use crate::{file, sys};
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
@@ -588,15 +587,7 @@ impl Plugins {
 
 /// The pane that a command comes from, as the system knows it: that of its process, or of one above it.
 pub fn caller(core: &Core) -> Option<PaneId> {
-    let caller = CALLER.try_with(|caller| *caller).ok()??;
-    let (mut next, mut latest) = (caller.process, caller.came);
-    // A parent is never younger than its child. Else the system gave its number away again.
-    let above = from_fn(|| {
-        let found = sys::process(next).filter(|found| found.started <= latest)?;
-        latest = found.started;
-        Some(std::mem::replace(&mut next, found.parent))
-    });
-    let chain: Vec<_> = above.take(64).collect();
+    let chain = Caller::chain();
     core.look(|model| chain.iter().find_map(|id| model.pane_of_process(*id)))
 }
 
