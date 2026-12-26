@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_nvim::Value;
+use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, SelectedText, Status, WorkerId,
+    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, SelectedText, Status, TabId,
+    WorkerId,
 };
 
 use crate::commands;
@@ -20,6 +22,7 @@ use crate::engine::Typed;
 use crate::link::Trouble;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::changed;
+use crate::questions;
 use crate::registry::{Answer, Registry, fields};
 
 pub const SEND: &str = "comment.send";
@@ -158,6 +161,18 @@ fields! {
         from: Option<PaneRef>,
     }
 
+    struct Send {
+        /// The pane where the person works: they choose the agent there
+        pane: PaneRef,
+    }
+
+    struct Sent {
+        /// The pane of the agent. Without it: the person sent nothing
+        pane: Option<PaneId>,
+        /// Its tab, when it is not hidden
+        tab: Option<TabId>,
+    }
+
     struct Written {
         /// The pane of the agent
         pane: PaneId,
@@ -184,10 +199,10 @@ pub fn add(all: &mut Registry) {
         "Print the message that an agent gets with all comments of the project. It sends nothing",
         show,
     );
-    all.add_work(
+    all.add_wait(
         SEND,
-        "Paste the message with all comments into the prompt of an agent, without Enter. Only the person does it, in the \
-         window",
+        "Show the person the message with all comments, and paste it into the prompt of the agent that they choose, without \
+         Enter. Only the window can call it",
         send,
     );
     all.add_work(
@@ -386,11 +401,58 @@ fn written(number: usize, one: &Comment, unsaved: bool, folder: &Path) -> String
     rows.join("\n")
 }
 
-async fn send(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal> {
-    let (written, sent) = message(&core, args).await?;
+/// The person sees the message as each agent would get it, and Enter sends it.
+async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
+    let (at, project, mut agents, meant) = core.look(|model| {
+        let at = model.resolve(&args.pane)?;
+        let project = model.projects[model.project_with(at)?].id;
+        Ok::<_, Refusal>((at, project, model.agents(), model.agent_meant()))
+    })?;
+    if agents.is_empty() {
+        return refuse(
+            Reason::NoSuchPane,
+            "no agent runs that could get the comments",
+        );
+    }
+    agents.sort_by_key(|one| (Some(one.status.pane) != meant, one.project != project));
+    let (mut rows, mut sent) = (Vec::new(), Vec::new());
+    for (nth, agent) in agents.iter().enumerate() {
+        let args = Message {
+            pane: Some(PaneRef::Id(agent.status.pane)),
+            from: Some(PaneRef::Id(at)),
+        };
+        let (written, comments) = message(&core, args).await?;
+        let app = agent
+            .status
+            .reported
+            .app
+            .clone()
+            .unwrap_or("agent".to_owned());
+        rows.push(PickRow {
+            text: agent
+                .pane_name
+                .as_ref()
+                .map_or(app, |name| name.as_str().to_owned()),
+            detail: Some(agent.name.clone()),
+            row: Some(nth as u64 + 1),
+            preview: Some(written.text),
+            ..PickRow::default()
+        });
+        sent = comments;
+    }
+    let texts: Vec<_> = rows.iter().filter_map(|row| row.preview.clone()).collect();
+    let title = match sent.len() {
+        1 => "Which agent gets your comment?".to_owned(),
+        many => format!("Which agent gets your {many} comments?"),
+    };
+    let Some(nth) = questions::which(&core, at, title, rows).await? else {
+        let (pane, tab) = (None, None);
+        return Ok(Sent { pane, tab }.into());
+    };
+    let pane = agents[nth].status.pane;
     let asks = core.look(|model| {
         let mut agents = model.agents().into_iter();
-        let agent = agents.find(|one| one.status.pane == written.pane);
+        let agent = agents.find(|one| one.status.pane == pane);
         agent.is_some_and(|one| matches!(one.status.reported.status, Status::Blocked { .. }))
     });
     if asks {
@@ -398,11 +460,10 @@ async fn send(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal
         return refuse(Reason::NoAnswer, why);
     }
     let typed = Typed::Text {
-        text: written.text.clone(),
+        text: texts[nth].clone(),
         enter: false,
     };
-    let agent = PaneRef::Id(written.pane);
-    let ((worker, program), bytes) = commands::encoded(&core, &agent, typed).await?;
+    let ((worker, program), bytes) = commands::encoded(&core, &PaneRef::Id(pane), typed).await?;
     // Else each line would be an Enter.
     if !bytes.starts_with(PASTE) {
         let why = "this program takes no paste now. Your comments are still here";
@@ -417,7 +478,8 @@ async fn send(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal
         let own = all.iter_mut().filter(|one| is_it(one));
         own.map(|one| one.state = CommentState::Sent).collect()
     })?;
-    Ok(written.into())
+    let (pane, tab) = (Some(pane), agents[nth].tab);
+    Ok(Sent { pane, tab }.into())
 }
 
 async fn restore(core: Arc<Core>, args: InProject) -> Result<Answer<Listed>, Refusal> {

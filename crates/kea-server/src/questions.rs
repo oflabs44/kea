@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Need, PaneStatus, Question, QuestionId, Reported, Status};
+use kea_protocol::state::{Need, PaneId, PaneStatus, Question, QuestionId, Reported, Status};
 use kea_protocol::text::Text;
 use tokio::time::timeout;
 
@@ -200,25 +200,55 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
         let why = "there is no row to pick. They come on the standard input, one on each line";
         return refuse(Reason::InvalidParams, why);
     }
+    let typed_in = (args.typed).and_then(|process| sys::session_of(process.try_into().ok()?));
+    // An agent, `tmux`, and an editor have terminals of their own in the one of the pane, with other keys.
+    let typed = |model: &Model, pane| {
+        typed_in.and_then(|leader| model.pane_of_process(leader)) == Some(pane)
+    };
+    ask(&core, asks, &args.pane, typed, args.timeout).await
+}
+
+/// Which row the person chooses, from 0, at the pane where they work. `None`: they said no.
+pub async fn which(
+    core: &Arc<Core>,
+    pane: PaneId,
+    title: String,
+    rows: Vec<PickRow>,
+) -> Result<Option<usize>, Refusal> {
+    let asks = Asks {
+        title,
+        rows,
+        own_words: false,
+    };
+    let answer = ask(core, asks, &PaneRef::Id(pane), |_, _| true, None).await?;
+    Ok(answer.result.row.map(|row| row as usize - 1))
+}
+
+/// `typed`: whether the person asked for it in this pane, so that it opens at once.
+async fn ask(
+    core: &Arc<Core>,
+    asks: Asks,
+    pane: &PaneRef,
+    typed: impl FnOnce(&Model, PaneId) -> bool,
+    limit: Option<Time>,
+) -> Result<Answer<Answered>, Refusal> {
     if core.windows.load(Relaxed) == 0 {
         return refuse(
             Reason::NoWindow,
             "no window of Kea is open, so nobody would see it",
         );
     }
-    let typed_in = (args.typed).and_then(|process| sys::session_of(process.try_into().ok()?));
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let (id, typed) = core.act(|draft| {
         let model = &mut draft.model;
-        let pane = model.resolve(&args.pane)?;
+        let pane = model.resolve(pane)?;
         if !model.runs(pane) {
             return refuse(Reason::NoSuchPane, "no program runs in this pane");
         }
         if model.waiting().count() >= MOST {
             return refuse(Reason::NoRoom, format!("{MOST} questions wait already"));
         }
-        // An agent, `tmux`, and an editor have terminals of their own in the one of the pane, with other keys.
-        let typed = typed_in.and_then(|leader| model.pane_of_process(leader)) == Some(pane);
+        let typed = typed(model, pane);
         let id = QuestionId(model.id());
         model.questions.push(Asked {
             question: Question { id, pane, typed },
@@ -228,7 +258,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Answered>, Refusal> 
         Ok((id, typed))
     })?;
     let _held = typed.then(|| Held(core.clone(), id));
-    answer_to(&core, id, typed, args.timeout).await
+    answer_to(core, id, typed, limit).await
 }
 
 async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Answered>, Refusal> {

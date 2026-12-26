@@ -210,11 +210,14 @@ impl Given {
     fn comments(&self, project: ProjectId) -> (Loaded, Listing) {
         let row = |one: Comment| PickRow {
             text: one_line(&one.text),
-            detail: Some(self.name(&one.file)),
+            detail: Some(match one.state {
+                CommentState::LinesGone => {
+                    format!("{}, its lines are deleted", self.name(&one.file))
+                }
+                _ => self.name(&one.file),
+            }),
             file: Some(one.file),
             line: Some(one.first),
-            kind: (one.state == CommentState::LinesGone).then(|| "gone".to_owned()),
-            row: Some(one.id.0),
             ..PickRow::default()
         };
         let all = self.core.look(|model| model.comments(project));

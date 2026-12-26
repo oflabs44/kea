@@ -109,6 +109,8 @@ pub struct Window {
     pub shortcuts: Kept<Keys>,
     /// What somebody wrote in the card and did not save, by its place. It goes with the window.
     pub drafts: HashMap<comment::Place, String>,
+    /// The person looks at the comments that go out, or chose an agent just now.
+    pub sends: Option<(At, Answer)>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
     pub settings: Kept<Settings>,
@@ -529,6 +531,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         is_new = true;
     });
     s.answer(tx);
+    s.goes_to_agent(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
     let blinks = s.page_blinks() || s.focused().is_some_and(Running::blinks);
@@ -918,6 +921,7 @@ impl Window {
         Window {
             shortcuts,
             drafts: HashMap::new(),
+            sends: None,
             wrong_key: None,
             changes,
             paths,
@@ -972,7 +976,7 @@ impl Window {
     }
 
     /// Of the machine whose tab the window shows.
-    pub fn server(&self) -> &Server {
+    fn server(&self) -> &Server {
         &self.machines[self.shown.machine().0].server
     }
 
@@ -1269,7 +1273,8 @@ impl Window {
         if let (Some(before), Some(work)) = (before.now(), self.machines[at.0].server.now()) {
             let mut asked = work.questions.iter().filter(|asked| asked.typed);
             let new = asked.find(|asked| !before.questions.contains(asked));
-            let new = new.filter(|asked| self.half_line != Some(at.on(asked.pane)));
+            let is_own = self.sends.is_some();
+            let new = new.filter(|asked| is_own || self.half_line != Some(at.on(asked.pane)));
             let new = new.filter(|_| self.composed.is_empty());
             self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
         }
@@ -2552,6 +2557,20 @@ impl Window {
                 }
             }
             Action::Comment => self.write_comment(),
+            // The question of the last time can still wait.
+            Action::SendComments if self.sends.is_some() => self.act(Action::NextWaiting, tx),
+            Action::SendComments => {
+                if let Some(pane) = focus {
+                    let answer = self.call("comment.send", pane.machine, focus, about(pane.id));
+                    self.sends = answer.map(|answer| (pane.machine, answer));
+                }
+            }
+            Action::RestoreComments => {
+                if let Some(pane) = focus {
+                    let args = Map::from_iter([("from".to_owned(), json!(pane.id))]);
+                    drop(self.call("comment.restore", pane.machine, focus, args));
+                }
+            }
             Action::Page => {
                 if let Some(pane) = focus {
                     let args = Map::from_iter([("pane".to_owned(), pane.id.0.into())]);
@@ -2638,7 +2657,7 @@ impl Window {
     }
 
     /// Goes to a tab and gives the keys to this pane of it, if they are still there.
-    fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
+    pub fn go(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         let work = self.machines[tab.machine.0].server.last();
         if work.is_some_and(|work| tabs(work).any(|there| there.id == tab.id)) {
             let before = self.shown;

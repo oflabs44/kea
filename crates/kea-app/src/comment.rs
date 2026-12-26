@@ -1,14 +1,15 @@
 //! Comments on lines of a file: the card to write one, beside its lines, and how one looks below them.
 
-use kea_client::{CommentId, CommentState, Content, PaneId, Text};
+use kea_client::{CommentId, CommentState, Content, PaneId, TabId, Text};
 use rune::text::measure;
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, el, row, text, text_input};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 use crate::draw::{AROUND, floating, rgb};
 use crate::editor::Noted;
 use crate::layout::{LINE, Rect, TITLE};
 use crate::leader::Leader;
+use crate::link::Ended;
 use crate::machine::{At, On};
 use crate::panel::{ABOVE, PAD};
 use crate::running::What;
@@ -174,13 +175,9 @@ impl Window {
             return;
         };
         let file = file.clone();
-        let seen = self.server().last().and_then(|work| work.seen.as_ref());
-        let selected =
-            seen.and_then(|seen| seen.selection.filter(|_| selects && seen.pane == pane.id));
-        let about = match selected.map(|s| s.start.line.abs_diff(s.end.line) + 1) {
-            None => format!("Comment on line {line}"),
-            Some(1) => "Comment on the selected words".to_owned(),
-            Some(lines) => format!("Comment on {lines} lines"),
+        let about = match selects {
+            true => "Comment on the selected text".to_owned(),
+            false => format!("Comment on line {line}"),
         };
         let is_here = |one: &&kea_client::Comment| {
             one.state != CommentState::Sent
@@ -208,6 +205,23 @@ impl Window {
             before,
             typed,
         })));
+    }
+
+    /// When the comments are in the prompt of an agent, it gets the keys.
+    pub fn goes_to_agent(&mut self, tx: &mut Tx) {
+        let Some((machine, answer)) = &mut self.sends else {
+            return;
+        };
+        let (machine, ended) = (*machine, answer.take());
+        if ended.is_some() {
+            self.sends = None;
+        }
+        if let Some(Ended::Did(sent)) = ended {
+            let id = |name: &str| sent.get(name).and_then(Value::as_u64);
+            if let (Some(tab), Some(pane)) = (id("tab"), id("pane")) {
+                self.go(machine.on(TabId(tab)), Some(machine.on(PaneId(pane))), tx);
+            }
+        }
     }
 
     /// Whoever else hears the keys now: what somebody wrote stays for the next time.

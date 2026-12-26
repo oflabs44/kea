@@ -40,6 +40,9 @@ pub enum Action {
     Mention,
     /// Opens the card to write about the selected lines, or about the line with the cursor.
     Comment,
+    /// The server asks which agent, and shows the message.
+    SendComments,
+    RestoreComments,
     /// Opens the field for the name of the pane, in its title.
     Name,
     /// One pane fills the tab, or all have their places again.
@@ -83,6 +86,21 @@ pub const COMMANDS: &[Command] = &[
         "comment.add",
         "Write a comment on the lines for an agent",
         Action::Comment,
+    ),
+    command(
+        "pick.comments",
+        "Find a comment",
+        Action::Pick(PickSource::Comments),
+    ),
+    command(
+        "comment.send",
+        "Send the comments to an agent",
+        Action::SendComments,
+    ),
+    command(
+        "comment.restore",
+        "Bring back the comments that you sent last",
+        Action::RestoreComments,
     ),
     command(
         "editor.mention",
