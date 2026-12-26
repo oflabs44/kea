@@ -400,21 +400,28 @@ pub async fn look_at_agents(core: &Arc<Core>, times: (u64, u64), gone: &[u64]) -
                 continue;
             }
         }
-        let unheard = change(core, move |saved, model| {
+        let speak = move |saved: &mut Saved, model: &Model| {
             let task = &saved.tasks[at(saved, id)?];
             match silence(saved, model, task, times) {
                 Some(silence) if silence == found => break_silence(saved, model, id, silence),
                 _ => Ok(None),
             }
-        });
+        };
+        // First the card, and then that it was said: a server that dies between the two says it again, in the same
+        // card. The other way round, nobody would ever hear it.
+        let card = core.look(|model| speak(&mut core.messages.read(model), model));
+        let card = card.ok().flatten();
+        let has_card = card.is_some();
+        tell_person(core, card).await;
         // One that was not saved comes again with the next look.
-        if let Ok(unheard) = unheard.await {
-            tell_person(core, unheard).await;
+        if let Ok(late) = change(core, speak).await {
+            tell_person(core, late.filter(|_| !has_card)).await;
         }
     }
     ended
 }
 
+/// In place of the agent, the person hears of it.
 async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
     for one in unheard {
         let text = format!("{}. More: kea task show {}", one.text, one.task);
