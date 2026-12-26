@@ -314,7 +314,8 @@ Two exceptions to "Kea draws everything": the inside of a float that a plugin of
 - **Kea owns the layout, not Neovim.** One editor pane shows one normal Neovim window, and Kea sets the size of its grid, the rows and columns that Neovim draws for that window (`ext_multigrid`, `nvim_ui_try_resize_grid`). Neovim keeps a layout of its own that nobody sees. A Kea tab with editor panes has one tab page in each Neovim it uses.
 - **Kea's layout does not follow Neovim's windows.** The trial of [decision 3](decisions/3-editor-layout.md) showed that it can; decision 10 says that it need not.
   - A split, a new tab, a close, or a quit that **the person types** is Kea's command on its panes and tabs. Kea's setup gives the same as commands for the person's own mappings.
-  - Three kinds of buffer are always Kea's, whoever opens them: help is a page in a pane, a quickfix or location list is Kea's list, and a terminal buffer is a terminal pane.
+  - Two kinds of buffer are always Kea's, whoever opens them: help is a page in a pane, and a quickfix or location list is Kea's list.
+  - A terminal is a terminal pane when the person types `:terminal`. One that a script or a plugin opens stays inside its pane.
   - Any other window that a script or a plugin opens stays inside its pane, drawn plain.
   - `Ctrl+W` asks Neovim first: when the pane's Neovim has another visible window of its own in that direction, the key goes there, and else to Kea's pane. Sizes and exchanges act on Kea's panes.
 - **The server is Neovim's only UI**, always with `ext_multigrid`. It keeps the grids and gives them to each client. Kea must never let a client without `ext_multigrid` attach to a Neovim, because it can end Neovim and lose unsaved text.
