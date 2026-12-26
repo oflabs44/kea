@@ -63,11 +63,32 @@ impl Needs {
         network.into_iter().chain(run).collect()
     }
 
+    /// Whether the plugin `name` may offer this command of Kea to the person: one of its own, or a line of its list.
+    /// Else a click would lend it the rights of the person.
+    pub fn offers(&self, name: &str, command: &[String]) -> bool {
+        // Kea would take the next notification for one of the person, with any action in it.
+        if command.first().is_none_or(|word| is_notify(word)) {
+            return false;
+        }
+        let is_line = |line: &String| {
+            let line = split(line).unwrap_or_default();
+            let fits = |(own, word): (&String, &String)| match blank(own) {
+                Some(_) => is_value(word),
+                None => own == word,
+            };
+            line.first().is_some_and(|program| program == "kea")
+                && line.len() == command.len() + 1
+                && line[1..].iter().zip(command).all(fits)
+        };
+        command[0].split('.').next() == Some(name) || self.run.iter().any(is_line)
+    }
+
     /// Runs a line for a plugin, outside the sandbox. The program and its group end when this is dropped, and also
     /// when somebody kills the server.
     pub async fn run(
         &self,
         core: &Core,
+        name: &str,
         line: &str,
         values: &Object,
         from: Option<PaneId>,
@@ -80,6 +101,13 @@ impl Needs {
             });
         }
         let words = filled(line, values)?;
+        // Another server does not know that a plugin asks.
+        let is_far =
+            |word: &String| ["--on", "--profile"].contains(&word.split('=').next().unwrap());
+        if words[0] == "kea" && words.iter().any(|word| is_notify(word)) && words.iter().any(is_far)
+        {
+            return Err("a plugin notifies only through the Kea that runs it".to_owned());
+        }
         let (login, _) = core.login.get().await;
         let pane = from.and_then(|id| {
             core.look(|model| {
@@ -108,6 +136,9 @@ impl Needs {
         sys::lead_a_session(&mut command);
         let mut child = (tokio::process::Command::from(command).spawn())
             .map_err(|e| format!("cannot run '{}': {e}", words[0]))?;
+        if let Some(id) = child.id() {
+            core.plugins.runs_program(id, name);
+        }
         let watch = child.stdin.take();
         let output = read(child.stdout.take().expect("it is a pipe"));
         let errors = read(child.stderr.take().expect("it is a pipe"));
@@ -125,11 +156,20 @@ impl Needs {
     }
 }
 
+/// `notify` and `notify.send`.
+fn is_notify(word: &str) -> bool {
+    word.split('.').next() == Some("notify")
+}
+
 /// The name in a word such as `{repo}`.
 fn blank(word: &str) -> Option<&str> {
     let name = word.strip_prefix('{')?.strip_suffix('}')?;
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     (!name.is_empty() && name.chars().all(is_name)).then_some(name)
+}
+
+fn is_value(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with('-')
 }
 
 /// The words of a line, with the values of the plugin. Each value stays one argument, and never becomes an option.
@@ -143,9 +183,9 @@ fn filled(line: &str, values: &Object) -> Result<Vec<String>, String> {
             Some(Value::Number(number)) => number.to_string(),
             _ => return Err(format!("'run' needs a text or a number for {word}")),
         };
-        match value.is_empty() || value.starts_with('-') {
-            true => Err(format!("the value for {word} is empty or begins with '-'")),
-            false => Ok(value),
+        match is_value(&value) {
+            true => Ok(value),
+            false => Err(format!("the value for {word} is empty or begins with '-'")),
         }
     };
     split(line)?.into_iter().map(fill).collect()

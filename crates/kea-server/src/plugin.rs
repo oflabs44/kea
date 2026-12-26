@@ -12,8 +12,8 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
@@ -23,16 +23,18 @@ use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
-use self::process::Process;
+use self::process::{IS_OLD, Process};
 use crate::core::Core;
 use crate::file;
 use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::registry::{Answer, Lines, Object, Registry, fields};
+use crate::sys;
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
@@ -43,11 +45,14 @@ const LATE: &str = "it was not ready after 10 seconds";
 /// The added plugins by their names, in the folder of the profile.
 const LIST: &str = "plugins.json";
 type List = BTreeMap<String, Added>;
+/// What the plugins keep, beside it: one file for each.
+const KEPT: &str = "plugin-state";
+const MOST_KEPT: usize = 64 << 10;
 
 #[derive(Serialize, Deserialize)]
 struct Added {
     folder: Text,
-    /// Of the last `add` or `load`. Only these give it more.
+    /// Of the last `add` or `load` that worked. Only these give it more.
     needs: Needs,
     /// Where it is off. No other project gets the number of one that is gone.
     off: Vec<ProjectId>,
@@ -59,6 +64,8 @@ pub struct Plugins {
     /// Held while the list on the disk changes.
     list: Arc<Mutex<()>>,
     turns: AtomicU64,
+    /// The programs that run for plugins, by the process that leads the group: when it started, and the plugin.
+    programs: std::sync::Mutex<BTreeMap<u32, (u64, String)>>,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
 }
@@ -75,15 +82,90 @@ struct Plugin {
     /// Which load this is. What an older one still says does not count.
     turn: u64,
     state: State,
+    /// All that run, also an old one that ends its last calls. They end when this is dropped.
+    versions: JoinSet<()>,
 }
 
-/// `load` leads from each to `Starting`, and that to one of the others. A process that ends leads to `Broken`,
-/// and nothing but `load` starts it again.
+/// ```text
+/// load:            Starting | Broken -> Starting,    Running | Swapping | LastGood -> Swapping
+/// it starts:       Starting | Swapping -> Running
+/// it does not:     Starting -> Broken,               Swapping -> LastGood
+/// its process ends: Running | LastGood -> Broken,    Swapping -> Starting
+/// ```
+///
+/// Nothing but `load` starts one again.
 enum State {
+    /// Nothing answers yet, and calls wait.
     Starting,
-    /// The process ends when this is dropped.
-    Running(mpsc::UnboundedSender<Call>),
+    Running(Version),
+    /// A new version starts, and this one answers.
+    Swapping(Version),
+    /// The new version did not start, so this one goes on.
+    LastGood(Version, String),
     Broken(String),
+}
+
+/// One that answers. When this is dropped, it ends the calls that it has, and then itself.
+struct Version {
+    /// The load that started it.
+    turn: u64,
+    calls: mpsc::UnboundedSender<Call>,
+    by_itself: ByItself,
+}
+
+/// What a version does outside of its calls, such as in `start`.
+enum ByItself {
+    Fine,
+    /// The last error. It can go on after it.
+    Failed(String),
+}
+
+impl State {
+    fn answers(&self) -> Option<&Version> {
+        match self {
+            State::Running(version) | State::Swapping(version) | State::LastGood(version, _) => {
+                Some(version)
+            }
+            State::Starting | State::Broken(_) => None,
+        }
+    }
+
+    /// Only of the version that answers.
+    fn has_fault(&mut self, of: u64, why: String) {
+        match self {
+            State::Running(version) | State::Swapping(version) | State::LastGood(version, _)
+                if version.turn == of =>
+            {
+                version.by_itself = ByItself::Failed(why);
+            }
+            _ => {}
+        }
+    }
+
+    fn load(self) -> State {
+        match self {
+            State::Running(version) | State::Swapping(version) | State::LastGood(version, _) => {
+                State::Swapping(version)
+            }
+            State::Starting | State::Broken(_) => State::Starting,
+        }
+    }
+
+    fn does_not_start(self, why: String) -> State {
+        match self {
+            State::Swapping(version) => State::LastGood(version, why),
+            _ => State::Broken(why),
+        }
+    }
+
+    fn ends(self, turn: u64, why: String) -> State {
+        match self {
+            // An older one, whose end changes nothing.
+            state if state.answers().is_none_or(|version| version.turn != turn) => state,
+            State::Swapping(_) => State::Starting,
+            _ => State::Broken(why),
+        }
+    }
 }
 
 struct Call {
@@ -132,7 +214,7 @@ fields! {
     }
     struct Nothing {}
     struct All {
-        /// Each plugin with its state: `starting`, `running`, or `broken` with the reason
+        /// Each plugin with its state: `starting`, `running`, `faulty` when its commands work but what it does by itself had an error, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last three have the reason
         plugins: Vec<Shown>,
     }
 }
@@ -140,7 +222,7 @@ fields! {
 pub fn add_to(all: &mut Registry) {
     all.add_work(
         "plugin.new",
-        "Write a small plugin that works, as a start for your own, and add it",
+        "Write a small plugin that works, as a start for your own, and add it. First read 'kea guide plugin'",
         new,
     );
     all.add_work(
@@ -150,12 +232,12 @@ pub fn add_to(all: &mut Registry) {
     );
     all.add_work(
         "plugin.load",
-        "Run a plugin again after a change, and allow what its plugin.json asks for now. When it does not start, the error has the file and the line",
+        "Run a plugin again after a change, and allow what its plugin.json asks for now. The old version answers until the new one runs. When that does not start, the error has the file and the line, and the old one goes on",
         load_again,
     );
     all.add_work(
         "plugin.remove",
-        "Stop a plugin and forget it. Its files stay",
+        "Stop a plugin, and forget it and what it kept with 'state'. Its files stay",
         remove,
     );
     all.add_work(
@@ -235,12 +317,26 @@ const NOT_ADDED: &str = "no plugin with this name was added. 'kea plugin list' s
 
 async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed>, Refusal> {
     let own = name.clone();
-    let folder = change_list(&core, move |list| Ok(list.remove(&own))).await?;
-    core.plugins.all.send_modify(|all| drop(all.remove(&name)));
-    match folder {
-        Some(Added { folder, .. }) => Ok(Removed { folder }.into()),
+    let folder = change_list(&core, move |list| match list.remove(&own) {
+        Some(Added { folder, .. }) => Ok(folder),
+        // Such a name can also be a path, so nothing below may see it.
         None => refuse(Reason::Plugin, NOT_ADDED),
-    }
+    });
+    let folder = folder.await?;
+    core.plugins.all.send_modify(|all| drop(all.remove(&name)));
+    let kept = core.starter.folder.join(KEPT).join(format!("{name}.json"));
+    // Only now, when nothing of it writes any more.
+    change_list(&core, move |list| match list.contains_key(&name) {
+        false => match fs::remove_file(kept) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                refuse(Reason::System, format!("cannot remove what it kept: {e}"))
+            }
+            _ => Ok(()),
+        },
+        true => Ok(()),
+    })
+    .await?;
+    Ok(Removed { folder }.into())
 }
 
 async fn switch(
@@ -321,7 +417,11 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         may: shortened(name, may(&plugin.needs)),
         state: match &plugin.state {
             State::Starting => PluginState::Starting,
-            State::Running(_) => PluginState::Running,
+            State::Running(version) | State::Swapping(version) => match &version.by_itself {
+                ByItself::Fine => PluginState::Running,
+                ByItself::Failed(why) => PluginState::Faulty { why: why.clone() },
+            },
+            State::LastGood(_, why) => PluginState::LastGood { why: why.clone() },
             State::Broken(why) => PluginState::Broken { why: why.clone() },
         },
     });
@@ -365,6 +465,44 @@ async fn change_list<T: Send + 'static>(
         Ok(changed)
     };
     aside(change).await
+}
+
+/// What a plugin keeps, as it gave it.
+async fn kept(core: &Core, name: &str) -> Result<Option<String>, String> {
+    // After a last write of an old version.
+    let alone = core.plugins.list.clone().lock_owned().await;
+    let path = (core.starter.folder.join(KEPT)).join(format!("{name}.json"));
+    let read = move || match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let kept = aside(read).await;
+    drop(alone);
+    kept
+}
+
+/// `turn`: the load that started the version that wants it.
+async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), String> {
+    if value.len() > MOST_KEPT {
+        return Err("a plugin keeps at most 64 KB, as JSON".to_owned());
+    }
+    // With the list, or it could come back after a `remove`.
+    let alone = core.plugins.list.clone().lock_owned().await;
+    if core.plugins.is_old(name, turn) {
+        return Err(IS_OLD.to_owned());
+    }
+    let (around, name) = (core.starter.folder.clone(), name.to_owned());
+    let write = move || {
+        let _alone = alone;
+        if !read_list(&around)?.contains_key(&name) {
+            return Err(io::Error::other("the plugin was removed"));
+        }
+        let folder = around.join(KEPT);
+        (DirBuilder::new().recursive(true).mode(0o700)).create(&folder)?;
+        file::swap(&folder, &format!("{name}.json"), value.as_bytes())
+    };
+    (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
 }
 
 /// Whether a plugin was added, for a command line that finds no server. `folder`: of the profile.
@@ -429,35 +567,49 @@ async fn load(
         let needs = manifest.needs();
         let (about, help) = (manifest.about.clone(), manifest.help.clone());
         let commands = described(manifest);
+        let own = commands.clone();
+        let shows = move |plugin: &mut Plugin| {
+            (plugin.about, plugin.help, plugin.commands) = (about, help, own);
+        };
+        // Calls can wait for these. An old version has its own until the end.
         (core.plugins).when(name, turn, |plugin| {
-            (plugin.about, plugin.help) = (about, help);
-            plugin.commands = commands.clone();
-        });
-        match kept {
-            Some(kept) => {
-                let new = needs.beyond(&kept).words();
-                if !new.is_empty() {
-                    let new = new.join("; ");
-                    return Err(format!(
-                        "plugin.json asks for more than at the last load: {new}. To allow it: kea plugin load {name}"
-                    ));
-                }
+            if plugin.state.answers().is_none() {
+                shows.clone()(plugin);
             }
-            None => {
-                let (own, new) = (name.to_owned(), needs.clone());
-                let kept = change_list(core, move |list| {
-                    if let Some(added) = list.get_mut(&own) {
-                        added.needs = new;
-                    }
-                    Ok(())
-                });
-                kept.await.map_err(|refusal| refusal.why)?;
+        });
+        if let Some(kept) = &kept {
+            let new = needs.beyond(kept).words();
+            if !new.is_empty() {
+                let new = new.join("; ");
+                return Err(format!(
+                    "plugin.json asks for more than at the last load: {new}. To allow it: kea plugin load {name}"
+                ));
             }
         }
-        (core.plugins).when(name, turn, |plugin| plugin.needs = needs.clone());
+        (core.plugins).when(name, turn, |plugin| {
+            if plugin.state.answers().is_none() {
+                plugin.needs = needs.clone();
+            }
+        });
         let folder = PathBuf::from(OsString::from(real));
-        let process = Process::start(core, &folder, &commands, needs.clone()).await?;
-        Ok((process, may(&needs)))
+        let process = Process::start(core, name, &folder, &commands, needs.clone(), turn).await?;
+        // Only now, because one that does not start must not change what the version before it may do.
+        if kept.is_none() {
+            let (own, new) = (name.to_owned(), needs.clone());
+            let kept = change_list(core, move |list| {
+                if let Some(added) = list.get_mut(&own) {
+                    added.needs = new;
+                }
+                Ok(())
+            });
+            kept.await.map_err(|refusal| refusal.why)?;
+        }
+        let may = may(&needs);
+        let shows = move |plugin: &mut Plugin| {
+            shows(plugin);
+            plugin.needs = needs;
+        };
+        Ok((process, shows, may))
     };
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
@@ -466,35 +618,70 @@ async fn load(
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
-    let (process, may) = match started {
+    let (process, shows, may) = match started {
         Ok(started) => started,
         Err(why) => {
+            let mut goes_on = "";
             (core.plugins).when(name, turn, |plugin| {
-                plugin.state = State::Broken(why.clone())
+                plugin.change(|state| state.does_not_start(why.clone()));
+                if plugin.state.answers().is_some() {
+                    goes_on = ". The version before it goes on";
+                }
             });
-            return refuse(Reason::Plugin, format!("{name} does not start: {why}"));
+            let why = format!("{name} does not start: {why}{goes_on}");
+            return refuse(Reason::Plugin, why);
         }
     };
     let (calls, take) = mpsc::unbounded_channel();
-    // If it is old by now, `calls` is dropped, and the process ends.
-    (core.plugins).when(name, turn, |plugin| plugin.state = State::Running(calls));
     let (weak, own) = (Arc::downgrade(core), name.to_owned());
-    tokio::spawn(async move {
+    let answers = async move {
         let mut waits = BTreeMap::new();
-        if let Some(why) = process.answer(weak.clone(), take, &mut waits).await
+        let fault = |why: String| {
+            if let Some(core) = weak.upgrade() {
+                core.plugins.all.send_modify(|all| {
+                    if let Some(plugin) = all.get_mut(&own) {
+                        plugin.state.has_fault(turn, why);
+                    }
+                });
+            }
+        };
+        let ends = process.answer(weak.clone(), take, &mut waits, fault);
+        if let Some(why) = ends.await
             && let Some(core) = weak.upgrade()
         {
-            (core.plugins).when(&own, turn, |plugin| plugin.state = State::Broken(why));
+            core.plugins.all.send_modify(|all| {
+                if let Some(plugin) = all.get_mut(&own) {
+                    plugin.change(|state| state.ends(turn, why));
+                }
+            });
         }
         // Now, so that those who wait find out why.
         drop(waits);
+    };
+    // If a newer load began, this is dropped, and the process ends.
+    (core.plugins).when(name, turn, |plugin| {
+        shows(plugin);
+        while plugin.versions.try_join_next().is_some() {}
+        plugin.versions.spawn(answers);
+        let by_itself = ByItself::Fine;
+        plugin.state = State::Running(Version {
+            turn,
+            calls,
+            by_itself,
+        });
     });
     let name = name.to_owned();
     Ok(Runs { name, folder, may }.into())
 }
 
+impl Plugin {
+    fn change(&mut self, change: impl FnOnce(State) -> State) {
+        self.state = change(std::mem::replace(&mut self.state, State::Starting));
+    }
+}
+
 impl Plugins {
-    /// Puts a plugin there, or starts it again. What ran before ends.
+    /// Puts a plugin there, or starts it again.
     fn set(&self, name: &str, folder: &Text) -> u64 {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         self.all.send_modify(|all| {
@@ -507,10 +694,12 @@ impl Plugins {
                 commands: Vec::new(),
                 turn,
                 state: State::Starting,
+                versions: JoinSet::new(),
             };
             let plugin = all.entry(name.to_owned()).or_insert(new);
             plugin.folder = folder.clone();
-            (plugin.turn, plugin.state) = (turn, State::Starting);
+            plugin.turn = turn;
+            plugin.change(State::load);
         });
         turn
     }
@@ -522,6 +711,40 @@ impl Plugins {
                 change(plugin);
             }
         });
+    }
+
+    /// Whether this version answers no more, also when the one after it is broken.
+    fn is_old(&self, name: &str, turn: u64) -> bool {
+        let all = self.all.borrow();
+        let version = all.get(name).and_then(|plugin| plugin.state.answers());
+        version.is_none_or(|version| version.turn != turn)
+    }
+
+    fn runs_program(&self, process: u32, name: &str) {
+        let started = sys::process(process).map_or(0, |found| found.started);
+        let mut programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not when it ends: what it started can live a moment longer, and the system gives its number to nobody then.
+        programs.retain(|process, _| sys::group_lives(*process));
+        programs.insert(process, (started, name.to_owned()));
+    }
+
+    /// The plugin that a command comes from through a program of its list. `chain`: [`Caller::chain`], which has the
+    /// first process of the program also when that ended already.
+    pub fn of_program(&self, chain: &[u32]) -> Option<String> {
+        let programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
+        chain.iter().find_map(|process| {
+            let (started, name) = programs.get(process)?;
+            // Else the system gave its number to another one.
+            let is_it = sys::process(*process).is_none_or(|found| found.started == *started);
+            is_it.then(|| name.clone())
+        })
+    }
+
+    /// See [`Needs::offers`].
+    pub fn offers(&self, name: &str, command: &[String]) -> bool {
+        let all = self.all.borrow();
+        all.get(name)
+            .is_some_and(|plugin| plugin.needs.offers(name, command))
     }
 
     /// Waits after a start of the server, for at most 2 seconds.
@@ -566,9 +789,9 @@ impl Plugins {
             let all = all.wait_for(is_there).await;
             let all = all.expect("the sender is in `self`");
             // What is not sent is dropped here, or the answer below would never come.
-            match all.get(name).map(|plugin| &plugin.state) {
-                Some(State::Running(calls)) => drop(calls.send(call)),
-                _ => drop(call),
+            match all.get(name).and_then(|plugin| plugin.state.answers()) {
+                Some(version) => drop(version.calls.send(call)),
+                None => drop(call),
             }
         }
         if let Ok(answered) = answered.await {
@@ -579,7 +802,7 @@ impl Plugins {
             Some(State::Broken(why)) => {
                 format!("is broken: {why}. When it is mended: kea plugin load {name}")
             }
-            _ => "was loaded again or removed meanwhile".to_owned(),
+            _ => "ended before it answered, or was removed".to_owned(),
         };
         refuse(Reason::Plugin, format!("{name} {why}"))
     }

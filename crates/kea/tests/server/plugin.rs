@@ -74,6 +74,15 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
             "background.ts:2:17: ",
         ),
         ("export let a = 1;\nlet a = 2;", "background.ts:2:5: "),
+        // Node shows the code of these in two other ways.
+        (
+            "enum A { B }\nexport let a = 1;",
+            "background.ts:1:1: SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript enum",
+        ),
+        (
+            "export let a = 1;\noops(\n",
+            "background.ts:2: SyntaxError [ERR_INVALID_TYPESCRIPT_SYNTAX]: Expression",
+        ),
         (
             "export let a = 1;\n\nthrow new Error('no');",
             "background.ts:3:7: Error: no",
@@ -84,14 +93,11 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
         fs::write(&code, text).unwrap();
         let (exit, reason, why) = home.fails(&["plugin", "load", "hello"]);
         assert_eq!((exit, &*reason), (1, "plugin"));
-        assert!(why.contains(named), "{why}");
-        assert!(
-            state(&home, "hello")["why"]
-                .as_str()
-                .unwrap()
-                .contains(named)
-        );
-        assert!(home.fails(&["hello", "greet", "Ada"]).2.contains(named));
+        assert!(why.contains(named) && why.ends_with("goes on"), "{why}");
+        let state = state(&home, "hello");
+        assert_eq!(state["state"], "last_good");
+        assert!(state["why"].as_str().unwrap().contains(named));
+        assert_eq!(home.call(&["hello", "greet", "Ada"])["text"], "Hello Ada");
     }
     // What a command throws ends only that call.
     fs::write(
@@ -115,6 +121,49 @@ fn an_agent_makes_a_plugin_breaks_it_and_mends_it() {
     assert_eq!(home.fails(&["hello", "greet", "Ada"]).1, "usage");
     assert!(code.exists());
     home.call(&["server", "stop"]);
+}
+
+#[test]
+fn a_new_version_takes_over_without_a_gap() {
+    let home = home_with_node();
+    let server = home.serve();
+    let old = "export const run = () => 'old';
+        export const slow = () => new Promise((yes) => setTimeout(yes, 3000, 'old'));";
+    let folder = write(&home, "tool", &["run", "slow"], old);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| home.call(&["tool", "slow"]));
+        std::thread::sleep(Duration::from_millis(500));
+        let new = "await new Promise((yes) => setTimeout(yes, 1000));
+            export const run = () => 'new';";
+        write(&home, "tool", &["run"], new);
+        let load = scope.spawn(|| home.call(&["plugin", "load", "tool"]));
+        let mut client = server.client();
+        let mut said = Vec::new();
+        while !load.is_finished() {
+            let asked = Instant::now();
+            let answer = client.call("tool.run", json!({})).unwrap().result;
+            assert!(asked.elapsed() < Duration::from_millis(500), "a gap");
+            said.push(answer["text"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(said[0], "old");
+        assert_eq!(home.call(&["tool", "run"])["text"], "new");
+        assert!(!slow.is_finished());
+        assert_eq!(slow.join().unwrap()["text"], "old");
+    });
+    assert_eq!(home.fails(&["tool", "slow"]).1, "usage");
+
+    // The old one has its own commands and rights, also while the files say something else.
+    write(&home, "tool", &["run", "more"], "export const run = 1;");
+    ask_for(&home, "tool", "network", json!(true));
+    home.fails(&["plugin", "load", "tool"]);
+    assert_eq!(home.call(&["tool", "run"])["text"], "new");
+    assert_eq!(home.fails(&["tool", "more"]).1, "usage");
+    assert_eq!(state(&home, "tool")["may"][0], "nothing outside its folder");
+    // Only the files are left after a new start.
+    drop(server);
+    let _server = home.serve();
+    assert!(home.fails(&["tool", "run"]).2.contains("is broken: "));
 }
 
 #[test]
@@ -439,7 +488,7 @@ fn a_bad_plugin_harms_only_itself() {
         (
             "throws",
             "setTimeout(() => { throw new Error('no'); }); return new Promise(() => {});",
-            "it ended",
+            "no answer in 30 seconds",
         ),
     ];
     for (name, code, _) in &bad {
@@ -702,9 +751,10 @@ export const floods = (_, { run }) => run("floods");"#;
 
         scope.spawn(|| home.fails(&["w", "waits"]));
         let id = begins();
-        home.call(&["plugin", "load", "w"]);
+        home.call(&["plugin", "remove", "w"]);
         eventually("it ends with the plugin", || !lives(id));
 
+        home.call(&["plugin", "add", &folder]);
         scope.spawn(|| home.kea(&["w", "waits"]));
         let id = begins();
         server.kill();
@@ -816,4 +866,232 @@ fn a_plugin_can_be_off_in_one_project() {
     home.call(&["plugin", "on", "tool", "--project", "shop"]);
     let shop = says("shop", "3");
     assert!(shop.contains(line) && shop.ends_with("fine\n"), "{shop}");
+}
+
+#[test]
+fn a_plugin_keeps_its_value_over_a_load_a_crash_and_a_new_server() {
+    let home = home_with_node();
+    let server = home.serve();
+    let code = r#"
+export const add = async (_, { state }) => {
+	const all = (await state.get()) ?? [];
+	await state.set([...all, "é"]);
+	return all.length;
+};
+export const much = (_, { state }) => state.set("x".repeat(70000));
+export const dies = () => process.exit(1);"#;
+    let folder = write(&home, "keeps", &["add", "much", "dies"], code);
+    home.call(&["plugin", "add", &folder]);
+    let add = || home.call(&["keeps", "add"])["text"].clone();
+    assert_eq!(add(), "0");
+    let why = home.fails(&["keeps", "much"]).2;
+    assert!(why.contains("background.ts:7:") && why.contains("at most 64 KB"));
+    home.call(&["plugin", "load", "keeps"]);
+    assert_eq!(add(), "1");
+    home.fails(&["keeps", "dies"]);
+    assert_eq!(state(&home, "keeps")["state"], "broken");
+    home.call(&["plugin", "load", "keeps"]);
+    assert_eq!(add(), "2");
+    drop(server);
+    let _server = home.serve();
+    assert_eq!(add(), "3");
+    let own = home.folder().join("state.json");
+    assert!(own.exists());
+    home.fails(&["plugin", "remove", "../state"]);
+    assert!(own.exists());
+    home.call(&["plugin", "remove", "keeps"]);
+    home.call(&["plugin", "add", &folder]);
+    assert_eq!(add(), "0");
+}
+
+#[test]
+fn changes_at_the_same_time_all_count() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = r#"
+const add = (state, what) => state.change((old) => ({ ...old, [what]: (old?.[what] ?? 0) + 1 }));
+let made = 0;
+export const start = async ({ state }) => {
+	for (;; made++) {
+		await add(state, "timer");
+		await new Promise((yes) => setTimeout(yes, 10));
+	}
+};
+export const hit = (_, { state }) => void add(state, "hit");
+export const see = async (_, { state }) => [(await state.get()).hit, made > 0];
+export const waits = (_, { state }) => state.change(async (old) => old);"#;
+    let folder = write(&home, "adds", &["hit", "see", "waits"], code);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..20).for_each(|_| drop(home.call(&["adds", "hit"]))));
+        }
+    });
+    assert!(home.fails(&["adds", "waits"]).2.contains("is not async"));
+    assert_eq!(home.call(&["adds", "see"])["text"], "[80,true]");
+}
+
+#[test]
+fn an_old_version_leaves_the_state_and_the_person_to_the_new_one() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let old = r#"
+let own;
+export const start = (kea) => { own = kea; };
+const wait = (ms) => new Promise((yes) => setTimeout(yes, ms));
+export const tick = (_, { state, notify }) => {
+	setTimeout(() => state.set("a timer").catch(() => {}), 300);
+	setTimeout(() => notify({ title: "A timer" }).catch(() => {}), 300);
+};
+export const slow = async (_, { state }) => { await wait(3000); await state.set("old"); };
+export const saved = async () => { await wait(3000); await own.state.get(); };"#;
+    let folder = write(&home, "mix", &["tick", "slow", "saved"], old);
+    home.call(&["plugin", "add", &folder]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| home.fails(&["mix", "slow"]).2);
+        let asked = Instant::now();
+        let saved = scope.spawn(|| home.fails(&["mix", "saved"]).2);
+        home.call(&["mix", "tick"]);
+        std::thread::sleep(Duration::from_millis(100));
+        let new = r#"
+export const start = ({ state }) => state.set("new");
+export const get = (_, { state }) => state.get();"#;
+        write(&home, "mix", &["get"], new);
+        home.call(&["plugin", "load", "mix"]);
+        for why in [slow.join().unwrap(), saved.join().unwrap()] {
+            assert!(
+                why.contains("a new version of the plugin runs now"),
+                "{why}"
+            );
+        }
+        assert!(asked.elapsed() < Duration::from_secs(15), "it hung");
+    });
+    assert_eq!(home.call(&["mix", "get"])["text"], "new");
+    assert_eq!(home.call(&["notify", "list"])["notifications"], json!([]));
+}
+
+#[test]
+fn a_load_that_fails_does_not_change_the_list() {
+    let home = home_with_node();
+    let server = home.serve();
+    let good = "export const run = () => 'good';";
+    let folder = write(&home, "tool", &["run"], good);
+    ask_for(&home, "tool", "run", json!(["date"]));
+    home.call(&["plugin", "add", &folder]);
+    // It asks for less, and is broken.
+    write(&home, "tool", &["run"], "oops(");
+    home.fails(&["plugin", "load", "tool"]);
+    write(&home, "tool", &["run"], good);
+    ask_for(&home, "tool", "run", json!(["date"]));
+    drop(server);
+    let _server = home.serve();
+    assert_eq!(home.call(&["tool", "run"])["text"], "good");
+}
+
+/// A click of the person must not lend a plugin their rights, on whatever way its notification comes.
+#[test]
+fn an_action_of_a_plugin_does_only_what_the_plugin_may_do() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = r#"
+export const own = (_, { notify }) => notify({ title: "Own", action: [{ label: "Go", command: ["tell", "own"] }] });
+export const line = (_, { notify }) => notify({ title: "Line", action: [{ label: "Go", command: ["edit", "/a b"] }] });
+export const other = (_, { notify }) => notify({ title: "No", action: [{ label: "Go", command: ["edit", "/a", "--line", "3"] }] });
+export const again = (_, { notify }) => notify({ title: "No", action: [{ label: "Go", command: ["notify", "x", "--action", "y = server stop"] }] });
+export const outside = async (_, { run }) => {
+	const says = async (action) => (await run("kea notify {title} --action {action}", { title: "Outside", action })).errors;
+	return [await says("Go = tell own"), await says("Go = server stop")];
+};
+export const early = (_, { run }) => { run("kea notify {title} --action {action}", { title: "Early", action: "Go = server stop" }).catch(() => {}); };
+export const far = (_, { run }) => run("kea notify {title} --profile other", { title: "Far" });"#;
+    let names = ["own", "line", "other", "again", "outside", "early", "far"];
+    let folder = write(&home, "tell", &names, code);
+    let lines = json!([
+        "kea edit {file}",
+        "kea notify {title} --action {action}",
+        "kea notify {title} --profile other"
+    ]);
+    ask_for(&home, "tell", "run", lines);
+    home.call(&["plugin", "add", &folder]);
+    home.call(&["tell", "own"]);
+    home.call(&["tell", "line"]);
+    for name in ["other", "again"] {
+        let why = home.fails(&["tell", name]).2;
+        assert!(why.contains("nothing that this plugin may do"), "{why}");
+    }
+    let said = home.call(&["tell", "outside"])["text"].clone();
+    let said: Vec<String> = serde_json::from_str(said.as_str().unwrap()).unwrap();
+    assert_eq!(said[0], "");
+    assert!(said[1].contains("nothing that this plugin may do"));
+    // Its call ends before the program does.
+    for _ in 0..20 {
+        home.call(&["tell", "early"]);
+    }
+    let why = home.fails(&["tell", "far"]).2;
+    assert!(why.contains("only through the Kea that runs it"), "{why}");
+    let all = home.call(&["notify", "list"])["notifications"].clone();
+    let all: Vec<_> = (all.as_array().unwrap().iter())
+        .map(|one| (one["title"].as_str().unwrap(), &one["from"]))
+        .collect();
+    let from = json!({"who": "plugin", "name": "tell"});
+    assert_eq!(all, [("Own", &from), ("Line", &from), ("Outside", &from)]);
+}
+
+#[test]
+fn a_plugin_works_by_itself_and_only_its_newest_version_does() {
+    let home = home_with_node();
+    write_program(&home, "looks", "echo seen");
+    write_program(&home, "stays", r#"echo $$ >> "$1"; exec sleep 300"#);
+    let _server = serve_with_login(&home);
+    let code = r#"
+export const slow = () => new Promise((yes) => setTimeout(yes, 5000, "slow"));
+export function start({ run, notify }) {
+	run("stays {to}", { to: FILE }).catch(() => {});
+	setInterval(async () => {
+		const { output } = await run("looks");
+		await notify({ title: `VERSION ${output}`, key: "VERSION" });
+	}, 100);
+}"#;
+    let ids = home.path.join("ids");
+    let code = code.replace("FILE", &json!(ids).to_string());
+    let folder = write(&home, "w", &["slow"], &code.replace("VERSION", "1"));
+    ask_for(&home, "w", "run", json!(["looks", "stays {to}"]));
+    home.call(&["plugin", "add", &folder]);
+    let times = |title: &str| {
+        let all = home.call(&["notify", "list"])["notifications"].clone();
+        let mut all = all.as_array().unwrap().iter();
+        let one = all.find(|one| one["title"] == title);
+        one.map_or(0, |one| one["times"].as_u64().unwrap())
+    };
+    eventually("the first works", || times("1 seen") > 1);
+    let file = Path::new(&folder).join("background.ts");
+    fs::write(&file, code.replace("VERSION", "2")).unwrap();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| home.call(&["w", "slow"]));
+        std::thread::sleep(Duration::from_millis(500));
+        home.call(&["plugin", "load", "w"]);
+        let old = times("1 seen");
+        eventually("the second works", || times("2 seen") > 5);
+        // Also while the old one ends its last call.
+        assert!(!slow.is_finished() && times("1 seen") <= old + 1);
+        let ids = fs::read_to_string(&ids).unwrap();
+        let first = ids.lines().next().unwrap();
+        eventually("the program of the old one ends", || {
+            let asked = Command::new("ps")
+                .args(["-o", "stat=", "-p", first])
+                .output();
+            let state = String::from_utf8(asked.unwrap().stdout).unwrap();
+            state.trim().is_empty() || state.starts_with('Z')
+        });
+        assert!(!slow.is_finished());
+        assert_eq!(slow.join().unwrap()["text"], "slow");
+    });
+    // It breaks when nobody asks.
+    let code = "export const slow = () => 1;\nexport const start = () => { null.x; };";
+    fs::write(&file, code).unwrap();
+    home.call(&["plugin", "load", "w"]);
+    eventually("it says so", || state(&home, "w")["state"] == "faulty");
+    assert_eq!(home.call(&["w", "slow"])["text"], "1");
+    let why = state(&home, "w")["why"].to_string();
+    assert!(why.contains("background.ts:2:"), "{why}");
 }

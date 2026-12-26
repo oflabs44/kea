@@ -1,15 +1,16 @@
 //! The process of one plugin, and what it says. Nothing that comes out of it is believed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use kea_protocol::client::Command;
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +23,7 @@ use super::needs::Needs;
 use super::{Call, LATE, STARTS_IN, aside, cage};
 use crate::core::Core;
 use crate::model::refuse;
+use crate::notify;
 use crate::registry::Object;
 use crate::sys;
 
@@ -52,13 +54,47 @@ enum Says {
         id: u64,
         error: String,
     },
-    /// The call `id` wants a program. `run` is the number of this wish.
-    Run {
+    /// The call `id`, or 0 for what runs by itself. `want` is the number of this wish.
+    Want {
         id: u64,
-        run: u64,
+        want: u64,
+        what: What,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    Run {
         line: String,
         values: Object,
     },
+    Notify(Value),
+    /// What the plugin keeps, as JSON in a text.
+    Get,
+    Set(String),
+}
+
+impl What {
+    async fn done(
+        self,
+        core: &Arc<Core>,
+        name: &str,
+        turn: u64,
+        needs: &Needs,
+        from: Option<PaneId>,
+    ) -> Result<Value, String> {
+        match self {
+            What::Run { line, values } => needs.run(core, name, &line, &values, from).await,
+            What::Notify(Value::Object(args)) => {
+                let sent = notify::send_for_plugin(core, name, args).await;
+                sent.map(|()| Value::Null).map_err(|refusal| refusal.why)
+            }
+            What::Notify(_) => Err("'notify' takes an object, such as { title }".to_owned()),
+            What::Get => super::kept(core, name).await.map(Value::from),
+            What::Set(value) => (super::keep(core, name, turn, value).await).map(|()| Value::Null),
+        }
+    }
 }
 
 pub struct Process {
@@ -67,7 +103,10 @@ pub struct Process {
     /// What came and was not read yet.
     came: Vec<u8>,
     seen: PathBuf,
+    name: String,
     needs: Needs,
+    /// The load that started it.
+    turn: u64,
 }
 
 /// The calls by their numbers.
@@ -83,9 +122,11 @@ pub struct Wait {
 impl Process {
     pub async fn start(
         core: &Core,
+        name: &str,
         folder: &Path,
         commands: &[Command],
         needs: Needs,
+        turn: u64,
     ) -> Result<Process, String> {
         let around = core.starter.folder.join("node");
         // Its real path, because a link leads nowhere in the sandbox.
@@ -109,7 +150,7 @@ impl Process {
         sys::leave_no_core(command.as_std_mut());
         let no = |e| format!("a plugin needs the sandbox {}: {e}", cage::PROGRAM);
         // Or many loads one after the other would be many processes.
-        let turn = BEGINS.acquire().await.expect("nobody closes it");
+        let begins = BEGINS.acquire().await.expect("nobody closes it");
         let mut child = command.kill_on_drop(true).spawn().map_err(no)?;
         let from = child.stdout.take().expect("it is a pipe");
         let errors = child.stderr.take().expect("it is a pipe");
@@ -124,16 +165,18 @@ impl Process {
             from,
             came: Vec::new(),
             seen: cage::seen(folder).to_owned(),
+            name: name.to_owned(),
             needs,
+            turn,
         };
         // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
         // killed before it runs Node leaves a child that waits for it for ever.
-        let begins = tokio::spawn(async move {
-            let _turn = turn;
+        let begun = tokio::spawn(async move {
+            let _begins = begins;
             let begun = timeout(STARTS_IN, process.next()).await;
             (process, begun)
         });
-        let (mut process, begun) = begins.await.expect("it does not panic");
+        let (mut process, begun) = begun.await.expect("it does not panic");
         let first = match begun {
             Ok(Ok(Says::Begun)) => process.next().await,
             Ok(other) => other,
@@ -178,23 +221,42 @@ impl Process {
         }
     }
 
-    /// Answers calls until nobody can send one any more, or until something is wrong, which it gives.
+    /// Answers calls until nobody can send one any more and the last one ended, or until something is wrong, which it
+    /// gives. `fault`: hears what went wrong outside of a call, after which it goes on.
     pub async fn answer(
         mut self,
         core: Weak<Core>,
         mut calls: mpsc::UnboundedReceiver<Call>,
         waits: &mut Waits,
+        fault: impl Fn(String),
     ) -> Option<String> {
         let mut to = self.child.stdin.take().expect("it is a pipe");
-        let (mut last, mut unsent) = (0, Vec::new());
-        let (tell, mut ran) = mpsc::unbounded_channel();
+        // First, it starts what runs by itself.
+        let (mut last, mut unsent) = (0, b"{\"id\":0}\n".to_vec());
+        let (tell, mut did) = mpsc::unbounded_channel();
+        // The short wishes of calls, and all of what runs by itself.
+        let (mut short, mut own) = (JoinSet::new(), JoinSet::new());
+        // The wishes in `own`.
+        let mut own_wants = BTreeSet::new();
         loop {
+            // A new version took its place.
+            let is_old = calls.is_closed() && calls.is_empty();
+            if is_old && waits.is_empty() {
+                return None;
+            }
+            if is_old {
+                own.abort_all();
+                // A call can wait for one of them.
+                for want in std::mem::take(&mut own_wants) {
+                    let _ = tell.send((want, Err(IS_OLD.to_owned())));
+                }
+            }
             // The numbers grow, so the first one is the oldest.
             let oldest = waits.values().next().map(|wait| wait.until);
             tokio::select! {
                 // Also when there are too many, or it would not see that the plugin was removed.
-                call = calls.recv() => {
-                    let call = call?;
+                call = calls.recv(), if !is_old => {
+                    let Some(call) = call else { continue };
                     if waits.len() >= MOST_CALLS {
                         let why = "the plugin has too much to do. Try it again later";
                         let _ = call.answer.send(refuse(Reason::NoRoom, why));
@@ -207,36 +269,60 @@ impl Process {
                     let runs = JoinSet::new();
                     waits.insert(last, Wait { until, call, runs });
                 }
-                Some((run, done)) = ran.recv(), if unsent.len() < MOST_UNREAD => {
+                Some((want, done)) = did.recv(), if unsent.len() < MOST_UNREAD => {
+                    own_wants.remove(&want);
                     let line = match done {
-                        Ok(done) => json!({ "ran": run, "done": done }),
-                        Err(why) => json!({ "ran": run, "why": why }),
+                        Ok(done) => json!({ "did": want, "done": done }),
+                        Err(why) => json!({ "did": want, "why": why }),
                     };
                     unsent.extend(format!("{line}\n").into_bytes());
                 }
                 said = self.next(), if unsent.len() < MOST_UNREAD => {
                     let (id, text) = match said {
                         Ok(Says::Done { id, text }) => (id, Ok(text)),
+                        Ok(Says::Failed { id: 0, error }) => {
+                            fault(place(&error, &self.seen).unwrap_or(error));
+                            continue;
+                        }
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        Ok(Says::Run { id, run, line, values }) => {
+                        Ok(Says::Want { id: 0, want, .. }) if is_old => {
+                            let _ = tell.send((want, Err(IS_OLD.to_owned())));
+                            continue;
+                        }
+                        Ok(Says::Want { id, want, what }) => {
                             let tell = tell.clone();
-                            let wait = waits.get_mut(&id).and_then(|wait| {
-                                while wait.runs.try_join_next().is_some() {}
-                                (wait.runs.len() < MOST_CALLS).then_some(wait)
-                            });
-                            let Some(wait) = wait else {
-                                let why = "its call has ended, or runs 100 programs already";
-                                let _ = tell.send((run, Err(why.to_owned())));
+                            let by_itself = Instant::now() + ANSWERS_IN;
+                            let its = match (waits.get_mut(&id), &what) {
+                                (Some(wait), What::Run { .. }) => {
+                                    let until = wait.until - BEFORE_ITS_CALL;
+                                    Some((&mut wait.runs, wait.call.from, until))
+                                }
+                                // Those are short, and nothing is lost when the call ends before them.
+                                (Some(_), _) => Some((&mut short, None, by_itself)),
+                                (None, _) if id == 0 => Some((&mut own, None, by_itself)),
+                                // Else a timer of an ended call would go on beside a new version.
+                                (None, _) => None,
+                            };
+                            let Some((runs, from, until)) = its.and_then(|its| {
+                                while its.0.try_join_next().is_some() {}
+                                (its.0.len() < MOST_CALLS).then_some(its)
+                            }) else {
+                                let why = "its call has ended, or has 100 programs or wishes already. A timer belongs in 'start'";
+                                let _ = tell.send((want, Err(why.to_owned())));
                                 continue;
                             };
-                            let (needs, core) = (self.needs.clone(), core.clone());
-                            let (from, until) = (wait.call.from, wait.until - BEFORE_ITS_CALL);
-                            wait.runs.spawn(async move {
+                            if id == 0 {
+                                own_wants.insert(want);
+                            }
+                            let turn = self.turn;
+                            let (name, needs) = (self.name.clone(), self.needs.clone());
+                            let core = core.clone();
+                            runs.spawn(async move {
                                 let Some(core) = core.upgrade() else { return };
-                                let runs = needs.run(&core, &line, &values, from);
-                                let done: Result<Value, String> = (timeout_at(until, runs).await)
+                                let done = what.done(&core, &name, turn, &needs, from);
+                                let done = (timeout_at(until, done).await)
                                     .unwrap_or_else(|_| Err(TOO_LONG.to_owned()));
-                                let _ = tell.send((run, done));
+                                let _ = tell.send((want, done));
                             });
                             continue;
                         }
@@ -267,7 +353,9 @@ impl Process {
     }
 }
 
-const TOO_LONG: &str = "the program did not end in the 30 seconds of its call";
+const TOO_LONG: &str = "it did not end in 30 seconds, or in those of its call";
+/// For what an old version still wants by itself, and for its state.
+pub const IS_OLD: &str = "a new version of the plugin runs now, and only that one does this";
 const GARBLED: &str =
     "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
 
@@ -284,19 +372,24 @@ fn place(error: &str, seen: &Path) -> Option<String> {
     };
     let (said, stack) = error.split_once("\n    at ").unwrap_or((error, ""));
     let lines: Vec<&str> = said.lines().collect();
-    // Node can show the line, with a mark below the column. The message comes after that.
+    // Node can say the place first and show the code there, often with a mark below the column. Then the message comes
+    // after an empty line.
     let mark = lines
         .iter()
         .rposition(|line| line.trim_start().starts_with('^'));
-    let after = &lines[mark.map_or(0, |mark| mark + 1)..];
-    let message = after.iter().find(|line| !line.trim().is_empty())?;
+    let header = lines.iter().rposition(|line| own(line).is_some());
+    let after = match header {
+        Some(at) => at + (lines[at..].iter().position(|line| line.is_empty())).unwrap_or(0),
+        None => mark.map_or(0, |mark| mark + 1),
+    };
+    let message = (lines[after..].iter()).find(|line| !line.trim().is_empty())?;
     let marked = mark.and_then(|mark| {
         let file = lines[..mark].iter().rev().find_map(|line| own(line))?;
         Some(format!("{file}:{}", lines[mark].find('^')? + 1))
     });
     let called = || stack.lines().find_map(own);
     let message = message.replace(&folder, "");
-    let whole = match marked.or_else(called) {
+    let whole = match marked.or_else(called).or_else(|| own(lines[header?])) {
         Some(place) => format!("{place}: {message}"),
         None => message,
     };

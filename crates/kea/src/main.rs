@@ -250,6 +250,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         Some("guide") if matches!(&words[1..], [hello] if hello == "hello") => {
             Ok(Invocation::Say(format!("{}\n", guide::HELLO)))
         }
+        Some("guide") if matches!(&words[1..], [plugin] if plugin == "plugin") => {
+            Ok(Invocation::Say(guide::FOR_PLUGINS.to_owned()))
+        }
         Some("guide") => {
             let agent = match &words[1..] {
                 [agent] if agent == "claude" => Some(guide::Agent::Claude),
