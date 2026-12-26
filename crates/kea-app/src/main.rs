@@ -71,7 +71,12 @@ fn main() -> ExitCode {
         .nth(1)
         .is_some_and(|arg| arg == "--check-view")
     {
-        let says = view::check();
+        // With less room than the window has, so that what is too deep ends here and not there.
+        let checks = std::thread::Builder::new().stack_size(4 << 20);
+        let says = checks.spawn(view::check).map(|check| check.join());
+        let Ok(Ok(says)) = says else {
+            return ExitCode::FAILURE;
+        };
         return ExitCode::from(std::io::stdout().write_all(says.as_bytes()).is_err() as u8);
     }
     let args = std::env::args_os().skip(1);
