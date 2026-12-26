@@ -5,7 +5,7 @@ use kea_term::Underline;
 use rune::Span;
 
 use crate::draw::rgb;
-use crate::editor::look::{Look, readable};
+use crate::editor::look::{Look, mix, readable};
 use crate::theme::Theme;
 
 pub struct Painted<'a> {
@@ -46,7 +46,11 @@ impl<'a> Painted<'a> {
             }
         }
         // As a search in the editor. A colour of their own would be one more among those of the code.
-        let search = Look::of_group("Search", theme);
+        let mut search = Look::of_group("Search", theme);
+        if is_chosen {
+            // On the ground of the row, else one hardly sees it there.
+            search.background = Some(mix(theme.code.keyword, theme.selected, 0.22));
+        }
         for (from, to) in found {
             for look in &mut looks[*from..*to] {
                 *look = search.over(*look);
