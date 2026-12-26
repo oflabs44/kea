@@ -8,9 +8,34 @@ on:
 permissions:
   contents: read
 
+# Together the jobs are `just check`. They run side by side, so a pull request waits only for the longest.
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: just lint
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each test is in exactly one part: what the first two choose, the last one skips.
+        include:
+          - part: screens
+            words: screens:: streams:: arrange::
+          - part: workers
+            words: crashes:: alone:: workers:: remote:: restart:: --skip screens:: --skip streams:: --skip arrange::
+          - part: rest
+            words: --skip screens:: --skip streams:: --skip arrange:: --skip crashes:: --skip alone:: --skip workers:: --skip remote:: --skip restart::
     # A first run builds libghostty-vt, which took 8 minutes of 14 here. Later runs take it from the cache.
     timeout-minutes: 30
     steps:
@@ -49,4 +74,6 @@ jobs:
         run: |
           sudo apt-get install --yes bubblewrap
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
-      - run: just check
+      - run: just test ${{ matrix.words }}
+      - if: matrix.part == 'rest'
+        run: just timing
