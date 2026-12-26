@@ -739,8 +739,9 @@ fn page_row(page: Which, is_shown: bool, theme: &Theme) -> El {
         .label(name)
         .w_full()
         .h(Is::TAB)
-        .pl(TAB)
-        .gap(GAP)
+        // Level with the machines: it has all of them.
+        .pl(14.0 - (SIGN - 16.0) / 2.0)
+        .gap(9.0 - (SIGN - 16.0) / 2.0)
         .items_center()
         .hover_group()
         .press_on_down()
