@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use kea_client::{Highlight, PaneId};
-use kea_nvim::card::{Card, Part, Said, Severity};
+use kea_nvim::card::{Card, Part, Severity};
 use kea_nvim::input::Input;
 use rune::text::{Link, RichLayoutOptions, advance, measure, measure_with};
 use rune::{
@@ -71,7 +71,7 @@ enum Drawn {
 
 /// The function that one calls.
 struct Call {
-    form: Said,
+    form: String,
     /// What is known about each argument, as a [`Drawn::Said`].
     about: Vec<Drawn>,
     /// The one that the cursor is at.
@@ -309,7 +309,7 @@ impl Shown {
             // of the longest one, so the function stays where it is.
             let room = call.map(|call| call.height(width, theme) + 2.0 * LINE);
             // What comes later can be wider, and then the card does not move.
-            let is_whole = matches!(self.parts.last(), Some(Drawn::Said(..)));
+            let is_whole = matches!(self.parts.last(), Some(Drawn::Said(..) | Drawn::Call(_)));
             let wide = if is_whole { width } else { most };
             let x = (word.x - PAD)
                 .min(window.0 - EDGE - wide - LINE)
@@ -569,7 +569,7 @@ impl Drawn {
 
 impl Call {
     fn text(&self) -> String {
-        format!("{}{}", self.form.text, self.count)
+        format!("{}{}", self.form, self.count)
     }
 
     /// What is known about this argument.
@@ -579,17 +579,11 @@ impl Call {
     }
 
     fn form(&self, room: f32, theme: &Theme) -> (El, f32) {
-        let looks = self.form.highlights.iter();
-        let looks: Vec<_> = looks.map(|one| Look::named(one, theme)).collect();
-        let marks = (self.form.marks.iter())
-            .filter_map(|(at, look)| painted(looks.get(*look)?, at.start, at.end, theme));
         let text = self.text();
-        let mut spans = vec![Span::new(0, text.len()).color(rgb(theme.ink))];
-        spans.extend(marks);
-        spans.push(Span::new(self.form.text.len(), text.len()).color(rgb(theme.quiet)));
+        let mut spans = vec![Span::new(0, text.len()).color(rgb(theme.quiet))];
         let argument = self.argument.iter();
         let argument = argument.map(|(_, at)| Span::new(at.start, at.end));
-        spans.extend(argument.map(|span| span.color(rgb(theme.active)).bold()));
+        spans.extend(argument.map(|span| span.color(rgb(theme.ink)).bold()));
         laid(&text, spans, code(theme), room)
     }
 
@@ -718,6 +712,8 @@ fn sign(severity: Severity, theme: &Theme) -> El {
 
 #[cfg(test)]
 mod tests {
+    use kea_nvim::card::Said;
+
     use super::*;
 
     const CELL: (u16, u16) = (3, 10);
@@ -834,7 +830,7 @@ mod tests {
         let mut before = None;
         let mut stands = |argument, word, menu| {
             let part = Part::Call {
-                form: said("add(a, b)"),
+                form: "add(a, b)".to_owned(),
                 about: vec![said("The first."), said("")],
                 argument: Some((argument, 4..5)),
                 nth: 1,
@@ -855,6 +851,9 @@ mod tests {
         let behind = stands(1, word, menu);
         assert!(matches!(behind, Stand::Above { bottom: 97.0, .. }));
         assert_eq!(stands(1, word, None), behind);
+        // It is narrow, so it stays at its function on the right too.
+        let right = stands(0, at(500.0, 300.0, 20.0), None);
+        assert!(matches!(right, Stand::Above { x, .. } if x > 450.0));
         // The first line of a file.
         let top = stands(0, at(100.0, 30.0, 20.0), None);
         assert!(matches!(top, Stand::Below { top: 53.0, .. }));
