@@ -33,10 +33,10 @@ once on each machine, and again after an update of Kea.
 
 'kea guide pi' writes an extension for Pi in the same folder, and says which line
 to add to the settings of Pi. Then a Pi in a pane shows the file that you look at
-above its input, and hears of it with each message. Run it again after an update.
+above its input, hears of it with each message, and knows Kea from its start. Run it again after an update.
 
 'kea guide hello' prints the few words that an agent gets at its start. The
-plugin runs it, so they are always those of the Kea that is installed.
+plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
 /// Behind the words about a command of a plugin.
@@ -54,8 +54,9 @@ Neovim. To choose or make one: \"$KEA_BIN\" theme --help
 
 /// What an agent hears at its start.
 pub const HELLO: &str = "You run in a pane of Kea, a development environment that you can drive. \
-                     Run \"$KEA_BIN\" guide before you open panes or files. When the person says \
-                     this, here, or the selected code, \"$KEA_BIN\" editor show has what they see.";
+                     Run \"$KEA_BIN\" guide before you open panes or files, give work to another \
+                     agent, or wait for something. When the person says this, here, or the \
+                     selected code, \"$KEA_BIN\" editor show has what they see.";
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and
 /// not the text: the plugin stays when Kea changes.

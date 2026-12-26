@@ -1,4 +1,4 @@
-// Written by `kea guide pi`. It shows the file that the person looks at in Kea above the input of Pi, tells the
+// Written by `kea guide pi`. It tells the model that it runs in Kea, shows the file that the person looks at in Kea above the input of Pi, tells the
 // model of it with each prompt, and puts the messages of other agents in. It asks Kea with its commands.
 import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -41,6 +41,8 @@ export default function (pi: ExtensionAPI) {
 	if (!kea || !pane) return;
 
 	let link: Link = { kind: "off" };
+	/** What an agent hears of Kea at its start, from the Kea that is installed. */
+	let hello = Promise.resolve("");
 	/** The message of an agent that goes in now. */
 	let entering: { text: string; is_in: () => void } | undefined;
 
@@ -157,6 +159,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		// Not in `pi -p` and the like, which a program starts.
 		if (ctx.mode !== "tui") return;
+		hello = ask("guide", "hello").catch(() => "");
 		const wanted = await ask("settings", "get", "pi.link").catch(() => "");
 		if (wanted.trim() !== "true") return;
 		link = { kind: "on", end: new AbortController() };
@@ -165,6 +168,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		const { appendSystemPrompt, sections } = event.systemPromptOptions;
+		const says = (await hello).trim();
+		// The list for a new pane had these words before, and a `keys.toml` can still have them.
+		if (says && !appendSystemPrompt?.includes("You run in a pane of Kea")) sections.kea = says;
 		if (link.kind === "off" || event.messageType !== "user") return;
 		// What the person sees belongs to what the person says.
 		if (event.prompt === entering?.text) return;
