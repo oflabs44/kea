@@ -782,6 +782,17 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
                 s.notes().0.iter().any(|note| note.offer.is_some())
             })
             .await;
+            // Others do not take its place, and an agent sees it too.
+            let says = "for n = 1, 4 do vim.api.nvim_echo({ { 'Note ' .. n, 'WarningMsg' } }, true, {}) end";
+            editors.lua(&pane, &format!("(function() {says} return 1 end)()"));
+            sees(&mut window, "the others", |s| {
+                last(s).is_some_and(|(_, text, _)| text == "Note 4")
+            })
+            .await;
+            let all = editors.home.call(&["editor", "messages"]);
+            let mut all = all["text"].as_str().unwrap().lines();
+            let begin = format!("pane {pane}, warning: ");
+            assert!(all.any(|one| one.starts_with(&begin) && one.ends_with("[offers: Show it]")));
             let hidden = window
                 .screen()
                 .notes()
@@ -794,7 +805,40 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
             let shows = Typed::Show(hidden.unwrap());
             window.input.send_whole(shows.encode()).await;
             sees(&mut window, "the text", |s| first_row(s).contains("mine ")).await;
+            sees(&mut window, "no offer any more", |s| {
+                s.notes().0.iter().all(|note| note.offer.is_none())
+            })
+            .await;
         });
+    });
+}
+
+#[test]
+fn a_word_that_nobody_knows_says_so_and_why() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let nothing = "Nothing is known about this word.";
+        // No server is there for the first one, and the program of the second one is not there. The third one has help.
+        let server = "The language server lua_ls does not start: lua-language-server is not on the PATH of your login shell.";
+        let both = format!("{nothing} {server}");
+        for (file, says) in [("a.txt", nothing), ("a.lua", &both), ("a.vim", nothing)] {
+            fs::write(editors.home.path.join("shop").join(file), "nosuchword\n").unwrap();
+            let pane = editors.edit(&format!("shop/{file}"), &[]);
+            block_on(async {
+                let mut window = window(&open(&editors.home).await, &pane).await;
+                window.press(&["K"]).await;
+                sees(&mut window, says, |s| {
+                    last(s) == Some((Level::Info, says, 1))
+                })
+                .await;
+                // Who types the name of the manual reads about the manual.
+                window.command("Man nosuchword").await;
+                sees(&mut window, "the words of Neovim", |s| {
+                    last(s).is_some_and(|(_, text, _)| text.contains("no manual entry"))
+                })
+                .await;
+            });
+        }
     });
 }
 

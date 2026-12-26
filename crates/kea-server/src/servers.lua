@@ -8,6 +8,7 @@
 -- - `kept.disk`: by buffer, what its file was when Neovim read or wrote it last.
 -- - `kept.named`: the files that an agent asked about, see `tell`.
 -- - `kept.failed`: by name, `ran` for a server that had a file, and `told` when the person knows that it ended.
+-- - `kept.why`: by name, what the person was told then.
 --
 -- Nothing here waits. The server of Kea asks again until it has an answer, and the person goes on meanwhile.
 local M = _G.kea_editor
@@ -18,6 +19,7 @@ kept.ended = kept.ended or {}
 kept.disk = kept.disk or {}
 kept.named = kept.named or {}
 kept.failed = kept.failed or {}
+kept.why = kept.why or {}
 
 local PUBLISH = 'textDocument/publishDiagnostics'
 local PULL = 'textDocument/diagnostic'
@@ -246,6 +248,21 @@ local function first_words(name, log)
   end
 end
 
+-- For `K` on a word that has no manual page: also why no language server knows it.
+local function nothing_known()
+  local says = { 'Nothing is known about this word.' }
+  for _, config in ipairs(vim.lsp.get_configs({ enabled = true, filetype = vim.bo.filetype })) do
+    local program = type(config.cmd) == 'table' and config.cmd[1]
+    if kept.failed[config.name] == 'told' then
+      says[#says + 1] = kept.why[config.name]
+    elseif program and vim.fn.executable(program) == 0 then
+      local why = 'The language server %s does not start: %s is not on the PATH of your login shell.'
+      says[#says + 1] = why:format(config.name, program)
+    end
+  end
+  return table.concat(says, ' ')
+end
+
 -- Neovim says it at each file, with a code and the path of its log. Once is enough, until the server runs again.
 -- This can run again, and a plugin can have put its own there meanwhile.
 if vim.notify ~= kept.tells then
@@ -253,7 +270,9 @@ if vim.notify ~= kept.tells then
 end
 kept.tells = function(text, level, more)
   local name, log = tostring(text):match('^Client (.-) quit with exit code .* Check log for errors: (.*)$')
-  if not name then
+  if M.pressed() == 'K' and tostring(text):find('^man%.lua: no manual entry') then
+    return kept.notify(nothing_known())
+  elseif not name then
     return kept.notify(text, level, more)
   elseif kept.failed[name] == 'told' then
     return
@@ -263,6 +282,7 @@ kept.tells = function(text, level, more)
   local cmd = (vim.lsp.config[name] or {}).cmd
   local why = type(cmd) == 'table' and first_words(cmd[1], log)
   local says = ('The language server %s %s%s'):format(name, how, type(why) == 'string' and ': ' .. why or '')
+  kept.why[name] = says
   return kept.notify(says, level, more)
 end
 vim.notify = kept.tells

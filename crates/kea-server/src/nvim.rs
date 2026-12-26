@@ -14,7 +14,7 @@ use kea_nvim::menu::ABOUT;
 use kea_nvim::page::PAGE;
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
-use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
+use kea_nvim::talk::{Answer, OVER, PROGRESS, Question, REFUSES, SECRET};
 use kea_nvim::view::{Draws, Follower, View};
 use kea_nvim::{Value, field};
 use kea_protocol::client::{self, Cells, EditorRoom, Event, MOST_COPIED, Register};
@@ -722,7 +722,8 @@ impl Shared {
             }
             Message::Notice { name, args }
                 if [
-                    TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES, CARD, ABOUT, KEYS,
+                    TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES, OVER, CARD, ABOUT,
+                    KEYS,
                 ]
                 .contains(&&name[..]) =>
             {

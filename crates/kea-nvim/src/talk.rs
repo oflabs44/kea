@@ -23,10 +23,13 @@ pub const SECRET: &str = "kea_secret";
 /// Whether Neovim refuses to quit now because of Kea, which asks instead. `editor.lua` sends it.
 pub const REFUSES: &str = "kea_refuses";
 
+/// What a note with this ID offers has no sense any more. `editor.lua` sends it.
+pub const OVER: &str = "kea_over";
+
 /// Why a write asks. In another language than English, it is a note, and the question has the words of Neovim.
 const CHANGED: &str = "The file has been changed since reading it";
 
-/// So many notes go to a client. It counts the others.
+/// So many notes go to a client, and those with an offer. It counts the others.
 const MOST_NOTES: usize = 3;
 /// The most of one note, in bytes. `:messages` has all of it.
 const LONGEST: usize = 4 << 10;
@@ -99,6 +102,15 @@ pub enum Offer {
 }
 
 impl Offer {
+    /// On its button.
+    pub fn says(self) -> &'static str {
+        match self {
+            Offer::Show(_) => "Show it",
+            Offer::Colours(_) => "Get them",
+            Offer::Restart => "Restart the editor",
+        }
+    }
+
     /// By the ID that `editor.lua` gives the note.
     fn of(id: &str) -> Option<Offer> {
         let buffer = |of: &str| id.strip_prefix(of)?.parse().ok();
@@ -403,7 +415,8 @@ impl Talk {
             REFUSES => self.refuses = flag(0),
             PROGRESS => self.progress = args.first().and_then(Value::as_str).map(str::to_owned),
             // The list that comes now has them all.
-            "msg_history_show" => self.notes.clear(),
+            "msg_history_show" => self.notes.retain(|kept| kept.note.offer.is_some()),
+            OVER => self.notes.retain(|kept| Some(&kept.id) != args.first()),
             NOTES => self.told.notes = Notes::read(args),
             QUESTION => self.told.question = Question::read(args),
             FOOT => self.foot = Foot::read(args),
@@ -436,6 +449,10 @@ impl Talk {
             Shows::Nothing => {}
             Shows::Asks => self.asked = pieces,
             Shows::Found => self.foot.found = found(&text),
+            // `K` in a Vim script. Somebody who types `:help` reads what they typed.
+            Shows::Note(_) if !typed && text.contains("E149:") => {
+                self.note(Level::Info, "Nothing is known about this word.", id.clone());
+            }
             Shows::Note(Level::Error) => self.note(Level::Error, &fault(&text), id.clone()),
             Shows::Note(level) => self.note(level, plain(&text), id.clone()),
             Shows::Output => {
@@ -492,8 +509,11 @@ impl Talk {
             since: Instant::now(),
             pane: None,
         });
-        if self.notes.len() > MOST_NOTES {
-            self.notes.pop_front();
+        let mut plain = (self.notes.iter()).filter(|kept| kept.note.offer.is_none());
+        if let Some(oldest) = plain.next().map(|kept| kept.note.number)
+            && plain.count() >= MOST_NOTES
+        {
+            self.notes.retain(|kept| kept.note.number != oldest);
         }
     }
 
@@ -545,9 +565,15 @@ impl Talk {
             times: 1,
             offer: None,
         });
-        let is_own = |kept: &&Kept| kept.pane == Some(pane) && kept.note.number >= first;
+        let is_new = |note: &Note| note.number >= first || note.offer.is_some();
+        let is_own = |kept: &&Kept| kept.pane == Some(pane) && is_new(&kept.note);
         let own = self.notes.iter().filter(is_own);
         Notes(progress.chain(own.map(|kept| kept.note.clone())).collect())
+    }
+
+    /// Those of all panes, each with its pane, the oldest first.
+    pub(crate) fn notes(&self) -> impl Iterator<Item = (Option<u64>, &Note)> {
+        self.notes.iter().map(|kept| (kept.pane, &kept.note))
     }
 
     /// The errors among the notes, the oldest first.

@@ -16,7 +16,7 @@ use crate::order::Did;
 use crate::panel::{LINE_HEIGHT, PAD, step};
 use crate::shortcuts::InList;
 use crate::theme::Theme;
-use crate::window::Window;
+use crate::window::{Window, cross};
 use kea_client::PaneId;
 
 /// What somebody types so soon after a question opened, in seconds, is no answer: nobody has read it yet.
@@ -233,6 +233,8 @@ pub struct Said {
     own: Option<Note>,
     stay: Stay,
     end: End,
+    /// The numbers of the offers that the person closed. All others stay, whatever [`Stay`] says.
+    pub closed: Vec<u64>,
 }
 
 /// Of one note. A click shows all of it.
@@ -247,7 +249,10 @@ const WIDE: f32 = 420.0;
 
 impl Said {
     pub fn take(&mut self, notes: Notes, now: f64) {
-        let is_new = |note: &&Note| note.level > Level::Progress && !self.notes.0.contains(note);
+        let is_new = |note: &&Note| {
+            let has_time = note.level > Level::Progress && note.offer.is_none();
+            has_time && !self.notes.0.contains(note)
+        };
         let new: Vec<_> = notes.0.iter().filter(is_new).collect();
         if let Some(from) = new.first().map(|note| note.number) {
             let last = new.iter().map(|note| now + stays(note.level));
@@ -255,9 +260,12 @@ impl Said {
             self.opens(from, last);
         }
         // The list of messages is open now, and has them all.
-        if self.own.is_none() && notes.0.iter().all(|note| note.level == Level::Progress) {
+        let has_no_time = |note: &Note| note.level == Level::Progress || note.offer.is_some();
+        if self.own.is_none() && notes.0.iter().all(has_no_time) {
             self.stay = Stay::Closed;
         }
+        let is_there = |number: &u64| notes.0.iter().any(|note| note.number == *number);
+        self.closed.retain(is_there);
         self.notes = notes;
     }
 
@@ -318,6 +326,17 @@ impl Said {
         (false, Some(until))
     }
 
+    /// Neovim said these.
+    pub fn notes(&self) -> &Notes {
+        &self.notes
+    }
+
+    pub fn shows(&self, number: u64) -> bool {
+        let shown = self.shown();
+        shown.is_some_and(|(notes, _)| notes.iter().any(|note| note.number == number))
+    }
+
+    /// The offers stay.
     pub fn close(&mut self) {
         (self.stay, self.own) = (Stay::Closed, None);
     }
@@ -334,14 +353,21 @@ impl Said {
     }
 
     fn shown(&self) -> Option<(Vec<&Note>, u64)> {
-        let (Stay::Open { first, .. } | Stay::Held { first }) = self.stay else {
-            return None;
+        let first = match self.stay {
+            Stay::Open { first, .. } | Stay::Held { first } => first,
+            Stay::Closed => u64::MAX,
         };
-        let notes = self.notes.0.iter().filter(|note| note.number >= first);
-        let notes: Vec<_> = notes.collect();
-        let last = notes.last().map_or(first, |note| note.number + 1);
-        let missed = (last - first).saturating_sub(notes.len() as u64);
-        let all: Vec<_> = notes.into_iter().chain(&self.own).collect();
+        let new = self.notes.0.iter().filter(|note| note.number >= first);
+        let last = new
+            .clone()
+            .next_back()
+            .map_or(first, |note| note.number + 1);
+        let missed = (last - first).saturating_sub(new.count() as u64);
+        let notes = self.notes.0.iter().filter(|note| match note.offer {
+            Some(_) => !self.closed.contains(&note.number),
+            None => note.number >= first,
+        });
+        let all: Vec<_> = notes.chain(&self.own).collect();
         (!all.is_empty()).then_some((all, missed))
     }
 
@@ -374,12 +400,17 @@ impl Said {
             let besides: Vec<_> = besides.collect();
             let natural = notes.iter().zip(&besides).map(|(note, (_, beside))| {
                 // One point more, since a text that just fits can lose its end.
-                measure(&note.text, &[], theme.font, None).0.ceil() + 1.0 + beside
+                let closes = if note.offer.is_some() {
+                    GAP + SIGN
+                } else {
+                    0.0
+                };
+                measure(&note.text, &[], theme.font, None).0.ceil() + 1.0 + beside + closes
             });
             let wide = (natural.fold(0.0, f32::max) + around).min(widest);
             let rows = notes.iter().zip(besides).map(|(note, beside)| {
                 let room = (wide - around, most - 2.0 * LINE);
-                one(note, beside, has_signs, room, theme)
+                one(id, note, beside, has_signs, room, theme)
             });
             let (rows, heights): (Vec<_>, Vec<_>) = rows.unzip();
             let tall = 2.0 * LINE + heights.iter().sum::<f32>();
@@ -450,12 +481,12 @@ fn beside(id: Option<On<PaneId>>, note: &Note, missed: u64, theme: &Theme) -> (V
         more.push(add(&format!("and {missed} more"), theme.font, theme.quiet));
     }
     if let (Some(offer), Some(id)) = (note.offer, id) {
-        let (says, key) = match offer {
-            Offer::Show(buffer) => ("Show it", format!("show-{buffer}")),
-            Offer::Colours(buffer) => ("Get them", format!("colours-{buffer}")),
-            Offer::Restart => ("Restart the editor", "restart".to_owned()),
+        let key = match offer {
+            Offer::Show(buffer) => format!("show-{buffer}"),
+            Offer::Colours(buffer) => format!("colours-{buffer}"),
+            Offer::Restart => "restart".to_owned(),
         };
-        let action = add(says, theme.medium, theme.active)
+        let action = add(offer.says(), theme.medium, theme.active)
             .key(key)
             .role("button")
             .cursor(Cursor::Pointer);
@@ -467,6 +498,7 @@ fn beside(id: Option<On<PaneId>>, note: &Note, missed: u64, theme: &Theme) -> (V
 /// A row of the box, and its height: the sign, the words, and what is beside them. `has_signs`: some row has one, and
 /// the words of all begin at the same place. `room`: for the words and what is beside them.
 fn one(
+    id: Option<On<PaneId>>,
     note: &Note,
     (more, beside): (Vec<El>, f32),
     has_signs: bool,
@@ -474,6 +506,16 @@ fn one(
     theme: &Theme,
 ) -> (El, f32) {
     let line_height = theme.font.line_height;
+    // One that does not go by itself has a cross.
+    let closes = id.filter(|_| note.offer.is_some()).map(|id| {
+        let number = note.number;
+        let cross = cross("Close this notification".to_owned(), true, theme);
+        cross
+            .role("button")
+            .size(SIGN, line_height)
+            .on_press(move |s: &mut Window, _: &mut Tx| s.close_note(id, number))
+    });
+    let room = room - closes.as_ref().map_or(0.0, |_| GAP + SIGN);
     // Words that need several lines get all of the width.
     let (natural, _) = measure(&note.text, &[], theme.font, None);
     let is_below = beside > 0.0 && natural + beside > room;
@@ -513,7 +555,8 @@ fn one(
         .items_start()
         .children(sign)
         .child(says)
-        .children(more);
+        .children(more)
+        .children(closes);
     (row, height)
 }
 
@@ -690,6 +733,27 @@ mod tests {
         said.take(Notes(vec![note(0, Level::Progress)]), 72.0);
         said.take(Notes(vec![note(9, Level::Info)]), 72.5);
         assert_eq!(said.shown().unwrap().1, 0);
+    }
+
+    #[test]
+    fn an_offer_stays_until_somebody_closes_it_or_it_has_no_sense() {
+        let offer = |number| Note {
+            offer: Some(Offer::Restart),
+            ..note(number, Level::Info)
+        };
+        let mut said = Said::default();
+        said.take(Notes(vec![offer(1), note(2, Level::Info)]), 0.0);
+        assert_eq!(said.shown().unwrap().0.len(), 2);
+        // The other one goes alone.
+        assert!(said.look(false, 4.0).0);
+        assert_eq!(said.first(), Some("Note 1"));
+        said.closed.push(1);
+        assert!(said.shown().is_none());
+        // A new one, and then the server takes it back.
+        said.take(Notes(vec![offer(3)]), 10.0);
+        assert_eq!(said.first(), Some("Note 3"));
+        said.take(Notes::default(), 11.0);
+        assert!(said.shown().is_none());
     }
 
     #[test]

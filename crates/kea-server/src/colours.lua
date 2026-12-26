@@ -76,6 +76,7 @@ function M.colours_there()
       start(buf)
     end
   end
+  M.check_offers()
 end
 M.colours_there()
 api.nvim_create_autocmd('FileType', {
@@ -126,7 +127,10 @@ local function say(name, says, is_wrong)
   api.nvim_echo({ { says, is_wrong and 'WarningMsg' or nil } }, true, { id = 'kea_finer_' .. name })
 end
 local function offer(buf)
-  api.nvim_echo({ { about(KINDS[vim.bo[buf].filetype]) } }, true, { id = 'kea_colours_' .. buf })
+  local kind = KINDS[vim.bo[buf].filetype]
+  M.offer('kea_colours_' .. buf, about(kind), nil, function()
+    return api.nvim_buf_is_loaded(buf) and not is_there(kind)
+  end)
 end
 
 -- The person said yes, to the offer or in the command panel. 0 is the buffer that they are in.

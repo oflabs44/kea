@@ -5,15 +5,24 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{ProgramStatus, Reported};
-use rune::{El, el, row, spacer, text};
+use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 
 use crate::agent::DOT;
+use crate::command::Action;
 use crate::draw::rgb;
 use crate::layout::LINE;
+use crate::order::Did;
+use crate::panel::Choice;
 use crate::theme::Theme;
+use crate::window::Window;
 
 /// With the line above it.
 pub const HEIGHT: f32 = 32.0 + LINE;
+
+static BELL: Icon = Icon::svg(
+    "bell",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4 11.5V7a4 4 0 0 1 8 0v4.5M2 11.5h12M6.5 14h3"/></svg>"#,
+);
 
 /// Seconds since 1970, as the server counts them.
 pub fn time() -> u64 {
@@ -138,11 +147,13 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
+/// `has_missed`: an offer, a warning, or an error went away before the person saw it.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
     says: Option<String>,
     trouble: Option<String>,
+    has_missed: bool,
     theme: &Theme,
 ) -> El {
     // Each digit has the same width, so that nothing moves while they change.
@@ -187,6 +198,20 @@ pub fn view(
         Some(_) => 8.0,
         None => 18.0,
     };
+    let missed = has_missed.then(|| {
+        el().key("missed")
+            .role("button")
+            .label("Notifications")
+            .help("Notifications that you did not see")
+            .cursor(Cursor::Pointer)
+            .size(24.0, 24.0)
+            .center()
+            .hover_fill(rgb(theme.selected))
+            .on_press(|s: &mut Window, tx: &mut Tx| {
+                s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
+            })
+            .child(icon(&BELL, 16.0).color(ink))
+    });
     row()
         .px(14.0)
         .gap(gap)
@@ -197,6 +222,7 @@ pub fn view(
         .children(machine)
         .children(folder)
         .child(spacer())
+        .children(missed)
         .children(says.map(|says| text(says).font(numbers).color(ink)))
 }
 

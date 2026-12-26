@@ -10,7 +10,7 @@ use kea_client::{
     Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
 };
 use kea_nvim::command::{CommandLine, Kind, List, Source};
-use kea_nvim::talk::Answer;
+use kea_nvim::talk::{Answer, Offer};
 use rune::text::measure;
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
@@ -24,10 +24,12 @@ use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
 use crate::folders::{Folders, HOME};
+use crate::footer;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
+use crate::notices::Notice;
 use crate::page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
@@ -68,6 +70,8 @@ pub enum Lists {
     Themes,
     /// The fonts of this machine.
     Fonts,
+    /// What the editors said last.
+    Notices,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +111,8 @@ pub enum Choice {
     Theme(String, Box<Colours>),
     /// Gives the setting with this name this font.
     Font(&'static str, String),
+    /// Goes to the pane that said something, and does what that offers, or else shows all of it.
+    Notice(On<PaneId>, Option<Offer>),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -314,7 +320,8 @@ impl Lines {
                 Lists::Everything => {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
-                Lists::Hidden(_) => "Nothing has this name.",
+                Lists::Notices if self.all.is_empty() => "No editor said anything yet.",
+                Lists::Hidden(_) | Lists::Notices => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
             };
@@ -412,6 +419,28 @@ impl Panel {
         let all = fonts.iter().map(line).collect();
         let (lists, at) = (Lists::Fonts, at.unwrap_or(0));
         Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// `all`: the newest first, each with its pane as it is now. `time`: in seconds since 1970.
+    pub fn notices<'a>(all: impl Iterator<Item = (&'a Notice, &'a Pane)>, time: u64) -> Panel {
+        let line = |(notice, pane): (&Notice, &Pane)| {
+            let (note, title) = (&notice.note, agent::title(pane, None));
+            let ago = format!("{title}, {} ago", footer::passed(notice.came, time));
+            let name = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            Line {
+                sign: Some(Sign::of(&pane.content, None)),
+                status: None,
+                place: match note.offer {
+                    Some(offer) => format!("{}, {ago}", offer.says()),
+                    None => ago,
+                },
+                finds: format!("{name} {title}"),
+                name,
+                does: Choice::Notice(notice.pane, note.offer),
+            }
+        };
+        let (lists, all) = (Lists::Notices, all.map(line).collect());
+        Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
     }
 
     /// The theme that the person looks at.
@@ -589,6 +618,7 @@ impl Panel {
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
                 Lists::Fonts => "Change the font".to_owned(),
+                Lists::Notices => "Notifications".to_owned(),
             },
         }
     }

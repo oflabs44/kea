@@ -125,7 +125,7 @@ active = "#2f6b78"
 
 ## The keys
 
-`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong.
+`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
 
 **What a key can do,** after the leader (`[leader_map]`) or at once (`[shortcuts]`):
 

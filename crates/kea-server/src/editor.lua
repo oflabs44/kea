@@ -1369,6 +1369,9 @@ vim.on_key(function(_, typed)
     pressed = typed
   end
 end, api.nvim_create_namespace('kea_command'))
+function M.pressed()
+  return pressed
+end
 local function keys(names)
   local all = {}
   for _, name in ipairs(names) do
@@ -2055,6 +2058,29 @@ api.nvim_create_autocmd('QuitPre', {
     })
   end,
 })
+-- A note that offers something stays until the person takes it or closes it. By its ID: whether the offer has sense still.
+local offers = {}
+function M.offer(id, says, group_name, has_sense)
+  offers[id] = has_sense
+  api.nvim_echo({ { says, group_name } }, true, { id = id })
+end
+function M.check_offers()
+  for id, has_sense in pairs(offers) do
+    if not has_sense() then
+      offers[id] = nil
+      pcall(vim.rpcnotify, channel, 'kea_over', id)
+    end
+  end
+end
+api.nvim_create_autocmd({ 'BufWinEnter', 'BufWritePost', 'BufUnload' }, {
+  group = group,
+  callback = function()
+    if next(offers) then
+      vim.schedule(M.check_offers)
+    end
+  end,
+})
+
 -- Whatever else closes the last window of a pane, such as `:close` or a script: Neovim hides the text, and says nothing.
 api.nvim_create_autocmd('WinClosed', {
   group = group,
@@ -2064,14 +2090,17 @@ api.nvim_create_autocmd('WinClosed', {
       return
     end
     local pane, buf = pane_of(win), api.nvim_win_get_buf(win)
+    local function is_lost()
+      return api.nvim_buf_is_valid(buf) and is_unsaved(buf) and #vim.fn.win_findbuf(buf) == 0
+    end
     vim.schedule(function()
-      if shown()[pane] or not api.nvim_buf_is_valid(buf) or not is_unsaved(buf) or #vim.fn.win_findbuf(buf) > 0 then
+      if shown()[pane] or not is_lost() then
         return
       end
       local file = file_of(buf, ':~:.')
       local note = "%s is not saved, and no pane shows it now. ':buffer %d' brings it back."
       note = note:format(file ~= '' and file or 'Text without a file name', buf)
-      api.nvim_echo({ { note, 'WarningMsg' } }, true, { id = 'kea_hidden_' .. buf })
+      M.offer('kea_hidden_' .. buf, note, 'WarningMsg', is_lost)
     end)
   end,
 })
@@ -2467,12 +2496,14 @@ api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
     kept.setup[file] = known
     local is_new = text ~= known.last
     known.last = text
-    local differs = vim.iter(kept.setup):any(function(_, one)
-      return one.first ~= one.last
-    end)
+    local function differs()
+      return vim.iter(kept.setup):any(function(_, one)
+        return one.first ~= one.last
+      end)
+    end
     -- The same ID, so that several saves have one note.
-    if is_new and differs then
-      api.nvim_echo({ { 'The setup changed.' } }, true, { id = 'kea_setup' })
+    if is_new and differs() then
+      M.offer('kea_setup', 'The setup changed.', nil, differs)
     end
   end,
 })
