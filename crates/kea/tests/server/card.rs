@@ -23,7 +23,8 @@ local function start(name)
     local id = 0
     local answers = {
       initialize = function()
-        return { capabilities = { hoverProvider = true, codeActionProvider = name == 'one' } }
+        local fixes = name == 'one' and { resolveProvider = true }
+        return { capabilities = { hoverProvider = true, codeActionProvider = fixes } }
       end,
       ['textDocument/hover'] = function(params)
         local at = params.position
@@ -35,7 +36,10 @@ local function start(name)
       ['textDocument/codeAction'] = function(params)
         local range = params.context.diagnostics[1].range
         local edit = { changes = { [params.textDocument.uri] = { { range = range, newText = 'good' } } } }
-        return { { title = 'Make it good', kind = 'quickfix', edit = edit } }
+        return { { title = 'Make it good', kind = 'quickfix', data = edit } }
+      end,
+      ['codeAction/resolve'] = function(action)
+        return vim.tbl_extend('force', action, { edit = action.data }), 300
       end,
     }
     return {
@@ -184,6 +188,62 @@ fn the_keys_of_neovim_for_diagnostics_show_the_same_card() {
                 window.press(&["escape"]).await;
                 closes(&mut window, "Escape").await;
             }
+        });
+    });
+}
+
+#[test]
+fn a_fix_never_goes_into_a_text_that_changed_since() {
+    on_each(|folder| {
+        let (editors, pane) = editors(folder, "");
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window.command("lua Wrong(1, 0, 3)").await;
+            window.press(&["j", "K"]).await;
+            let wrong = card(&mut window, "all of it", |card| card.parts.len() == 4).await;
+            let fix = Typed::Fix {
+                card: wrong.number,
+                fix: 0,
+            };
+            window.input.send_whole(fix.encode()).await;
+            closes(&mut window, "the fix").await;
+            // The server still thinks.
+            window.press(&["O", "x", "y", "z", "escape"]).await;
+            sees(&mut window, "a note", |screen| {
+                let note = screen.notes().0.last();
+                note.is_some_and(|note| note.text.starts_with("The text changed"))
+            })
+            .await;
+            let rows = window.text();
+            assert!(
+                rows[1].ends_with("2 xyz") && rows[2].ends_with("3 bad word"),
+                "{rows:?}"
+            );
+        });
+    });
+}
+
+#[test]
+fn a_setup_that_shows_what_is_wrong_by_itself_never_gives_the_card_the_keys() {
+    on_each(|folder| {
+        let own = "vim.keymap.set('n', 'X', function()
+          vim.diagnostic.open_float(nil, { scope = 'cursor', focus = false })
+        end)";
+        let (editors, pane) = editors(folder, own);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            window.command("lua Wrong(1, 4, 8)").await;
+            // Its options count: nothing is wrong at this word.
+            window.press(&["j", "X"]).await;
+            window.settle().await;
+            assert_eq!(window.screen().card(), None);
+            window.press(&["w", "X"]).await;
+            let first = card(&mut window, "the diagnostic", |card| !card.parts.is_empty()).await;
+            window.press(&["X"]).await;
+            window.settle().await;
+            assert_eq!(window.screen().card(), Some(first));
         });
     });
 }

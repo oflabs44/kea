@@ -2724,6 +2724,8 @@ local CARD_WAITS = 250
 -- In bytes: of one text, and of one diagnostic. In nanoseconds: for the colours of all code in one text.
 local MOST_SAID, MOST_WRONG, CODE_BUDGET = 32768, 4096, 60e6
 local MOST_FOUND, MOST_FIXES = 10, 6
+-- In bytes. To find what is under the mouse in a line of a megabyte takes a third of a second.
+local MOST_UNDER = 10000
 local card_group = api.nvim_create_augroup('kea_card', {})
 
 local function close_card()
@@ -2741,12 +2743,13 @@ local function close_card()
   end
 end
 
--- What a scroll changes.
+-- What a scroll, or another size, changes.
 local function view_of(win)
   -- With this, Neovim brings the view up to date after a jump.
   vim.fn.line('w0', win)
   local view = api.nvim_win_call(win, vim.fn.winsaveview)
-  return { view.topline, view.topfill, view.leftcol, view.skipcol }
+  local size = { api.nvim_win_get_width(win), api.nvim_win_get_height(win) }
+  return { view.topline, view.topfill, view.leftcol, view.skipcol, size }
 end
 
 -- The row and the first and the last column of a byte in the grid of a window, from 0. nil: it does not show.
@@ -2768,6 +2771,9 @@ local function under(win, row, col)
     line = one
   end
   local text = line and vim.fn.getbufoneline(api.nvim_win_get_buf(win), line) or ''
+  if #text > MOST_UNDER then
+    return
+  end
   local low, high = 1, #text
   while low < high do
     local middle = math.ceil((low + high) / 2)
@@ -2805,7 +2811,7 @@ local function diagnostics_at(own, by_line, options)
   table.sort(found, function(a, b)
     return a.severity < b.severity or a.severity == b.severity and a.col < b.col
   end)
-  return vim.list_slice(found, 1, MOST_FOUND)
+  return vim.list_slice(found, 1, MOST_FOUND), #found - MOST_FOUND
 end
 
 -- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0.
@@ -2865,24 +2871,29 @@ local function show_card()
   pcall(vim.rpcnotify, channel, 'kea_card', own.number, own.is_entered, own.place, parts)
 end
 
--- `how`: `by_mouse`, `by_line` for all that is wrong in the line, `asks` for the language servers too, `says` when
+-- `how`: `by_mouse`, `stays_out` when the same call again does not enter it, `by_line` for all that is wrong in the line, `asks` for the language servers too, `says` when
 -- somebody wants to hear that there is nothing, and what `vim.diagnostic.get()` takes.
 local function open_card(win, line, byte, how)
   local buf = api.nvim_win_get_buf(win)
   local from, to, is_word = word_at(buf, line, byte)
   if card and card.win == win and card.line == line and card.from == from and not how.by_mouse then
     -- Now it is for the keys, wherever the mouse goes.
-    card.is_entered, card.by_mouse = true, false
+    card.is_entered, card.by_mouse = card.is_entered or not how.stays_out, false
     return card.number and show_card()
   end
   close_card()
   local own = { win = win, buf = buf, line = line, from = from, to = to, by_mouse = how.by_mouse }
   own.at, own.is_entered, own.parts, own.asked = api.nvim_win_get_cursor(win), false, {}, {}
-  own.fixes = {}
+  own.fixes, own.tick = {}, api.nvim_buf_get_changedtick(buf)
   card = own
   local waits, is_late = 0, false
   local function add(rank, says)
     own.parts[#own.parts + 1] = { rank = rank * 1000 + #own.parts, says = says }
+  end
+  local function add_rest(rank, count)
+    if count > 0 then
+      add(rank, { 'said', ('And %d more'):format(count), true, false, {}, {} })
+    end
   end
   local function look()
     if #own.parts > 0 and (waits == 0 or is_late) then
@@ -2919,12 +2930,14 @@ local function open_card(win, line, byte, how)
   end
   local document = vim.lsp.util.make_text_document_params(buf)
 
-  local found = diagnostics_at(own, how.by_line, how)
+  local found, rest = diagnostics_at(own, how.by_line, how)
   for _, one in ipairs(found) do
     local message = how.format and how.format(one) or one.message
     local from_whom = vim.trim((one.source or '') .. ' ' .. tostring(one.code or ''))
-    add(1, { 'found', one.severity, (cut(message, MOST_WRONG)), from_whom })
+    local wrong, is_long = cut(message, MOST_WRONG)
+    add(1, { 'found', one.severity, wrong .. (is_long and '…' or ''), from_whom })
   end
+  add_rest(1, rest)
   for _, client in ipairs(#found > 0 and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/codeAction' }) or {}) do
     local wrong = {}
     for _, one in ipairs(found) do
@@ -2940,16 +2953,19 @@ local function open_card(win, line, byte, how)
     local params = { textDocument = document, range = range, context = context }
     if #wrong > 0 then
       ask(client, 'textDocument/codeAction', params, function(actions)
-        local titles = {}
+        local titles, more = {}, 0
         for _, action in ipairs(actions) do
           if not action.disabled and #own.fixes < MOST_FIXES then
             titles[#titles + 1] = (cut(action.title, 200):gsub('%s+', ' '))
-            own.fixes[#own.fixes + 1] = { client = client.id, title = action.title, context = context, range = range }
+            own.fixes[#own.fixes + 1] = { client = client, action = action }
+          elseif not action.disabled then
+            more = more + 1
           end
         end
         if #titles > 0 then
           add(2, { 'fixes', #own.fixes - #titles, titles })
         end
+        add_rest(2, more)
       end)
     end
   end
@@ -3003,7 +3019,7 @@ local function open_card(win, line, byte, how)
 end
 
 vim.on_key(function(_, typed)
-  if card and typed == '\27' then
+  if card and (typed == '\27' or typed == '\3') then
     close_card()
   end
 end, api.nvim_create_namespace('kea_card'))
@@ -3027,7 +3043,7 @@ function M.hover(pane, row, col)
   end
 end
 
--- Does what the card with this number offers, from 0.
+-- Does what the card with this number offers, from 0: as `vim.lsp.buf.code_action()`, and only to the text that it is for.
 function M.fix(number, nth)
   local own = card
   local fix = own and own.number == number and own.fixes[nth + 1]
@@ -3035,17 +3051,30 @@ function M.fix(number, nth)
     return
   end
   close_card()
-  local function place(at)
-    return { at.line + 1, vim.str_byteindex(vim.fn.getbufoneline(own.buf, at.line + 1), vim.lsp.get_client_by_id(fix.client).offset_encoding, at.character, false) }
+  local client, given = fix.client, fix.action
+  local function apply(action)
+    if vim.fn.getbufvar(own.buf, 'changedtick') ~= own.tick then
+      return vim.notify('The text changed, so this does not fit any more')
+    elseif not vim.bo[own.buf].modifiable then
+      return vim.notify('This text cannot be changed')
+    end
+    local command = action.command
+    if action.edit then
+      vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
+    end
+    if command then
+      client:exec_cmd(type(command) == 'table' and command or action, { bufnr = own.buf })
+    end
   end
-  vim.lsp.buf.code_action({
-    apply = true,
-    context = fix.context,
-    range = { start = place(fix.range.start), ['end'] = place(fix.range['end']) },
-    filter = function(action, client)
-      return client == fix.client and action.title == fix.title
-    end,
-  })
+  if type(given.command) == 'string' or given.edit and given.command or not client:supports_method('codeAction/resolve') then
+    return apply(given)
+  end
+  local is_asked = client:request('codeAction/resolve', given, function(_, whole)
+    apply(whole or given)
+  end, own.buf)
+  if not is_asked then
+    vim.notify('The language server of this has ended')
+  end
 end
 
 -- Takes the place of a function of Neovim, and not of one that the person's setup or a plugin put there. `f` gives
@@ -3073,23 +3102,31 @@ local function draw_cards()
     local at = api.nvim_win_get_cursor(win)
     return is_real(win) and pane_of(win) ~= nil and channel ~= 0, win, at[1], at[2] + 1
   end
+  local function stays_out(options)
+    return options.focus == false or options.focusable == false
+  end
   in_place_of(vim.lsp.buf, 'hover', function(options)
     local is_ours, win, line, byte = here()
     if not is_ours then
       return false
     end
-    open_card(win, line, byte, { asks = true, says = not (options and options.silent) })
+    options = options or {}
+    open_card(win, line, byte, { asks = true, says = not options.silent, stays_out = stays_out(options) })
   end)
-  in_place_of(vim.diagnostic, 'open_float', function(options)
+  in_place_of(vim.diagnostic, 'open_float', function(options, more)
     local is_ours, win, line, byte = here()
     local usual = vim.diagnostic.config().float
-    options = vim.tbl_extend('keep', type(options) == 'table' and options or {}, type(usual) == 'table' and usual or {})
+    -- The old way: a buffer, or nil, and then the options.
+    if type(options) ~= 'table' then
+      options = vim.tbl_extend('force', more or {}, { bufnr = options })
+    end
+    options = vim.tbl_extend('keep', options, type(usual) == 'table' and usual or {})
     local scope = (options.scope or 'line'):sub(1, 1)
     local other = options.bufnr and options.bufnr ~= 0 and options.bufnr ~= api.nvim_get_current_buf()
     if not is_ours or other or scope == 'b' or options.pos then
       return false
     end
-    local how = { by_line = scope == 'l', format = options.format }
+    local how = { by_line = scope == 'l', format = options.format, stays_out = stays_out(options) }
     how.namespace, how.severity = options.namespace, options.severity
     open_card(win, line, byte, how)
   end)

@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use kea_protocol::client::Highlight;
 use rmpv::Value;
 
 /// The event: the parts of a [`Card`], or nothing when none is open.
@@ -56,14 +57,6 @@ pub struct Said {
     pub highlights: Vec<Highlight>,
     /// The bytes of the text that have a highlight. A later one covers those before it.
     pub marks: Vec<(Range<usize>, usize)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Highlight {
-    pub name: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
 }
 
 fn index(value: Option<&Value>) -> Option<usize> {
@@ -165,6 +158,7 @@ impl Part {
     /// Its text, for somebody who has no window.
     pub fn plain(&self) -> String {
         match self {
+            Part::Found { text, from, .. } if from.is_empty() => text.clone(),
             Part::Found { text, from, .. } => format!("{text} ({from})"),
             Part::Fixes { titles, .. } => titles.join("\n"),
             Part::Said(said) => said.text.clone(),

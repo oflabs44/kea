@@ -40,10 +40,6 @@ const INDENT: f32 = 18.0;
 /// The dot of a list, and what is between a sign of a list and its words.
 const DOT: f32 = 5.0;
 const BEFORE: f32 = 6.0;
-/// The line below a link ends where its row ends. Each space costs time, so a card looks at so many of them, and only
-/// in a text that has at most so many bytes.
-const SPACES: usize = 200;
-const MEASURED: usize = 1000;
 /// It stays so far from the edges of the window, and from its word.
 const EDGE: f32 = 8.0;
 const BESIDE: f32 = 3.0;
@@ -199,10 +195,8 @@ impl Shown {
 
     /// `does`: what the key does in a list.
     pub fn hears(&mut self, does: Option<InList>, line: f32) -> Heard {
-        let does = match does {
-            Some(InList::Close) => return Heard::Closes,
-            Some(does) if self.card.is_entered => does,
-            _ => return Heard::Passes,
+        let Some(does) = does.filter(|_| self.card.is_entered) else {
+            return Heard::Passes;
         };
         let all = self.fixes().count();
         match does {
@@ -295,11 +289,14 @@ impl Shown {
             }
             Stand::Above { x, bottom, height } => (x, bottom - height - 2.0 * LINE, height),
         };
-        let width = width.min(window.0 - EDGE - x);
+        let width = width.min(window.0 - EDGE - x).max(1.0);
         let key = self.key();
         let body = body.key(key.clone()).h(tall).selection_group(true);
         let body = match tall < height {
-            true => body.scroll(ScrollSpec::default()),
+            // The text fades where more of it is.
+            true => body
+                .scroll(ScrollSpec::default())
+                .scroll_edge_fade(LINE_HEIGHT),
             false => body,
         };
         let card = el()
@@ -377,13 +374,7 @@ impl Drawn {
                         ..Text::default()
                     }));
                 }
-                let highlights = said.highlights.iter().map(|one| Highlight {
-                    name: one.name.clone(),
-                    bold: one.bold,
-                    italic: one.italic,
-                    underline: one.underline,
-                });
-                vec![Drawn::Said(blocks, highlights.collect())]
+                vec![Drawn::Said(blocks, said.highlights.clone())]
             }
         }
     }
@@ -422,7 +413,7 @@ impl Drawn {
                 from,
             } => {
                 let quiet = Span::new(*from, says.text.len()).color(rgb(theme.quiet));
-                let (words, tall) = words(says, vec![quiet], &mut 0, room - INDENT, theme);
+                let (words, tall) = words(says, vec![quiet], room - INDENT, theme);
                 let place = row().size(INDENT, theme.font.line_height).items_center();
                 let line = row().px(PAD).items_start();
                 let line = line.child(place.child(sign(*severity, theme))).child(words);
@@ -433,7 +424,6 @@ impl Drawn {
                 let looks: Vec<_> = looks.collect();
                 let mut part = part;
                 let mut height = 2.0 * ABOVE;
-                let mut spaces = SPACES;
                 for (at, block) in blocks.iter().enumerate() {
                     let gap = match (at.checked_sub(1).map(|at| &blocks[at]), block) {
                         (None, _) => 0.0,
@@ -445,8 +435,7 @@ impl Drawn {
                     let (block, tall) = match block {
                         Block::Text(says) => {
                             let before = indent(says);
-                            let (words, tall) =
-                                words(says, Vec::new(), &mut spaces, room - before, theme);
+                            let (words, tall) = words(says, Vec::new(), room - before, theme);
                             let line = row().px(PAD).pl(PAD + says.depth as f32 * INDENT);
                             let line =
                                 line.children(says.sign.as_deref().map(|sign| item(sign, theme)));
@@ -551,52 +540,9 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
     marks.chain(links).collect()
 }
 
-/// How high it is until this byte.
-fn tall(says: &Text, until: usize, width: f32, theme: &Theme) -> f32 {
-    let marks = says.marks.iter().filter(|(at, _)| at.start < until);
-    let part = Text {
-        text: says.text[..until].to_owned(),
-        marks: marks
-            .map(|(at, mark)| (at.start..at.end.min(until), *mark))
-            .collect(),
-        is_heading: says.is_heading,
-        ..Text::default()
-    };
-    let spans = spans(&part, theme);
-    laid(&part.text, spans, font(says, theme), width).1
-}
-
-/// The lines below its links. None is under the space where a row ends.
-fn underlines(says: &Text, spaces: &mut usize, width: f32, theme: &Theme) -> Vec<Span> {
-    let mut lines = Vec::new();
-    for (at, _) in &says.links {
-        let mut from = at.start;
-        for (space, _) in says.text[at.clone()].match_indices(' ') {
-            let space = at.start + space;
-            let word = &says.text[space + 1..];
-            let end = space + 1 + word.find([' ', '\n']).unwrap_or(word.len());
-            if says.text.len() > MEASURED || *spaces == 0 {
-                break;
-            }
-            *spaces -= 1;
-            if tall(says, space, width, theme) < tall(says, end, width, theme) {
-                lines.push(from..space);
-                from = space + 1;
-            }
-        }
-        lines.push(from..at.end);
-    }
-    let color: Color = rgb(theme.active);
-    let lines = lines.into_iter().filter(|line| !line.is_empty());
-    lines
-        .map(|line| Span::new(line.start, line.end).underline(color))
-        .collect()
-}
-
-fn words(says: &Text, more: Vec<Span>, spaces: &mut usize, room: f32, theme: &Theme) -> (El, f32) {
+fn words(says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
     let width = room.min(letters(theme));
     let mut all = spans(says, theme);
-    all.extend(underlines(says, spaces, width, theme));
     all.extend(more);
     let (mut words, tall) = laid(&says.text, all, font(says, theme), width);
     words = words.color(rgb(theme.ink));
@@ -697,20 +643,8 @@ mod tests {
         assert_eq!(shown.hears(Some(InList::Take), 9.0), Heard::Fixes(5));
         shown.card.is_entered = false;
         assert_eq!(shown.hears(Some(InList::Next), 9.0), Heard::Passes);
-        assert_eq!(shown.hears(Some(InList::Close), 9.0), Heard::Closes);
-    }
-
-    #[test]
-    fn no_line_is_under_the_space_where_a_link_goes_on_in_the_next_row() {
-        let theme = Theme::default();
-        let says = Text {
-            text: "see the table of currencies".to_owned(),
-            links: vec![(8..27, "https://a.test".to_owned())],
-            ..Text::default()
-        };
-        let until = |end: usize| advance(&says.text[..end], theme.font) + 2.0;
-        assert_eq!(underlines(&says, &mut 9, until(27), &theme).len(), 1);
-        assert_eq!(underlines(&says, &mut 9, until(13), &theme).len(), 2);
+        // It can be a letter that Neovim waits for.
+        assert_eq!(shown.hears(Some(InList::Close), 9.0), Heard::Passes);
     }
 
     #[test]

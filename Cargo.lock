@@ -588,6 +588,7 @@ dependencies = [
 name = "kea-nvim"
 version = "0.1.0"
 dependencies = [
+ "kea-protocol",
  "rmpv",
 ]
 

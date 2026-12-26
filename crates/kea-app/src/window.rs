@@ -2185,7 +2185,10 @@ impl Window {
             };
             if let Some(asked) = &editor.asked {
                 cards.extend(panel::question(asked, id, &home, &shows));
-            } else if let Some(card) = editor.card(id, *place, size, &shows).filter(|_| is_active) {
+            } else if is_active
+                && matches!(self.hears, Hears::Leader(_))
+                && let Some(card) = editor.card(id, *place, size, &shows)
+            {
                 cards.push(card);
             } else if let Some(line) = editor.command()
                 && is_active
@@ -2226,14 +2229,14 @@ impl Window {
         }
     }
 
-    /// The mouse is over the text of an editor.
-    fn point(&mut self, pane: On<PaneId>, spot: Spot, event: PointerEvent, tx: &mut Tx) {
+    /// The mouse is here over the text of an editor, or left it.
+    fn point(&mut self, pane: On<PaneId>, at: Option<(Spot, PointerEvent)>, tx: &mut Tx) {
         // Nothing else is over the text or has the keys.
-        let is_calm =
-            !event.pressing && self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let is_calm = self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let at = at.filter(|(_, event)| is_calm && !event.pressing);
         let now = tx.clock();
         if let Some(What::Editor(editor)) = self.what(pane) {
-            let next = editor.point(is_calm.then_some((spot, (event.x, event.y))), now);
+            let next = editor.point(at.map(|(spot, event)| (spot, (event.x, event.y))), now);
             next.into_iter()
                 .for_each(|next| tx.wake_at_key(POINTS, next));
         }
@@ -3133,7 +3136,13 @@ impl Window {
                         Some(spot) => hears(body.key("text"), id, spot, shows.is_calm)
                             .cursor(Cursor::Text)
                             .on_pointer_move_local(move |s: &mut Window, event, tx| {
-                                s.point(id, spot, event, tx)
+                                s.point(id, Some((spot, event)), tx)
+                            })
+                            // A fast mouse has no last move in here.
+                            .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
+                                if !is_there {
+                                    s.point(id, None, tx);
+                                }
                             }),
                         None => body,
                     }

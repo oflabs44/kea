@@ -970,7 +970,7 @@ The output has the questions that a program asks its terminal, such as the place
 | `["restart"]` | Restarts all editors. With text that is not saved, the person gets a question first |
 | `["show", buffer]` | Shows the text of this buffer in the pane, as `:buffer` does |
 | `["hover", row, column]` | The mouse rests on this cell of the pane, which opens the card of the word there. `["hover"]`: it left the word and its card |
-| `["fix", card, number]` | Does what this card offers. A card that is gone does nothing |
+| `["fix", card, number]` | Does what this card offers, and only to the text that it was made for. A card that is gone does nothing |
 | `["paste", text, is_last]` | A piece of a paste. Neovim gets all pieces as one, with the last. All together have at most 1 MiB, as a text from the clipboard. |
 | `["mouse", button, action, modifier, grid, row, column]` | As `nvim_input_mouse`. `grid` is the one under the mouse, and the cell counts from 0 in it. Grid 0 would reach another window. |
 
