@@ -322,7 +322,7 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent, or with 'task give 28 7' to the one in pane 7. 'task new' gives the 28, and you get a line when it is done or stuck. 'task wait' wakes you when something is ready. More: 'task --help'",
+        "Give work to a new agent. 'task new' gives the 28, and you get a line when it is done or stuck. 'task wait' wakes you when something is ready. More: 'task --help'",
         "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),

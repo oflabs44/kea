@@ -26,8 +26,6 @@ pub enum Is {
     Ready,
     /// Enter does it.
     Chosen,
-    /// It cannot be done now.
-    Off,
 }
 
 /// It lifts from its ground by its fill alone, so these are made from the theme, and a theme needs no role for them.
@@ -111,7 +109,7 @@ impl Fills {
 /// The key of the element is the words, where no other one is given.
 pub fn button(says: &str, rank: Rank, is: Is, theme: &Theme) -> El {
     let fills = fills(rank, theme);
-    let words = |color| text(says.to_owned()).font(theme.medium).color(rgb(color));
+    let words = text(says.to_owned()).font(theme.medium);
     let button = row()
         .key(says.to_owned())
         .role("button")
@@ -120,15 +118,10 @@ pub fn button(says: &str, rank: Rank, is: Is, theme: &Theme) -> El {
         .px(EDGE - LINE)
         .center()
         .focusable(false);
-    if is == Is::Off {
-        let off = mix(theme.ink, theme.surface, 0.06);
-        let button = button.disabled(true).fill(rgb(off)).border(LINE, rgb(off));
-        return button.child(words(theme.quiet).nowrap());
-    }
     // The line is always there, so nothing moves when the keys choose it.
     let line = match is {
         Is::Chosen => rgb(theme.ink),
-        Is::Ready | Is::Off => rune::Color::TRANSPARENT,
+        Is::Ready => rune::Color::TRANSPARENT,
     };
     button
         .cursor(Cursor::Pointer)
@@ -138,7 +131,7 @@ pub fn button(says: &str, rank: Rank, is: Is, theme: &Theme) -> El {
         // It answers with the next frame. The way back is slow enough to see a fast click.
         .press_motion(Anim::INSTANT, tok::motion::SNAPPY)
         .border(LINE, line)
-        .child(words(fills.words).nowrap())
+        .child(words.color(rgb(fills.words)).nowrap())
 }
 
 #[cfg(test)]

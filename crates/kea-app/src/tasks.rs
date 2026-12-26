@@ -763,15 +763,15 @@ impl Window {
             go.on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
         });
         let done = (group == Group::NeedsYou).then(|| {
-            let done = button::button("Done", Rank::Other, Is::Ready, theme);
+            let done = button("Done", theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
         let free = item.1.pane().is_some().then(|| {
-            let free = button::button("Take back", Rank::Other, Is::Ready, theme);
+            let free = button("Take back", theme);
             free.on_press(|s: &mut Window, tx: &mut Tx| s.free_task(tx))
         });
         let cancel = (group != Group::Done).then(|| {
-            let cancel = button::button("Cancel", Rank::Other, Is::Ready, theme);
+            let cancel = button("Cancel", theme);
             cancel.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx))
         });
         let all: Vec<_> = [go, done, free, cancel].into_iter().flatten().collect();
