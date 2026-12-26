@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kea_client::look::Setting;
 use kea_client::theme::{self, Colours};
-use kea_client::words::Caller;
+use kea_client::words::{self, Caller};
 use kea_client::{
     Cells, Content, Direction, EditorRoom, Layout, Life, Look, PaneId, PickSource, Profile,
     ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId, Text,
@@ -774,7 +774,9 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.does(did, tx);
         return true;
     }
-    let does = key(event).and_then(|key| s.shortcuts.now.in_list(&key));
+    // One that types a character can be the letter of an answer.
+    let does = key(event).filter(|key| key.types().is_none());
+    let does = does.and_then(|key| s.shortcuts.now.in_list(&key));
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
@@ -2066,7 +2068,7 @@ impl Window {
                 }
             }
             Call::Server(words) => {
-                if let Err(why) = self.ask_server(&words) {
+                if let Err(why) = self.ask_server(&words, tx) {
                     self.complain(&clean(&why), tx.clock());
                 }
             }
@@ -2083,8 +2085,8 @@ impl Window {
         }
     }
 
-    /// Nobody waits for the result, and an error is for the person.
-    fn ask_server(&self, words: &[OsString]) -> Result<(), String> {
+    /// Nobody waits for the result, but the keys wait when they go to another pane. An error is for the person.
+    fn ask_server(&mut self, words: &[OsString], tx: &mut Tx) -> Result<(), String> {
         let focus = self.focus();
         let machine = focus.map_or(self.shown.machine(), |pane| pane.machine);
         let link = &self.machines[machine.0].link;
@@ -2105,11 +2107,21 @@ impl Window {
             is_key: call::is_key,
         };
         let (command, args) = call::asks(words, &commands, &caller)?;
+        let own = caller.pane.as_ref().and_then(|own| own.to_str());
+        let own = own.map(|own| json!(words::pane(own, None)));
+        let moves_keys = match &command[..] {
+            "pane.focus" => true,
+            "pane.close" | "pane.end" | "pane.hide" => args.get("pane") == own.as_ref(),
+            _ => false,
+        };
         let failed = self.failed.0.clone();
         let failed = Box::new(move |why| drop(failed.send(why)));
-        self.want(command.into(), machine, args, failed)
-            .map(drop)
-            .ok_or_else(not_connected)
+        let answer = self.want(command.into(), machine, args, failed);
+        let answer = answer.ok_or_else(not_connected)?;
+        if moves_keys {
+            self.wait(To::Next, machine, Some(answer), tx);
+        }
+        Ok(())
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -2959,7 +2971,6 @@ pub mod tests {
         machine
     }
 
-    /// Without a screen and without a server. The panes have 1000 by 660 points.
     fn name(command: Cow<'static, str>) -> &'static str {
         match command {
             Cow::Borrowed(name) => name,
@@ -2967,6 +2978,7 @@ pub mod tests {
         }
     }
 
+    /// Without a screen and without a server. The panes have 1000 by 660 points.
     struct Fake {
         window: rune::Runtime<Window>,
         server: watch::Sender<Server>,
@@ -4329,6 +4341,8 @@ pub mod tests {
                 "pane.rename",
                 json!([pane(), field("name", json!("text"), false)])
             ),
+            command("pane.focus", json!([pane()])),
+            command("pane.close", json!([pane()])),
             command(
                 "pane.edit",
                 json!([
@@ -4344,7 +4358,7 @@ pub mod tests {
     fn a_key_calls_a_command_of_the_server_or_a_program_for_the_pane_with_the_keys() {
         let mut fake = Fake::two();
         fake.called();
-        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'r' = 'pane rename \"my server\"'\n'e' = 'pane edit src/a.rs'
+        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'r' = 'pane rename \"my server\"'\n'e' = 'pane edit src/a.rs'\n'u' = 'pane edit ../a.rs'
             't' = { program = ['npm', 'test'] }\n'd' = { program = ['a b'], side = 'down' }\n'w' = 'pane renam x'\n'z' = 'pane.zoom'";
         fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
         // Nobody knows the commands yet.
@@ -4356,7 +4370,7 @@ pub mod tests {
         fake.frame();
         let says = fake.window.state.trouble().unwrap();
         assert!(
-            says.contains("line 7: Kea has no command 'pane renam x'"),
+            says.contains("line 8: Kea has no command 'pane renam x'"),
             "{says}"
         );
         let pane = fake.window.state.focus().unwrap();
@@ -4384,6 +4398,68 @@ pub mod tests {
                 .iter()
                 .all(|(name, _)| !name.starts_with("pane.re"))
         );
+    }
+
+    #[test]
+    fn what_comes_after_a_command_that_moves_the_keys_is_for_the_next_pane() {
+        let mut fake = fake_shop();
+        let file =
+            "leader_anywhere = 'ctrl+b'\n[leader_map]\n'f' = 'pane focus 2'\n'x' = 'pane close'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let commands = watch::channel(Some(Arc::new(some_commands()))).1;
+        fake.window.state.machines[0].link.commands = commands;
+        fake.called();
+        fake.presses("^fa^x");
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 2 }))]);
+        let mut shop = shop(&[], &[]);
+        shop[0].tabs[0].focus = Some(PaneId(2));
+        fake.has(shop);
+        fake.did(json!({}));
+        assert_eq!(fake.called(), [("pane.close", json!({ "pane": 2 }))]);
+        assert_eq!(typed(&mut fake), [(2, "a".to_owned())]);
+        fake.presses("b");
+        assert_eq!(typed(&mut fake), []);
+        fake.did(json!({ "closed": "hidden" }));
+        assert_eq!(typed(&mut fake), [(2, "b".to_owned())]);
+    }
+
+    #[test]
+    fn a_letter_that_is_still_held_answers_no_question() {
+        use crate::editor::talk::Asked;
+        use kea_nvim::input::Input;
+        use kea_nvim::talk::{Answer, Choice, Question};
+        let mut fake = fake_shop();
+        fake.has_editor(shop(&[], &[]), 1);
+        let file = "leader_anywhere = 'ctrl+b'\n[list_keys]\n'y' = 'next'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let question = Question {
+            number: 7,
+            says: String::new(),
+            answer: Answer::Choice {
+                choices: vec![Choice {
+                    label: "Yes".to_owned(),
+                    key: "y".to_owned(),
+                }],
+                first: 0,
+                is_replace: false,
+                none: "escape",
+            },
+        };
+        let Some(What::Editor(editor)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no editor");
+        };
+        editor.asked = Asked::next(None, Some(question), None, 0.0);
+        fake.waits_for(1.0);
+        fake.editors[0].1.heard();
+        let y = || rune::Key::Text("y".to_owned());
+        fake.gets(y(), true);
+        assert_eq!(fake.editors[0].1.heard(), []);
+        fake.gets(y(), false);
+        let answer = Input::Answer {
+            question: 7,
+            choice: Some(0),
+        };
+        assert_eq!(fake.editors[0].1.heard(), [answer]);
     }
 
     #[test]
