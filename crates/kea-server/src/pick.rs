@@ -571,6 +571,6 @@ fn join(marks: &mut Vec<(u32, u32)>, at: u32) {
     }
 }
 
-fn path(text: &Text) -> PathBuf {
+pub fn path(text: &Text) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from(text.clone()))
 }

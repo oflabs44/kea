@@ -100,6 +100,7 @@ Step 2 is built: `kea edit` opens a file in the window, with Kea's colours, the 
 | | (Built: the search behind it, for files and for text in all files, with `kea pick`. The window too: the panel finds files and text, with the file beside the list. And its second part: symbols, diagnostics, the quickfix and the location list, and the changed files of Git.) | Replace |
 | | Kea's own file tree. Until then, the starting setup file has lines for `oil.nvim` that you can switch on | New |
 | 4f (built, waits for the merge) | Key hints with your own mappings | Keep, Kea draws |
+| 4g (built, waits for the merge) | Comments on lines, for an agent: written beside the lines and on the page, sent together | Keep, new look |
 | Later | In the text: virtual text of diagnostics, inlay hints, the marks of wrapped and cut lines, `listchars`, hidden text | Keep, Kea draws |
 
 Left out: the status line, the tab line, the command-line window (`q:` opens the command panel with its history), and a screen of its own for the message history.

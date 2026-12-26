@@ -4,7 +4,7 @@
 //! The message and its quotes are adapted from Kea v1 (`src/annotation.rs`, see `NOTICE.md`).
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use kea_nvim::Value;
@@ -21,7 +21,7 @@ use crate::editor::{Which, path, text};
 use crate::engine::Typed;
 use crate::link::Trouble;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
-use crate::pick::changed;
+use crate::pick::{changed, harmless};
 use crate::questions;
 use crate::registry::{Answer, Registry, fields};
 
@@ -35,6 +35,8 @@ const MOST: usize = 100;
 /// So many lines of a file that is saved are in the message: the agent reads the others there.
 const QUOTED: usize = 3;
 const ASKS: &str = "Please go through all of them: answer a question, and else make the change. Say for each number what you did.";
+/// In characters, for the view before it goes out.
+const FOLD: usize = 58;
 /// Where a terminal says that a paste begins.
 const PASTE: &[u8] = b"\x1b[200~";
 
@@ -126,7 +128,7 @@ fields! {
         text: String,
         /// The editor. Without it: the one that the person sees
         pane: Option<PaneRef>,
-        /// A comment that gets this text, and keeps its lines
+        /// A comment that gets this text, and keeps its lines. Without a text, it goes away
         replaces: Option<u64>,
         /// Your own pane: it is for its project
         from: Option<PaneRef>,
@@ -154,13 +156,6 @@ fields! {
         comments: Vec<u64>,
     }
 
-    struct Message {
-        /// The pane of the agent. Without it: the agent that the person typed to last, or the only one
-        pane: Option<PaneRef>,
-        /// Your own pane: the comments are those of its project
-        from: Option<PaneRef>,
-    }
-
     struct Send {
         /// The pane where the person works: they choose the agent there
         pane: PaneRef,
@@ -171,13 +166,6 @@ fields! {
         pane: Option<PaneId>,
         /// Its tab, when it is not hidden
         tab: Option<TabId>,
-    }
-
-    struct Written {
-        /// The pane of the agent
-        pane: PaneId,
-        /// The whole message
-        text: String,
     }
 }
 
@@ -194,11 +182,6 @@ pub fn add(all: &mut Registry) {
         list,
     );
     all.add_work("comment.remove", "Remove comments", remove);
-    all.add_work(
-        "comment.message",
-        "Print the message that an agent gets with all comments of the project. It sends nothing",
-        show,
-    );
     all.add_wait(
         SEND,
         "Show the person the message with all comments, and paste it into the prompt of the agent that they choose, without \
@@ -251,6 +234,11 @@ fn change<T>(
 
 async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
     let says = args.text.trim_end().to_owned();
+    if let (Some(old), true) = (args.replaces, says.trim().is_empty()) {
+        let comments = vec![old];
+        remove(core, Remove { comments }).await?;
+        return Ok(Added { comment: old }.into());
+    }
     if says.trim().is_empty() || says.len() > LONGEST {
         return refuse(Reason::InvalidParams, "a comment has 1 to 10,000 bytes");
     }
@@ -323,38 +311,20 @@ async fn remove(core: Arc<Core>, args: Remove) -> Result<Answer<Listed>, Refusal
     Ok(Listed { comments }.into())
 }
 
-async fn show(core: Arc<Core>, args: Message) -> Result<Answer<Written>, Refusal> {
-    Ok(message(&core, args).await?.0.into())
-}
-
-/// The message for an agent, and the comments in it.
-async fn message(core: &Core, args: Message) -> Result<(Written, Vec<Comment>), Refusal> {
-    let agent = commands::agent_meant(core, args.pane)?;
-    let from = args.from.or(Some(PaneRef::Id(agent)));
-    let own = InProject {
-        project: None,
-        from,
-    };
-    let project = project(core, &own)?;
-    let (comments, folder) = core.look(|model| {
-        let folder = OsString::from(model.look(agent)?.0.folder.clone());
-        Ok::<_, Refusal>((model.comments(project), PathBuf::from(folder)))
-    })?;
-    let Some(first) = comments.first() else {
-        return refuse(Reason::InvalidParams, "the project has no comment to send");
-    };
-    let file = PathBuf::from(OsString::from(first.file.clone()));
-    let root = file
-        .ancestors()
-        .skip(1)
-        .find(|folder| folder.join(".git").exists());
-    let about = match root {
+/// The message for an agent that works in `folder`.
+async fn message(core: &Core, comments: &[Comment], folder: &Path) -> String {
+    let file = comments
+        .first()
+        .map(|one| crate::pick::path(&one.file))
+        .unwrap_or_default();
+    let mut above = file.ancestors().skip(1);
+    let about = match above.find(|folder| folder.join(".git").exists()) {
         None => String::new(),
         Some(root) => {
             let (env, _) = core.login.get().await;
-            let name = root.file_name().unwrap_or_default().to_string_lossy();
             let branch = changed::branch(&env, root).await;
             let branch = branch.map_or(String::new(), |branch| format!(", branch {branch}"));
+            let name = root.file_name().unwrap_or_default().display();
             format!(" on {name}{branch}")
         }
     };
@@ -363,84 +333,91 @@ async fn message(core: &Core, args: Message) -> Result<(Written, Vec<Comment>), 
         folder.display()
     )];
     for (nth, one) in comments.iter().enumerate() {
-        // An editor has the text of now, and only what is saved is on the disk.
-        let (file, last) = (one.file.clone(), Some(one.last));
-        let read = commands::read_file(core, file, one.first, last).await;
-        let unsaved = read.is_ok_and(|(read, _)| read.unsaved);
-        parts.push(written(nth + 1, one, unsaved, &folder));
+        let read = commands::read_file(core, one.file.clone(), one.first, Some(one.last)).await;
+        // Then the agent cannot read the lines on the disk.
+        let is_unsaved = read.is_ok_and(|(read, _)| read.unsaved);
+        parts.push(format!("{}. {}", nth + 1, written(one, is_unsaved, folder)));
     }
     parts.push(ASKS.to_owned());
-    let text = parts.join("\n\n");
-    Ok((Written { pane: agent, text }, comments))
+    // Else a text could end the paste, or look different from what goes out.
+    let text = parts.join("\n\n").replace('\t', "    ");
+    text.lines().map(harmless).collect::<Vec<_>>().join("\n")
 }
 
-/// One comment in the message. `unsaved`: the agent cannot read the lines on the disk.
-fn written(number: usize, one: &Comment, unsaved: bool, folder: &Path) -> String {
-    let file = PathBuf::from(OsString::from(one.file.clone()));
+fn written(one: &Comment, is_unsaved: bool, folder: &Path) -> String {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let (full, folder) = (real(&file), real(folder));
-    let name = full.strip_prefix(&folder).unwrap_or(&file).display();
-    let at = match one.first == one.last {
-        true => format!("{}", one.first),
-        false => format!("{}-{}", one.first, one.last),
+    let file = real(&crate::pick::path(&one.file));
+    let name = file.strip_prefix(real(folder)).unwrap_or(&file).display();
+    let last = (one.last > one.first).then(|| format!("-{}", one.last));
+    let (why, most) = match (one.state, is_unsaved) {
+        (CommentState::LinesGone, _) => (" (these lines are deleted now)", usize::MAX),
+        (_, true) => (" (not saved yet, so this is all of it)", usize::MAX),
+        _ => ("", QUOTED),
     };
-    let why = match (one.state, unsaved) {
-        (CommentState::LinesGone, _) => " (these lines are deleted now)",
-        (_, true) => " (not saved yet, so this is all of it)",
-        _ => "",
-    };
-    let is_all = !why.is_empty();
-    let quote: Vec<_> = one.quote.trim_matches('\n').lines().collect();
-    let most = if is_all { usize::MAX } else { QUOTED };
-    let mut rows = vec![format!("{number}. {name}:{at}{why}")];
-    rows.extend(quote.iter().take(most).map(|line| format!("   > {line}")));
-    if quote.len() > most {
-        rows.push("   > …".to_owned());
-    }
+    let mut rows = vec![format!(
+        "{name}:{}{}{why}",
+        one.first,
+        last.unwrap_or_default()
+    )];
+    let quote = one.quote.trim_matches('\n').lines();
+    rows.extend(quote.clone().take(most).map(|line| format!("   > {line}")));
+    rows.extend(quote.clone().nth(most).map(|_| "   > …".to_owned()));
     rows.extend(one.text.lines().map(|line| format!("   {line}")));
     rows.join("\n")
 }
 
+/// For the narrow view beside the agents, which cuts a long line.
+fn folded(text: &str) -> String {
+    let mut rows = String::new();
+    for line in text.lines() {
+        let mut across = 0;
+        for word in line.split_inclusive(' ') {
+            let long = word.chars().count();
+            if across > 0 && across + long > FOLD {
+                rows.push_str("\n   ");
+                across = 3;
+            }
+            rows.push_str(word);
+            across += long;
+        }
+        rows.push('\n');
+    }
+    rows
+}
+
 /// The person sees the message as each agent would get it, and Enter sends it.
 async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
-    let (at, project, mut agents, meant) = core.look(|model| {
+    let (at, sent, mut agents, meant) = core.look(|model| {
         let at = model.resolve(&args.pane)?;
         let project = model.projects[model.project_with(at)?].id;
-        Ok::<_, Refusal>((at, project, model.agents(), model.agent_meant()))
+        let mut agents = Vec::new();
+        for agent in model.agents() {
+            let folder = crate::pick::path(&model.look(agent.status.pane)?.0.folder);
+            agents.push((agent.project != project, folder, agent));
+        }
+        Ok::<_, Refusal>((at, model.comments(project), agents, model.agent_meant()))
     })?;
-    if agents.is_empty() {
+    if sent.is_empty() || agents.is_empty() {
         return refuse(
-            Reason::NoSuchPane,
-            "no agent runs that could get the comments",
+            Reason::InvalidParams,
+            "there is no comment to send, or no agent runs",
         );
     }
-    agents.sort_by_key(|one| (Some(one.status.pane) != meant, one.project != project));
-    let (mut rows, mut sent) = (Vec::new(), Vec::new());
-    for (nth, agent) in agents.iter().enumerate() {
-        let args = Message {
-            pane: Some(PaneRef::Id(agent.status.pane)),
-            from: Some(PaneRef::Id(at)),
-        };
-        let (written, comments) = message(&core, args).await?;
-        let app = agent
-            .status
-            .reported
-            .app
-            .clone()
-            .unwrap_or("agent".to_owned());
+    agents.sort_by_key(|(is_far, _, one)| (Some(one.status.pane) != meant, *is_far));
+    let (mut rows, mut texts) = (Vec::new(), Vec::new());
+    for (_, folder, agent) in &agents {
+        let text = message(&core, &sent, folder).await;
+        let name = agent.pane_name.as_ref().map(|name| name.as_str());
+        let name = name.or(agent.status.reported.app.as_deref());
         rows.push(PickRow {
-            text: agent
-                .pane_name
-                .as_ref()
-                .map_or(app, |name| name.as_str().to_owned()),
+            text: name.unwrap_or("agent").to_owned(),
             detail: Some(agent.name.clone()),
-            row: Some(nth as u64 + 1),
-            preview: Some(written.text),
+            row: Some(rows.len() as u64 + 1),
+            preview: Some(folded(&text)),
             ..PickRow::default()
         });
-        sent = comments;
+        texts.push(text);
     }
-    let texts: Vec<_> = rows.iter().filter_map(|row| row.preview.clone()).collect();
     let title = match sent.len() {
         1 => "Which agent gets your comment?".to_owned(),
         many => format!("Which agent gets your {many} comments?"),
@@ -449,20 +426,23 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
         let (pane, tab) = (None, None);
         return Ok(Sent { pane, tab }.into());
     };
-    let pane = agents[nth].status.pane;
-    let asks = core.look(|model| {
+    let chosen = &agents.swap_remove(nth).2;
+    let (pane, tab) = (chosen.status.pane, chosen.tab);
+    // The person can take their time, and another program can run there now.
+    let is_free = core.look(|model| {
         let mut agents = model.agents().into_iter();
-        let agent = agents.find(|one| one.status.pane == pane);
-        agent.is_some_and(|one| matches!(one.status.reported.status, Status::Blocked { .. }))
+        let now = agents.find(|one| one.status.pane == pane);
+        now.is_some_and(|now| {
+            let is_blocked = matches!(now.status.reported.status, Status::Blocked { .. });
+            now.status.reported.app == chosen.status.reported.app && !is_blocked
+        })
     });
-    if asks {
-        let why = "the agent asks something now. Answer it first. Your comments are still here";
+    if !is_free {
+        let why = "the agent asks something now, or it ended. Your comments are still here";
         return refuse(Reason::NoAnswer, why);
     }
-    let typed = Typed::Text {
-        text: texts[nth].clone(),
-        enter: false,
-    };
+    let (text, enter) = (texts.swap_remove(nth), false);
+    let typed = Typed::Text { text, enter };
     let ((worker, program), bytes) = commands::encoded(&core, &PaneRef::Id(pane), typed).await?;
     // Else each line would be an Enter.
     if !bytes.starts_with(PASTE) {
@@ -478,7 +458,7 @@ async fn send(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
         let own = all.iter_mut().filter(|one| is_it(one));
         own.map(|one| one.state = CommentState::Sent).collect()
     })?;
-    let (pane, tab) = (Some(pane), agents[nth].tab);
+    let pane = Some(pane);
     Ok(Sent { pane, tab }.into())
 }
 

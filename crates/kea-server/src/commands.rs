@@ -1795,23 +1795,18 @@ async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEd
     })
 }
 
-/// The agent that somebody names, or else the one that the person means.
-pub fn agent_meant(core: &Core, pane: Option<PaneRef>) -> Result<PaneId, Refusal> {
-    match pane {
-        Some(pane) => core.look(|model| model.resolve(&pane)),
-        None => core.look(Model::agent_meant).ok_or_else(|| {
-            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
-            Refusal::new(Reason::NoSuchPane, why)
-        }),
-    }
-}
-
 /// The same for every agent: a paste. It is the whole path, because nobody knows in which folder the agent is.
 async fn editor_mention(
     core: Arc<Core>,
     args: EditorMention,
 ) -> Result<Answer<Mentioned>, Refusal> {
-    let agent = agent_meant(&core, args.pane)?;
+    let agent = match args.pane {
+        Some(pane) => core.look(|model| model.resolve(&pane))?,
+        None => core.look(Model::agent_meant).ok_or_else(|| {
+            let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
+            Refusal::new(Reason::NoSuchPane, why)
+        })?,
+    };
     let Some(editor) = editor_meant(&core, None, Some(PaneRef::Id(agent)))? else {
         return refuse(Reason::NoEditor, NONE_SEEN);
     };

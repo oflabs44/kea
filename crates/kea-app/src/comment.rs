@@ -97,13 +97,6 @@ impl Writing {
     }
 }
 
-fn colours(theme: &Theme) -> (kea_term::Rgb, kea_term::Rgb) {
-    (
-        mix(theme.ink, theme.surface, 0.07),
-        mix(theme.ink, theme.quiet, 0.6),
-    )
-}
-
 /// One row of a comment below its lines in the source. `ends`: it is the last one.
 pub fn row_of(
     noted: &Noted,
@@ -112,49 +105,36 @@ pub fn row_of(
     (width, h): (f32, f32),
     theme: &Theme,
 ) -> El {
-    let (behind, ink) = colours(theme);
     // A thin gap parts it from the code and from the next one.
     let top = if noted.begins { 2.0 } else { 0.0 };
     let height = h - top - if ends { 2.0 } else { 0.0 };
-    let font = small(theme, h);
-    let says = text(noted.text.clone()).font(font).color(rgb(ink)).nowrap();
-    let gone = (noted.is_gone && noted.begins)
-        .then(|| text(GONE).font(font).color(rgb(theme.quiet)).nowrap());
-    row()
-        .absolute(x, y + top)
-        .size(width, height)
-        .fill(rgb(behind))
-        .px(PAD)
-        .gap(PAD)
-        .items_center()
-        .child(says.grow(1.0).min_w(0.0))
-        .children(gone)
-}
-
-fn small(theme: &Theme, h: f32) -> TextStyle {
-    TextStyle {
+    let font = TextStyle {
         size: theme.font.size.min(h * 0.7),
         ..theme.font
-    }
+    };
+    let says = text(noted.text.clone()).font(font).nowrap();
+    let band = strip(says, noted.is_gone && noted.begins, (width, height), theme);
+    band.items_center().absolute(x, y + top)
 }
 
 /// A whole comment on the page of a Markdown file, and its height.
 pub fn band(says: &str, is_gone: bool, width: f32, theme: &Theme) -> (El, f32) {
-    let (behind, ink) = colours(theme);
-    let font = theme.font;
-    let (_, height) = measure(says, &[], font, Some(width - 2.0 * PAD));
+    let (_, height) = measure(says, &[], theme.font, Some(width - 2.0 * PAD));
     let height = height.ceil() + 2.0 * BESIDE;
-    let gone = is_gone.then(|| text(GONE).font(font).color(rgb(theme.quiet)).nowrap());
-    let says = text(says.to_owned()).font(font).color(rgb(ink)).wrap();
-    let band = row()
-        .size(width, height)
-        .fill(rgb(behind))
-        .px(PAD)
-        .py(BESIDE)
-        .gap(PAD)
-        .child(says.grow(1.0).min_w(0.0))
-        .children(gone);
-    (band, height)
+    let says = text(says.to_owned()).font(theme.font).wrap();
+    (
+        strip(says, is_gone, (width, height), theme).py(BESIDE),
+        height,
+    )
+}
+
+fn strip(says: El, is_gone: bool, (width, height): (f32, f32), theme: &Theme) -> El {
+    let gone = is_gone.then(|| text(GONE).font(theme.font).color(rgb(theme.quiet)).nowrap());
+    let ink = rgb(mix(theme.ink, theme.quiet, 0.6));
+    let band = row().size(width, height).px(PAD).gap(PAD);
+    let band = band.fill(rgb(mix(theme.ink, theme.surface, 0.07)));
+    band.child(says.color(ink).grow(1.0).min_w(0.0))
+        .children(gone)
 }
 
 impl Window {
@@ -237,32 +217,25 @@ impl Window {
         let Hears::Comment(writing) = &self.hears else {
             return;
         };
-        let (pane, edits) = (writing.pane, writing.edits);
-        let says = writing.typed.text.trim_end().to_owned();
-        let is_same = says == writing.before.trim_end();
-        let mut args = Map::new();
-        let command = match (edits, says.is_empty()) {
-            (None, true) => None,
-            (Some(old), true) => {
-                args.insert("comments".to_owned(), json!([old]));
-                Some("comment.remove")
-            }
-            _ if is_same => None,
-            (edits, false) => {
-                args.insert("text".to_owned(), json!(says));
-                args.insert("pane".to_owned(), json!(pane.id));
-                if let Some(old) = edits {
-                    args.insert("replaces".to_owned(), json!(old));
-                }
-                Some("comment.add")
-            }
-        };
-        // Without a connection the text stays in its card.
-        if let Some(command) = command {
-            let Some(answer) = self.call(command, pane.machine, Some(pane), args) else {
+        let says = writing.typed.text.trim_end();
+        if says != writing.before.trim_end() {
+            let pane = writing.pane;
+            let args = [
+                ("text", json!(says)),
+                ("pane", json!(pane.id)),
+                ("replaces", json!(writing.edits)),
+            ];
+            let args = args.map(|(name, value)| (name.to_owned(), value));
+            let sent = self.call(
+                "comment.add",
+                pane.machine,
+                Some(pane),
+                Map::from_iter(args),
+            );
+            // The text stays in its card then.
+            if sent.is_none() {
                 return self.complain("The comment is not saved: Not connected.", tx.clock());
-            };
-            drop(answer);
+            }
         }
         self.hears = Hears::Leader(Leader::Ended);
     }

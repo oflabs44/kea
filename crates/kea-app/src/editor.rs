@@ -1716,22 +1716,8 @@ impl Row {
             }
         });
         if let Some(comment) = comment {
-            let empty = Cell {
-                text: String::new(),
-                width: Width::Narrow,
-                color: theme.ink,
-                background: theme.surface,
-                line_color: None,
-                bold: false,
-                italic: false,
-                faint: false,
-                inverse: false,
-                invisible: false,
-                strikethrough: false,
-                underline: kea_term::Underline::None,
-            };
             return Row {
-                cells: vec![empty; from.len()],
+                cells: Vec::new(),
                 from: from.to_vec(),
                 fold: None,
                 comment: Some(comment),

@@ -2,10 +2,13 @@
 
 use std::fs;
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::editor::{Editors, SETUP, neovims, setup_folder};
 use crate::eventually;
+use crate::screens::shows;
+use crate::streams::{block_on, open};
+use crate::workers::tab;
 
 const FILE: &str = "shop/plan.txt";
 const TEXT: &str = "one\ntwo\n}\nthree four five\n}\nsix\nseven\n";
@@ -147,4 +150,67 @@ fn a_comment_stays_at_its_lines() {
             });
         }
     });
+}
+
+#[test]
+fn an_agent_gets_the_message_that_the_person_saw() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    let agent = |state: &str, paste: &str| {
+        let says = format!(r"\033]7501;state={state}:app=pi\033\\{paste}ready\n");
+        let pane = tab(home, &format!("printf '{says}'; exec cat -v"));
+        shows(home, pane, "ready");
+    };
+    agent("idle", r"\033[?2004h");
+    agent("blocked", r"\033[?2004h");
+    agent("idle", "");
+    // It has the bytes that end a paste.
+    fs::write(home.path.join(FILE), "one\x1b[201~rm\ntwo\n").unwrap();
+    let pane = editors.edit(FILE, &[]);
+    add(&editors, &pane, &["V"], "Why?");
+    let waits = || at(&editors).len();
+    assert_eq!(
+        home.fails(&["comment", "send", &pane]).1,
+        "invalid_params",
+        "only a window"
+    );
+    block_on(async {
+        let connection = open(home).await;
+        let call = |command: &str, args: Value| {
+            let args: Map<_, _> = args.as_object().unwrap().clone();
+            connection.call(command.to_owned(), args)
+        };
+        let pane: u64 = pane.parse().unwrap();
+        // One that asks something, one that takes no paste, and the right one.
+        for (row, left) in [(2, 1), (3, 1), (1, 0)] {
+            let answers = async {
+                while home.client().state().questions.is_empty() {
+                    // The call goes out while this waits.
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+                let question = home.client().state().questions[0].id;
+                let asked = call("pick.question", json!({ "question": question }))
+                    .await
+                    .unwrap();
+                call("pick.answer", json!({ "question": question, "row": row }))
+                    .await
+                    .unwrap();
+                asked.result["rows"][row - 1]["preview"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let (sent, saw) = tokio::join!(call("comment.send", json!({ "pane": pane })), answers);
+            assert_eq!((sent.is_ok(), waits()), (left == 0, left), "{row}: {saw}");
+            assert!(
+                saw.contains("1. plan.txt:1\n") && !saw.contains('\x1b'),
+                "{saw}"
+            );
+        }
+    });
+    let agent = home.run(&["agents"])["agents"][0]["pane"].to_string();
+    let got = home.run(&["capture", &agent]).to_string();
+    assert_eq!(got.matches("^[[201~").count(), 1, "{got}");
+    home.run(&["comment", "restore", "--project", "shop"]);
+    assert_eq!(waits(), 1);
 }

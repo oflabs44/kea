@@ -739,7 +739,7 @@ impl Connection {
             Ask::DescribeCommand { command } => self.done(id, core.describe(&command)),
             // A guard against mistakes, as for the permissions: the person reads the whole message first.
             Ask::CallCommand { command, .. } if command == comments::SEND && !self.is_window => {
-                let why = "only the person sends comments, in the window of Kea. 'kea comment message' prints them";
+                let why = "only the person sends comments, in the window of Kea. 'kea comment list' prints them";
                 self.refuse(Some(id), Reason::InvalidParams, why)
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::AnyTime => {
