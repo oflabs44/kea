@@ -135,6 +135,11 @@ fn line(
     task: u64,
     what: &str,
 ) -> Result<u64, Refusal> {
+    let more = match at(saved, task) {
+        Ok(_) => format!(". More: \"$KEA_BIN\" task show {task}"),
+        // Somebody cancelled it.
+        Err(_) => String::new(),
+    };
     messages::post(saved, model, |id| Message {
         id,
         from: None,
@@ -144,9 +149,24 @@ fn line(
         task: Some(task),
         since: now(),
         state: MessageState::Waiting,
-        text: format!("{what}. More: \"$KEA_BIN\" task show {task}"),
+        text: format!("{what}{more}"),
     })
 }
+
+/// The agent that did this task until now hears that it can stop, but not of its own doing. Without an agent there,
+/// nobody needs to hear it.
+fn stop(saved: &mut Saved, model: &Model, before: &Task, why: &str, caller: Option<PaneId>) {
+    if let Some(pane) = before.pane().filter(|pane| Some(*pane) != caller)
+        && saved.count(caller, pane, now()).is_ok()
+    {
+        let (id, title) = (before.id, &before.title);
+        let what = format!("task {id} {title:?} {why}, so stop with it");
+        let _ = line(saved, model, pane, id, &what);
+    }
+}
+
+/// Why the agent of a task must stop, when another one does it or nobody.
+const NOT_YOURS: &str = "is not yours any more";
 
 /// The task goes on, or it only says why it still waits, and its agent gets a line of it: all in one step, so that it
 /// happens once.
@@ -491,7 +511,7 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.cancel",
-        "Take a task away that is not done, for ever. What runs in its pane goes on",
+        "Take a task away that is not done, for ever. Its agent gets one line, and what runs in the pane goes on",
         cancel,
     );
 }
@@ -809,8 +829,13 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
 
 /// The new pane of `kea split --task` does it.
 pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal> {
-    change_by(core, move |saved, _, caller| {
-        step(saved, id, Way::Take(pane), caller).map(drop)
+    change_by(core, move |saved, model, caller| {
+        let before = saved.tasks[at(saved, id)?].clone();
+        step(saved, id, Way::Take(pane), caller)?;
+        if before.pane() != Some(pane) {
+            stop(saved, model, &before, NOT_YOURS, caller);
+        }
+        Ok(())
     })
     .await
 }
@@ -818,17 +843,10 @@ pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal
 async fn free(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
     let id = args.task;
     let unheard = change_by(&core, move |saved, model, caller| {
-        let task = own(saved, id, caller)?;
-        let (pane, from, title) = (task.pane(), task.from, task.title.clone());
+        let before = own(saved, id, caller)?.clone();
         step(saved, id, Way::Free, caller)?;
-        if let Some(pane) = pane.filter(|pane| Some(*pane) != caller)
-            && saved.count(caller, pane, now()).is_ok()
-        {
-            let what = format!("task {id} {title:?} is not yours any more, so stop with it");
-            // Without an agent there, nobody needs to hear it.
-            let _ = line(saved, model, pane, id, &what);
-        }
-        match from == pane {
+        stop(saved, model, &before, NOT_YOURS, caller);
+        match before.from == before.pane() {
             true => Ok(None),
             false => tell_others(saved, model, id, News::Free, caller),
         }
@@ -1013,9 +1031,9 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
 }
 
 async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
-    change_by(&core, move |saved, _, caller| {
+    change_by(&core, move |saved, model, caller| {
         let id = args.task;
-        own(saved, id, caller)?;
+        let before = own(saved, id, caller)?.clone();
         if let Some(other) = saved.tasks.iter().find(|task| waits_for(task) == Some(id)) {
             let other = other.id;
             let why = format!(
@@ -1024,6 +1042,8 @@ async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusa
             return refuse(Reason::TaskState, why);
         }
         Arc::make_mut(&mut saved.tasks).retain(|task| task.id != id);
+        saved.forget(id, &[before.from, before.pane()]);
+        stop(saved, model, &before, "is cancelled", caller);
         Ok(())
     })
     .await?;

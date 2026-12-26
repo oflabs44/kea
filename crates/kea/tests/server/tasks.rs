@@ -587,6 +587,16 @@ fn a_task_is_taken_back_by_those_who_may_and_its_agent_hears_it() {
     home.run(&["task", "free", &task.to_string()]);
     ends(&lines(&home, other), &["is not yours any more"]);
     ends(&lines(&home, lead), &["nobody does it any more"]);
+
+    // A new pane gets it, and then nobody at all.
+    does(&home, other, &format!("task take {task}"));
+    does(&home, lead, &format!("split --task {task}"));
+    ends(&lines(&home, other), &["is not yours any more"]);
+    does(&home, lead, &free);
+    does(&home, other, &format!("task take {task}"));
+    does(&home, lead, &format!("task cancel {task}"));
+    ends(&lines(&home, other), &["is cancelled"]);
+    ends(&lines(&home, lead), &[]);
     assert_eq!(list(&home), Vec::<Value>::new());
 }
 
