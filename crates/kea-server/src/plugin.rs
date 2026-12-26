@@ -2,52 +2,41 @@
 //! [`cage`], and answers its commands there. The server believes nothing that comes out of it.
 
 mod cage;
+mod manifest;
+mod process;
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use kea_protocol::client::{Command, Field, Kind, Plugin as Shown, PluginState};
+use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdout};
+use serde_json::Value;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::timeout;
 
+use self::manifest::{can_be_called, check_arguments, described, read};
+use self::process::Process;
 use crate::core::Core;
+use crate::file;
 use crate::model::{Refusal, refuse};
-use crate::registry::{Answer, Object, Registry, fields, nothing_left};
-use crate::{commands, file, sys};
+use crate::registry::{Answer, Object, Registry, fields};
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
 /// How many calls one plugin works on. As many more can wait for it.
 const MOST_CALLS: usize = 100;
-const MOST_ARGUMENTS: usize = 64 << 10;
-/// Of a line that comes out of a plugin. `host.js` has it too.
-const MOST_LINE: usize = 1 << 20;
-const MOST_MANIFEST: u64 = 64 << 10;
-const STARTS_IN: Duration = Duration::from_secs(10);
-const ANSWERS_IN: Duration = Duration::from_secs(30);
 
 /// The names of the added plugins with their folders, in the folder of the profile.
 const LIST: &str = "plugins.json";
 type List = BTreeMap<String, Text>;
-
-/// What the program `kea` does itself, without the server.
-const OF_THE_PROGRAM: [&str; 10] = [
-    "app", "attach", "connect", "events", "guide", "help", "machine", "serve", "settings", "theme",
-];
 
 #[derive(Default)]
 pub struct Plugins {
@@ -80,50 +69,6 @@ struct Call {
     command: String,
     args: Object,
     answer: oneshot::Sender<Result<String, Refusal>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    name: String,
-    about: String,
-    commands: Vec<Does>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Does {
-    name: String,
-    about: String,
-    #[serde(default)]
-    args: Vec<Takes>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Takes {
-    name: String,
-    about: String,
-    r#type: Type,
-    #[serde(default)]
-    optional: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Type {
-    Text,
-    Number,
-    Flag,
-}
-
-/// What `host.js` says.
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Says {
-    Ready,
-    Done { id: u64, text: String },
-    Failed { id: u64, error: String },
 }
 
 fields! {
@@ -307,141 +252,6 @@ pub fn is_added(folder: &Path, name: &str) -> bool {
     read_list(folder).is_ok_and(|list| list.contains_key(name))
 }
 
-// ---- The manifest ----
-
-fn is_word(word: &str, also: char) -> bool {
-    word.len() <= 32
-        && word.starts_with(|c: char| c.is_ascii_lowercase())
-        && (word.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == also)
-}
-
-/// Kea's own names win, also those of a later Kea: then the plugin is broken and says why.
-fn can_be_called(name: &str) -> Result<(), String> {
-    if !is_word(name, '-') {
-        return Err("a plugin has a name of 1 to 32 small letters, digits, and '-'".to_owned());
-    }
-    let is_own = |command: &Command| {
-        command.name.split('.').next() == Some(name) || command.short.as_deref() == Some(name)
-    };
-    match OF_THE_PROGRAM.contains(&name) || commands::all().list().iter().any(is_own) {
-        true => Err(format!(
-            "'{name}' is a command of Kea itself. Give the plugin another name"
-        )),
-        false => Ok(()),
-    }
-}
-
-/// Reads and checks the manifest. Gives the real folder.
-async fn read(core: &Core, folder: Text) -> Result<(PathBuf, Manifest), String> {
-    let (home, state) = (core.home.clone(), core.starter.folder.clone());
-    let read = move || {
-        let folder = PathBuf::from(std::ffi::OsString::from(folder));
-        let real = fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        // It can read all that is in its folder, and reach a socket there.
-        let has = |path: &Path| {
-            path.canonicalize()
-                .is_ok_and(|path| path.starts_with(&real))
-        };
-        if has(&home) || has(&state) {
-            return Err(
-                "a plugin needs a folder of its own, and this one has your other files".to_owned(),
-            );
-        }
-        let bad = |e: io::Error| format!("plugin.json: {e}");
-        // A pipe would keep the server waiting.
-        let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK))
-            .open(real.join("plugin.json"))
-            .map_err(bad)?;
-        let mut text = Vec::new();
-        file.take(MOST_MANIFEST)
-            .read_to_end(&mut text)
-            .map_err(bad)?;
-        let manifest: Manifest = serde_json::from_slice(&text).map_err(|e| {
-            let why = e.to_string();
-            let why = why.rsplit_once(" at line ").map_or(&*why, |(why, _)| why);
-            format!("plugin.json:{}:{}: {why}", e.line(), e.column())
-        })?;
-        check(&manifest).map_err(|why| format!("plugin.json: {why}"))?;
-        Ok((real, manifest))
-    };
-    (tokio::task::spawn_blocking(read).await).unwrap_or_else(|e| Err(e.to_string()))
-}
-
-fn check(manifest: &Manifest) -> Result<(), String> {
-    can_be_called(&manifest.name)?;
-    let mut names = Vec::new();
-    let mut abouts = vec![&manifest.about];
-    for command in &manifest.commands {
-        names.push((String::new(), &command.name));
-        abouts.push(&command.about);
-        for arg in &command.args {
-            names.push((format!("{}.", command.name), &arg.name));
-            abouts.push(&arg.about);
-        }
-    }
-    if names.is_empty() {
-        return Err("it has no command".to_owned());
-    }
-    if let Some((_, name)) = names.iter().find(|(_, name)| !is_word(name, '_')) {
-        return Err(format!(
-            "{name:?} is not a name: 1 to 32 small letters, digits, and '_'"
-        ));
-    }
-    let of_kea = ["help", "json", "on", "profile"];
-    if let Some((_, name)) =
-        (names.iter()).find(|(of, name)| !of.is_empty() && of_kea.contains(&&***name))
-    {
-        return Err(format!("each command has the option --{name} already"));
-    }
-    names.sort();
-    if let Some(twice) = names.windows(2).find(|two| two[0] == two[1]) {
-        return Err(format!("'{}' is there twice", twice[0].1));
-    }
-    match abouts
-        .iter()
-        .all(|about| !about.chars().any(char::is_control))
-    {
-        true => Ok(()),
-        false => Err("an 'about' is one line of plain text".to_owned()),
-    }
-}
-
-fn described(manifest: Manifest) -> Vec<Command> {
-    let field = |Takes {
-                     name,
-                     about,
-                     r#type,
-                     optional,
-                 }| {
-        let (kind, optional) = match r#type {
-            Type::Text => (Kind::Text, optional),
-            Type::Number => (Kind::Number, optional),
-            // One that is not there is a no.
-            Type::Flag => (Kind::Flag, true),
-        };
-        Field {
-            name,
-            about,
-            kind,
-            optional,
-        }
-    };
-    let result = Field {
-        name: "text".to_owned(),
-        about: "What the plugin answers".to_owned(),
-        kind: Kind::Lines,
-        optional: false,
-    };
-    let commands = manifest.commands.into_iter().map(|does| Command {
-        name: format!("{}.{}", manifest.name, does.name),
-        short: None,
-        about: does.about,
-        args: does.args.into_iter().map(field).collect(),
-        result: vec![result.clone()],
-    });
-    commands.collect()
-}
-
 // ---- Loading ----
 
 /// Runs what was added, when the server starts. Waits until their commands are known, but not for a slow disk.
@@ -610,215 +420,4 @@ impl Plugins {
         };
         refuse(Reason::Plugin, format!("{name} {why}"))
     }
-}
-
-fn check_arguments(command: &Command, args: &Object) -> Result<(), Refusal> {
-    let mut left = args.clone();
-    for field in &command.args {
-        let value = left.remove(&field.name);
-        let fits = match (&field.kind, &value) {
-            (_, None | Some(Value::Null)) => field.optional,
-            (Kind::Number, Some(value)) => value.is_u64(),
-            (Kind::Flag, Some(value)) => value.is_boolean(),
-            (_, Some(value)) => value.is_string(),
-        };
-        if !fits {
-            return refuse(
-                Reason::InvalidParams,
-                format!("`{}` is missing or has a wrong value", field.name),
-            );
-        }
-    }
-    nothing_left(&left, &command.args)?;
-    match serde_json::to_vec(args).is_ok_and(|args| args.len() <= MOST_ARGUMENTS) {
-        true => Ok(()),
-        false => refuse(Reason::NoRoom, "a plugin takes at most 64 KB of arguments"),
-    }
-}
-
-// ---- The process ----
-
-struct Process {
-    child: Child,
-    from: ChildStdout,
-    /// What came and was not read yet.
-    came: Vec<u8>,
-    seen: PathBuf,
-}
-
-struct Waiting {
-    until: Instant,
-    call: Call,
-}
-
-impl Process {
-    async fn start(core: &Core, folder: &Path, commands: &[Command]) -> Result<Process, String> {
-        let around = core.starter.folder.join("node");
-        // Its real path, because a link leads nowhere in the sandbox.
-        let node = fs::canonicalize(around.join("bin/node")).map_err(|_| {
-            let around = around.display();
-            format!(
-                "plugins need Node 26, and Kea has none. Unpack the download for this system from \
-                 https://nodejs.org so that {around}/bin/node is there"
-            )
-        })?;
-        let mut command = cage::node(&node, folder).await?;
-        command.args([
-            "--input-type=module",
-            "-e",
-            include_str!("plugin/host.js"),
-            "--",
-        ]);
-        command.arg(cage::seen(folder));
-        command.args(
-            commands
-                .iter()
-                .filter_map(|c| Some(c.name.split_once('.')?.1)),
-        );
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        sys::leave_no_core(command.as_std_mut());
-        let mut child = (command.kill_on_drop(true).spawn())
-            .map_err(|e| format!("cannot start the sandbox: {e}"))?;
-        let from = child.stdout.take().expect("it is a pipe");
-        let errors = child.stderr.take().expect("it is a pipe");
-        // At the same time, because one that nobody reads stops the plugin.
-        let said = tokio::spawn(async move {
-            let mut said = Vec::new();
-            let _ = errors.take(64 << 10).read_to_end(&mut said).await;
-            said
-        });
-        let mut process = Process {
-            child,
-            from,
-            came: Vec::new(),
-            seen: cage::seen(folder).to_owned(),
-        };
-        match timeout(STARTS_IN, process.next()).await {
-            Ok(Ok(Says::Ready)) => {
-                said.abort();
-                Ok(process)
-            }
-            Ok(Ok(_)) => Err(GARBLED.to_owned()),
-            Ok(Err(why)) => {
-                let said = timeout(Duration::from_secs(1), said).await;
-                let said = said.ok().and_then(Result::ok).unwrap_or_default();
-                Err(place(&String::from_utf8_lossy(&said), &process.seen).unwrap_or(why))
-            }
-            Err(_) => Err(format!(
-                "it was not ready after {} seconds",
-                STARTS_IN.as_secs()
-            )),
-        }
-    }
-
-    /// Can be dropped while it waits: nothing gets lost.
-    async fn next(&mut self) -> Result<Says, String> {
-        loop {
-            if let Some(end) = self.came.iter().position(|byte| *byte == b'\n') {
-                let line = self.came.drain(..=end);
-                return serde_json::from_slice(line.as_slice()).map_err(|_| GARBLED.to_owned());
-            }
-            if self.came.len() > MOST_LINE {
-                return Err("it wrote a line of more than 1 MB".to_owned());
-            }
-            if !matches!(self.from.read_buf(&mut self.came).await, Ok(1..)) {
-                let ended = timeout(Duration::from_secs(1), self.child.wait()).await;
-                let ended = ended.map_or("it closed its output".to_owned(), |ended| match ended {
-                    // 128 and SIGABRT: how the sandbox tells it.
-                    Ok(status) if status.code() == Some(134) => {
-                        "it ended by an abort, as Node does when 256 MB of memory are not enough"
-                            .to_owned()
-                    }
-                    Ok(status) => format!("it ended ({status})"),
-                    Err(e) => e.to_string(),
-                });
-                return Err(ended);
-            }
-        }
-    }
-
-    /// Answers calls until nobody can send one any more, or until something is wrong, which it gives.
-    async fn answer(
-        mut self,
-        mut calls: mpsc::Receiver<Call>,
-        waits: &mut BTreeMap<u64, Waiting>,
-    ) -> Option<String> {
-        let mut to = self.child.stdin.take().expect("it is a pipe");
-        let (mut last, mut unsent) = (0, Vec::new());
-        loop {
-            // The numbers grow, so the first one is the oldest.
-            let oldest = waits.values().next().map(|waiting| waiting.until);
-            tokio::select! {
-                call = calls.recv(), if waits.len() < MOST_CALLS => {
-                    let call = call?;
-                    last += 1;
-                    let line = json!({ "id": last, "command": call.command, "args": call.args });
-                    unsent.extend(format!("{line}\n").into_bytes());
-                    waits.insert(last, Waiting { until: Instant::now() + ANSWERS_IN, call });
-                }
-                said = self.next() => {
-                    let (id, text) = match said {
-                        Ok(Says::Done { id, text }) => (id, Ok(text)),
-                        Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        Ok(Says::Ready) => return Some(GARBLED.to_owned()),
-                        Err(why) => return Some(why),
-                    };
-                    let Some(Waiting { call, .. }) = waits.remove(&id) else {
-                        return Some(GARBLED.to_owned());
-                    };
-                    // Whoever asked can be gone.
-                    let _ = call.answer.send(text.or_else(|error| {
-                        let why = place(&error, &self.seen).unwrap_or(error);
-                        refuse(Reason::Plugin, format!("'{}' failed: {why}", call.command))
-                    }));
-                }
-                wrote = to.write(&unsent), if !unsent.is_empty() => match wrote {
-                    Ok(count) => drop(unsent.drain(..count)),
-                    // It ended, and then `next` says how.
-                    Err(_) => unsent.clear(),
-                },
-                () = sleep_until(oldest.unwrap_or_else(Instant::now)), if oldest.is_some() => {
-                    let command = waits.values().next().map_or("", |waiting| &waiting.call.command);
-                    let seconds = ANSWERS_IN.as_secs();
-                    return Some(format!("'{command}' gave no answer in {seconds} seconds"));
-                }
-            }
-        }
-    }
-}
-
-const GARBLED: &str =
-    "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
-
-/// The place and the message in what Node says about an error, such as `background.ts:7:12: Unexpected token`.
-fn place(error: &str, seen: &Path) -> Option<String> {
-    let folder = format!("{}/", seen.display());
-    let own = |text: &str| {
-        let (_, own) = text.split_once(&folder)?;
-        let own = own.trim_end_matches(')');
-        // Not the file that an import did not find.
-        own.ends_with(|c: char| c.is_ascii_digit())
-            .then(|| own.to_owned())
-    };
-    let (said, stack) = error.split_once("\n    at ").unwrap_or((error, ""));
-    let lines: Vec<&str> = said.lines().collect();
-    // Node can show the line, with a mark below the column. The message comes after that.
-    let mark = lines
-        .iter()
-        .rposition(|line| line.trim_start().starts_with('^'));
-    let after = &lines[mark.map_or(0, |mark| mark + 1)..];
-    let message = after.iter().find(|line| !line.trim().is_empty())?;
-    let marked = mark.and_then(|mark| {
-        let file = lines[..mark].iter().rev().find_map(|line| own(line))?;
-        Some(format!("{file}:{}", lines[mark].find('^')? + 1))
-    });
-    let called = || stack.lines().find_map(own);
-    let message: String = message.replace(&folder, "").chars().take(500).collect();
-    Some(match marked.or_else(called) {
-        Some(place) => format!("{place}: {message}"),
-        None => message,
-    })
 }
