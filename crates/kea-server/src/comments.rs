@@ -156,8 +156,8 @@ fields! {
     }
 
     struct Remove {
-        /// The IDs of the comments
-        comments: Vec<u64>,
+        /// Its ID
+        comment: u64,
     }
 
     struct Send {
@@ -185,7 +185,7 @@ pub fn add(all: &mut Registry) {
         "Show the comments of a project that wait to be sent, with their files and lines as they are now",
         list,
     );
-    all.add_work("comment.remove", "Remove comments", remove);
+    all.add_work("comment.remove", "Remove a comment", remove);
     all.add_wait(
         SEND,
         "Show the person the message with all comments, and paste it into the prompt of the agent that they choose, without \
@@ -239,8 +239,7 @@ fn change<T>(
 async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
     let says = args.text.trim_end().to_owned();
     if let (Some(old), true) = (args.replaces, says.trim().is_empty()) {
-        let comments = vec![old];
-        remove(core, Remove { comments }).await?;
+        remove(core, Remove { comment: old }).await?;
         return Ok(Added { comment: old }.into());
     }
     if says.trim().is_empty() || says.len() > LONGEST {
@@ -317,7 +316,7 @@ async fn list(core: Arc<Core>, args: InProject) -> Result<Answer<Listed>, Refusa
 }
 
 async fn remove(core: Arc<Core>, args: Remove) -> Result<Answer<Listed>, Refusal> {
-    let is_it = |one: &Comment| args.comments.contains(&one.id.0) && waits(one);
+    let is_it = |one: &Comment| one.id.0 == args.comment && waits(one);
     let comments = change(&core, is_it, |all| {
         all.extract_if(.., |one| is_it(one)).collect()
     })?;

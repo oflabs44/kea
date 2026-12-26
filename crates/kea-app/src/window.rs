@@ -2208,8 +2208,13 @@ impl Window {
         for (pane, place) in panes {
             let id = self.on(pane);
             let running = self.running.iter().find(|running| running.id == id);
-            // Without its connection nobody could close it.
-            let running = running.filter(|running| *running.contact() == Contact::Showing);
+            // Without its connection nobody could close it. The text of a comment is in this window.
+            let is_connected = running.is_some_and(|one| *one.contact() == Contact::Showing);
+            let writing = match &self.hears {
+                Hears::Comment(writing) if writing.pane == id => Some(writing),
+                _ => None,
+            };
+            let running = running.filter(|_| is_connected || writing.is_some());
             let Some((running, What::Editor(editor))) = running.map(|one| (one, &one.what)) else {
                 continue;
             };
@@ -2221,11 +2226,9 @@ impl Window {
                 line: editor.sees(*place, shows.cell.1),
                 is_active,
             };
-            if let Some(asked) = &editor.asked {
+            if let Some(asked) = editor.asked.as_ref().filter(|_| is_connected) {
                 cards.extend(panel::question(asked, id, &home, &shows));
-            } else if let Hears::Comment(writing) = &self.hears
-                && writing.pane == id
-            {
+            } else if let Some(writing) = writing {
                 let target = editor.target(*place, shows.cell, shows.theme);
                 // Without a line that one sees, it is at the bottom.
                 let target = target.unwrap_or(*place);
@@ -3960,6 +3963,21 @@ pub mod tests {
         fake.window.state.close_panel();
         fake.window.state.size = Some(((700.0, 500.0), 1.0));
         assert!(!fake.window.state.page_blinks());
+    }
+
+    #[test]
+    fn a_comment_that_is_not_saved_stays_in_its_card() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_editor(vec![project(1000, "shop", vec![tab(100, &[1])])], 1);
+        let writing = Writing::new(HERE.on(PaneId(1)), "Why?");
+        fake.window.state.hears = Hears::Comment(Box::new(writing));
+        for ends in [Fake::refuses, Fake::loses] {
+            fake.window.state.save_comment();
+            ends(&mut fake);
+            assert!(matches!(fake.window.state.hears, Hears::Comment(_)));
+        }
+        fake.window.state.hear(Hears::Leader(Leader::Off));
+        assert!(fake.window.state.drafts.values().eq(["Why?"]));
     }
 
     #[test]

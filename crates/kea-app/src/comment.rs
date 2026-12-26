@@ -56,6 +56,20 @@ enum Saves {
 }
 
 impl Writing {
+    #[cfg(test)]
+    pub fn new(pane: On<PaneId>, says: &str) -> Writing {
+        Writing {
+            pane,
+            about: String::new(),
+            place: (pane.machine, Text::Utf8("/shop/a.rs".to_owned()), 1),
+            edits: None,
+            before: String::new(),
+            typed: TextEdit::new(says),
+            under: String::new(),
+            saves: Saves::No,
+        }
+    }
+
     /// The key that opened it is still held.
     pub fn is_held(&self, key: &Key) -> bool {
         matches!(key, Key::Text(_)) && self.typed.text == self.before
@@ -110,7 +124,7 @@ impl Writing {
                 }
                 is_escape
             })
-            .on_submit(|s: &mut Window, tx: &mut Tx| s.save_comment(tx));
+            .on_submit(|s: &mut Window, _: &mut Tx| s.save_comment());
         let card = col()
             .role("dialog")
             .label("Comment")
@@ -258,7 +272,7 @@ impl Window {
     }
 
     /// Enter. An empty text takes the comment away.
-    fn save_comment(&mut self, _: &mut Tx) {
+    pub fn save_comment(&mut self) {
         let Hears::Comment(writing) = &self.hears else {
             return;
         };
