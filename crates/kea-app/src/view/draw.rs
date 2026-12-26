@@ -30,6 +30,10 @@ pub fn key_of(pane: On<PaneId>, spot: usize) -> String {
     format!("view-{}-{}-{spot}", pane.machine.0, pane.id.0)
 }
 
+fn has_rows(part: &Part) -> bool {
+    !matches!(part, Part::List { children } if children.is_empty())
+}
+
 impl Drawing<'_> {
     pub fn all(&mut self, parts: &[Part]) -> Vec<El> {
         let is_section = |part: &Part| matches!(part, Part::Section { .. });
@@ -57,10 +61,9 @@ impl Drawing<'_> {
                 let head = row().w_full().h(ROW).px(EDGE).items_center();
                 let head = head.fill(rgb(theme.surface)).child(name);
                 let head = col().w_full().child(head).child(self.line());
-                let rows = col()
-                    .w_full()
-                    .children(self.all(children))
-                    .child(self.line());
+                // With nothing in it, the line of its name is that of its end too.
+                let end = children.iter().any(has_rows).then(|| self.line());
+                let rows = col().w_full().children(self.all(children)).children(end);
                 col()
                     .w_full()
                     .role("group")
@@ -89,7 +92,15 @@ impl Drawing<'_> {
             }
             Part::Row { children } => {
                 let line = row().w_full().min_h(ROW).px(EDGE).py(ABOVE).gap(STEP);
-                line.items_center().children(self.cells(children))
+                // In a narrow pane, what has no room goes on below, and what is at the right end stays together.
+                let line = line.items_center().flex_wrap();
+                let mut cells = self.cells(children);
+                let space = |part: &Part| matches!(part, Part::Space {});
+                let end = children.iter().position(space).map(|nth| {
+                    let end = row().min_w(0.0).gap(STEP).items_center().flex_wrap();
+                    end.children(cells.split_off(nth + 1))
+                });
+                line.children(cells).children(end)
             }
             Part::Button { .. } => {
                 let line = row().w_full().px(EDGE).py(ABOVE);
