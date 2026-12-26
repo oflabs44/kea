@@ -16,7 +16,7 @@ pub const PAGE: &str = "kea_page";
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
     pub lines: Vec<String>,
-    /// It grows with each change of the lines.
+    /// It grows with each change of the lines, and no other page has the same. 0: the lines are not here yet.
     pub tick: u64,
     /// The last values of each other part, by its name.
     parts: BTreeMap<String, Vec<Value>>,
@@ -64,6 +64,8 @@ pub struct Ahead {
     pub lines: Vec<PageLine>,
     /// A line of the file, and from which byte to before which one it shows there.
     pub shown: Vec<(usize, Range<usize>)>,
+    /// The links to files: the line and the byte of the first and of the last letter, and the path.
+    pub files: Vec<((usize, usize), (usize, usize), String)>,
 }
 
 /// A line as one sees it.
@@ -125,6 +127,11 @@ impl Page {
         index(self.part("on").first()).unwrap_or(0)
     }
 
+    /// The number of its first text. Another one is another page, also in the same window.
+    pub fn began(&self) -> u64 {
+        self.part("on").get(1).and_then(Value::as_u64).unwrap_or(0)
+    }
+
     pub fn at(&self) -> At {
         let at = list(self.part("at").first());
         let [line, byte, other, other_byte] =
@@ -174,6 +181,10 @@ impl Ahead {
         };
         let shown = self.shown.iter();
         let shown = shown.flat_map(|(line, at)| [*line, at.start, at.end].map(index));
+        let files = self.files.iter().map(|(from, to, path)| {
+            let at = [from.0, from.1, to.0, to.1].map(index);
+            Value::Array([&at[..], &[path.as_str().into()]].concat())
+        });
         vec![
             window.into(),
             self.tick.into(),
@@ -184,6 +195,7 @@ impl Ahead {
             index(self.last),
             self.lines.iter().map(line).collect(),
             shown.collect(),
+            files.collect(),
         ]
     }
 }

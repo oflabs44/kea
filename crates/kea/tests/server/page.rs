@@ -58,6 +58,7 @@ async fn looks_ahead(window: &mut Window, above: usize) {
             line(2, 45, 45, 40.0),
             line(4, 0, 0, 60.0),
         ],
+        files: Vec::new(),
         shown: shown.map(|(line, at)| (line + above, at)).to_vec(),
     };
     window
@@ -112,6 +113,72 @@ fn the_keys_go_by_the_lines_of_the_page_and_never_rest_on_what_nobody_sees() {
             read.contains("The end\\n") || read.contains("The end\""),
             "{read}"
         );
+    });
+}
+
+#[test]
+fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
+    on_each(|folder| {
+        let (editors, file, pane) = editors(folder);
+        fs::create_dir(file.with_file_name("docs")).unwrap();
+        fs::write(file.with_file_name("docs").join("b c.md"), "# Other\n").unwrap();
+        fs::write(editors.home.path.join("secret.md"), "# Secret\n").unwrap();
+        std::os::unix::fs::symlink("../secret.md", file.with_file_name("out.md")).unwrap();
+        editors.home.call(&["editor", "page", &pane]);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            sees(&mut window, "the page", |screen| screen.page().is_some()).await;
+            let (id, tick) = window
+                .screen()
+                .page()
+                .map(|(id, page)| (id, page.tick))
+                .unwrap();
+            let files = [
+                "../secret.md",
+                "out.md",
+                "/out.md",
+                "docs",
+                "docs/b%20c.md#part",
+            ];
+            let files = files.iter().enumerate();
+            let files = files
+                .map(|(at, path)| ((2, at), (2, at), (*path).to_owned()))
+                .collect();
+            let shown = vec![(0, 2..7), (2, 0..5), (4, 0..8)];
+            let ahead = Ahead {
+                tick,
+                last: 5,
+                files,
+                shown,
+                ..Ahead::default()
+            };
+            window
+                .input
+                .send_whole(Typed::Ahead(ahead.args(id)).encode())
+                .await;
+            for at in 0..5u64 {
+                let link = vec![id.into(), 2.into(), at.into()];
+                window.input.send_whole(Typed::Follow(link).encode()).await;
+            }
+            // All in one order, so the first that opens is the last one.
+            sees(&mut window, "the other file", |screen| {
+                screen
+                    .page()
+                    .is_some_and(|(_, page)| page.lines != TEXT.lines().collect::<Vec<_>>())
+            })
+            .await;
+            assert_eq!(page(window.screen()).lines, ["# Other"]);
+            // Or a client keeps the text of the first one.
+            assert_ne!(page(window.screen()).began(), tick);
+            window.press(&["ctrl+o"]).await;
+            sees(&mut window, "the first page again", |screen| {
+                screen
+                    .page()
+                    .is_some_and(|(_, page)| page.lines.len() == 5 && page.at().line == 2)
+            })
+            .await;
+        });
     });
 }
 

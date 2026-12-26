@@ -34,6 +34,8 @@ pub enum Input {
     /// `["place", window, line, byte, selects]`: puts the cursor of a page there. `selects`: nil leaves the mode as it
     /// is.
     Place(Vec<Value>),
+    /// `["follow", window, line, byte]`: opens the file that a link of the page names there.
+    Follow(Vec<Value>),
     /// `["restart"]`: restarts all editors, after a question when there is text that is not saved.
     Restart,
 }
@@ -69,6 +71,7 @@ impl Input {
                 vec!["choose".into(), (*nth as u64).into(), text.as_str().into()]
             }
             Input::Ahead(args) => [&["ahead".into()], &args[..]].concat(),
+            Input::Follow(args) => [&["follow".into()], &args[..]].concat(),
             Input::Place(args) => [&["place".into()], &args[..]].concat(),
             Input::Messages => vec!["messages".into()],
             Input::Restart => vec!["restart".into()],
@@ -122,6 +125,7 @@ impl Input {
                 text: text(2)?,
             },
             "ahead" => Input::Ahead(parts[1..].to_vec()),
+            "follow" => Input::Follow(parts[1..].to_vec()),
             "place" => Input::Place(parts[1..].to_vec()),
             "messages" => Input::Messages,
             "restart" => Input::Restart,

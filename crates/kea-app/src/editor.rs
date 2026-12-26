@@ -502,7 +502,10 @@ impl Editor {
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
             (self.half.stage >= Stage::Footer).then(|| self.half.keys.clone()),
-            Some(drawn.mode.word().to_owned()),
+            Some(match (&drawn.page, drawn.mode) {
+                (Some(_), Mode::Normal) => "Page".to_owned(),
+                (_, mode) => mode.word().to_owned(),
+            }),
             Some(place),
         ];
         Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
@@ -935,9 +938,8 @@ impl Editor {
             let [top, right, bottom, left] = ROOM;
             let width = f32::from(sheet.cols) * w + left + right;
             let height = sheet.rows.len() as f32 * h + top + bottom;
-            let (view, [goes, ahead]) = page.view((width, height), shows);
-            let tells = [goes.map(Input::Place), ahead.map(Input::Ahead)];
-            for input in tells.into_iter().flatten() {
+            let (view, tells) = page.view((width, height), shows);
+            for input in tells {
                 self.pane.send(input);
             }
             return (view, Some(sheet.spot((left, top), shows.cell)));

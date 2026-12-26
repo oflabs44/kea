@@ -36,6 +36,8 @@ pub struct Text {
     pub marks: Vec<(Range<usize>, Mark)>,
     /// Where they lead to.
     pub links: Vec<(Range<usize>, String)>,
+    /// Links to files: only a page has a folder that they are in.
+    pub files: Vec<(Range<usize>, String)>,
     /// In so many lists and quotes.
     pub depth: usize,
     /// What stands before it in a list.
@@ -68,6 +70,15 @@ pub fn is_link(url: &str) -> bool {
     ["http://", "https://"]
         .iter()
         .any(|start| url.starts_with(start))
+}
+
+/// A path. The server decides whether it opens.
+fn is_file(url: &str) -> bool {
+    let start = url.split(['/', '?', '#']).next().unwrap_or_default();
+    !start.contains(':')
+        && !url.starts_with(['#', '?'])
+        && !url.starts_with("//")
+        && !url.is_empty()
 }
 
 #[derive(Default)]
@@ -155,6 +166,7 @@ impl Reader {
         text.text.truncate(text.text.trim_end().len());
         cut(&mut text.marks, text.text.len());
         cut(&mut text.links, text.text.len());
+        cut(&mut text.files, text.text.len());
         text.from.retain(|(_, at)| *at < text.text.len());
         text
     }
@@ -263,13 +275,15 @@ impl Reader {
                         self.mark(from, mark);
                     }
                 }
-                TagEnd::Link => {
-                    if let Some((from, url)) = self.links.pop()
-                        && is_link(&url)
-                    {
+                TagEnd::Link => match self.links.pop() {
+                    Some((from, url)) if is_link(&url) => {
                         self.text.links.push((from..at, url));
                     }
-                }
+                    Some((from, url)) if is_file(&url) => {
+                        self.text.files.push((from..at, url));
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
             Event::Code(code) => {
@@ -354,14 +368,14 @@ mod tests {
 
     #[test]
     fn a_link_never_starts_a_program_and_a_picture_is_only_its_words() {
-        let source =
-            "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) ![d](https://a.test/d.png)";
+        let source = "[a](javascript:x) [b](file:///s/x) [c](https://a.test/x) [e](docs/a.md#b) [f](//a.test/x) ![d](https://a.test/d.png)";
         let blocks = read(source, &[]);
         let Some(Block::Text(text)) = blocks.first() else {
             panic!("{blocks:?}");
         };
         assert_eq!(text.text, "a b c d");
         assert_eq!(text.links, [(4..5, "https://a.test/x".to_owned())]);
+        assert_eq!(text.files, [(6..7, "docs/a.md#b".to_owned())]);
     }
 
     #[test]

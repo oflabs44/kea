@@ -2039,6 +2039,10 @@ impl Shows {
                 name: "page_ahead",
                 args,
             },
+            Some(Input::Follow(args)) => Typed::Page {
+                name: "page_follow",
+                args,
+            },
             Some(Input::Place(args)) => Typed::Page {
                 name: "page_place",
                 args,

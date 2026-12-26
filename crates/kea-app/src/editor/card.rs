@@ -608,7 +608,7 @@ impl Drawn {
                     };
                     let (block, tall) = match block {
                         Block::Table(rows) => {
-                            let table = Laid::table(rows, 0.0, room, theme.font, theme);
+                            let table = Laid::table(rows, 0.0, (room, room), theme.font, theme);
                             let tall = table.height;
                             (row().px(PAD).child(table.view(&[], None, theme)), tall)
                         }

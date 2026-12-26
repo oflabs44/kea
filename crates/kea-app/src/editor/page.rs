@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use kea_nvim::Value;
+use kea_nvim::input::Input;
 use kea_nvim::page::{Ahead, At, Page, PageLine, Selects};
 use rune::text::{Link, MeasuredLineMetrics, RichLayoutOptions, content_widths};
 use rune::text::{measure_line_metrics_styled, measure_with};
@@ -84,6 +85,7 @@ struct Cell {
     text: String,
     spans: Vec<Span>,
     links: Vec<(Range<usize>, String)>,
+    files: Vec<(Range<usize>, String)>,
     font: TextStyle,
     lines: Vec<MeasuredLineMetrics>,
     from: From,
@@ -134,6 +136,7 @@ impl Cell {
             text: says.text.clone(),
             spans,
             links: says.links.clone(),
+            files: says.files.clone(),
             font,
             lines,
             from: says.from.clone(),
@@ -246,7 +249,7 @@ fn spans(says: &Text, font: TextStyle, theme: &Theme) -> Vec<Span> {
             Mark::Struck => None,
         }
     });
-    let links = says.links.iter();
+    let links = says.links.iter().chain(&says.files);
     let links = links.map(|(at, _)| Span::new(at.start, at.end).color(rgb(theme.active)));
     marks.chain(links).collect()
 }
@@ -294,11 +297,12 @@ impl Laid {
     pub fn table(
         rows: &[Vec<Text>],
         above: f32,
-        width: f32,
+        (width, wide): (f32, f32),
         font: TextStyle,
         theme: &Theme,
     ) -> Laid {
-        let widths = columns(rows, width, font, theme);
+        let widths = columns(rows, wide, font, theme);
+        let all = widths.iter().sum::<f32>() + CELL.0 * widths.len().saturating_sub(1) as f32;
         let (mut cells, mut lines, mut y) = (Vec::new(), Vec::new(), above);
         for (nth, row) in rows.iter().enumerate() {
             let (mut x, mut tall) = (0.0, font.line_height);
@@ -318,13 +322,13 @@ impl Laid {
         Laid {
             height: y,
             above,
-            width,
+            width: width.max(all),
             cells,
             around: Around::Rows(lines),
         }
     }
 
-    /// `above`: what is free there. `wide`: code goes on to the right until there, before its lines break.
+    /// `above`: what is free there. `wide`: code and tables go on to the right until there, before their lines break.
     fn new(
         block: &Block,
         above: f32,
@@ -391,7 +395,7 @@ impl Laid {
                     around: Around::Code(left),
                 }
             }
-            Block::Table(rows) => Laid::table(rows, above, width, fonts.table, theme),
+            Block::Table(rows) => Laid::table(rows, above, (width, wide), fonts.table, theme),
             Block::Picture(says) => {
                 let mut cell = Cell::new(
                     says,
@@ -526,11 +530,13 @@ impl Laid {
                 });
             }
             says = says.text_highlights(lit);
-            for (at, url) in &cell.links {
+            for (at, _) in cell.links.iter().chain(&cell.files) {
                 let below = TextDecoration::underline(at.clone()).color(rgb(theme.active));
-                says = says
-                    .link(Link::new(at.clone(), url.clone()).help(url.clone()))
-                    .text_decoration(below);
+                says = says.text_decoration(below);
+            }
+            // Rune keeps the click on these for itself. One on a link to a file is `Button::Clicked`.
+            for (at, url) in &cell.links {
+                says = says.link(Link::new(at.clone(), url.clone()).help(url.clone()));
             }
             let says = says.on_link(|s: &mut Window, url, tx: &mut Tx| s.open_link(url, tx));
             el().absolute(cell.at.0, cell.at.1).child(says)
@@ -582,6 +588,8 @@ impl Cell {
 /// The page of one pane.
 pub struct Reading {
     window: u64,
+    /// Which page of this window it is.
+    began: u64,
     tick: u64,
     source: String,
     /// Where each line begins.
@@ -622,6 +630,8 @@ enum Button {
     /// Since this place.
     Held((f32, f32)),
     Selects(Option<(f32, f32)>),
+    /// It went up where it came down. A link there opens.
+    Clicked((f32, f32)),
 }
 
 /// Where the view begins.
@@ -669,8 +679,9 @@ fn gap(before: Option<&Block>, block: &Block) -> f32 {
 impl Reading {
     /// Takes what is new of the page in this window.
     pub fn take(before: Option<Reading>, window: u64, page: &Page, theme: &Theme) -> Reading {
-        let before = before.filter(|before| before.window == window);
-        let mut own = before.unwrap_or_else(|| Reading::new(window, page.from()));
+        let before =
+            before.filter(|before| (before.window, before.began) == (window, page.began()));
+        let mut own = before.unwrap_or_else(|| Reading::new(window, page));
         if own.tick != page.tick || own.starts.is_empty() {
             own.reads(page);
         }
@@ -700,9 +711,10 @@ impl Reading {
         own
     }
 
-    fn new(window: u64, row: usize) -> Reading {
+    fn new(window: u64, page: &Page) -> Reading {
         Reading {
             window,
+            began: page.began(),
             tick: 0,
             source: String::new(),
             starts: Vec::new(),
@@ -717,7 +729,7 @@ impl Reading {
             laid: BTreeMap::new(),
             size: (0.0, 0.0),
             column: (0.0, 0.0),
-            top: Top::Row(row),
+            top: Top::Row(page.from()),
             free: (0.0, 0.0),
             goal: 0.0,
             ahead: None,
@@ -942,7 +954,7 @@ impl Reading {
             below += self.laid(last, fonts, theme).height;
         }
         let mut y = self.distance(own, fonts, theme).unwrap_or(0.0) - above;
-        let (mut lines, mut shown) = (Vec::new(), Vec::new());
+        let (mut lines, mut shown, mut files) = (Vec::new(), Vec::new(), Vec::new());
         for nth in first..=last {
             let laid = &self.laid[&nth];
             for (cell, line) in laid.rows(self.goal) {
@@ -959,6 +971,10 @@ impl Reading {
                 });
             }
             for cell in &laid.cells {
+                for (at, path) in &cell.files {
+                    let [from, to] = [at.start, at.end - 1].map(|at| self.place(cell.source(at)));
+                    files.push((from, to, path.clone()));
+                }
                 for (nth, (from, at)) in cell.from.iter().enumerate() {
                     let ends = cell
                         .from
@@ -994,6 +1010,7 @@ impl Reading {
                 },
             ),
         };
+        files.retain(|(from, to, _)| first <= *to && *from <= last);
         shown.retain(|(line, at)| first <= (*line, at.end) && (*line, at.start) <= last);
         Ahead {
             tick: self.tick,
@@ -1004,6 +1021,7 @@ impl Reading {
             last: last.0,
             lines,
             shown,
+            files,
         }
     }
 
@@ -1041,7 +1059,7 @@ impl Reading {
     }
 
     /// The page in a pane of this size, and what Neovim must hear: what is ahead, and where the cursor goes.
-    pub fn view(&mut self, size: (f32, f32), shows: &Shows) -> (El, [Option<Vec<Value>>; 2]) {
+    pub fn view(&mut self, size: (f32, f32), shows: &Shows) -> (El, Vec<Input>) {
         let theme = shows.theme;
         let fonts = Fonts::new(theme);
         let all = el().w_full().h_full().clip_x().clip_y();
@@ -1049,7 +1067,7 @@ impl Reading {
             let says = text("There is nothing to read in this file yet.")
                 .font(theme.font)
                 .color(rgb(theme.quiet));
-            return (all.center().child(says), [None, None]);
+            return (all.center().child(says), Vec::new());
         }
         if self.size != size {
             self.size = size;
@@ -1065,26 +1083,32 @@ impl Reading {
         self.follow(&fonts, theme);
         self.shift(0.0, &fonts, theme);
         let Top::Block(top, y) = self.top else {
-            return (all, [None, None]);
+            return (all, Vec::new());
         };
         let mut goes = None;
         if self.is_wheeled && self.glide.rests() {
             self.is_wheeled = false;
             goes = self.goes_along(&fonts, theme);
         }
-        if let Button::Down(at) | Button::Selects(Some(at)) = self.button {
+        let mut follows = None;
+        if let Button::Down(at) | Button::Selects(Some(at)) | Button::Clicked(at) = self.button {
+            let (to, is_on) = self.point(at.0 - self.column.0, at.1, &fonts, theme);
             let selects = matches!(self.button, Button::Selects(_));
-            self.button = if selects {
-                Button::Selects(None)
-            } else {
-                Button::Held(at)
-            };
-            let to = self.point(at.0 - self.column.0, at.1, &fonts, theme);
             goes = Some(self.goes_to(to, Some(selects)));
+            self.button = match self.button {
+                Button::Selects(_) => Button::Selects(None),
+                Button::Clicked(_) => {
+                    let (line, byte) = self.place(to);
+                    let at = [self.window, line as u64, byte as u64].map(Value::from);
+                    follows = is_on.then(|| Input::Follow(at.to_vec()));
+                    Button::Up
+                }
+                _ => Button::Held(at),
+            };
         }
         let ahead = self.tells(&fonts, theme);
         if self.top != before || !self.glide.rests() {
-            let last = self.point(0.0, size.1, &fonts, theme);
+            let (last, _) = self.point(0.0, size.1, &fonts, theme);
             let [from, to] = [self.begins[top], last].map(|at| self.place(at).0 as u64);
             let part = Part {
                 before: from,
@@ -1130,7 +1154,9 @@ impl Reading {
         let all = all
             .child(layer)
             .child(self.bar.view(0.0, shows.is_calm, theme));
-        (all, [goes, ahead])
+        // The place of the lines is known before a link in them is followed.
+        let tells = [goes.map(Input::Place), ahead.map(Input::Ahead), follows];
+        (all, tells.into_iter().flatten().collect())
     }
 
     /// The selection and the matches of the search, by the bytes of the source.
@@ -1158,9 +1184,9 @@ impl Reading {
     }
 
     /// The byte of the source at a place of the column.
-    fn point(&mut self, x: f32, y: f32, fonts: &Fonts, theme: &Theme) -> usize {
+    fn point(&mut self, x: f32, y: f32, fonts: &Fonts, theme: &Theme) -> (usize, bool) {
         let Top::Block(mut nth, from) = self.top else {
-            return self.cursor;
+            return (self.cursor, false);
         };
         let mut at = -from;
         while nth + 1 < self.blocks.len() && at + self.laid(nth, fonts, theme).height <= y {
@@ -1170,12 +1196,15 @@ impl Reading {
         let laid = self.laid(nth, fonts, theme);
         let rows = laid.rows(x);
         let line = |(cell, line): &Row| at + laid.cells[*cell].y(*line);
-        let (cell, line) = rows[rows.partition_point(|row| line(row) <= y).max(1) - 1];
-        let cell = &laid.cells[cell];
-        match cell.lines.is_empty() {
-            true => cell.source(0),
-            false => cell.source(cell.byte(line, x - cell.at.0)),
+        let row = rows[rows.partition_point(|row| line(row) <= y).max(1) - 1];
+        let (y, cell, line) = (y - line(&row), &laid.cells[row.0], row.1);
+        if cell.lines.is_empty() {
+            return (cell.source(0), false);
         }
+        let (x, size) = (x - cell.at.0, cell.font.size);
+        let byte = cell.byte(line, x);
+        let is_on = (x - cell.x(line, byte)).abs() < size && (0.0..=1.5 * size).contains(&y);
+        (cell.source(byte), is_on)
     }
 
     fn goes_to(&self, source: usize, selects: Option<bool>) -> Vec<Value> {
@@ -1201,7 +1230,7 @@ impl Reading {
             None if self.block(self.cursor) as f32 > self.block_at_top() => height - margin,
             None => margin,
         };
-        let to = self.point(self.goal, y, fonts, theme);
+        let (to, _) = self.point(self.goal, y, fonts, theme);
         Some(self.goes_to(to, None))
     }
 
@@ -1227,6 +1256,7 @@ impl Reading {
                 return;
             }
             (Phase::Move, Button::Held(_) | Button::Selects(_)) => Button::Selects(Some(at)),
+            (Phase::Up, Button::Down(at) | Button::Held(at)) => Button::Clicked(at),
             (Phase::Up, _) => Button::Up,
             _ => return,
         };
