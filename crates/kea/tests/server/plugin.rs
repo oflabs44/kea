@@ -171,13 +171,14 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let home = home_with_node();
     let server = home.serve();
     let folder = write(&home, "tool", &["run"], "export const run = () => 1;");
+    fs::create_dir(home.path.join("other")).unwrap();
     let manifest = |text: &str| fs::write(home.path.join("tool/plugin.json"), text).unwrap();
     let command = r#""about":"","commands":[{"name":"run","about":""}]"#;
     let long = format!(r#""about":"{}""#, "x".repeat(201));
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -200,6 +201,10 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
             format!(r#"{{"name":"tool","run":["./x {{a}}"],{command}}}"#),
             "begins with the name of a program",
         ),
+        (
+            format!(r#"{{"name":"tool","claude":"../other",{command}}}"#),
+            "'claude' is a folder in that of the plugin",
+        ),
     ];
     for (text, named) in cases {
         manifest(&text);
@@ -207,7 +212,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         assert!(why.contains(named), "{why}");
     }
     // The error would tell what is in the other file.
-    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("other"));
+    let (own, other) = (home.path.join("tool/plugin.json"), home.path.join("file"));
     fs::write(&other, r#"{"secret": 1}"#).unwrap();
     fs::remove_file(&own).unwrap();
     symlink(&other, &own).unwrap();
@@ -609,6 +614,49 @@ fn an_old_plugin_ends_at_once() {
 }
 
 /// Changes one field of a manifest that is there.
+#[test]
+fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
+    let home = with_node(Home::with_workers(Way::Session));
+    let settings = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(&settings).unwrap();
+    let own = "[env]\nCLAUDE_CODE_PLUGIN_DIRS = { add = '~/mine' }\n";
+    fs::write(settings.join("settings.toml"), own).unwrap();
+    let server = home.serve();
+    let mut mods = Vec::new();
+    for name in ["a", "b", "late"] {
+        let folder = write(&home, name, &["run"], "export const run = () => 1;");
+        let folder = Path::new(&folder).canonicalize().unwrap();
+        fs::create_dir(folder.join("mod")).unwrap();
+        if name != "late" {
+            ask_for(&home, name, "claude", json!("mod"));
+        }
+        let may = home.call(&["plugin", "add", folder.to_str().unwrap()])["may"].to_string();
+        assert_eq!(may.contains("each Claude Code"), name != "late", "{may}");
+        mods.push(folder.join("mod").display().to_string());
+    }
+    for name in ["shop", "other"] {
+        home.call(&["project", "new", name, "--folder", &home.mark()]);
+    }
+    home.call(&["plugin", "off", "b", "--project", "other"]);
+    // Only a load gives a plugin more.
+    drop(server);
+    ask_for(&home, "late", "claude", json!("mod"));
+    let _server = home.serve();
+    let gets = |project: &str| {
+        let out = home.path.join(format!("{project}-dirs"));
+        let script = format!(
+            "echo \"$CLAUDE_CODE_PLUGIN_DIRS\" > {0}.new; mv {0}.new {0}",
+            out.display()
+        );
+        let mark = home.mark();
+        home.run(&["tab", "new", project, "--", "sh", "-c", &script, &mark]);
+        eventually("the pane is done", || out.exists());
+        fs::read_to_string(out).unwrap()
+    };
+    assert_eq!(gets("shop"), format!("~/mine:{}:{}\n", mods[0], mods[1]));
+    assert_eq!(gets("other"), format!("~/mine:{}\n", mods[0]));
+}
+
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
     let file = home.path.join(name).join("plugin.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();

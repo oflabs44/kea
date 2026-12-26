@@ -32,6 +32,8 @@ use crate::lock::Lock;
 
 /// The variable that leads a Claude Code to the port of its Kea.
 pub const VARIABLE: &str = "CLAUDE_CODE_SSE_PORT";
+/// The list of the folders with plugins (also called mods) that a Claude Code loads when it starts.
+pub const PLUGINS: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 
 /// All that the link can ask. Each answer is one that every agent gets by a command, and nothing here starts,
 /// types, or writes anything.

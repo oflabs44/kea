@@ -811,6 +811,17 @@ impl Plugins {
             .is_some_and(|plugin| plugin.needs.offers(name, command))
     }
 
+    /// The mods for a Claude Code that starts in this project.
+    pub fn claude_mods(&self, project: ProjectId) -> Vec<PathBuf> {
+        let all = self.all.borrow();
+        let on = all.values().filter(|plugin| !plugin.off.contains(&project));
+        let mods = on.filter_map(|plugin| {
+            let folder = PathBuf::from(OsString::from(plugin.folder.clone()));
+            Some(folder.join(plugin.needs.claude.as_ref()?))
+        });
+        mods.collect()
+    }
+
     /// Waits after a start of the server, for at most 2 seconds.
     pub async fn known_commands(&self) {
         let _ = self.known.subscribe().wait_for(|known| *known).await;

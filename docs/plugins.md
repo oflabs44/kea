@@ -99,6 +99,19 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 - **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as the one of X11, over which a program can read keys and type into windows of X11. The socket of Kea has no such name.
 - **A list grows only by `plugin add` and `plugin load`.** When the server starts and the file asks for more, such as after a `git pull`, the plugin does not start. The error says what is new.
 
+## Change Claude Code too
+
+A plugin can bring a mod: a [plugin for Claude Code](https://code.claude.com/docs/en/plugins/create) in a folder of its own. `plugin.json` names that folder:
+
+```json
+"claude": "claude-mod"
+```
+
+- **Each Claude Code that starts in a new pane loads it,** as long as the plugin is added. Kea puts the folder at the end of `CLAUDE_CODE_PLUGIN_DIRS` in the pane, behind your own folders and those of other plugins. No file of yours changes. Not in a project where the plugin is off.
+- **It runs with all rights of Claude Code, and not in the sandbox.** So this one line is full trust, and `plugin add`, `load`, and `list` say it. As with the other things that a plugin asks for, only `plugin add` and `plugin load` allow it.
+- **To tell the plugin something,** the mod runs one of its commands with the `kea` in `KEA_BIN`.
+- **A pane that is open already** keeps what it has. After `kea plugin remove`, a Claude Code that starts there still loads the mod.
+
 ## Keep something, tell the person, work by itself
 
 The second argument has these beside `run`:

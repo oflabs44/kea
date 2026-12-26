@@ -2525,21 +2525,27 @@ async fn give(
 ) -> Result<(), Trouble> {
     let found = core.look(|model| match model.look(pane) {
         Ok((pane, _)) => match &pane.content {
-            Content::Terminal(terminal) => Some((terminal.program, pane.folder.clone())),
+            Content::Terminal(terminal) => {
+                let project = model.projects[model.project_with(pane.id).ok()?].id;
+                Some((terminal.program, pane.folder.clone(), project))
+            }
             Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         },
         Err(_) => None,
     });
-    let Some((program, folder)) = found else {
+    let Some((program, folder, project)) = found else {
         let why = "the pane was ended before its program started".to_owned();
         return Err(Trouble::NoWorker(why));
     };
+    let mut env = environment::for_pane(env, &core.starter, pane, worker, core.claude().port());
+    let mods = core.plugins.claude_mods(project);
+    environment::add_folders(&mut env, kea_claude::PLUGINS, mods);
     let start = Start {
         program,
         command: command.clone(),
         args: args.to_vec(),
         folder,
-        env: environment::for_pane(env, &core.starter, pane, worker, core.claude().port()),
+        env,
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
     link.start(start, Some(first_size())).await
