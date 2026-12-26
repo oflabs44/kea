@@ -2,10 +2,11 @@
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
 use kea_client::{Task, TaskState, WaitsFor};
-use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, json};
 
 use crate::agent::DOT;
+use crate::button::{self, Is, Rank};
 use crate::draw::rgb;
 use crate::editor::page::part;
 use crate::footer::{ago, passed};
@@ -34,7 +35,6 @@ const ROW: f32 = 48.0;
 const LOW_ROW: f32 = layout::ROW;
 /// The names of what one knows about a task.
 const FACT: f32 = 84.0;
-const BUTTON: f32 = 26.0;
 /// From here on, the list and the chosen task are beside each other.
 const WIDE: f32 = 760.0;
 const LIST: (f32, f32) = (320.0, 440.0);
@@ -625,11 +625,11 @@ impl Window {
 
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
         let theme = &self.theme;
-        let line = row().h(BUTTON).mt(14.0).gap(8.0).items_center();
+        let line = row().h(button::HEIGHT).mt(EDGE).gap(STEP).items_center();
         if page.does == Does::Asks {
             let asks = "Take this task away for ever?";
             let asks = text(asks).font(theme.font).color(rgb(theme.ink));
-            let yes = button("Cancel the task", theme);
+            let yes = button::button("Cancel the task", Rank::Danger, Is::Chosen, theme);
             let no = button("Keep it", theme);
             return Some(
                 line.child(asks)
@@ -643,15 +643,16 @@ impl Window {
         }
         let is_there = self.machines[item.0.machine.0].server.now().is_some();
         let go = self.place_of(item).map(|_| {
-            let go = button("Go to the pane", theme);
+            let go = button::button("Go to the pane", Rank::Main, Is::Ready, theme);
             go.on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
         });
-        let done = (is_there && group == Group::NeedsYou).then(|| {
-            let done = button("Done", theme);
+        let is = if is_there { Is::Ready } else { Is::Off };
+        let done = (group == Group::NeedsYou).then(|| {
+            let done = button::button("Done", Rank::Other, is, theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
-        let cancel = (is_there && group != Group::Done).then(|| {
-            let cancel = button("Cancel", theme);
+        let cancel = (group != Group::Done).then(|| {
+            let cancel = button::button("Cancel", Rank::Other, is, theme);
             cancel.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx))
         });
         let all: Vec<_> = [go, done, cancel].into_iter().flatten().collect();
@@ -758,16 +759,5 @@ fn ground(line: El, is_chosen: bool, theme: &Theme) -> El {
 }
 
 fn button(says: &'static str, theme: &Theme) -> El {
-    row()
-        .key(says)
-        .role("button")
-        .label(says)
-        .h(BUTTON)
-        .px(10.0)
-        .center()
-        .focusable(false)
-        .cursor(Cursor::Pointer)
-        .border(LINE, rgb(theme.line))
-        .hover_fill(rgb(theme.selected))
-        .child(text(says).font(theme.font).color(rgb(theme.ink)).nowrap())
+    button::button(says, Rank::Other, Is::Ready, theme)
 }

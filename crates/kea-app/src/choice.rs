@@ -3,11 +3,11 @@
 use kea_client::{Cause, PaneId, Reason, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
-use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::agent::{DOT, Sign};
+use crate::button::{self, Is, Rank, button};
 use crate::draw::rgb;
-use crate::files::FOLDER;
 use crate::layout::{EDGE, TITLE};
 use crate::link::plain;
 use crate::machine::{At, On};
@@ -216,10 +216,6 @@ pub struct Shown<'a> {
 pub const NAME: &str = "New pane";
 /// How strong a pane without the keys shows.
 pub const QUIET: f32 = 0.8;
-static ENTER: Icon = Icon::svg(
-    "enter",
-    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M13 3.5v5H3.5M6.5 5.5l-3 3 3 3"/></svg>"#,
-);
 const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
@@ -315,30 +311,22 @@ pub fn start(
         None => "No project yet".to_owned(),
     };
     let (says, height) = words(says, theme.question, theme.ink, width - 2.0 * INSIDE);
-    let opens = "Open a folder";
-    let line = entry(
-        icon(&ENTER, 16.0).color(rgb(theme.active)),
-        el().size(20.0, 20.0).center().child(icon(&FOLDER, 16.0)),
-        opens,
-        theme,
-    );
-    let line = line
+    let is = if has_keys { Is::Chosen } else { Is::Ready };
+    let opens = button("Open a folder", Rank::Main, is, theme)
         .key("open-folder")
-        .role("button")
-        .w(width)
+        .ml(INSIDE)
         .on_press(move |s: &mut Window, tx: &mut Tx| s.open_folder(machine, tx));
-    let line = match has_keys {
-        true => line.fill(rgb(theme.selected)),
-        false => line,
-    };
-    let top = ((h - height - UNDER - ROW) / 2.0).floor().max(MARGIN);
+    let top = ((h - height - UNDER - button::HEIGHT) / 2.0)
+        .floor()
+        .max(MARGIN);
     col()
         .w_full()
         .h_full()
         .pl(((w - width) / 2.0).floor())
         .pt(top)
         .child(says.mx(INSIDE).mb(UNDER))
-        .child(line)
+        .items_start()
+        .child(opens)
 }
 
 /// A row of the list: the key, a sign, and what it opens.

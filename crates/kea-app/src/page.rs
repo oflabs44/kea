@@ -12,6 +12,7 @@ use rune::text::installed_families;
 use rune::{Cursor, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
 use crate::agent::{DOT, PLUS};
+use crate::button::{self, Is, Rank, button};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
@@ -53,7 +54,7 @@ const ABOUT: f32 = 10.0;
 const INSIDE: f32 = EDGE;
 /// The lines at the top and at the end, about the files.
 const FILE: f32 = 44.0;
-const CONTROL: f32 = 26.0;
+const CONTROL: f32 = button::HEIGHT;
 /// The name of a font or a theme gets cut at this width.
 const LONGEST: f32 = 168.0;
 /// The rows get tight below the first one, and the way from a name to its control gets long above the second.
@@ -455,10 +456,10 @@ impl Window {
                 (Takes::Switch, _) => "off",
                 (_, usual) => usual,
             };
-            let says = quiet(format!("Reset to {says}")).group_color(rgb(theme.ink));
-            let reset = row().key("reset").hover_group().focusable(false).shrink();
-            reset
-                .child(says.shrink().truncate())
+            button("Reset", Rank::Other, Is::Ready, theme)
+                .key("reset")
+                .label(format!("Reset to {says}"))
+                .help(format!("To {says}"))
                 .on_press(move |s: &mut Window, _: &mut Tx| {
                     s.go_to_row(at);
                     s.set_setting(setting, &usual);
