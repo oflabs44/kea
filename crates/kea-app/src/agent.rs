@@ -1,11 +1,14 @@
 //! How Kea shows a program that says what it does: its name, its sign, and its state. The titles of the
 //! panes and the sidebar both take it from here.
 
+use std::path::Path;
+
 use kea_client::{Content, Editor, Need, Pane, ProgramStatus, Reported, Terminal};
 use rune::{El, Icon, el, icon};
 
 use crate::draw::rgb;
 use crate::files::File;
+use crate::footer;
 use crate::shortcuts::Runs;
 use crate::theme::Theme;
 
@@ -66,6 +69,22 @@ pub fn runs(content: &Content, agent: Option<&Reported>) -> String {
     }
 }
 
+/// The folder that an editor shows as a list of its files, in short.
+pub fn folder(content: &Content, home: Option<&Path>) -> Option<String> {
+    let Content::Editor(editor) = content else {
+        return None;
+    };
+    let path = std::ffi::OsString::from(editor.file.clone());
+    let folder = path.to_str()?.strip_suffix('/')?;
+    folder
+        .starts_with('/')
+        .then(|| footer::in_home(folder, home))
+}
+
+fn sign(editor: &Editor) -> File {
+    File::at(&std::ffi::OsString::from(editor.file.clone()).to_string_lossy())
+}
+
 /// The name of the file, without its folder.
 fn file(editor: &Editor) -> String {
     let path = std::ffi::OsString::from(editor.file.clone());
@@ -115,7 +134,7 @@ impl Sign {
         match agent.map(|agent| agent.app.as_deref()) {
             None => match content {
                 Content::Empty => Self::Empty,
-                Content::Editor(editor) => Self::File(File::of(&file(editor))),
+                Content::Editor(editor) => Self::File(sign(editor)),
                 Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
             },
             Some(Some("pi")) => Self::Pi,

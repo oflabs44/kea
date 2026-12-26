@@ -38,18 +38,31 @@
 --   end,
 -- })
 --
--- For the files of a folder, this is oil.nvim, with mini.icons for its icons. Its first start needs the
--- network and git. Space e opens the folder of the file, and Space E the working folder. There, Enter opens,
+-- For the files of a folder, this is oil.nvim. Kea draws its icons. Its first start needs the network and
+-- git. Space e opens the folder of the file, and Space E the working folder. There, Enter opens,
 -- `-` goes up, and `g?` shows all keys. A folder is text: change a name, add or delete a line, and `:w` does
 -- it to the files, after a question that `y` or `n` answers. What you delete goes to the system's trash.
 --
 -- vim.g.mapleader = ' '
--- if not pcall(vim.pack.add, { 'https://github.com/nvim-mini/mini.icons', 'https://github.com/stevearc/oil.nvim' }, { confirm = false }) then
+-- if not pcall(vim.pack.add, { 'https://github.com/stevearc/oil.nvim' }, { confirm = false }) then
 --   vim.notify('oil.nvim could not be installed. The next start tries again.', vim.log.levels.WARN)
 -- else
---   require('mini.icons').setup()
 --   local oil = require('oil')
+--   -- Opens what is under the cursor in a pane or a tab of Kea.
+--   local function open(how)
+--     return function()
+--       local entry = oil.get_cursor_entry()
+--       if entry then
+--         vim.cmd.Kea(how .. ' ' .. vim.fn.fnameescape(oil.get_current_dir() .. entry.name))
+--       end
+--     end
+--   end
 --   oil.setup({
+--     keymaps = {
+--       ['<C-s>'] = { callback = open('vsplit'), desc = 'Open in a pane at the side' },
+--       ['<C-h>'] = { callback = open('split'), desc = 'Open in a pane above or below' },
+--       ['<C-t>'] = { callback = open('tabedit'), desc = 'Open in a new tab' },
+--     },
 --     delete_to_trash = true,
 --     view_options = {
 --       show_hidden = true,

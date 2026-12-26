@@ -44,6 +44,8 @@ use crate::{commands, comments};
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
 const SERVERS: &str = include_str!("servers.lua");
+/// The look of the list of a folder.
+const FILES: &str = include_str!("files.lua");
 /// A Markdown file as a page.
 const PAGE: &str = include_str!("page.lua");
 const COMMENTS: &str = include_str!("comments.lua");
@@ -765,12 +767,14 @@ impl Editor {
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
         nvim.send("nvim_exec_lua", code).await?;
-        let code = vec![SERVERS.into(), Value::Array(vec![])];
-        nvim.send("nvim_exec_lua", code).await?;
-        let code = vec![COMMENTS.into(), Value::Array(vec![channel.into()])];
-        nvim.send("nvim_exec_lua", code).await?;
-        let code = vec![PAGE.into(), Value::Array(vec![channel.into()])];
-        nvim.send("nvim_exec_lua", code).await?;
+        for code in [SERVERS, FILES] {
+            let code = vec![code.into(), Value::Array(vec![])];
+            nvim.send("nvim_exec_lua", code).await?;
+        }
+        for code in [COMMENTS, PAGE] {
+            let code = vec![code.into(), Value::Array(vec![channel.into()])];
+            nvim.send("nvim_exec_lua", code).await?;
+        }
         let mut said = nvim.said.clone();
         if said.wait_for(Option::is_some).await.is_err() {
             return Err(Trouble::Gone);

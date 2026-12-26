@@ -457,7 +457,8 @@ fn input_of_every_length_arrives_in_its_order() {
             one.press(&["i"]).await;
             let mut text = String::new();
             for n in 0..150 {
-                let piece = format!("{n}{}", ".".repeat(n * 37 % 400));
+                // Each in a line of its own: Neovim would draw one long line again for each key.
+                let piece = format!("{n}{}\n", ".".repeat(n * 37 % 400));
                 text += &piece;
                 if n % 3 == 0 {
                     let paste = Typed::Paste {
@@ -466,9 +467,9 @@ fn input_of_every_length_arrives_in_its_order() {
                     };
                     one.input.send_whole(paste.encode()).await;
                 } else {
-                    let keys: Vec<_> = piece.chars().map(String::from).collect();
-                    let keys: Vec<_> = keys.iter().map(String::as_str).collect();
-                    one.press(&keys).await;
+                    let keys: Vec<_> = piece.trim_end().chars().map(String::from).collect();
+                    let keys = keys.iter().map(String::as_str).chain(["enter"]);
+                    one.press(&keys.collect::<Vec<_>>()).await;
                 }
             }
             one.command("write").await;

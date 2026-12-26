@@ -32,12 +32,13 @@ use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
     Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
-    text,
+    icon, text,
 };
 use tokio::sync::oneshot;
 
 use crate::comment;
 use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
+use crate::files::File;
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::machine::On;
@@ -74,6 +75,8 @@ const FADE: usize = 12;
 
 /// The room at the sides of a float that brings no border. Its first and last row meet its lines, as in a list of Kea.
 const PAD: f32 = 8.0;
+/// So many cells before the name of a file are for its sign, as `files.lua` leaves them free.
+const FILE: usize = 3;
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
 
@@ -304,6 +307,8 @@ struct Row {
     fold: Option<(usize, u64)>,
     /// It is a row of a comment, and no text of the file.
     comment: Option<Noted>,
+    /// The column where the name of a file begins, and the file.
+    file: Option<(usize, File)>,
     /// Behind the whole row, from one edge to the other.
     band: Option<kea_term::Rgb>,
     /// Rune does not shape a row again while it is the same one.
@@ -1585,6 +1590,16 @@ impl Sheet {
             Some(comment::row_of(noted, ends, place, (width, h), theme))
         });
         let noted: Vec<El> = noted.collect();
+        let files = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
+            let (col, file) = row.file?;
+            let size = 16.0_f32.min(h);
+            let place = el().absolute(
+                (x + (col as f32 - 1.0) * w - size).round(),
+                (y + f32::from(at) * h + (h - size) / 2.0).round(),
+            );
+            Some(place.size(size, size).child(icon(file.icon(), size)))
+        });
+        let files: Vec<El> = files.collect();
         let is_lit = shows.is_lit || !shows.has_keys;
         let rows = (rows.iter_mut().zip(0..)).map(|(row, at)| {
             let cursor = cursor.filter(|c| c.row == at && is_lit).map(|c| Cursor {
@@ -1621,6 +1636,7 @@ impl Sheet {
         all.extend(composed);
         all.extend(folds);
         all.extend(noted);
+        all.extend(files);
         all
     }
 }
@@ -1720,6 +1736,7 @@ impl Row {
                 cells: Vec::new(),
                 from: from.to_vec(),
                 fold: None,
+                file: None,
                 comment: Some(comment),
                 line,
                 gutter: Vec::new(),
@@ -1782,11 +1799,18 @@ impl Row {
         });
         let text = from.iter().rposition(|cell| !cell.text.trim().is_empty());
         let fold = line.fold.map(|lines| (text.map_or(0, |at| at + 1), lines));
+        // Not where the name goes out of view at the left, and the room with it.
+        let file = from.iter().enumerate().find_map(|(at, cell)| {
+            let room = from.get(at.checked_sub(FILE)?..at)?;
+            let is_free = room.iter().all(|cell| cell.text == " ");
+            Some((at, look(cell).file.filter(|_| is_free)?))
+        });
         Row {
             cells: cells.collect(),
             from: from.to_vec(),
             fold,
             comment: None,
+            file,
             line,
             gutter: gutter.drawn,
             band,
@@ -1922,6 +1946,34 @@ mod tests {
             event("grid_cursor_goto", vec![2.into(), 0.into(), col.into()]),
         ]);
         screen
+    }
+
+    /// `files.lua` leaves the room and says the name.
+    #[test]
+    fn a_file_has_its_sign_only_where_there_is_room_for_it() {
+        let at = |room: u64| {
+            let mut screen = with_this_line(0);
+            let event = |name: &str, args: Vec<Value>| Value::Array(vec![name.into(), args.into()]);
+            let url = Value::Map(vec![("url".into(), "kea-file:src/cart.rs".into())]);
+            let none = Value::Map(Vec::new());
+            let mark = vec![3.into(), url, none, Value::Array(Vec::new())];
+            let cells = [(" ", 0, room), ("c", 3, 1), ("a", 0, 19 - room)];
+            let cells = cells.map(|(text, id, count): (&str, u64, u64)| {
+                Value::Array(vec![text.into(), id.into(), count.into()])
+            });
+            let cells = Value::Array(cells.to_vec());
+            let row = vec![2.into(), 0.into(), 0.into(), cells, false.into()];
+            screen.redraw(&[event("hl_attr_define", mark), event("grid_line", row)]);
+            let mut drawn = Drawn::default();
+            drawn.take(&screen, &Theme::default());
+            match &drawn.body {
+                Body::Text(sheet) => sheet.rows[0].file,
+                _ => None,
+            }
+        };
+        assert_eq!(at(5), Some((5, File::of("main.rs"))));
+        // The start of the line is out of view.
+        assert_eq!(at(1), None);
     }
 
     #[test]
