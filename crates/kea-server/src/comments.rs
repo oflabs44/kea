@@ -392,11 +392,13 @@ fn written(one: &Comment, why: &str, most: usize, folder: &Path) -> String {
         one.first,
         last.unwrap_or_default()
     )];
-    // What stands in a `.env` is mostly a secret. The place is enough for an agent that may read the file.
-    let name = Path::new(&OsString::from(one.file.clone()))
-        .file_name()
-        .map(|name| name.to_owned());
-    let is_secret = name.is_some_and(|name| name.as_encoded_bytes().starts_with(b".env"));
+    // What stands in a `.env` is mostly a secret, also when a link with another name leads there. The place is enough
+    // for an agent that may read the file.
+    let is_env = |path: &Path| {
+        let name = path.file_name();
+        name.is_some_and(|name| name.as_encoded_bytes().starts_with(b".env"))
+    };
+    let is_secret = is_env(&file) || is_env(&crate::pick::path(&one.file));
     let most = if is_secret { 0 } else { most };
     let quote = one.quote.trim_matches('\n').lines();
     rows.extend(quote.clone().take(most).map(|line| format!("   > {line}")));
@@ -551,5 +553,14 @@ mod tests {
         };
         assert_eq!(of("/shop/.env.local"), ".env.local:2\n   > …\n   why?");
         assert_eq!(of("/shop/a.env"), "a.env:2\n   > KEY=abc\n   why?");
+
+        let folder = std::env::temp_dir().join(format!("kea-comments-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".env"), "").unwrap();
+        let link = folder.join("config");
+        std::os::unix::fs::symlink(folder.join(".env"), &link).unwrap();
+        let said = of(link.to_str().unwrap());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!said.contains("KEY=abc"), "{said}");
     }
 }
