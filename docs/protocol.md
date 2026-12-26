@@ -638,7 +638,7 @@ An editor pane shows one window of a Neovim. The worker starts that Neovim with 
 | Field | What |
 | --- | --- |
 | `pane` | Its ID |
-| `kind` | `file` with `file`, `unnamed` (a new text), or `help`, `terminal`, and `other` with `name`, Neovim's name for it. A list of files such as oil is `other`. |
+| `kind` | `file` with `file`, `unnamed` (a new text), or `help`, `terminal`, and `other` with `name`, Neovim's name for it. A list of files such as oil is `other`. (In the state, the `file` of its pane is the folder, with a `/` at the end.) |
 | `folder` | The folder of the project. Not there for a file outside of all folders. |
 | `unsaved`, `mode` | `mode` is `normal`, `insert`, `replace`, `visual`, `select`, `operator` (after `d`), `command`, `terminal`, or `other` |
 | `command_line` | What is typed after `:`, `/`, or `?`, with that sign. Not there when none is open. |

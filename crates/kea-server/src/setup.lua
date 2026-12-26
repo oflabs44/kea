@@ -29,6 +29,13 @@ vim.api.nvim_create_autocmd('FileType', {
   command = 'setlocal nonumber norelativenumber nocursorline signcolumn=no',
 })
 
+-- The list of a folder, as oil.nvim makes it, has the look of a list of Kea.
+vim.api.nvim_create_autocmd('FileType', {
+  group = vim.api.nvim_create_augroup('kea_setup_files', {}),
+  pattern = 'oil',
+  command = 'setlocal nonumber norelativenumber signcolumn=no',
+})
+
 -- Only a fallback: the file type and an `.editorconfig` set their own for a file, after this.
 vim.o.expandtab = true
 vim.o.shiftwidth = 2

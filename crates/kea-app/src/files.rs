@@ -3,9 +3,13 @@
 
 use rune::Icon;
 
-/// The sign of a kind of file, by its place in [`SIGNS`].
-#[derive(Debug, Clone, Copy, PartialEq, Hash)]
-pub struct File(usize);
+/// What has a sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum File {
+    Folder,
+    /// A kind of file, by its place in [`SIGNS`].
+    Kind(usize),
+}
 
 macro_rules! signs {
     ($($name:literal: $files:expr,)*) => {
@@ -47,15 +51,20 @@ signs! {
 
 pub static FOLDER: Icon = Icon::svg("folder", include_str!("../files/folder.svg"));
 
-/// The sign of what this path names. A folder has a `/` at its end.
+/// The sign of what this path names.
 pub fn sign(path: &str) -> &'static Icon {
-    match path.ends_with('/') {
-        true => &FOLDER,
-        false => File::of(path.rsplit('/').next().unwrap_or(path)).icon(),
-    }
+    File::at(path).icon()
 }
 
 impl File {
+    /// A folder has a `/` at its end.
+    pub fn at(path: &str) -> File {
+        match path.ends_with('/') {
+            true => File::Folder,
+            false => File::of(path.rsplit('/').next().unwrap_or(path)),
+        }
+    }
+
     /// `name`: without its folder.
     pub fn of(name: &str) -> File {
         let ending = name.rfind('.').map_or("", |at| &name[at..]);
@@ -63,10 +72,13 @@ impl File {
             let mut signs = SIGNS.iter();
             signs.position(|(files, _)| files.contains(&what))
         };
-        File(find(name).or_else(|| find(ending)).unwrap_or(0))
+        File::Kind(find(name).or_else(|| find(ending)).unwrap_or(0))
     }
 
     pub fn icon(self) -> &'static Icon {
-        &SIGNS[self.0].1
+        match self {
+            File::Folder => &FOLDER,
+            File::Kind(at) => &SIGNS[at].1,
+        }
     }
 }

@@ -87,7 +87,8 @@ local function name_of(win)
   local is_file = vim.list_contains({ '', 'acwrite', 'help' }, vim.bo[buf].buftype)
   local name = is_file and api.nvim_buf_get_name(buf) or ''
   local given = vim.w[win].kea_file
-  return given and given.buf == buf and given.name == name and given.file or name
+  -- The list of a folder is this folder.
+  return given and given.buf == buf and given.name == name and given.file or (name:gsub('^oil://', ''))
 end
 
 -- Places in the text that stay right when somebody else changes it meanwhile: where `pause` left each pane.
@@ -327,7 +328,7 @@ local own_names = vim.split(
     .. '@tag @tag.builtin @tag.delimiter @markup @markup.quote @markup.raw @markup.link '
     .. 'DiagnosticSignError DiagnosticSignWarn DiagnosticSignInfo DiagnosticSignHint '
     .. 'LspReferenceText LspReferenceRead LspReferenceWrite LspReferenceTarget LspSignatureActiveParameter '
-    .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive',
+    .. 'LspInlayHint LspCodeLens LspCodeLensSeparator SnippetTabstop SnippetTabstopActive OilDir',
   ' '
 )
 local function keep_names()
@@ -344,6 +345,7 @@ local function keep_names()
 end
 -- A colour scheme begins with `:hi clear`, which brings the links back.
 api.nvim_create_autocmd('ColorScheme', { group = group, callback = keep_names })
+M.keep_names = keep_names
 
 function M.has_unsaved()
   return vim.iter(api.nvim_list_bufs()):any(is_unsaved)
@@ -385,7 +387,8 @@ local function edit(file)
   vim.v.errmsg = ''
   plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { silent = false, emsg_silent = true } })
   local why = vim.v.errmsg
-  if api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
+  -- Without an error, a plugin took it over, such as oil.nvim a folder.
+  if why ~= '' and api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
     error(why, 0)
   end
   if why ~= '' then
@@ -1943,7 +1946,10 @@ local function takes(typed)
 end
 -- Does what this line does when somebody types it: for a mapping, and for `:Kea`.
 function M.run(typed)
-  if not takes(typed) then
+  if typed:find('[\n\r]') then
+    -- Nobody types that. It is in the name of a file, and the rest of the name would run as a command.
+    complain('Kea runs no command with a line break in it.')
+  elseif not takes(typed) then
     local ok, why = pcall(plainly, vim.cmd, typed)
     if not ok then
       complain(why)
