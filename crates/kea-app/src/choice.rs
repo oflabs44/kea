@@ -8,7 +8,7 @@ use rune::{El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use crate::agent::{DOT, Sign};
 use crate::draw::rgb;
 use crate::files::FOLDER;
-use crate::layout::TITLE;
+use crate::layout::{EDGE, TITLE};
 use crate::link::plain;
 use crate::machine::{At, On};
 use crate::order::Did;
@@ -223,7 +223,7 @@ static ENTER: Icon = Icon::svg(
 const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
-const MARGIN: f32 = 20.0;
+const MARGIN: f32 = EDGE;
 /// Between the parts of a row.
 const GAP: f32 = 10.0;
 /// Under the question, and above what stands under the list.

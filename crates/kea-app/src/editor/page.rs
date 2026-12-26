@@ -24,7 +24,7 @@ use super::markdown::{Block, From, Mark, Sign, Text, read};
 use crate::comment;
 use crate::draw::rgb;
 use crate::glide::{Ends, Glide, Step};
-use crate::layout::{LINE, Rect};
+use crate::layout::{EDGE, LINE, Rect};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::terminal::Shows;
 use crate::theme::Theme;
@@ -37,7 +37,7 @@ const ROW: f32 = 20.0;
 /// Above the first block and below the last one. More than a row, so that the text shows whole at both ends.
 const ENDS: f32 = 32.0;
 /// At the sides, where the pane is narrow.
-const SIDE: f32 = 16.0;
+const SIDE: f32 = EDGE;
 /// The cursor stays so far from the edges.
 const MARGIN: f32 = 48.0;
 /// For each list and each quote.

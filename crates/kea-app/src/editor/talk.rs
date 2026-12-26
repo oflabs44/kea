@@ -12,7 +12,7 @@ use super::gutter;
 use super::look::{Look, Mark};
 use crate::command::Action;
 use crate::draw::{AROUND, floating, rgb};
-use crate::layout::{LINE, Rect, TITLE};
+use crate::layout::{self, LINE, Rect, SIGN, STEP, TITLE};
 use crate::machine::On;
 use crate::notices::Sent;
 use crate::order::Did;
@@ -265,11 +265,10 @@ const WIDE: f32 = 420.0;
 /// Between two cards.
 const BETWEEN_CARDS: f32 = 6.0;
 /// From the edge of a card to its words, and above and below them.
-const SIDE: f32 = 14.0;
+const SIDE: f32 = layout::EDGE;
 const ABOVE: f32 = 12.0;
 /// The place of a sign, and the room after it.
-const SIGN: f32 = 16.0;
-const GAP: f32 = 10.0;
+const GAP: f32 = STEP;
 /// Between the title and the text.
 const UNDER_TITLE: f32 = 6.0;
 /// The most room for the name of the one who says it.

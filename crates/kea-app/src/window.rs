@@ -45,7 +45,7 @@ use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
 use crate::footer::{self, Marks, Says};
 use crate::keys::{Typed, key, typed};
-use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
+use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Ended, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
@@ -648,7 +648,7 @@ fn beside_buttons(end: f32) -> f32 {
 fn title_left(buttons: (f32, f32)) -> f32 {
     match buttons.0 > 0.0 {
         true => beside_buttons(buttons.0),
-        false => 12.0,
+        false => EDGE - OVER,
     }
 }
 
@@ -659,7 +659,8 @@ pub fn bar(buttons: (f32, f32), theme: &Theme) -> El {
         .w_full()
         .h(TITLE)
         .pl(title_left(buttons))
-        .pr(8.0 + buttons.1)
+        // The cross ends at the edge, and not its box.
+        .pr(EDGE - 8.0 + buttons.1)
         // The line is not a part of the room.
         .pb(layout::LINE)
         .items_center()
@@ -830,7 +831,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .says()
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
-            .child(at(area).px(24.0).center().children(says))
+            .child(at(area).px(EDGE).center().children(says))
             .children(said)
             .children(over);
     };
@@ -3706,7 +3707,7 @@ impl Window {
         // Between the sign and what is right of the name.
         let room = {
             let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-            size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1)
+            size.0 - (left + 20.0 + STEP - OVER) - zoomed - (24.0 + EDGE - 8.0 + buttons.1)
         };
         let room_for_field = room - files.width();
         let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
@@ -3721,7 +3722,7 @@ impl Window {
         };
         let bar = bar(buttons, theme)
             .child(sign)
-            .child(name.ml(8.0))
+            .child(name.ml(STEP - OVER))
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
@@ -3799,7 +3800,7 @@ impl Window {
         let notice = self.notice(terminal, is_active).map(|notice| {
             row()
                 .w_full()
-                .px(14.0)
+                .px(EDGE)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -4475,6 +4476,30 @@ pub mod tests {
                 .text()
                 .contains(says)
         }
+    }
+
+    #[test]
+    fn the_sidebar_and_the_page_of_the_tasks_share_their_edges() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, json!({ "state": "next" }), 5)]);
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Tasks)), tx));
+        fake.frame();
+        let all = fake.window.elements();
+        // The first one from there with these words: its left and its right end, and its middle.
+        let place = |says: &str, from: f32| {
+            let is_it =
+                |one: &&rune::ElementInfo| one.text.as_deref() == Some(says) && one.rect[0] >= from;
+            let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
+            (x, x + w, y + h / 2.0)
+        };
+        let words_begin = layout::EDGE + layout::SIGN + STEP;
+        assert_eq!(place("shop", 0.0).0, words_begin);
+        assert_eq!(place("Tasks", SIDE).0, SIDE + words_begin);
+        assert_eq!(place("Next", SIDE).0, SIDE + EDGE);
+        assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - EDGE);
+        // The first lines of the columns are level.
+        assert_eq!(place("shop", 0.0).2, place("Next", SIDE).2);
     }
 
     #[test]

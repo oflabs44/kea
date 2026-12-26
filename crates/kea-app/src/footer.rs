@@ -11,7 +11,7 @@ use crate::agent::DOT;
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::Mode;
-use crate::layout::LINE;
+use crate::layout::{EDGE, LINE};
 use crate::order::Did;
 use crate::panel::Choice;
 use crate::tasks;
@@ -240,8 +240,9 @@ pub fn view(
         Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
     });
     row()
-        .pl(14.0)
-        .pr(8.0)
+        .pl(EDGE)
+        // The bell ends at the edge, and not its box.
+        .pr(EDGE - 6.0)
         .gap(gap)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))

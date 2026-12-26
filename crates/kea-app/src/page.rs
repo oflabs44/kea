@@ -15,7 +15,7 @@ use crate::agent::{DOT, PLUS};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
-use crate::layout::{LINE, ROOM, Rect, TITLE};
+use crate::layout::{EDGE, LINE, OVER, ROOM, Rect, STEP, TITLE};
 use crate::order::Did;
 use crate::pane::Pane;
 use crate::panel::{Choice, step};
@@ -41,7 +41,7 @@ static MINUS: Icon = Icon::svg(
 const WAITS: Duration = Duration::from_millis(400);
 const AGAIN: Duration = Duration::from_millis(60);
 
-const PAD: f32 = 20.0;
+const PAD: f32 = EDGE;
 /// The column with the names of the groups.
 const GROUP: f32 = 84.0;
 const ROW: f32 = 36.0;
@@ -50,7 +50,7 @@ const HIGH_ROW: f32 = 52.0;
 /// Above and below the rows of a group.
 const ABOUT: f32 = 10.0;
 /// From the edge of a row to its words.
-const INSIDE: f32 = 12.0;
+const INSIDE: f32 = EDGE;
 /// The lines at the top and at the end, about the files.
 const FILE: f32 = 44.0;
 const CONTROL: f32 = 26.0;
@@ -342,7 +342,7 @@ impl Window {
         let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
         let bar = bar(buttons, theme)
             .child(sidebar::sign_of_page(Which::Settings, theme.ink))
-            .child(title.ml(8.0))
+            .child(title.ml(STEP - OVER))
             .child(spacer())
             .child(close);
         let (rows, card) = widths(at.w);

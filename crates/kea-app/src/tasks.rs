@@ -9,13 +9,13 @@ use crate::agent::DOT;
 use crate::draw::rgb;
 use crate::editor::page::part;
 use crate::footer::{ago, passed};
-use crate::layout::{LINE, Rect, TITLE};
+use crate::layout::{self, EDGE, LINE, OVER, Rect, SIGN as LOOKS, STEP, TITLE};
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, Machine, On};
 use crate::order::Did;
 use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
-use crate::sidebar::{self, Waiting, chevron};
+use crate::sidebar::{self, ABOVE, Waiting, chevron};
 use crate::team::Teams;
 use crate::theme::Theme;
 use crate::window::{Which, Window, bar, cross};
@@ -29,11 +29,9 @@ pub static SIGN: Icon = Icon::svg(
 );
 
 const LIST_KEY: &str = "tasks-list";
-const PAD: f32 = 20.0;
 const ROW: f32 = 48.0;
 /// Of one that nobody does yet: only its title.
-const LOW_ROW: f32 = 30.0;
-const HEAD: f32 = 36.0;
+const LOW_ROW: f32 = layout::ROW;
 /// The names of what one knows about a task.
 const FACT: f32 = 84.0;
 const BUTTON: f32 = 26.0;
@@ -429,7 +427,7 @@ impl Window {
         });
         let bar = bar(buttons, theme)
             .child(sidebar::sign_of_page(Which::Tasks, theme.ink))
-            .child(title.ml(8.0))
+            .child(title.ml(STEP - OVER))
             .child(spacer())
             .children(back)
             .child(close);
@@ -439,7 +437,7 @@ impl Window {
             let says =
                 "No tasks yet. An agent writes one down with “kea task new”, and it shows here.";
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
-            body.center().px(PAD).child(says)
+            body.center().px(EDGE).child(says)
         } else if is_narrow && page.does == Does::Chooses {
             body.child(self.list(page, &groups, at.w))
         } else if is_narrow {
@@ -462,13 +460,20 @@ impl Window {
         let mut rows = Vec::new();
         for (group, name, own) in groups {
             let is_done = *group == Group::Done;
-            let head = row().w_full().h(HEAD).px(PAD).gap(8.0).items_center();
+            let head = row()
+                .w_full()
+                .h(layout::ROW)
+                .px(EDGE)
+                .gap(STEP)
+                .items_center();
+            let head = head.mt(if rows.is_empty() { 0.0 } else { STEP });
             let sign = match group {
                 Group::NeedsYou => Some(dot(theme)),
                 // In the margin, before the word as in the sidebar.
-                Group::Done => {
-                    Some(chevron(page.shows_done, theme).absolute(2.0, (HEAD - 16.0) / 2.0))
-                }
+                Group::Done => Some(
+                    chevron(page.shows_done, theme)
+                        .absolute((EDGE - LOOKS) / 2.0, (layout::ROW - LOOKS) / 2.0),
+                ),
                 Group::Working | Group::Waits | Group::Next => None,
             };
             let head = head
@@ -503,7 +508,7 @@ impl Window {
                     row().w_full().gap(8.0).child(quiet(who)).children(wanted)
                 });
                 let height = if who.is_some() { ROW } else { LOW_ROW };
-                let line = col().w_full().h(height).px(PAD).justify_center();
+                let line = col().w_full().h(height).px(EDGE).justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
                     ground(line, page.at == Some(at), theme)
@@ -528,7 +533,7 @@ impl Window {
             }
         }
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
-        let list = list.w(width).h_full().py(6.0).children(rows);
+        let list = list.w(width).h_full().py(ABOVE).children(rows);
         list.scroll(ScrollSpec::default())
     }
 
@@ -562,7 +567,7 @@ impl Window {
     fn chosen_view(&self, page: &Tasks, width: f32) -> Option<El> {
         let theme = &self.theme;
         let (id, task) = self.chosen_task()?;
-        let room = (width - 2.0 * PAD).min(LONGEST).floor();
+        let room = (width - 2.0 * EDGE).min(LONGEST).floor();
         let says = |says: String, color| text(says).font(theme.font).color(rgb(color));
         let teams = self.machines[id.machine.0].server.last();
         let teams = teams.map(|work| Teams::new(work));
@@ -594,23 +599,27 @@ impl Window {
         });
         let title = text(task.title.clone()).font(theme.question);
         let number = says(format!("Task {}", task.id), theme.quiet).nowrap();
-        let number = number.font(theme.font.lh(theme.question.line_height));
+        let title = title.color(rgb(theme.ink)).min_w(0.0).max_w(LONGEST);
         let title = row()
             .w_full()
-            .gap(PAD)
-            .child(title.color(rgb(theme.ink)).grow(1.0).min_w(0.0))
+            .gap(EDGE)
+            .items_baseline()
+            .child(title)
+            .child(spacer())
             .child(number);
         let head = col()
-            .w(room)
-            .pt(PAD)
+            .w(width - 2.0 * EDGE)
+            // Level with the first rows of the list and the sidebar. Larger letters stand a point lower in their line, and
+            // here the bottoms of the letters count.
+            .pt(ABOVE + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
             .pb(16.0)
             .child(title.pb(10.0))
             .children(facts)
             .children(self.buttons(page, (id, task), group));
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        let body = body.px(PAD).py(PAD).children(self.texts(page, id, room));
+        let body = body.px(EDGE).py(EDGE).children(self.texts(page, id, room));
         let line = el().w_full().h(LINE).fill(rgb(theme.line));
-        let all = col().w(width).h_full().child(el().px(PAD).child(head));
+        let all = col().w(width).h_full().child(el().px(EDGE).child(head));
         Some(all.child(line).child(body.scroll(ScrollSpec::default())))
     }
 

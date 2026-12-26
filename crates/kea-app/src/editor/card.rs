@@ -925,7 +925,7 @@ mod tests {
         assert_eq!(
             below,
             Stand::Below {
-                x: 88.0,
+                x: 86.0,
                 top: 123.0
             }
         );
