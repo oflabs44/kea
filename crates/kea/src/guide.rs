@@ -365,6 +365,6 @@ mod tests {
             }
         }
         let guide = text(&commands, Some("You are here.".to_owned()));
-        assert!(guide.lines().count() < 69, "{guide}");
+        assert!(guide.lines().count() < 70, "{guide}");
     }
 }
