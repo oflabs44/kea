@@ -46,6 +46,7 @@ mod streams;
     reason = "the system's calls: all of them are in this file"
 )]
 mod sys;
+mod tasks;
 
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};

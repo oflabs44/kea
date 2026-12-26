@@ -105,6 +105,78 @@ pub enum NotDelivered {
     PaneEnded,
 }
 
+/// A piece of work in a project. In the state it has no long texts: `task.show` gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    /// Never used again, also not for a message.
+    pub id: u64,
+    pub project: ProjectId,
+    pub title: String,
+    /// The pane that gave it. `None`: the person, or a program in no pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PaneId>,
+    /// When its state began, in seconds since 1970.
+    pub since: u64,
+    #[serde(flatten)]
+    pub state: TaskState,
+    /// Nothing runs any more in the pane that does it, so another one can take it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_agent: bool,
+    /// What to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
+/// ```text
+/// Next -> Working <-> Waits
+///            |----------|---> Done
+/// ```
+///
+/// One that is not `Done` can also be cancelled. Then it is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TaskState {
+    /// Nobody does it yet.
+    Next,
+    Working {
+        pane: PaneId,
+    },
+    Waits {
+        pane: PaneId,
+        on: WaitsFor,
+    },
+    Done {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "for", rename_all = "snake_case")]
+pub enum WaitsFor {
+    Task {
+        task: u64,
+    },
+    /// The person must do something.
+    Person(Wanted),
+    /// Something that neither the person nor a task here does.
+    Outside {
+        #[serde(flatten)]
+        what: Wanted,
+        /// In seconds since 1970.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+    },
+}
+
+/// What must happen before a task can go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
 /// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the
 /// state, and only who shows the question needs its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +279,9 @@ pub struct State {
     /// The questions that wait for the person, always all of them, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// The oldest first, without their long texts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<Task>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose

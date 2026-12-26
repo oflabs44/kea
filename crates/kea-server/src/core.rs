@@ -146,8 +146,9 @@ impl Core {
         let Loaded {
             revision,
             saved,
-            model,
+            mut model,
         } = loaded;
+        model.tasks = Arc::new(messages.tasks());
         let saver = Saver::start(&starter.folder, saved)?;
         if saved < revision {
             saver.save(revision, file::encode(revision, &model));
@@ -378,6 +379,7 @@ impl Core {
             && model.statuses == current.model.statuses
             && model.person == current.model.person
             && model.questions == current.model.questions
+            && model.tasks == current.model.tasks
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -621,6 +623,7 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
             questions: current.model.open_questions(),
+            tasks: current.model.shown_tasks(),
         }
     }
 
@@ -646,6 +649,7 @@ impl Core {
             statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
             questions: current.model.open_questions(),
+            tasks: current.model.shown_tasks(),
         }
     }
 }

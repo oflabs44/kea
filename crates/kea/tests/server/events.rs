@@ -314,6 +314,7 @@ fn changed(revision: u64) -> Changed {
         statuses: Vec::new(),
         seen: None,
         questions: Vec::new(),
+        tasks: Vec::new(),
     }
 }
 

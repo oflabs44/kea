@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Message, MessageState, NotDelivered, PaneId};
+use kea_protocol::state::{Message, MessageState, NotDelivered, PaneId, Task};
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -20,13 +20,13 @@ use crate::core::Core;
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
-use crate::{file, sys};
+use crate::{file, sys, tasks};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
 const VERSION: u32 = 1;
 /// In bytes.
-const LONGEST: usize = 64 << 10;
+pub const LONGEST: usize = 64 << 10;
 /// So many can wait for one pane.
 const MOST_WAITING: usize = 32;
 /// So many are kept that wait no more.
@@ -55,7 +55,7 @@ pub struct Caller {
 impl Caller {
     /// The process, its parent, and so on. A number that the system gave away again ends it: a parent is never younger
     /// than its child, and the caller not younger than its connection.
-    fn chain() -> Vec<u32> {
+    pub fn chain() -> Vec<u32> {
         let Ok(Some(Caller { process, came })) = CALLER.try_with(|caller| *caller) else {
             return Vec::new();
         };
@@ -71,13 +71,16 @@ impl Caller {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Saved {
+pub struct Saved {
     version: u32,
-    next: u64,
+    /// The number of the next message or task.
+    pub next: u64,
     messages: Vec<Kept>,
     links: Vec<Link>,
     /// From, to, and when, for one hour: `messages` forgets faster when many are sent.
     sent: Vec<(Option<PaneId>, PaneId, u64)>,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,8 +106,9 @@ impl Link {
 }
 
 impl Saved {
-    /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
+    /// What the end of a pane means for its messages and tasks. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
+        tasks::settle(&mut self.tasks, model);
         for Kept { program, message } in &mut self.messages {
             if message.state == MessageState::Waiting
                 && model.program_in(message.to) != Some(*program)
@@ -144,7 +148,7 @@ impl Messages {
     pub fn load(folder: &Path) -> io::Result<Messages> {
         let path = folder.join(NAME);
         let wrong = |why: String| {
-            let what = "It has the messages between agents. To start without them, move it away";
+            let what = "It has the tasks, and the messages between agents. To start without them, move it away";
             io::Error::other(format!("cannot use {}: {why}. {what}", path.display()))
         };
         let saved = match fs::read(&path) {
@@ -155,6 +159,7 @@ impl Messages {
                 messages: Vec::new(),
                 links: Vec::new(),
                 sent: Vec::new(),
+                tasks: Vec::new(),
             },
             Err(e) => return Err(wrong(e.to_string())),
         };
@@ -169,7 +174,13 @@ impl Messages {
         })
     }
 
-    fn read(&self, model: &Model) -> Saved {
+    /// As the model has them. Before there is a server.
+    pub fn tasks(&self) -> Vec<Task> {
+        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks::without_texts(&saved.tasks)
+    }
+
+    pub fn read(&self, model: &Model) -> Saved {
         let mut saved = (self.saved.lock().unwrap_or_else(PoisonError::into_inner)).clone();
         saved.settle(model);
         saved
@@ -177,7 +188,7 @@ impl Messages {
 }
 
 /// On the disk before it counts. Nobody can drop it halfway, because a thread of its own does it.
-async fn change<R: Send + 'static>(
+pub async fn change<R: Send + 'static>(
     core: &Arc<Core>,
     change: impl FnOnce(&mut Saved, &Model) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
@@ -192,10 +203,12 @@ async fn change<R: Send + 'static>(
         saved.version = VERSION;
         let bytes = serde_json::to_vec(&saved).expect("it has only string keys");
         file::swap(&all.folder, NAME, &bytes).map_err(|e| {
-            let why = format!("cannot save the message, so nothing was done: {e}");
+            let why = format!("cannot save it, so nothing was done: {e}");
             Refusal::new(Reason::System, why)
         })?;
+        let tasks = Arc::new(tasks::without_texts(&saved.tasks));
         *all.saved.lock().unwrap_or_else(PoisonError::into_inner) = saved;
+        core.learn(|model| model.tasks = tasks);
         all.changes.send_replace(());
         Ok(result)
     });

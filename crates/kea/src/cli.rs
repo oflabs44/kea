@@ -802,11 +802,16 @@ fn read<'a>(
     };
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
         // The system limits the length of an argument, on Linux to 128 KiB.
-        if ["pane.send", "message.send"].contains(&&*command.name)
-            && let Parsed::Args(args) = &mut parsed
-            && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+        let long = match &*command.name {
+            "pane.send" | "message.send" => "text",
+            "task.new" | "task.wait" => "about",
+            "task.done" => "report",
+            _ => "",
+        };
+        if let Parsed::Args(args) = &mut parsed
+            && let Some(text) = args.get_mut(long).filter(|text| *text == "-")
         {
-            *text = json!(piped("text", 1 << 20)?);
+            *text = json!(piped(long, 1 << 20)?);
         }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed
@@ -952,6 +957,12 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             }
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
                 serde_json::from_value(value.clone()).ok().map(agents)
+            }
+            (Kind::List(kind), Some(value)) if **kind == Kind::Task => {
+                (serde_json::from_value(value.clone()).ok()).map(crate::tasks::list)
+            }
+            (Kind::Task, Some(value)) => {
+                (serde_json::from_value(value.clone()).ok()).map(crate::tasks::whole)
             }
             (Kind::List(kind), Some(value))
                 if **kind == Kind::PickRow && command.name != "pick.question" =>
@@ -1333,7 +1344,7 @@ pub fn status(status: ProgramStatus) -> String {
     text.to_owned()
 }
 
-fn ago(seconds: u64) -> String {
+pub fn ago(seconds: u64) -> String {
     let (count, unit) = match seconds {
         0..60 => (seconds, "s"),
         60..3600 => (seconds / 60, "m"),

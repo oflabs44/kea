@@ -48,7 +48,8 @@ use crate::registry::{
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
 use crate::{
-    comments, editor, ending, engine, environment, file, messages, questions, servers, setup, shell,
+    comments, editor, ending, engine, environment, file, messages, questions, servers, setup,
+    shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -69,7 +70,7 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.remove",
-        "Remove a project that has no panes. Its folders stay on the disk",
+        "Remove a project that has no panes, and its tasks. Its folders stay on the disk",
         project_remove,
     );
     all.add("folder.add", "Add a folder to a project", folder_add);
@@ -259,6 +260,7 @@ pub fn all() -> Registry {
     questions::add(&mut all);
     comments::add(&mut all);
     messages::add(&mut all);
+    tasks::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
@@ -550,6 +552,8 @@ fields! {
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
+        /// The number of a task that the new pane does. It has it before the program starts, which reads it with `kea task show`
+        task: Option<u64>,
     }
 
     struct NewPane {
@@ -2342,6 +2346,8 @@ struct Opening {
     app: Option<App>,
     program: Option<Vec<Text>>,
     env: Option<Environment>,
+    /// The task that its pane does.
+    task: Option<u64>,
 }
 
 /// Starts a program in the pane that `place` gives. The pane is on disk before the program starts, so a
@@ -2352,10 +2358,15 @@ async fn open<R>(
     undo: fn(&mut Model, PaneId) -> Result<(), Refusal>,
     place: impl FnOnce(&mut Draft, Option<Runs>) -> Result<(PaneId, R), Refusal>,
 ) -> Result<Answer<R>, Refusal> {
-    let Opening { app, program, env } = opening;
+    let Opening {
+        app,
+        program,
+        env,
+        task,
+    } = opening;
     if let App::Empty = app.unwrap_or(App::Terminal) {
-        if program.is_some() || env.is_some() {
-            let why = "an empty pane has no `program` and no `env`";
+        if program.is_some() || env.is_some() || task.is_some() {
+            let why = "an empty pane has no `program`, no `env`, and no `task`";
             return refuse(Reason::InvalidParams, why);
         }
         return core
@@ -2384,6 +2395,12 @@ async fn open<R>(
         let worker = draft.model.worker_for(pane, id)?;
         Ok((pane, worker, new))
     })?;
+    if let Some(task) = task
+        && let Err(refusal) = tasks::give(&core, task, pane).await
+    {
+        core.act(|draft| undo(&mut draft.model, pane))?;
+        return Err(refusal);
+    }
     let mut tries = 1;
     let refusal = loop {
         core.settled().await;
@@ -2472,6 +2489,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         app: args.app,
         program: args.program,
         env: args.env,
+        task: None,
     };
     open(core, opening, Model::remove, |draft, runs| {
         let folder = match args.folder {
@@ -2511,6 +2529,7 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         app: args.app,
         program: args.program,
         env: args.env,
+        task: args.task,
     };
     open(core, opening, Model::remove, |draft, runs| {
         let old = draft.model.resolve(&args.pane)?;
@@ -2550,6 +2569,7 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
         app: Some(App::Terminal),
         program: args.program,
         env: args.env,
+        task: None,
     };
     open(core, opening, Model::empty, |draft, runs| {
         let pane = draft.model.resolve(&args.pane)?;
