@@ -468,13 +468,20 @@ fn check(core: &Core, action: &Action) -> Result<(), Refusal> {
 }
 
 /// Kea itself tells the person of a task that no agent hears of. The next one of this task takes its place.
-pub async fn of_task(core: &Arc<Core>, task: u64, project: ProjectId, title: &str, text: String) {
+pub async fn of_task(
+    core: &Arc<Core>,
+    (task, project): (u64, ProjectId),
+    level: Level,
+    title: &str,
+    text: String,
+) {
     let new = Notification {
         key: Some(format!("task/{task}")),
         title: cut(title, LONGEST_TITLE),
         text: Some(cut(&text, LONGEST_TEXT)),
         from: Sender::Kea { pane: None },
         project: Some(project),
+        level,
         ..empty()
     };
     let added = change(core, |all, _| {

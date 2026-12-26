@@ -452,6 +452,11 @@ impl Window {
         self.change_task("done", tx);
     }
 
+    /// It asks nothing: another one can take the task again.
+    pub fn free_task(&mut self, tx: &mut Tx) {
+        self.change_task("free", tx);
+    }
+
     /// The first time, it asks.
     pub fn cancel_task(&mut self, tx: &mut Tx) {
         let is_open = (self.chosen_task()).is_some_and(|(_, task)| Group::of(task) != Group::Done);
@@ -724,6 +729,16 @@ impl Window {
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
         let theme = &self.theme;
         let line = row().h(button::HEIGHT).mt(EDGE).gap(STEP).items_center();
+        let machine = &self.machines[item.0.machine.0];
+        if machine.server.now().is_none() {
+            let pane = crate::team::by(item.1).map(|pane| item.0.machine.on(pane));
+            let had_some = group != Group::Done
+                || pane.is_some_and(|pane| sidebar::find(&self.machines, pane).is_some());
+            // In their place, so that nothing moves.
+            let trouble = machine.server.trouble().filter(|_| had_some)?;
+            let says = text(format!("{}: {trouble}", machine.name)).font(theme.font);
+            return Some(line.child(says.color(rgb(theme.quiet)).nowrap()));
+        }
         if let Does::Asks { is_yes } = page.does {
             let [yes, no] = [is_yes, !is_yes].map(|is_chosen| match is_chosen {
                 true => Is::Chosen,
@@ -743,21 +758,23 @@ impl Window {
                     })),
             );
         }
-        let is_there = self.machines[item.0.machine.0].server.now().is_some();
         let go = self.place_of(item).map(|_| {
             let go = button::button("Go to the pane", Rank::Main, Is::Ready, theme);
             go.on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
         });
-        let is = if is_there { Is::Ready } else { Is::Off };
         let done = (group == Group::NeedsYou).then(|| {
-            let done = button::button("Done", Rank::Other, is, theme);
+            let done = button::button("Done", Rank::Other, Is::Ready, theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
+        let free = item.1.pane().is_some().then(|| {
+            let free = button::button("Take back", Rank::Other, Is::Ready, theme);
+            free.on_press(|s: &mut Window, tx: &mut Tx| s.free_task(tx))
+        });
         let cancel = (group != Group::Done).then(|| {
-            let cancel = button::button("Cancel", Rank::Other, is, theme);
+            let cancel = button::button("Cancel", Rank::Other, Is::Ready, theme);
             cancel.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx))
         });
-        let all: Vec<_> = [go, done, cancel].into_iter().flatten().collect();
+        let all: Vec<_> = [go, done, free, cancel].into_iter().flatten().collect();
         (!all.is_empty()).then(|| line.children(all))
     }
 
